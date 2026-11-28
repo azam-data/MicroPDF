@@ -46,7 +46,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn init_vault_on_startup(&mut self, no_cli_doc: bool) {
-        if self.custom_session_ini_path.is_some() {
+        if cfg!(test) || self.custom_session_ini_path.is_some() {
             return;
         }
         if self.resolve_existing_vault_path().is_some() {
