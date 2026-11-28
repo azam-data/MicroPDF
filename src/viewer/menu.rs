@@ -998,12 +998,13 @@ impl<'a> PdfViewerApp<'a> {
             }
             (MenuCategory::Help, 4) => {
                 self.landing_page_mode = self.landing_page_mode.toggle();
+                self.showing_today_tab = false;
+                self.showing_landing_tab = true;
                 if self.landing_page_mode == LandingPageMode::QuranAmpara && !self.vault_stealth_hidden {
                     self.ensure_quran_loaded();
                 } else {
                     self.drop_quran_if_unused();
                 }
-                self.showing_today_tab = false;
                 self.save_session_to_ini();
                 self.status_notice = Some(format!("Landing Page: {}", self.landing_page_mode.label()));
             }

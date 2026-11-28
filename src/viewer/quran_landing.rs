@@ -123,12 +123,20 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn drop_quran_if_unused(&mut self) {
-        if self.has_any_document() || self.showing_today_tab || !self.should_show_quran_landing() {
+        if !self.is_showing_landing_page() || !self.should_show_quran_landing() {
             if !self.quran_surahs.is_empty() {
                 self.quran_surahs.clear();
                 self.quran_surahs.shrink_to_fit();
             }
         }
+    }
+
+    fn quran_arabic_px(&self, s: f32) -> f32 {
+        (self.quran_arabic_size * s).clamp(14.0, 48.0)
+    }
+
+    fn quran_body_px(&self, s: f32) -> f32 {
+        ((self.quran_arabic_size * 0.62).clamp(10.0, 22.0) * s).clamp(10.0, 36.0)
     }
 
     fn daily_pick_num(&self) -> u8 {
@@ -449,6 +457,10 @@ impl<'a> PdfViewerApp<'a> {
                 let tr_box = hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::TransScroll));
                 let tj_box = hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::TafsirScroll));
 
+                let ar_sz = self.quran_arabic_px(s);
+                let q_body_sz = self.quran_body_px(s);
+                let q_body_lh = (q_body_sz * 1.55).round().max(16.0) as i32;
+
                 if let Some(b) = ar_box {
                     let (inner_y, inner_h) = self.draw_quran_section_header(buffer, buf_w, buf_h, b, "ARABIC", &surah.name_ar, pal, small_sz, true);
                     let items: Vec<(usize, String)> = surah
@@ -460,14 +472,14 @@ impl<'a> PdfViewerApp<'a> {
                             (i, format!("{} ﴿{}﴾{}", a.ar, to_arabic_digits(a.num as usize), star))
                         })
                         .collect();
-                    let line_h = (self.quran_arabic_size * 1.65).round() as i32;
-                    let (segs, _) = build_wrapped_segments(&items, b.x, b.w, inner_y - self.quran_ar_scroll.max(0.0) as i32, line_h, self.quran_arabic_size, true);
+                    let line_h = (ar_sz * 1.65).round() as i32;
+                    let (segs, _) = build_wrapped_segments(&items, b.x, b.w, inner_y - self.quran_ar_scroll.max(0.0) as i32, line_h, ar_sz, true);
                     for seg in segs {
                         if seg.y + seg.h as i32 > inner_y && seg.y < inner_y + inner_h as i32 {
                             if seg.ayah_idx == sel_idx {
                                 fill_rounded_rect(buffer, buf_w, buf_h, seg.x - 2, seg.y, seg.w + 4, seg.h, 4.0, pal.accent_soft);
                             }
-                            draw_shaped_text_clipped(buffer, buf_w, buf_h, seg.x, seg.y, b.x + b.w as i32 - 8, inner_y, inner_y + inner_h as i32, &seg.text, self.quran_arabic_size, pal.fg, true);
+                            draw_shaped_text_clipped(buffer, buf_w, buf_h, seg.x, seg.y, b.x + b.w as i32 - 8, inner_y, inner_y + inner_h as i32, &seg.text, ar_sz, pal.fg, true);
                         }
                     }
                 }
@@ -489,14 +501,13 @@ impl<'a> PdfViewerApp<'a> {
                             (i, txt)
                         })
                         .collect();
-                    let line_h = (18.0 * s).round() as i32;
-                    let (segs, _) = build_wrapped_segments(&items, b.x, b.w, inner_y - self.quran_tr_scroll.max(0.0) as i32, line_h, body_sz, false);
+                    let (segs, _) = build_wrapped_segments(&items, b.x, b.w, inner_y - self.quran_tr_scroll.max(0.0) as i32, q_body_lh, q_body_sz, false);
                     for seg in segs {
                         if seg.y + seg.h as i32 > inner_y && seg.y < inner_y + inner_h as i32 {
                             if seg.ayah_idx == sel_idx {
                                 fill_rounded_rect(buffer, buf_w, buf_h, seg.x - 2, seg.y, seg.w + 4, seg.h, 4.0, pal.accent_soft);
                             }
-                            draw_shaped_text_clipped(buffer, buf_w, buf_h, seg.x, seg.y, b.x + b.w as i32 - 8, inner_y, inner_y + inner_h as i32, &seg.text, body_sz, pal.fg, false);
+                            draw_shaped_text_clipped(buffer, buf_w, buf_h, seg.x, seg.y, b.x + b.w as i32 - 8, inner_y, inner_y + inner_h as i32, &seg.text, q_body_sz, pal.fg, false);
                         }
                     }
                 }
@@ -517,14 +528,13 @@ impl<'a> PdfViewerApp<'a> {
                             (i, txt)
                         })
                         .collect();
-                    let line_h = (18.0 * s).round() as i32;
-                    let (segs, _) = build_wrapped_segments(&items, b.x, b.w, inner_y - self.quran_tj_scroll.max(0.0) as i32, line_h, body_sz, false);
+                    let (segs, _) = build_wrapped_segments(&items, b.x, b.w, inner_y - self.quran_tj_scroll.max(0.0) as i32, q_body_lh, q_body_sz, false);
                     for seg in segs {
                         if seg.y + seg.h as i32 > inner_y && seg.y < inner_y + inner_h as i32 {
                             if seg.ayah_idx == sel_idx {
                                 fill_rounded_rect(buffer, buf_w, buf_h, seg.x - 2, seg.y, seg.w + 4, seg.h, 4.0, pal.accent_soft);
                             }
-                            draw_shaped_text_clipped(buffer, buf_w, buf_h, seg.x, seg.y, b.x + b.w as i32 - 8, inner_y, inner_y + inner_h as i32, &seg.text, body_sz, pal.muted, false);
+                            draw_shaped_text_clipped(buffer, buf_w, buf_h, seg.x, seg.y, b.x + b.w as i32 - 8, inner_y, inner_y + inner_h as i32, &seg.text, q_body_sz, pal.muted, false);
                         }
                     }
                 }
@@ -653,7 +663,9 @@ impl<'a> PdfViewerApp<'a> {
     fn hit_test_quran_ayah_in_pane(&self, mx: f64, my: f64, b: &QuranHitBox, pane: QuranHit, sf: f64) -> Option<usize> {
         let s = sf as f32;
         let surah = self.active_surah()?;
-        let body_sz = (11.5 * s).clamp(10.0, 18.0);
+        let ar_sz = self.quran_arabic_px(s);
+        let q_body_sz = self.quran_body_px(s);
+        let q_body_lh = (q_body_sz * 1.55).round().max(16.0) as i32;
         let inner_y = b.y + 28;
         let (items, line_h, size_px, scroll, rtl) = match pane {
             QuranHit::ArabicScroll => (
@@ -661,8 +673,8 @@ impl<'a> PdfViewerApp<'a> {
                     let star = if self.is_ayah_bookmarked(surah.num, a.num) { "★" } else { "" };
                     (i, format!("{} ﴿{}﴾{}", a.ar, to_arabic_digits(a.num as usize), star))
                 }).collect::<Vec<_>>(),
-                (self.quran_arabic_size * 1.65).round() as i32,
-                self.quran_arabic_size,
+                (ar_sz * 1.65).round() as i32,
+                ar_sz,
                 self.quran_ar_scroll,
                 true,
             ),
@@ -676,8 +688,8 @@ impl<'a> PdfViewerApp<'a> {
                     };
                     (i, txt)
                 }).collect::<Vec<_>>(),
-                (18.0 * s).round() as i32,
-                body_sz,
+                q_body_lh,
+                q_body_sz,
                 self.quran_tr_scroll,
                 false,
             ),
@@ -691,8 +703,8 @@ impl<'a> PdfViewerApp<'a> {
                     };
                     (i, txt)
                 }).collect::<Vec<_>>(),
-                (18.0 * s).round() as i32,
-                body_sz,
+                q_body_lh,
+                q_body_sz,
                 self.quran_tj_scroll,
                 false,
             ),

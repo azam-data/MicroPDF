@@ -5946,6 +5946,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
             let mut win_attrs = Window::default_attributes()
                 .with_title("MicroPDF")
                 .with_inner_size(LogicalSize::new(1024.0, 1080.0))
+                .with_maximized(true)
                 .with_window_icon(icon.clone());
             #[cfg(target_os = "windows")]
             {
@@ -6316,7 +6317,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                     return;
                 }
                 if (self.showing_today_tab && self.vault_unlocked)
-                    || (!self.has_any_document() && !self.showing_today_tab && self.should_show_quran_landing())
+                    || (self.is_showing_landing_page() && self.should_show_quran_landing())
                 {
                     if let Some(w) = self.window.as_ref() {
                         let sz = w.inner_size();
@@ -7119,7 +7120,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                         if let Some(hh) = self.hit_test_today_page(position.x, position.y, win_w, win_h, top_bars_h, status_bar_h, sf) {
                             new_hover = Some(UiHit::Home(hh));
                         }
-                    } else if new_hover.is_none() && !self.has_any_document() {
+                    } else if new_hover.is_none() && self.is_showing_landing_page() {
                         if self.should_show_quran_landing() {
                             new_hover = self.hit_test_quran_landing(position.x, position.y, win_w, win_h, top_bars_h, status_bar_h, sf);
                         } else if let Some(oh) = self.hit_test_welcome(position.x, position.y, win_w, win_h, top_bars_h, status_bar_h, sf) {
@@ -8184,6 +8185,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                             match hit {
                                 TabBarHit::TodayTab => {
                                     self.showing_today_tab = true;
+                                    self.showing_landing_tab = false;
                                     self.drop_quran_if_unused();
                                     self.show_tab_list_popover = false;
                                     self.tab_context_menu = None;
@@ -8212,7 +8214,14 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                                     }
                                 }
                                 TabBarHit::NewTab => {
-                                    self.pending_dialog = Some(PendingDialog::Open);
+                                    self.showing_today_tab = false;
+                                    self.showing_landing_tab = true;
+                                    if self.should_show_quran_landing() {
+                                        self.ensure_quran_loaded();
+                                    }
+                                    self.show_tab_list_popover = false;
+                                    self.tab_context_menu = None;
+                                    self.request_redraw();
                                 }
                                 TabBarHit::TabListToggle => {
                                     self.show_tab_list_popover = !self.show_tab_list_popover;
@@ -8317,7 +8326,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                     }
                     return;
                 }
-                if !self.has_any_document() {
+                if self.is_showing_landing_page() {
                     if state == ElementState::Pressed && button == MouseButton::Left {
                         if self.should_show_quran_landing() {
                             match self.hit_test_quran_landing(

@@ -1887,6 +1887,7 @@ pub struct PdfViewerApp<'a> {
     pub(super) vault_unlocked: bool,
     pub(super) vault_stealth_hidden: bool,
     pub(super) showing_today_tab: bool,
+    pub(super) showing_landing_tab: bool,
     pub(super) vault_modal: Option<VaultModalState>,
     pub(super) prayer_modal: Option<PrayerSettingsModal>,
     pub(super) mark_finished_modal: Option<MarkFinishedModal>,
@@ -2334,6 +2335,7 @@ impl<'a> PdfViewerApp<'a> {
             vault_unlocked: false,
             vault_stealth_hidden: false,
             showing_today_tab: false,
+            showing_landing_tab: false,
             vault_modal: None,
             prayer_modal: None,
             mark_finished_modal: None,
@@ -3333,6 +3335,10 @@ impl<'a> PdfViewerApp<'a> {
 
     pub(super) fn has_any_document(&self) -> bool {
         self.doc.is_some() || self.is_markdown_tab() || self.is_comic_tab()
+    }
+
+    pub(super) fn is_showing_landing_page(&self) -> bool {
+        !self.showing_today_tab && (self.showing_landing_tab || !self.has_any_document())
     }
 
     /// Checks if the active tab's file changed on disk (`mtime > self.last_file_mtime`).

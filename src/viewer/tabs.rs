@@ -183,6 +183,7 @@ impl<'a> PdfViewerApp<'a> {
     /// If `path` is encrypted and requires a password, enters `InputMode::PasswordPrompt` (3 attempts) instead of failing.
     pub fn load_document(&mut self, path: PathBuf) -> Result<()> {
         self.showing_today_tab = false;
+        self.showing_landing_tab = false;
         self.drop_quran_if_unused();
         match self.load_document_with_password(path.clone(), None) {
             Ok(()) => Ok(()),
@@ -876,6 +877,7 @@ impl<'a> PdfViewerApp<'a> {
     /// If `path` is encrypted and requires a password, enters `InputMode::PasswordPrompt` (3 attempts).
     pub fn open_document_in_new_tab(&mut self, path: PathBuf) -> Result<()> {
         self.showing_today_tab = false;
+        self.showing_landing_tab = false;
         self.drop_quran_if_unused();
         if self.tabs.is_empty() {
             return self.load_document(path);
@@ -1129,15 +1131,16 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn switch_to_tab(&mut self, target_idx: usize) {
-        let was_today = self.showing_today_tab;
+        let was_special = self.showing_today_tab || self.showing_landing_tab;
         self.showing_today_tab = false;
+        self.showing_landing_tab = false;
         self.drop_quran_if_unused();
-        if target_idx >= self.tabs.len() || (target_idx == self.active_tab && !was_today) {
+        if target_idx >= self.tabs.len() || (target_idx == self.active_tab && !was_special) {
             self.show_tab_list_popover = false;
             self.tab_context_menu = None;
             return;
         }
-        if target_idx == self.active_tab && was_today {
+        if target_idx == self.active_tab && was_special {
             self.show_tab_list_popover = false;
             self.tab_context_menu = None;
             self.update_title_bar();
@@ -1620,7 +1623,7 @@ impl<'a> PdfViewerApp<'a> {
         let mut cur_x = strip_x;
         for vis_pos in vis_start..vis_end {
             let idx = if vis_tabs.is_empty() { 0 } else { vis_tabs[vis_pos] };
-            let is_active = !self.showing_today_tab && idx == self.active_tab;
+            let is_active = !self.showing_today_tab && !self.showing_landing_tab && idx == self.active_tab;
             let is_tab_hov = matches!(
                 self.hovered_widget,
                 Some(UiHit::Tab(i)) | Some(UiHit::TabFavorite(i)) | Some(UiHit::TabClose(i)) if i == idx

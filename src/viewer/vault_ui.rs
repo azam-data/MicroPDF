@@ -94,6 +94,7 @@ impl<'a> PdfViewerApp<'a> {
         self.vault_unlocked = false;
         self.vault_stealth_hidden = true;
         self.showing_today_tab = false;
+        self.showing_landing_tab = false;
         self.home_todo_input.clear();
         self.home_diary_input.clear();
         self.home_focus = HomeFocusField::None;
