@@ -6,7 +6,7 @@
 
 ---
 
-## Screenshots (`v1.7.0` — Distinct UI Skin)
+## Screenshots (`v1.8.0` — Distinct UI Skin)
 
 | EPUB Book Reader (Light · 2-Page Spread & Book Drawer) | EPUB `Aa` Typography & Reading Popover |
 | :---: | :---: |
@@ -22,7 +22,7 @@
 
 ---
 
-## Download & Portable Install (`v1.7.0`)
+## Download & Portable Install (`v1.8.0`)
 
 Grab the latest portable release from **[GitHub Releases](https://github.com/azam-data/MicroPDF/releases/latest)**:
 
@@ -46,6 +46,12 @@ Grab the latest portable release from **[GitHub Releases](https://github.com/aza
 > **macOS / Linux:** Build natively from source with `cargo build --release` and place `libpdfium.dylib` / `libpdfium.so` from [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) next to the `micro_pdf` binary.
 
 ---
+
+## What's New in v1.8.0
+
+- **Distinct UI Skin Default & Format Drawer Rail:** MicroPDF now launches in the **Distinct** UI skin by default (switchable anytime via `Help -> UI Skin`), and adds a sleek **Format Drawer Rail** on the far-left edge so you can filter the tab bar by **All** or any currently open format (**PDF**, **Word**, **Comic**, **EPUB**, **Markdown**, **LaTeX**) with hover tooltips.
+- **CBZ Smart Upscale (`HD` / `U`), Mouse Turns & 3D Spread Curl:** Added a toggleable CPU **Catmull-Rom Bicubic + Contrast-Adaptive Sharpening (CAS)** upscaler (`HD` pill or `U` key, persisted in `micropdf.ini`) for sharper speech-bubble text and ink lines on smaller scans, plus smooth 3D spread curl and mouse-wheel page turns in `.cbz` and PDF Magazine mode.
+- **EPUB Chapter Page-Break & Spread-Turn Fixes:** Single-HTML-file EPUB TOC chapters now start cleanly at the top of a new page, and unified spread pagination guarantees every mouse-wheel forward turn advances reliably.
 
 ## What's New in v1.7.0
 
