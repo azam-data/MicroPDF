@@ -1,3 +1,4 @@
+mod bidi_shaper;
 mod book_ui;
 mod bookmarks;
 mod bottom_bar;
@@ -11,6 +12,7 @@ mod excel_export_modal;
 mod favorites_modal;
 mod font_dropdown;
 mod grid;
+mod home_page;
 mod image_tools_modal;
 mod input;
 mod markdown_export_modal;
@@ -19,6 +21,7 @@ mod measure;
 mod menu;
 mod overlays;
 mod print_preview;
+mod quran_landing;
 pub(crate) mod render;
 mod split_pages_modal;
 mod stamp_manager_modal;
@@ -31,6 +34,7 @@ mod theme;
 mod toolbar;
 pub(crate) mod ui_draw;
 mod user_guide;
+mod vault_ui;
 mod watermark_modal;
 
 use crate::engine::PdfEngine;
@@ -3110,9 +3114,9 @@ mod tests {
     fn test_tier3_user_guide_chapters_and_export() {
         use super::user_guide::{format_full_user_guide_txt, GuideBlock, USER_GUIDE_CHAPTERS};
 
-        assert_eq!(USER_GUIDE_CHAPTERS.len(), 11, "User Guide must have 11 chapters");
+        assert_eq!(USER_GUIDE_CHAPTERS.len(), 12, "User Guide must have 12 chapters");
         for (idx, ch) in USER_GUIDE_CHAPTERS.iter().enumerate() {
-            assert_eq!(ch.number as usize, idx + 1, "Chapter numbering must be sequential 1..=11");
+            assert_eq!(ch.number as usize, idx + 1, "Chapter numbering must be sequential 1..=12");
             assert!(!ch.short_title.trim().is_empty());
             assert!(!ch.title.trim().is_empty());
             assert!(!ch.summary.trim().is_empty());

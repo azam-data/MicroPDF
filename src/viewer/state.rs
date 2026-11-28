@@ -213,6 +213,8 @@ impl MenuCategory {
                 "Keyboard & Mouse Shortcuts (? / F1)",
                 "Bookmark Import Format (.txt)",
                 "UI Skin: Classic / Distinct",
+                "Landing Page: Classic / Quran (Ampara)",
+                "Today Tab Password...",
                 "About MicroPDF",
             ],
         }
@@ -762,6 +764,8 @@ pub(super) struct SessionConfig {
     pub(super) hf_profiles: Vec<HeaderFooterProfile>,
     pub(super) encrypt_config: bool,
     pub(super) favorites: crate::favorites::FavoritesTree,
+    pub(super) landing_page_mode: LandingPageMode,
+    pub(super) vault_setup_dismissed: bool,
 }
 
 impl Default for SessionConfig {
@@ -789,6 +793,8 @@ impl Default for SessionConfig {
             hf_profiles: Vec::new(),
             encrypt_config: false,
             favorites: crate::favorites::FavoritesTree::default(),
+            landing_page_mode: LandingPageMode::Classic,
+            vault_setup_dismissed: false,
         }
     }
 }
@@ -912,6 +918,7 @@ pub(super) struct DocumentTab<'a> {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum TabBarHit {
+    TodayTab,
     ScrollLeft,
     ScrollRight,
     SwitchTab(usize),
@@ -1060,6 +1067,172 @@ pub(super) enum UiHit {
     BookmarkFormatSaveSample,
     BookmarkFormatClose,
     NotificationClear,
+    TodayTab,
+    Home(HomeHit),
+    Quran(QuranHit),
+    VaultModal(VaultModalHit),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum LandingPageMode {
+    Classic,
+    QuranAmpara,
+}
+
+impl LandingPageMode {
+    pub(super) fn to_ini_str(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::QuranAmpara => "quran",
+        }
+    }
+
+    pub(super) fn from_ini_str(s: &str) -> Self {
+        if s.trim().eq_ignore_ascii_case("quran") {
+            Self::QuranAmpara
+        } else {
+            Self::Classic
+        }
+    }
+
+    pub(super) fn toggle(self) -> Self {
+        match self {
+            Self::Classic => Self::QuranAmpara,
+            Self::QuranAmpara => Self::Classic,
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic (Clean)",
+            Self::QuranAmpara => "Quran (Ampara)",
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum QuranLang {
+    En,
+    Bn,
+    Both,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum HomeFocusField {
+    None,
+    TodoInput,
+    Scratchpad,
+    DiaryInput,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum HomeHit {
+    PrayerSettings,
+    WaterCup(u8),
+    WaterDelta(i8),
+    TodoInput,
+    TodoAdd,
+    TodoToggle(usize),
+    TodoClearDone,
+    Scratchpad,
+    ScratchpadClear,
+    DiaryInput,
+    DiarySave,
+    TargetDelta(i8),
+    MarkCurrentEpubFinished,
+    TodoScrollArea,
+    ScratchScrollArea,
+    DiaryScrollArea,
+    BooksScrollArea,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum QuranHit {
+    SurahDropdown,
+    SurahOption(usize),
+    Lang(QuranLang),
+    Random,
+    ToggleLibrary,
+    ArabicSize(i8),
+    PrevAyah,
+    NextAyah,
+    ToggleBookmarkSelected,
+    ReturnToday,
+    SelectAyah(usize),
+    OpenBookmark(usize),
+    RemoveBookmark(usize),
+    BackToReader,
+    ArabicScroll,
+    TransScroll,
+    TafsirScroll,
+    LibraryScroll,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum VaultModalMode {
+    Setup,
+    Unlock,
+    Manage,
+    ConfirmReset,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum VaultModalHit {
+    Field(u8),
+    ToggleMask,
+    Submit,
+    CancelOrSkip,
+    LockNow,
+    RequestReset,
+    ConfirmResetYes,
+    Close,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct VaultModalState {
+    pub(super) mode: VaultModalMode,
+    pub(super) field1: String,
+    pub(super) field2: String,
+    pub(super) active_field: u8,
+    pub(super) show_chars: bool,
+    pub(super) status_msg: Option<String>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum PrayerModalHit {
+    CountryPrev,
+    CountryNext,
+    CityPrev,
+    CityNext,
+    MazhabShafi,
+    MazhabHanafi,
+    MethodPrev,
+    MethodNext,
+    Save,
+    Close,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct PrayerSettingsModal {
+    pub(super) country_idx: usize,
+    pub(super) city_idx: usize,
+    pub(super) mazhab: crate::vault::Mazhab,
+    pub(super) method: crate::vault::CalcMethod,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum MarkFinishedHit {
+    GenreField,
+    Save,
+    Cancel,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct MarkFinishedModal {
+    pub(super) title: String,
+    pub(super) author: String,
+    pub(super) genre: String,
+    pub(super) pages: u32,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -1706,6 +1879,35 @@ pub struct PdfViewerApp<'a> {
     pub(super) show_notifications: bool,
     /// Reusable pixel buffer so page turns never reallocate when `cached_page` is invalidated.
     pub(super) spare_pixel_buf: Vec<u32>,
+    // --- Pinned Today Tab, Encrypted Vault & Dual Landing Page (v1.9) ---
+    pub(super) landing_page_mode: LandingPageMode,
+    pub(super) vault_setup_dismissed: bool,
+    pub(super) vault_data: crate::vault::VaultData,
+    pub(super) vault_key: Option<crate::vault::VaultKey>,
+    pub(super) vault_unlocked: bool,
+    pub(super) vault_stealth_hidden: bool,
+    pub(super) showing_today_tab: bool,
+    pub(super) vault_modal: Option<VaultModalState>,
+    pub(super) prayer_modal: Option<PrayerSettingsModal>,
+    pub(super) mark_finished_modal: Option<MarkFinishedModal>,
+    pub(super) home_todo_input: String,
+    pub(super) home_diary_input: String,
+    pub(super) home_focus: HomeFocusField,
+    pub(super) home_todo_scroll: f32,
+    pub(super) home_scratch_scroll: f32,
+    pub(super) home_diary_scroll: f32,
+    pub(super) home_books_scroll: f32,
+    pub(super) quran_surahs: Vec<crate::quran_data::QuranSurah>,
+    pub(super) quran_active_surah: u8,
+    pub(super) quran_selected_ayah: usize,
+    pub(super) quran_lang: QuranLang,
+    pub(super) quran_arabic_size: f32,
+    pub(super) quran_show_library: bool,
+    pub(super) quran_dropdown_open: bool,
+    pub(super) quran_ar_scroll: f32,
+    pub(super) quran_tr_scroll: f32,
+    pub(super) quran_tj_scroll: f32,
+    pub(super) quran_lib_scroll: f32,
     /// Declared in strict drop order: `surface` drops first, then `context`, then `window`.
     pub(super) surface: Option<Surface<Rc<Window>, Rc<Window>>>,
     pub(super) context: Option<SoftContext<Rc<Window>>>,
@@ -2125,12 +2327,41 @@ impl<'a> PdfViewerApp<'a> {
             last_recorded_notice: None,
             show_notifications: false,
             spare_pixel_buf: Vec::new(),
+            landing_page_mode: LandingPageMode::Classic,
+            vault_setup_dismissed: false,
+            vault_data: crate::vault::VaultData::default(),
+            vault_key: None,
+            vault_unlocked: false,
+            vault_stealth_hidden: false,
+            showing_today_tab: false,
+            vault_modal: None,
+            prayer_modal: None,
+            mark_finished_modal: None,
+            home_todo_input: String::new(),
+            home_diary_input: String::new(),
+            home_focus: HomeFocusField::None,
+            home_todo_scroll: 0.0,
+            home_scratch_scroll: 0.0,
+            home_diary_scroll: 0.0,
+            home_books_scroll: 0.0,
+            quran_surahs: Vec::new(),
+            quran_active_surah: 0,
+            quran_selected_ayah: 0,
+            quran_lang: QuranLang::En,
+            quran_arabic_size: 20.0,
+            quran_show_library: false,
+            quran_dropdown_open: false,
+            quran_ar_scroll: 0.0,
+            quran_tr_scroll: 0.0,
+            quran_tj_scroll: 0.0,
+            quran_lib_scroll: 0.0,
             surface: None,
             context: None,
             window: None,
         };
         app.record_status_notice_if_new();
         app.load_session_from_ini(initial_path.is_none());
+        app.init_vault_on_startup(initial_path.is_none());
         if let Some(path) = initial_path {
             app.load_document(path)?;
         }
@@ -2155,6 +2386,9 @@ impl<'a> PdfViewerApp<'a> {
             || self.doc_props_modal.is_some()
             || self.user_guide_modal.is_some()
             || self.favorites_modal.is_some()
+            || self.vault_modal.is_some()
+            || self.prayer_modal.is_some()
+            || self.mark_finished_modal.is_some()
             || self.show_customize_toolbar
             || self.show_help_overlay
             || self.show_bookmark_format_overlay
@@ -2334,6 +2568,11 @@ impl<'a> PdfViewerApp<'a> {
         out.push_str(&format!("reading_filter={}\n", cfg.reading_filter.to_ini_str()));
         out.push_str(&format!("show_toolbar={}\n", if cfg.show_toolbar { 1 } else { 0 }));
         out.push_str(&format!("encrypt_config={}\n", if cfg.encrypt_config { 1 } else { 0 }));
+        out.push_str(&format!("landing_page={}\n", cfg.landing_page_mode.to_ini_str()));
+        out.push_str(&format!(
+            "vault_setup_dismissed={}\n",
+            if cfg.vault_setup_dismissed { 1 } else { 0 }
+        ));
         out.push_str(&format!("epub_font={}\n", cfg.epub_prefs.font_choice.to_ini_str()));
         out.push_str(&format!("epub_font_size={:.1}\n", cfg.epub_prefs.font_size_px.clamp(11.0, 32.0)));
         out.push_str(&format!("epub_line_spacing={}\n", cfg.epub_prefs.line_spacing.to_ini_str()));
@@ -2439,6 +2678,11 @@ impl<'a> PdfViewerApp<'a> {
             } else if let Some(val) = line.strip_prefix("encrypt_config=") {
                 let v = val.trim();
                 cfg.encrypt_config = v == "1" || v.eq_ignore_ascii_case("true");
+            } else if let Some(val) = line.strip_prefix("landing_page=") {
+                cfg.landing_page_mode = LandingPageMode::from_ini_str(val);
+            } else if let Some(val) = line.strip_prefix("vault_setup_dismissed=") {
+                let v = val.trim();
+                cfg.vault_setup_dismissed = v == "1" || v.eq_ignore_ascii_case("true");
             } else if let Some(val) = line.strip_prefix("epub_font=") {
                 cfg.epub_prefs.font_choice = EpubFontChoice::from_ini_str(val);
             } else if let Some(val) = line.strip_prefix("epub_font_size=") {
@@ -2771,6 +3015,8 @@ impl<'a> PdfViewerApp<'a> {
             hf_profiles: self.hf_profiles.clone(),
             encrypt_config: self.encrypt_config,
             favorites: self.favorites.clone(),
+            landing_page_mode: self.landing_page_mode,
+            vault_setup_dismissed: self.vault_setup_dismissed,
             epub_prefs: self.epub_prefs.clone(),
             comic_prefs: self.comic_prefs.clone(),
             md_code_font_px: self.md_code_font_px,
@@ -2840,6 +3086,8 @@ impl<'a> PdfViewerApp<'a> {
         self.reading_filter = cfg.reading_filter;
         self.show_toolbar = cfg.show_toolbar;
         self.encrypt_config = was_encrypted || cfg.encrypt_config;
+        self.landing_page_mode = cfg.landing_page_mode;
+        self.vault_setup_dismissed = cfg.vault_setup_dismissed;
         self.favorites = cfg.favorites;
         self.epub_prefs = cfg.epub_prefs;
         self.comic_prefs = cfg.comic_prefs;

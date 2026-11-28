@@ -80,7 +80,7 @@ fn compute_tag(mac_key: &[u8; 32], nonce: &[u8; NONCE_LEN], ciphertext: &[u8]) -
     hmac_sha256(mac_key, &msg)
 }
 
-fn generate_nonce() -> [u8; NONCE_LEN] {
+pub(crate) fn generate_nonce() -> [u8; NONCE_LEN] {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -97,7 +97,7 @@ fn generate_nonce() -> [u8; NONCE_LEN] {
     nonce
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -158,7 +158,7 @@ fn chacha20_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64] {
     out
 }
 
-fn chacha20_xor_in_place(key: &[u8; 32], nonce: &[u8; 12], mut counter: u32, data: &mut [u8]) {
+pub(crate) fn chacha20_xor_in_place(key: &[u8; 32], nonce: &[u8; 12], mut counter: u32, data: &mut [u8]) {
     for chunk in data.chunks_mut(64) {
         let block = chacha20_block(key, counter, nonce);
         for (b, k) in chunk.iter_mut().zip(block.iter()) {
@@ -183,7 +183,7 @@ const SHA256_K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-fn sha256(data: &[u8]) -> [u8; 32] {
+pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     let mut h: [u32; 8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
@@ -249,7 +249,7 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     out
 }
 
-fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
+pub(crate) fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     let mut k_block = [0u8; 64];
     if key.len() > 64 {
         let hk = sha256(key);

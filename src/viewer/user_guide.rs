@@ -663,6 +663,42 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             ),
         ],
     },
+    GuideChapter {
+        number: 12,
+        short_title: "Today & Ampara",
+        title: "Pinned Today Tab & Ampara Quran",
+        summary: "Your password-encrypted daily workspace (Today tab) and offline Ampara (Juz 30) Quran reader.",
+        blocks: &[
+            GuideBlock::Heading("1. Encrypted Pinned Today Tab"),
+            GuideBlock::Paragraph(
+                "MicroPDF includes a pinned Today tab protected by an Argon2id password-encrypted portable vault (micropdf_vault.enc saved next to micropdf.ini). You can copy micropdf_vault.enc to another computer and unlock it with your password.",
+            ),
+            GuideBlock::Step {
+                number: 1,
+                text: "On first launch, set a password for the Today tab (or open Help -> Today Tab Password... anytime). If an existing vault is locked with the wrong password or cancelled, MicroPDF silently hides the Today tab and opens the clean Classic landing page.",
+            },
+            GuideBlock::Step {
+                number: 2,
+                text: "Inside Today, track Today's Focus tasks, jot notes in the scrollable Scratchpad, save timestamped Work Diary entries, log daily water glasses, and view automatic EPUB reading momentum (Today, Week, Month, Year) plus your Finished EPUBs table and 12-month calendar.",
+            },
+            GuideBlock::Step {
+                number: 3,
+                text: "Click the gear button on the Prayer & Sun strip to choose your Country, City, Calculation Method, and Mazhab (Shafi / Standard or Hanafi) for offline 5-time Salah and Sunrise/Sunset times.",
+            },
+            GuideBlock::Heading("2. Dual Landing Page & Ampara Reader"),
+            GuideBlock::Step {
+                number: 4,
+                text: "Use Help -> Landing Page: Classic / Quran (Ampara) to switch between the clean Drop-a-Document screen and the offline Ampara (Juz 30) Quran widget.",
+            },
+            GuideBlock::Step {
+                number: 5,
+                text: "A deterministic daily Surah is selected each morning, or pick any Surah (78-114) from the dropdown or Random button. Switch between EN, বাংলা, or Both, click any ayah across the Arabic, Translation, and Tafsir sections, and press Bookmark to save it to your Bookmark Library.",
+            },
+            GuideBlock::Tip(
+                "Both the Today tab and the Ampara Quran widget automatically adapt to all 6 Reading Modes (Normal, E-Ink, Sepia, Sage, Dark, and Night) via the V key or bottom bar picker.",
+            ),
+        ],
+    },
 ];
 
 #[derive(Copy, Clone, Debug, PartialEq)]

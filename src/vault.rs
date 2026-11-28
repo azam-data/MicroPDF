@@ -1,0 +1,608 @@
+//! Portable, password-encrypted personal vault (`micropdf_vault.enc`).
+//!
+//! Uses Argon2id (32 MiB, 2 passes, 1 lane) to derive a 64-byte master secret
+//! split into a 32-byte ChaCha20 encryption key and a 32-byte HMAC-SHA256 key.
+//! All parameters (`m_cost`, `t_cost`, `p_cost`, `salt`, `nonce`) are stored in
+//! the self-contained file header, so copying `micropdf_vault.enc` to any other
+//! PC opens seamlessly with the user's password.
+
+use crate::config_crypto::{chacha20_xor_in_place, constant_time_eq, generate_nonce, hmac_sha256, sha256};
+use anyhow::{Context, Result, bail};
+use argon2::{Algorithm, Argon2, Params, Version};
+use flate2::Compression;
+use flate2::read::DeflateDecoder;
+use flate2::write::DeflateEncoder;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Write};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const VAULT_MAGIC: &[u8; 8] = b"MPDFVLT1";
+const VAULT_VERSION: u8 = 1;
+const DEFAULT_M_COST_KIB: u32 = 32_768; // 32 MiB temporary during KDF, freed immediately
+const DEFAULT_T_COST: u32 = 2;
+const DEFAULT_P_COST: u32 = 1;
+const SALT_LEN: usize = 16;
+const NONCE_LEN: usize = 12;
+const TAG_LEN: usize = 32;
+const HEADER_LEN: usize = 8 + 1 + 4 + 4 + 4 + SALT_LEN; // 37 bytes
+
+static SALT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum CalcMethod {
+    Mwl,
+    Isna,
+    Karachi,
+    UmmAlQura,
+    Egyptian,
+}
+
+impl CalcMethod {
+    pub const ALL: [Self; 5] = [
+        Self::Mwl,
+        Self::Isna,
+        Self::Karachi,
+        Self::UmmAlQura,
+        Self::Egyptian,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mwl => "MWL (18° / 17°)",
+            Self::Isna => "ISNA (15° / 15°)",
+            Self::Karachi => "Karachi (18° / 18°)",
+            Self::UmmAlQura => "Umm al-Qura (18.5° / 90m)",
+            Self::Egyptian => "Egyptian (19.5° / 17.5°)",
+        }
+    }
+
+    pub fn to_code(self) -> &'static str {
+        match self {
+            Self::Mwl => "mwl",
+            Self::Isna => "isna",
+            Self::Karachi => "karachi",
+            Self::UmmAlQura => "umm",
+            Self::Egyptian => "egypt",
+        }
+    }
+
+    pub fn from_code(s: &str) -> Self {
+        match s.trim() {
+            "isna" => Self::Isna,
+            "karachi" => Self::Karachi,
+            "umm" => Self::UmmAlQura,
+            "egypt" => Self::Egyptian,
+            _ => Self::Mwl,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Mazhab {
+    Shafi,
+    Hanafi,
+}
+
+impl Mazhab {
+    #[allow(dead_code)]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Shafi => "Shafi / Maliki / Hanbali",
+            Self::Hanafi => "Hanafi",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Shafi => "Shafi",
+            Self::Hanafi => "Hanafi",
+        }
+    }
+
+    pub fn to_code(self) -> &'static str {
+        match self {
+            Self::Shafi => "shafi",
+            Self::Hanafi => "hanafi",
+        }
+    }
+
+    pub fn from_code(s: &str) -> Self {
+        match s.trim() {
+            "hanafi" => Self::Hanafi,
+            _ => Self::Shafi,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PrayerConfig {
+    pub country: String,
+    pub city: String,
+    pub lat: f64,
+    pub lon: f64,
+    pub tz_offset_min: i32,
+    pub method: CalcMethod,
+    pub mazhab: Mazhab,
+}
+
+impl Default for PrayerConfig {
+    fn default() -> Self {
+        Self {
+            country: "Bangladesh".to_string(),
+            city: "Dhaka".to_string(),
+            lat: 23.8103,
+            lon: 90.4125,
+            tz_offset_min: 360,
+            method: CalcMethod::Karachi,
+            mazhab: Mazhab::Hanafi,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TodoItem {
+    pub id: u64,
+    pub text: String,
+    pub done: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiaryEntry {
+    pub date: String,
+    pub time: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinishedEpub {
+    pub title: String,
+    pub author: String,
+    pub genre: String,
+    pub finish_date: String,
+    pub pages: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct VaultData {
+    pub todos: Vec<TodoItem>,
+    pub scratchpad: String,
+    pub diary: Vec<DiaryEntry>,
+    pub water_cups: BTreeMap<String, u8>,
+    pub water_goal: u8,
+    pub prayer: PrayerConfig,
+    pub epub_daily_pages: BTreeMap<String, u32>,
+    /// Tracks unique `"YYYY-MM-DD|book_key|page_idx"` keys so revisiting a page doesn't double-count.
+    pub epub_visited_pages: BTreeSet<String>,
+    pub finished_epubs: Vec<FinishedEpub>,
+    pub yearly_book_target: u32,
+    pub quran_bookmarks: Vec<(u8, u16)>,
+}
+
+impl Default for VaultData {
+    fn default() -> Self {
+        Self {
+            todos: Vec::new(),
+            scratchpad: String::new(),
+            diary: Vec::new(),
+            water_cups: BTreeMap::new(),
+            water_goal: 8,
+            prayer: PrayerConfig::default(),
+            epub_daily_pages: BTreeMap::new(),
+            epub_visited_pages: BTreeSet::new(),
+            finished_epubs: Vec::new(),
+            yearly_book_target: 12,
+            quran_bookmarks: Vec::new(),
+        }
+    }
+}
+
+/// Holds derived encryption/authentication keys in memory while unlocked.
+/// Zeroed out on Drop.
+#[derive(Clone)]
+pub struct VaultKey {
+    enc_key: [u8; 32],
+    mac_key: [u8; 32],
+    salt: [u8; SALT_LEN],
+    m_cost_kib: u32,
+    t_cost: u32,
+    p_cost: u32,
+}
+
+impl Drop for VaultKey {
+    fn drop(&mut self) {
+        self.enc_key.fill(0);
+        self.mac_key.fill(0);
+        self.salt.fill(0);
+    }
+}
+
+pub fn generate_salt() -> [u8; SALT_LEN] {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = SALT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let n = generate_nonce();
+    let mut seed = Vec::with_capacity(40);
+    seed.extend_from_slice(&nanos.to_le_bytes());
+    seed.extend_from_slice(&seq.to_le_bytes());
+    seed.extend_from_slice(&pid.to_le_bytes());
+    seed.extend_from_slice(&n);
+    let digest = sha256(&seed);
+    let mut salt = [0u8; SALT_LEN];
+    salt.copy_from_slice(&digest[..SALT_LEN]);
+    salt
+}
+
+pub fn derive_vault_key_new(password: &str) -> Result<VaultKey> {
+    let salt = generate_salt();
+    derive_vault_key_with_params(password, &salt, DEFAULT_M_COST_KIB, DEFAULT_T_COST, DEFAULT_P_COST)
+}
+
+pub fn derive_vault_key_with_params(
+    password: &str,
+    salt: &[u8; SALT_LEN],
+    m_cost_kib: u32,
+    t_cost: u32,
+    p_cost: u32,
+) -> Result<VaultKey> {
+    let params = Params::new(m_cost_kib, t_cost, p_cost, Some(64))
+        .map_err(|e| anyhow::anyhow!("Invalid Argon2id parameters: {e}"))?;
+    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut out = [0u8; 64];
+    argon2
+        .hash_password_into(password.as_bytes(), salt, &mut out)
+        .map_err(|e| anyhow::anyhow!("Argon2id key derivation failed: {e}"))?;
+    let mut enc_key = [0u8; 32];
+    let mut mac_key = [0u8; 32];
+    enc_key.copy_from_slice(&out[..32]);
+    mac_key.copy_from_slice(&out[32..64]);
+    out.fill(0);
+    Ok(VaultKey {
+        enc_key,
+        mac_key,
+        salt: *salt,
+        m_cost_kib,
+        t_cost,
+        p_cost,
+    })
+}
+
+pub fn encrypt_vault(data: &VaultData, key: &VaultKey) -> Result<Vec<u8>> {
+    let plain = serialize_vault(data);
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(plain.as_bytes())?;
+    let mut ciphertext = encoder.finish()?;
+
+    let nonce = generate_nonce();
+    chacha20_xor_in_place(&key.enc_key, &nonce, 1, &mut ciphertext);
+
+    let mut header = Vec::with_capacity(HEADER_LEN);
+    header.extend_from_slice(VAULT_MAGIC);
+    header.push(VAULT_VERSION);
+    header.extend_from_slice(&key.m_cost_kib.to_le_bytes());
+    header.extend_from_slice(&key.t_cost.to_le_bytes());
+    header.extend_from_slice(&key.p_cost.to_le_bytes());
+    header.extend_from_slice(&key.salt);
+
+    let mut auth_msg = Vec::with_capacity(HEADER_LEN + NONCE_LEN + ciphertext.len());
+    auth_msg.extend_from_slice(&header);
+    auth_msg.extend_from_slice(&nonce);
+    auth_msg.extend_from_slice(&ciphertext);
+    let tag = hmac_sha256(&key.mac_key, &auth_msg);
+
+    let mut out = Vec::with_capacity(HEADER_LEN + NONCE_LEN + TAG_LEN + ciphertext.len());
+    out.extend_from_slice(&header);
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&tag);
+    out.extend_from_slice(&ciphertext);
+    Ok(out)
+}
+
+pub fn decrypt_vault(raw: &[u8], password: &str) -> Result<(VaultData, VaultKey)> {
+    if raw.len() < HEADER_LEN + NONCE_LEN + TAG_LEN {
+        bail!("Vault file is truncated");
+    }
+    if &raw[0..8] != VAULT_MAGIC {
+        bail!("Invalid vault file magic");
+    }
+    let version = raw[8];
+    if version != VAULT_VERSION {
+        bail!("Unsupported vault version: {version}");
+    }
+    let m_cost_kib = u32::from_le_bytes(raw[9..13].try_into().unwrap());
+    let t_cost = u32::from_le_bytes(raw[13..17].try_into().unwrap());
+    let p_cost = u32::from_le_bytes(raw[17..21].try_into().unwrap());
+    if !(4096..=524_288).contains(&m_cost_kib) || !(1..=16).contains(&t_cost) || !(1..=16).contains(&p_cost) {
+        bail!("Vault Argon2id parameters out of safe bounds");
+    }
+    let salt: [u8; SALT_LEN] = raw[21..37].try_into().unwrap();
+    let nonce: [u8; NONCE_LEN] = raw[37..49].try_into().unwrap();
+    let tag: [u8; TAG_LEN] = raw[49..81].try_into().unwrap();
+    let mut ciphertext = raw[81..].to_vec();
+
+    let key = derive_vault_key_with_params(password, &salt, m_cost_kib, t_cost, p_cost)?;
+
+    let mut auth_msg = Vec::with_capacity(HEADER_LEN + NONCE_LEN + ciphertext.len());
+    auth_msg.extend_from_slice(&raw[..HEADER_LEN]);
+    auth_msg.extend_from_slice(&nonce);
+    auth_msg.extend_from_slice(&ciphertext);
+    let expected_tag = hmac_sha256(&key.mac_key, &auth_msg);
+    if !constant_time_eq(&tag, &expected_tag) {
+        bail!("Authentication failed");
+    }
+
+    chacha20_xor_in_place(&key.enc_key, &nonce, 1, &mut ciphertext);
+    let mut decoder = DeflateDecoder::new(&ciphertext[..]);
+    let mut plain = String::new();
+    decoder
+        .read_to_string(&mut plain)
+        .context("Failed to decompress vault payload")?;
+
+    let data = parse_vault(&plain);
+    Ok((data, key))
+}
+
+pub fn load_vault_from_path(path: &Path, password: &str) -> Result<(VaultData, VaultKey)> {
+    let raw = std::fs::read(path).with_context(|| format!("Failed to read vault {:?}", path))?;
+    decrypt_vault(&raw, password)
+}
+
+pub fn save_vault_to_path(path: &Path, data: &VaultData, key: &VaultKey) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    let bytes = encrypt_vault(data, key)?;
+    let tmp = path.with_extension("enc.tmp");
+    std::fs::write(&tmp, &bytes).with_context(|| format!("Failed to write temp vault {:?}", tmp))?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("Failed to replace vault {:?}", path));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Lossless Line-Based Serialization (Zero External Dependencies)
+// ---------------------------------------------------------------------------
+
+fn esc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '|' => out.push_str("\\p"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn unesc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('\\') => out.push('\\'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('p') => out.push('|'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn serialize_vault(data: &VaultData) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("water_goal={}\n", data.water_goal));
+    out.push_str(&format!("yearly_book_target={}\n", data.yearly_book_target));
+    out.push_str(&format!(
+        "prayer={}|{}|{:.6}|{:.6}|{}|{}|{}\n",
+        esc(&data.prayer.country),
+        esc(&data.prayer.city),
+        data.prayer.lat,
+        data.prayer.lon,
+        data.prayer.tz_offset_min,
+        data.prayer.method.to_code(),
+        data.prayer.mazhab.to_code(),
+    ));
+    out.push_str(&format!("scratchpad={}\n", esc(&data.scratchpad)));
+
+    for t in &data.todos {
+        out.push_str(&format!("todo={}|{}|{}\n", t.id, u8::from(t.done), esc(&t.text)));
+    }
+    for d in &data.diary {
+        out.push_str(&format!("diary={}|{}|{}\n", esc(&d.date), esc(&d.time), esc(&d.text)));
+    }
+    for (date, cups) in &data.water_cups {
+        out.push_str(&format!("water={}|{}\n", esc(date), cups));
+    }
+    for (date, pages) in &data.epub_daily_pages {
+        out.push_str(&format!("epub_day={}|{}\n", esc(date), pages));
+    }
+    for k in &data.epub_visited_pages {
+        out.push_str(&format!("epub_visit={}\n", esc(k)));
+    }
+    for b in &data.finished_epubs {
+        out.push_str(&format!(
+            "finished_book={}|{}|{}|{}|{}\n",
+            esc(&b.title),
+            esc(&b.author),
+            esc(&b.genre),
+            esc(&b.finish_date),
+            b.pages
+        ));
+    }
+    for &(surah, ayah) in &data.quran_bookmarks {
+        out.push_str(&format!("quran_bm={surah}:{ayah}\n"));
+    }
+    out
+}
+
+fn parse_vault(raw: &str) -> VaultData {
+    let mut data = VaultData::default();
+    for line in raw.lines() {
+        let Some((key, val)) = line.split_once('=') else {
+            continue;
+        };
+        match key {
+            "water_goal" => {
+                if let Ok(g) = val.trim().parse::<u8>() {
+                    data.water_goal = g.clamp(1, 24);
+                }
+            }
+            "yearly_book_target" => {
+                if let Ok(t) = val.trim().parse::<u32>() {
+                    data.yearly_book_target = t.clamp(1, 500);
+                }
+            }
+            "prayer" => {
+                let parts: Vec<&str> = val.split('|').collect();
+                if parts.len() >= 7 {
+                    data.prayer.country = unesc(parts[0]);
+                    data.prayer.city = unesc(parts[1]);
+                    if let Ok(lat) = parts[2].parse::<f64>() {
+                        data.prayer.lat = lat.clamp(-90.0, 90.0);
+                    }
+                    if let Ok(lon) = parts[3].parse::<f64>() {
+                        data.prayer.lon = lon.clamp(-180.0, 180.0);
+                    }
+                    if let Ok(tz) = parts[4].parse::<i32>() {
+                        data.prayer.tz_offset_min = tz.clamp(-720, 840);
+                    }
+                    data.prayer.method = CalcMethod::from_code(parts[5]);
+                    data.prayer.mazhab = Mazhab::from_code(parts[6]);
+                }
+            }
+            "scratchpad" => {
+                data.scratchpad = unesc(val);
+            }
+            "todo" => {
+                let parts: Vec<&str> = val.splitn(3, '|').collect();
+                if parts.len() == 3 {
+                    let id = parts[0].parse::<u64>().unwrap_or(0);
+                    let done = parts[1] == "1";
+                    let text = unesc(parts[2]);
+                    data.todos.push(TodoItem { id, text, done });
+                }
+            }
+            "diary" => {
+                let parts: Vec<&str> = val.splitn(3, '|').collect();
+                if parts.len() == 3 {
+                    data.diary.push(DiaryEntry {
+                        date: unesc(parts[0]),
+                        time: unesc(parts[1]),
+                        text: unesc(parts[2]),
+                    });
+                }
+            }
+            "water" => {
+                if let Some((d, c)) = val.split_once('|') {
+                    if let Ok(cups) = c.parse::<u8>() {
+                        data.water_cups.insert(unesc(d), cups.min(32));
+                    }
+                }
+            }
+            "epub_day" => {
+                if let Some((d, p)) = val.split_once('|') {
+                    if let Ok(pages) = p.parse::<u32>() {
+                        data.epub_daily_pages.insert(unesc(d), pages);
+                    }
+                }
+            }
+            "epub_visit" => {
+                let v = unesc(val);
+                if !v.is_empty() {
+                    data.epub_visited_pages.insert(v);
+                }
+            }
+            "finished_book" => {
+                let parts: Vec<&str> = val.splitn(5, '|').collect();
+                if parts.len() == 5 {
+                    let pages = parts[4].parse::<u32>().unwrap_or(0);
+                    data.finished_epubs.push(FinishedEpub {
+                        title: unesc(parts[0]),
+                        author: unesc(parts[1]),
+                        genre: unesc(parts[2]),
+                        finish_date: unesc(parts[3]),
+                        pages,
+                    });
+                }
+            }
+            "quran_bm" => {
+                if let Some((s, a)) = val.split_once(':') {
+                    if let (Ok(surah), Ok(ayah)) = (s.parse::<u8>(), a.parse::<u16>()) {
+                        if (78..=114).contains(&surah) && ayah >= 1 {
+                            data.quran_bookmarks.push((surah, ayah));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    data
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vault_round_trip_and_portability() {
+        let mut data = VaultData::default();
+        data.scratchpad = "Line 1\nLine 2 | pipe \\ slash".to_string();
+        data.todos.push(TodoItem {
+            id: 42,
+            text: "Test | todo".to_string(),
+            done: true,
+        });
+        data.diary.push(DiaryEntry {
+            date: "2026-11-28".to_string(),
+            time: "09:15".to_string(),
+            text: "Built portable Argon2id vault".to_string(),
+        });
+        data.water_cups.insert("2026-11-28".to_string(), 6);
+        data.epub_daily_pages.insert("2026-11-28".to_string(), 34);
+        data.finished_epubs.push(FinishedEpub {
+            title: "Clean Craft".to_string(),
+            author: "A. Rahman".to_string(),
+            genre: "Engineering".to_string(),
+            finish_date: "2026-11-11".to_string(),
+            pages: 310,
+        });
+        data.quran_bookmarks.push((94, 5));
+
+        let key = derive_vault_key_new("secret-pass-123").unwrap();
+        let encrypted = encrypt_vault(&data, &key).unwrap();
+
+        // Wrong password fails
+        assert!(decrypt_vault(&encrypted, "wrong-pass").is_err());
+
+        // Tampered ciphertext fails
+        let mut tampered = encrypted.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0xFF;
+        assert!(decrypt_vault(&tampered, "secret-pass-123").is_err());
+
+        // Correct password decrypts identically
+        let (decoded, _) = decrypt_vault(&encrypted, "secret-pass-123").unwrap();
+        assert_eq!(decoded, data);
+    }
+}

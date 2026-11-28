@@ -16,7 +16,10 @@ mod markdown_docx;
 mod markdown_pdf;
 mod math_render;
 mod optimize;
+mod prayer_times;
 mod print;
+mod quran_data;
+mod vault;
 mod viewer;
 mod zip_mini;
 

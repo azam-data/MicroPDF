@@ -22,6 +22,9 @@ pulldown-cmark = { version = "0.13", default-features = false }
 docx-rs = "0.4"
 roxmltree = "0.20"
 hypher = { version = "0.1", default-features = false, features = ["alloc", "english", "french", "german", "spanish"] }
+argon2 = "0.5"
+rustybuzz = "0.20"
+unicode-bidi = "0.3"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

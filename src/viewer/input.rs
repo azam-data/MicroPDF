@@ -6312,7 +6312,29 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                         return;
                     }
                 }
-                if self.has_blocking_modal()
+                if self.has_blocking_modal() {
+                    return;
+                }
+                if (self.showing_today_tab && self.vault_unlocked)
+                    || (!self.has_any_document() && !self.showing_today_tab && self.should_show_quran_landing())
+                {
+                    if let Some(w) = self.window.as_ref() {
+                        let sz = w.inner_size();
+                        let win_w = sz.width.max(1);
+                        let win_h = sz.height.max(1);
+                        let sf = self.effective_scale_factor(w.scale_factor());
+                        let top_bars_h = self.top_bars_height_px(sf).min(win_h.saturating_sub(32));
+                        let status_bar_h = self.status_bar_height_px(sf).min(win_h.saturating_sub(top_bars_h));
+                        if self.showing_today_tab && self.vault_unlocked {
+                            if self.handle_today_wheel(self.cursor_pos.0, self.cursor_pos.1, dy as f32, win_w, win_h, top_bars_h, status_bar_h, sf) {
+                                return;
+                            }
+                        } else if self.handle_quran_wheel(self.cursor_pos.0, self.cursor_pos.1, dy as f32, win_w, win_h, top_bars_h, status_bar_h, sf) {
+                            return;
+                        }
+                    }
+                }
+                if false
                     || self.open_menu.is_some()
                     || self.tab_context_menu.is_some()
                     || self.thumb_context_menu.is_some()
@@ -7018,6 +7040,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                     } else if new_hover.is_none() && (position.y as i32) < top_bars_h as i32 {
                         if let Some(th) = self.hit_test_tab_bar(position.x, position.y, win_w, menu_bar_h, tab_bar_h, sf) {
                             new_hover = Some(match th {
+                                TabBarHit::TodayTab => UiHit::TodayTab,
                                 TabBarHit::ScrollLeft => UiHit::TabScrollLeft,
                                 TabBarHit::ScrollRight => UiHit::TabScrollRight,
                                 TabBarHit::SwitchTab(i) => UiHit::Tab(i),
@@ -7092,8 +7115,14 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                                 SidebarHit::BookmarkRow { index, on_delete: false } => UiHit::SidebarRow(index),
                             });
                         }
+                    } else if new_hover.is_none() && self.showing_today_tab && self.vault_unlocked {
+                        if let Some(hh) = self.hit_test_today_page(position.x, position.y, win_w, win_h, top_bars_h, status_bar_h, sf) {
+                            new_hover = Some(UiHit::Home(hh));
+                        }
                     } else if new_hover.is_none() && !self.has_any_document() {
-                        if let Some(oh) = self.hit_test_welcome(position.x, position.y, win_w, win_h, top_bars_h, status_bar_h, sf) {
+                        if self.should_show_quran_landing() {
+                            new_hover = self.hit_test_quran_landing(position.x, position.y, win_w, win_h, top_bars_h, status_bar_h, sf);
+                        } else if let Some(oh) = self.hit_test_welcome(position.x, position.y, win_w, win_h, top_bars_h, status_bar_h, sf) {
                             new_hover = Some(UiHit::Overlay(oh));
                         }
                     } else if new_hover.is_none() && self.is_markdown_tab() {
@@ -7674,6 +7703,41 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                     return;
                 }
 
+                if self.vault_modal.is_some() {
+                    if state == ElementState::Pressed && button == MouseButton::Left {
+                        if let Some(hit) = self.hit_test_vault_modal(self.cursor_pos.0, self.cursor_pos.1, win_w, win_h, scale_factor) {
+                            self.handle_vault_modal_click(hit);
+                        }
+                    }
+                    return;
+                }
+
+                if self.prayer_modal.is_some() {
+                    if state == ElementState::Pressed && button == MouseButton::Left {
+                        match self.hit_test_prayer_modal(self.cursor_pos.0, self.cursor_pos.1, win_w, win_h, scale_factor) {
+                            Some(hit) => self.handle_prayer_modal_click(hit),
+                            None => {
+                                self.prayer_modal = None;
+                                self.request_redraw();
+                            }
+                        }
+                    }
+                    return;
+                }
+
+                if self.mark_finished_modal.is_some() {
+                    if state == ElementState::Pressed && button == MouseButton::Left {
+                        match self.hit_test_mark_finished_modal(self.cursor_pos.0, self.cursor_pos.1, win_w, win_h, scale_factor) {
+                            Some(hit) => self.handle_mark_finished_click(hit),
+                            None => {
+                                self.mark_finished_modal = None;
+                                self.request_redraw();
+                            }
+                        }
+                    }
+                    return;
+                }
+
                 // Bookmark Import Format Guide modal (`Help -> Bookmark Import Format (.txt)`)
                 if self.show_bookmark_format_overlay {
                     if state == ElementState::Pressed && button == MouseButton::Left {
@@ -8118,6 +8182,13 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                             scale_factor,
                         ) {
                             match hit {
+                                TabBarHit::TodayTab => {
+                                    self.showing_today_tab = true;
+                                    self.drop_quran_if_unused();
+                                    self.show_tab_list_popover = false;
+                                    self.tab_context_menu = None;
+                                    self.request_redraw();
+                                }
                                 TabBarHit::ScrollLeft => {
                                     self.scroll_tab_strip(-1);
                                 }
@@ -8226,10 +8297,48 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                     return;
                 }
 
-                // 0d. Welcome Screen clicks when no document is open
+                // 0d. Pinned Today Tab or Welcome / Quran Landing Screen clicks
+                if self.showing_today_tab && self.vault_unlocked {
+                    if state == ElementState::Pressed && button == MouseButton::Left {
+                        if let Some(hh) = self.hit_test_today_page(
+                            self.cursor_pos.0,
+                            self.cursor_pos.1,
+                            win_w,
+                            win_h,
+                            top_bars_h,
+                            status_bar_h,
+                            scale_factor,
+                        ) {
+                            self.handle_today_click(hh);
+                        } else {
+                            self.home_focus = HomeFocusField::None;
+                            self.request_redraw();
+                        }
+                    }
+                    return;
+                }
                 if !self.has_any_document() {
                     if state == ElementState::Pressed && button == MouseButton::Left {
-                        if let Some(oh) = self.hit_test_welcome(
+                        if self.should_show_quran_landing() {
+                            match self.hit_test_quran_landing(
+                                self.cursor_pos.0,
+                                self.cursor_pos.1,
+                                win_w,
+                                win_h,
+                                top_bars_h,
+                                status_bar_h,
+                                scale_factor,
+                            ) {
+                                Some(UiHit::Quran(qh)) => self.handle_quran_click(qh),
+                                Some(UiHit::Overlay(oh)) => self.handle_overlay_click(oh),
+                                _ => {
+                                    if self.quran_dropdown_open {
+                                        self.quran_dropdown_open = false;
+                                        self.request_redraw();
+                                    }
+                                }
+                            }
+                        } else if let Some(oh) = self.hit_test_welcome(
                             self.cursor_pos.0,
                             self.cursor_pos.1,
                             win_w,
@@ -9729,6 +9838,24 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                if self.handle_vault_modal_key(&event) {
+                    return;
+                }
+                if self.handle_mark_finished_key(&event) {
+                    return;
+                }
+                if self.prayer_modal.is_some() {
+                    if event.state == ElementState::Pressed
+                        && matches!(event.logical_key, winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape))
+                    {
+                        self.prayer_modal = None;
+                        self.request_redraw();
+                    }
+                    return;
+                }
+                if self.showing_today_tab && self.vault_unlocked && self.handle_today_key(&event) {
+                    return;
+                }
                 if event.state == ElementState::Pressed {
                     let text_ref = event.text.as_deref();
                     self.handle_key_input(event.logical_key, text_ref);

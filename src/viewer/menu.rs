@@ -262,6 +262,7 @@ impl<'a> PdfViewerApp<'a> {
             (MenuCategory::Edit, 13) => self.mouse_mode == MouseMode::Redact,
             (MenuCategory::Edit, 14) => self.mouse_mode == MouseMode::Crop,
             (MenuCategory::Help, 3) => self.ui_skin == super::theme::UiSkin::Distinct,
+            (MenuCategory::Help, 4) => self.should_show_quran_landing(),
             _ => false,
         }
     }
@@ -274,6 +275,7 @@ impl<'a> PdfViewerApp<'a> {
             || item.ends_with("(.txt)")
             || item.ends_with("(+10%)")
             || item.ends_with("(-10%)")
+            || item.ends_with("(Ampara)")
         {
             return (item, None);
         }
@@ -995,6 +997,21 @@ impl<'a> PdfViewerApp<'a> {
                 self.status_notice = Some(format!("UI Skin: {}", self.ui_skin.label()));
             }
             (MenuCategory::Help, 4) => {
+                self.landing_page_mode = self.landing_page_mode.toggle();
+                if self.landing_page_mode == LandingPageMode::QuranAmpara && !self.vault_stealth_hidden {
+                    self.ensure_quran_loaded();
+                } else {
+                    self.drop_quran_if_unused();
+                }
+                self.showing_today_tab = false;
+                self.save_session_to_ini();
+                self.status_notice = Some(format!("Landing Page: {}", self.landing_page_mode.label()));
+            }
+            (MenuCategory::Help, 5) => {
+                self.open_vault_password_modal();
+                return;
+            }
+            (MenuCategory::Help, 6) => {
                 self.show_about_overlay = !self.show_about_overlay;
                 self.show_help_overlay = false;
                 self.show_bookmark_format_overlay = false;
