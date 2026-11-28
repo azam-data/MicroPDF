@@ -52,10 +52,10 @@ jobs:
           @(
             "$exeHash  micro_pdf.exe"
             "$zipHash  MicroPDF-windows-x64.zip"
-          ) | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding Ascii
+          ) | Set-Content -Path "dist/SHA256SUMS-windows-x64.txt" -Encoding Ascii
 
-          Write-Host "Generated dist/SHA256SUMS.txt:"
-          Get-Content "dist/SHA256SUMS.txt"
+          Write-Host "Generated dist/SHA256SUMS-windows-x64.txt:"
+          Get-Content "dist/SHA256SUMS-windows-x64.txt"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
@@ -63,36 +63,148 @@ jobs:
           name: MicroPDF-windows-x64
           path: |
             dist/MicroPDF-windows-x64.zip
-            dist/SHA256SUMS.txt
+            dist/SHA256SUMS-windows-x64.txt
 
-      - name: Publish GitHub Release (Immutable-Release safe)
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
+  release-macos-arm64:
+    name: Release macOS (Apple Silicon arm64)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build macOS (arm64) release binary
+        run: cargo build --release --locked
+
+      - name: Download PDFium (macOS arm64)
+        run: |
+          mkdir -p pdfium_tmp pdfium_dir
+          curl -fsSL "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-mac-arm64.tgz" -o pdfium_tmp/pdfium.tgz
+          tar -xzf pdfium_tmp/pdfium.tgz -C pdfium_tmp
+          DYLIB=$(find pdfium_tmp -name "libpdfium.dylib" | head -n 1)
+          test -n "$DYLIB"
+          cp "$DYLIB" pdfium_dir/libpdfium.dylib
+
+      - name: Package portable ZIP and generate SHA256SUMS
+        run: |
+          STAGE="dist/MicroPDF-macos-arm64"
+          mkdir -p "$STAGE"
+          cp target/release/micro_pdf "$STAGE/micro_pdf"
+          chmod +x "$STAGE/micro_pdf"
+          cp pdfium_dir/libpdfium.dylib "$STAGE/libpdfium.dylib"
+          (cd dist && zip -r MicroPDF-macos-arm64.zip MicroPDF-macos-arm64)
+          BIN_HASH=$(shasum -a 256 "$STAGE/micro_pdf" | awk '{print $1}')
+          ZIP_HASH=$(shasum -a 256 "dist/MicroPDF-macos-arm64.zip" | awk '{print $1}')
+          printf "%s  micro_pdf (macos-arm64)\n%s  MicroPDF-macos-arm64.zip\n" "$BIN_HASH" "$ZIP_HASH" > dist/SHA256SUMS-macos-arm64.txt
+          cat dist/SHA256SUMS-macos-arm64.txt
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MicroPDF-macos-arm64
+          path: |
+            dist/MicroPDF-macos-arm64.zip
+            dist/SHA256SUMS-macos-arm64.txt
+
+  release-macos-x64:
+    name: Release macOS (Intel x64)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain (x86_64-apple-darwin)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build macOS (Intel x64) release binary
+        run: cargo build --release --locked --target x86_64-apple-darwin
+
+      - name: Download PDFium (macOS x64)
+        run: |
+          mkdir -p pdfium_tmp pdfium_dir
+          curl -fsSL "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-mac-x64.tgz" -o pdfium_tmp/pdfium.tgz
+          tar -xzf pdfium_tmp/pdfium.tgz -C pdfium_tmp
+          DYLIB=$(find pdfium_tmp -name "libpdfium.dylib" | head -n 1)
+          test -n "$DYLIB"
+          cp "$DYLIB" pdfium_dir/libpdfium.dylib
+
+      - name: Package portable ZIP and generate SHA256SUMS
+        run: |
+          STAGE="dist/MicroPDF-macos-x64"
+          mkdir -p "$STAGE"
+          cp target/x86_64-apple-darwin/release/micro_pdf "$STAGE/micro_pdf"
+          chmod +x "$STAGE/micro_pdf"
+          cp pdfium_dir/libpdfium.dylib "$STAGE/libpdfium.dylib"
+          (cd dist && zip -r MicroPDF-macos-x64.zip MicroPDF-macos-x64)
+          BIN_HASH=$(shasum -a 256 "$STAGE/micro_pdf" | awk '{print $1}')
+          ZIP_HASH=$(shasum -a 256 "dist/MicroPDF-macos-x64.zip" | awk '{print $1}')
+          printf "%s  micro_pdf (macos-x64)\n%s  MicroPDF-macos-x64.zip\n" "$BIN_HASH" "$ZIP_HASH" > dist/SHA256SUMS-macos-x64.txt
+          cat dist/SHA256SUMS-macos-x64.txt
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MicroPDF-macos-x64
+          path: |
+            dist/MicroPDF-macos-x64.zip
+            dist/SHA256SUMS-macos-x64.txt
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [release-windows, release-macos-arm64, release-macos-x64]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Combine SHA256SUMS and publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
-          $tag = $env:TAG_NAME
-          $assets = @("dist/MicroPDF-windows-x64.zip", "dist/SHA256SUMS.txt")
+          mkdir -p publish
+          cp artifacts/MicroPDF-windows-x64/MicroPDF-windows-x64.zip publish/
+          cp artifacts/MicroPDF-macos-arm64/MicroPDF-macos-arm64.zip publish/
+          cp artifacts/MicroPDF-macos-x64/MicroPDF-macos-x64.zip publish/
+          cat \
+            artifacts/MicroPDF-windows-x64/SHA256SUMS-windows-x64.txt \
+            artifacts/MicroPDF-macos-arm64/SHA256SUMS-macos-arm64.txt \
+            artifacts/MicroPDF-macos-x64/SHA256SUMS-macos-x64.txt \
+            > publish/SHA256SUMS.txt
+          cat publish/SHA256SUMS.txt
 
-          $releaseJson = gh release view $tag --json isDraft,isImmutable 2>$null
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host "Creating and publishing release $tag with assets..."
-            gh release create $tag @assets --title "MicroPDF $tag" --generate-notes
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } else {
-            $rel = $releaseJson | ConvertFrom-Json
-            if ($rel.isDraft) {
-              Write-Host "Uploading assets to existing draft release $tag and publishing..."
-              gh release upload $tag @assets --clobber
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-              gh release edit $tag --draft=false
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            } elseif ($rel.isImmutable) {
-              throw "Release $tag is already published and immutable. Push a tag without pre-publishing, or create it as a --draft release first."
-            } else {
-              Write-Host "Uploading assets to existing mutable release $tag..."
-              gh release upload $tag @assets --clobber
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
-          }
+          ASSETS=(
+            "publish/MicroPDF-windows-x64.zip"
+            "publish/MicroPDF-macos-arm64.zip"
+            "publish/MicroPDF-macos-x64.zip"
+            "publish/SHA256SUMS.txt"
+          )
+
+          if ! RELEASE_JSON=$(gh release view "$TAG_NAME" --json isDraft,isImmutable 2>/dev/null); then
+            gh release create "$TAG_NAME" "${ASSETS[@]}" --title "MicroPDF $TAG_NAME" --generate-notes
+          else
+            IS_DRAFT=$(echo "$RELEASE_JSON" | jq -r '.isDraft')
+            IS_IMMUTABLE=$(echo "$RELEASE_JSON" | jq -r '.isImmutable')
+            if [ "$IS_DRAFT" = "true" ]; then
+              gh release upload "$TAG_NAME" "${ASSETS[@]}" --clobber
+              gh release edit "$TAG_NAME" --draft=false
+            elif [ "$IS_IMMUTABLE" = "true" ]; then
+              echo "Release $TAG_NAME is already published and immutable."
+              exit 1
+            else
+              gh release upload "$TAG_NAME" "${ASSETS[@]}" --clobber
+            fi
+          fi
