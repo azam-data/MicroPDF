@@ -656,7 +656,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 5,
-                text: "Press B to open the Thumbnail Drawer with embedded comic details (series, issue, creator) and page previews, press F / W for Fit Page / Fit Width, Ctrl+Wheel or +/- to zoom (drag to pan when zoomed), G to jump to a page number, and V for eye-care modes.",
+                text: "Press B to open the Thumbnail Drawer with embedded comic details (series, issue, creator) and page previews, press F / W for Fit Page / Fit Width, U (or click the HD button on the bottom bar) to toggle Smart Upscale sharpening for smaller scans, Ctrl+Wheel or +/- to zoom (drag to pan when zoomed), G to jump to a page number, and V for eye-care modes.",
             },
             GuideBlock::Tip(
                 "Both Word (.docx) and Comic (.cbz) tabs open read-only, so your original files are never altered. MicroPDF remembers the exact comic page you stopped on!",

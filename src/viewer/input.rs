@@ -5566,6 +5566,8 @@ impl<'a> PdfViewerApp<'a> {
                         self.request_redraw();
                     } else if s.eq_ignore_ascii_case("v") {
                         self.set_reading_filter(self.reading_filter.next());
+                    } else if s.eq_ignore_ascii_case("u") {
+                        self.toggle_comic_crisp_upscale();
                     } else if s == "+" || s == "=" {
                         self.zoom_by_step(1.25);
                     } else if s == "-" || s == "_" {

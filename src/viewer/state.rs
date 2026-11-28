@@ -692,6 +692,7 @@ pub(super) struct ComicPrefs {
     pub(super) layout_mode: ComicLayoutMode,
     pub(super) cover_first: bool,
     pub(super) fit_mode: ComicFitMode,
+    pub(super) crisp_upscale: bool,
 }
 
 impl Default for ComicPrefs {
@@ -701,6 +702,7 @@ impl Default for ComicPrefs {
             layout_mode: ComicLayoutMode::SinglePage,
             cover_first: true,
             fit_mode: ComicFitMode::FitPage,
+            crisp_upscale: true,
         }
     }
 }
@@ -709,6 +711,14 @@ impl Default for ComicPrefs {
 pub(super) struct ComicCachedEntry {
     pub(super) bitmap: crate::comic::ComicPageBitmap,
     pub(super) last_tick: u64,
+}
+
+/// Bounded (max 2-entry) cached Catmull-Rom + CAS upscaled comic page pixels for instant redraws.
+pub(super) struct ComicScaledEntry {
+    pub(super) page_idx: usize,
+    pub(super) dst_w: u32,
+    pub(super) dst_h: u32,
+    pub(super) pixels: Vec<u32>,
 }
 
 /// Saved tab state persisted in `micropdf.ini` on exit.
@@ -1059,6 +1069,7 @@ pub(super) enum ComicBottomHit {
     ToggleRtl,
     CycleLayout,
     CycleFit,
+    ToggleCrispUpscale,
     ToggleFilter,
     ToggleFullscreen,
     Scrubber(f32),
@@ -1074,6 +1085,7 @@ impl ComicBottomHit {
             Self::ToggleRtl => "Toggle LTR / RTL Manga Reading Direction (R)",
             Self::CycleLayout => "Cycle Layout: Single / 2-Page Spread / Vertical Strip (D)",
             Self::CycleFit => "Cycle Image Fit: Fit Page / Fit Width / Fit Height (F)",
+            Self::ToggleCrispUpscale => "Smart Upscale: Bicubic + CAS Sharpening (U)",
             Self::ToggleFilter => "Cycle Eye-Care Reading Filter (V)",
             Self::ToggleFullscreen => "Toggle Fullscreen (F11)",
             Self::Scrubber(_) => "Drag or Click to Scrub Comic Pages",
@@ -1434,6 +1446,7 @@ pub struct PdfViewerApp<'a> {
     pub(super) comic_doc: Option<crate::comic::ComicArchive>,
     pub(super) comic_prefs: ComicPrefs,
     pub(super) comic_page_cache: HashMap<usize, ComicCachedEntry>,
+    pub(super) comic_scaled_cache: Vec<ComicScaledEntry>,
     pub(super) comic_thumb_cache: HashMap<usize, ComicCachedEntry>,
     pub(super) comic_page_dims: HashMap<usize, (u32, u32)>,
     pub(super) comic_lru_tick: u64,
@@ -1957,6 +1970,7 @@ impl<'a> PdfViewerApp<'a> {
             comic_doc: None,
             comic_prefs: ComicPrefs::default(),
             comic_page_cache: HashMap::new(),
+            comic_scaled_cache: Vec::new(),
             comic_thumb_cache: HashMap::new(),
             comic_page_dims: HashMap::new(),
             comic_lru_tick: 0,
@@ -2340,6 +2354,10 @@ impl<'a> PdfViewerApp<'a> {
         out.push_str(&format!("comic_layout={}\n", cfg.comic_prefs.layout_mode.to_ini_str()));
         out.push_str(&format!("comic_cover_first={}\n", if cfg.comic_prefs.cover_first { 1 } else { 0 }));
         out.push_str(&format!("comic_fit={}\n", cfg.comic_prefs.fit_mode.to_ini_str()));
+        out.push_str(&format!(
+            "comic_crisp_upscale={}\n",
+            if cfg.comic_prefs.crisp_upscale { 1 } else { 0 }
+        ));
         out.push_str(&format!("md_code_font_size={:.1}\n", cfg.md_code_font_px.clamp(10.0, 28.0)));
         out.push_str(&format!("md_preview_font_size={:.1}\n", cfg.md_preview_font_px.clamp(10.0, 30.0)));
         out.push_str(&format!("md_line_spacing={:.2}\n", cfg.md_line_spacing.clamp(1.20, 2.20)));
@@ -2503,6 +2521,9 @@ impl<'a> PdfViewerApp<'a> {
                 cfg.comic_prefs.cover_first = !(v == "0" || v.eq_ignore_ascii_case("false"));
             } else if let Some(val) = line.strip_prefix("comic_fit=") {
                 cfg.comic_prefs.fit_mode = ComicFitMode::from_ini_str(val);
+            } else if let Some(val) = line.strip_prefix("comic_crisp_upscale=") {
+                let v = val.trim();
+                cfg.comic_prefs.crisp_upscale = !(v == "0" || v.eq_ignore_ascii_case("false"));
             } else if let Some(val) = line.strip_prefix("md_code_font_size=") {
                 if let Ok(v) = val.trim().parse::<f32>() {
                     if v.is_finite() {
@@ -3215,6 +3236,8 @@ impl<'a> PdfViewerApp<'a> {
         self.tile_form_copy = None;
         self.comic_page_cache.clear();
         self.comic_page_cache.shrink_to_fit();
+        self.comic_scaled_cache.clear();
+        self.comic_scaled_cache.shrink_to_fit();
         self.comic_thumb_cache.clear();
         self.comic_thumb_cache.shrink_to_fit();
         self.comic_page_dims.clear();

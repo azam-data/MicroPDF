@@ -635,6 +635,298 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    #[inline]
+    fn catmull_rom_weights(t: f32) -> [f32; 4] {
+        let t2 = t * t;
+        let t3 = t2 * t;
+        [
+            -0.5 * t + t2 - 0.5 * t3,
+            1.0 - 2.5 * t2 + 1.5 * t3,
+            0.5 * t + 2.0 * t2 - 1.5 * t3,
+            -0.5 * t2 + 0.5 * t3,
+        ]
+    }
+
+    /// 2-pass separable Catmull-Rom Bicubic upscaling followed by 5-tap Contrast-Adaptive
+    /// Sharpening (AMD FidelityFX CAS-style) to make low-res comic ink lines and speech-bubble
+    /// lettering crisp without ringing halos or halftone noise.
+    pub(super) fn upscale_comic_bicubic_cas(
+        src: &ComicPageBitmap,
+        dst_w: u32,
+        dst_h: u32,
+    ) -> Vec<u32> {
+        let sw = src.width.max(1) as usize;
+        let sh = src.height.max(1) as usize;
+        let dw = dst_w.max(1) as usize;
+        let dh = dst_h.max(1) as usize;
+        if src.pixels.len() < sw * sh {
+            return vec![0; dw * dh];
+        }
+
+        // Precompute horizontal Catmull-Rom tap indices & weights
+        let scale_x = sw as f32 / dw as f32;
+        let mut h_taps: Vec<([usize; 4], [f32; 4])> = Vec::with_capacity(dw);
+        for x in 0..dw {
+            let fx = (x as f32 + 0.5) * scale_x - 0.5;
+            let ix = fx.floor() as isize;
+            let t = fx - ix as f32;
+            let clamp_x = |c: isize| c.clamp(0, (sw - 1) as isize) as usize;
+            h_taps.push((
+                [clamp_x(ix - 1), clamp_x(ix), clamp_x(ix + 1), clamp_x(ix + 2)],
+                Self::catmull_rom_weights(t),
+            ));
+        }
+
+        // Pass 1: horizontal Catmull-Rom (sw x sh -> dw x sh) stored as packed RGB f32
+        let mut tmp = vec![[0.0f32; 3]; dw * sh];
+        for y in 0..sh {
+            let srow = y * sw;
+            let trow = y * dw;
+            for x in 0..dw {
+                let (idx, w) = h_taps[x];
+                let p0 = src.pixels[srow + idx[0]];
+                let p1 = src.pixels[srow + idx[1]];
+                let p2 = src.pixels[srow + idx[2]];
+                let p3 = src.pixels[srow + idx[3]];
+                let r = ((p0 >> 16) & 0xFF) as f32 * w[0]
+                    + ((p1 >> 16) & 0xFF) as f32 * w[1]
+                    + ((p2 >> 16) & 0xFF) as f32 * w[2]
+                    + ((p3 >> 16) & 0xFF) as f32 * w[3];
+                let g = ((p0 >> 8) & 0xFF) as f32 * w[0]
+                    + ((p1 >> 8) & 0xFF) as f32 * w[1]
+                    + ((p2 >> 8) & 0xFF) as f32 * w[2]
+                    + ((p3 >> 8) & 0xFF) as f32 * w[3];
+                let b = (p0 & 0xFF) as f32 * w[0]
+                    + (p1 & 0xFF) as f32 * w[1]
+                    + (p2 & 0xFF) as f32 * w[2]
+                    + (p3 & 0xFF) as f32 * w[3];
+                tmp[trow + x] = [r.clamp(0.0, 255.0), g.clamp(0.0, 255.0), b.clamp(0.0, 255.0)];
+            }
+        }
+
+        // Pass 2: vertical Catmull-Rom (dw x sh -> dw x dh)
+        let scale_y = sh as f32 / dh as f32;
+        let mut bicubic = vec![0u32; dw * dh];
+        for y in 0..dh {
+            let fy = (y as f32 + 0.5) * scale_y - 0.5;
+            let iy = fy.floor() as isize;
+            let t = fy - iy as f32;
+            let clamp_y = |c: isize| c.clamp(0, (sh - 1) as isize) as usize;
+            let r0 = clamp_y(iy - 1) * dw;
+            let r1 = clamp_y(iy) * dw;
+            let r2 = clamp_y(iy + 1) * dw;
+            let r3 = clamp_y(iy + 2) * dw;
+            let w = Self::catmull_rom_weights(t);
+            let drow = y * dw;
+            for x in 0..dw {
+                let c0 = tmp[r0 + x];
+                let c1 = tmp[r1 + x];
+                let c2 = tmp[r2 + x];
+                let c3 = tmp[r3 + x];
+                let r = (c0[0] * w[0] + c1[0] * w[1] + c2[0] * w[2] + c3[0] * w[3])
+                    .clamp(0.0, 255.0)
+                    .round() as u32;
+                let g = (c0[1] * w[0] + c1[1] * w[1] + c2[1] * w[2] + c3[1] * w[3])
+                    .clamp(0.0, 255.0)
+                    .round() as u32;
+                let b = (c0[2] * w[0] + c1[2] * w[1] + c2[2] * w[2] + c3[2] * w[3])
+                    .clamp(0.0, 255.0)
+                    .round() as u32;
+                bicubic[drow + x] = (r << 16) | (g << 8) | b;
+            }
+        }
+        drop(tmp);
+
+        if dw < 3 || dh < 3 {
+            return bicubic;
+        }
+
+        // Pass 3: 5-tap Contrast-Adaptive Sharpening (CAS) — crisp ink lines, zero white-halo ringing
+        let peak = 0.14f32;
+        let mut out = bicubic.clone();
+        for y in 1..(dh - 1) {
+            let row = y * dw;
+            let row_up = (y - 1) * dw;
+            let row_dn = (y + 1) * dw;
+            for x in 1..(dw - 1) {
+                let e = bicubic[row + x];
+                let b = bicubic[row_up + x];
+                let d = bicubic[row + x - 1];
+                let f = bicubic[row + x + 1];
+                let h = bicubic[row_dn + x];
+
+                let er = ((e >> 16) & 0xFF) as f32;
+                let eg = ((e >> 8) & 0xFF) as f32;
+                let eb = (e & 0xFF) as f32;
+
+                let br = ((b >> 16) & 0xFF) as f32;
+                let bg = ((b >> 8) & 0xFF) as f32;
+                let bb = (b & 0xFF) as f32;
+
+                let dr = ((d >> 16) & 0xFF) as f32;
+                let dg = ((d >> 8) & 0xFF) as f32;
+                let db = (d & 0xFF) as f32;
+
+                let fr = ((f >> 16) & 0xFF) as f32;
+                let fg = ((f >> 8) & 0xFF) as f32;
+                let fb = (f & 0xFF) as f32;
+
+                let hr = ((h >> 16) & 0xFF) as f32;
+                let hg = ((h >> 8) & 0xFF) as f32;
+                let hb = (h & 0xFF) as f32;
+
+                let cas_chan = |e: f32, b: f32, d: f32, f: f32, h: f32| -> u32 {
+                    let mn = e.min(b).min(d).min(f).min(h);
+                    let mx = e.max(b).max(d).max(f).max(h);
+                    let amp = (mn.min(255.0 - mx) / mx.max(1.0)).clamp(0.0, 1.0).sqrt();
+                    let w = -amp * peak;
+                    let denom = 1.0 + 4.0 * w;
+                    ((e + w * (b + d + f + h)) / denom)
+                        .clamp(0.0, 255.0)
+                        .round() as u32
+                };
+
+                let r = cas_chan(er, br, dr, fr, hr);
+                let g = cas_chan(eg, bg, dg, fg, hg);
+                let bl = cas_chan(eb, bb, db, fb, hb);
+                out[row + x] = (r << 16) | (g << 8) | bl;
+            }
+        }
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn blit_prescaled_pixels(
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        pixels: &[u32],
+        dst_x: i32,
+        dst_y: i32,
+        dst_w: u32,
+        dst_h: u32,
+        clip_x0: i32,
+        clip_y0: i32,
+        clip_x1: i32,
+        clip_y1: i32,
+        filter: ReadingFilter,
+    ) {
+        if dst_w == 0 || dst_h == 0 || pixels.len() < (dst_w as usize) * (dst_h as usize) {
+            return;
+        }
+        let vx0 = dst_x.max(clip_x0).max(0);
+        let vy0 = dst_y.max(clip_y0).max(0);
+        let vx1 = (dst_x + dst_w as i32).min(clip_x1).min(buf_w as i32);
+        let vy1 = (dst_y + dst_h as i32).min(clip_y1).min(buf_h as i32);
+        if vx1 <= vx0 || vy1 <= vy0 {
+            return;
+        }
+        let bw = buf_w as usize;
+        let dw = dst_w as usize;
+        let copy_len = (vx1 - vx0) as usize;
+        let sx0 = (vx0 - dst_x) as usize;
+        for py in vy0..vy1 {
+            let sy = (py - dst_y) as usize;
+            let src_slice = &pixels[sy * dw + sx0..sy * dw + sx0 + copy_len];
+            let dst_slice = &mut buffer[(py as usize) * bw + (vx0 as usize)..(py as usize) * bw + (vx0 as usize) + copy_len];
+            if filter == ReadingFilter::Normal {
+                dst_slice.copy_from_slice(src_slice);
+            } else {
+                for (d, &s) in dst_slice.iter_mut().zip(src_slice.iter()) {
+                    *d = Self::apply_reading_filter_pixel(s, filter);
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn blit_comic_page_smart(
+        &mut self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        page_idx: usize,
+        dst_x: i32,
+        dst_y: i32,
+        dst_w: u32,
+        dst_h: u32,
+        clip_x0: i32,
+        clip_y0: i32,
+        clip_x1: i32,
+        clip_y1: i32,
+        filter: ReadingFilter,
+    ) {
+        let can_upscale = self.comic_prefs.crisp_upscale
+            && dst_w > 0
+            && dst_h > 0
+            && (dst_w as usize).saturating_mul(dst_h as usize) <= 8_000_000
+            && self
+                .comic_page_cache
+                .get(&page_idx)
+                .is_some_and(|e| dst_w > e.bitmap.width || dst_h > e.bitmap.height);
+
+        if can_upscale {
+            let hit_pos = self
+                .comic_scaled_cache
+                .iter()
+                .position(|c| c.page_idx == page_idx && c.dst_w == dst_w && c.dst_h == dst_h);
+            let idx = if let Some(pos) = hit_pos {
+                pos
+            } else if let Some(entry) = self.comic_page_cache.get(&page_idx) {
+                let upscaled = Self::upscale_comic_bicubic_cas(&entry.bitmap, dst_w, dst_h);
+                if self.comic_scaled_cache.len() >= 2 {
+                    self.comic_scaled_cache.remove(0);
+                }
+                self.comic_scaled_cache.push(ComicScaledEntry {
+                    page_idx,
+                    dst_w,
+                    dst_h,
+                    pixels: upscaled,
+                });
+                self.comic_scaled_cache.len() - 1
+            } else {
+                return;
+            };
+            Self::blit_prescaled_pixels(
+                buffer,
+                buf_w,
+                buf_h,
+                &self.comic_scaled_cache[idx].pixels,
+                dst_x,
+                dst_y,
+                dst_w,
+                dst_h,
+                clip_x0,
+                clip_y0,
+                clip_x1,
+                clip_y1,
+                filter,
+            );
+            return;
+        }
+
+        if let Some(entry) = self.comic_page_cache.get(&page_idx) {
+            Self::blit_comic_bitmap(
+                buffer, buf_w, buf_h, &entry.bitmap, dst_x, dst_y, dst_w, dst_h,
+                clip_x0, clip_y0, clip_x1, clip_y1, filter,
+            );
+        }
+    }
+
+    pub(super) fn toggle_comic_crisp_upscale(&mut self) {
+        self.comic_prefs.crisp_upscale = !self.comic_prefs.crisp_upscale;
+        self.comic_scaled_cache.clear();
+        self.comic_scaled_cache.shrink_to_fit();
+        self.save_session_to_ini();
+        self.status_notice = Some(if self.comic_prefs.crisp_upscale {
+            "Comic Smart Upscale (Bicubic + CAS): ON".to_string()
+        } else {
+            "Comic Smart Upscale (Bicubic + CAS): OFF".to_string()
+        });
+        self.update_title_bar();
+        self.request_redraw();
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_comic_view(
         &mut self,
@@ -716,12 +1008,10 @@ impl<'a> PdfViewerApp<'a> {
                     rect,
                     scale_factor,
                 );
-                if let Some(entry) = self.comic_page_cache.get(&page_idx) {
-                    Self::blit_comic_bitmap(
-                        buffer, buf_w, buf_h, &entry.bitmap, dx, dy, dw, dh,
-                        canvas_x0, canvas_y0, canvas_x1, canvas_y1, filter,
-                    );
-                }
+                self.blit_comic_page_smart(
+                    buffer, buf_w, buf_h, page_idx, dx, dy, dw, dh,
+                    canvas_x0, canvas_y0, canvas_x1, canvas_y1, filter,
+                );
             }
             ComicLayoutMode::TwoPageSpread => {
                 let (left_opt, right_opt) = self.comic_spread_visual_pages();
@@ -794,18 +1084,14 @@ impl<'a> PdfViewerApp<'a> {
                     self.draw_page_frame_chrome(
                         buffer, buf_w, buf_h, sidebar_w, top_bars_h, status_bar_h, r_rect, scale_factor,
                     );
-                    if let Some(le) = self.comic_page_cache.get(&l_idx) {
-                        Self::blit_comic_bitmap(
-                            buffer, buf_w, buf_h, &le.bitmap, l_rect.0, l_rect.1, l_rect.2, l_rect.3,
-                            canvas_x0, canvas_y0, canvas_x1, canvas_y1, filter,
-                        );
-                    }
-                    if let Some(re) = self.comic_page_cache.get(&r_idx) {
-                        Self::blit_comic_bitmap(
-                            buffer, buf_w, buf_h, &re.bitmap, r_rect.0, r_rect.1, r_rect.2, r_rect.3,
-                            canvas_x0, canvas_y0, canvas_x1, canvas_y1, filter,
-                        );
-                    }
+                    self.blit_comic_page_smart(
+                        buffer, buf_w, buf_h, l_idx, l_rect.0, l_rect.1, l_rect.2, l_rect.3,
+                        canvas_x0, canvas_y0, canvas_x1, canvas_y1, filter,
+                    );
+                    self.blit_comic_page_smart(
+                        buffer, buf_w, buf_h, r_idx, r_rect.0, r_rect.1, r_rect.2, r_rect.3,
+                        canvas_x0, canvas_y0, canvas_x1, canvas_y1, filter,
+                    );
                     let spine_x = start_x + ldw as i32 + (gutter as i32) / 2;
                     super::ui_draw::draw_book_spine_crease(
                         buffer,
@@ -842,12 +1128,10 @@ impl<'a> PdfViewerApp<'a> {
                     self.draw_page_frame_chrome(
                         buffer, buf_w, buf_h, sidebar_w, top_bars_h, status_bar_h, rect, scale_factor,
                     );
-                    if let Some(le) = self.comic_page_cache.get(&l_idx) {
-                        Self::blit_comic_bitmap(
-                            buffer, buf_w, buf_h, &le.bitmap, dx, dy, dw, dh,
-                            canvas_x0, canvas_y0, canvas_x1, canvas_y1, filter,
-                        );
-                    }
+                    self.blit_comic_page_smart(
+                        buffer, buf_w, buf_h, l_idx, dx, dy, dw, dh,
+                        canvas_x0, canvas_y0, canvas_x1, canvas_y1, filter,
+                    );
                 }
             }
             ComicLayoutMode::VerticalStrip => {
@@ -896,12 +1180,10 @@ impl<'a> PdfViewerApp<'a> {
                     self.draw_page_frame_chrome(
                         buffer, buf_w, buf_h, sidebar_w, top_bars_h, status_bar_h, rect, scale_factor,
                     );
-                    if let Some(entry) = self.comic_page_cache.get(&idx) {
-                        Self::blit_comic_bitmap(
-                            buffer, buf_w, buf_h, &entry.bitmap, rect.0, rect.1, rect.2, rect.3,
-                            canvas_x0, canvas_y0, canvas_x1, canvas_y1, filter,
-                        );
-                    }
+                    self.blit_comic_page_smart(
+                        buffer, buf_w, buf_h, idx, rect.0, rect.1, rect.2, rect.3,
+                        canvas_x0, canvas_y0, canvas_x1, canvas_y1, filter,
+                    );
                 }
             }
         }
@@ -1433,15 +1715,17 @@ impl<'a> PdfViewerApp<'a> {
         ));
         lx += page_w as i32 + gap * 2;
 
-        // Right side: RTL, Layout, Fit, Filter, Fullscreen
+        // Right side: RTL, Layout, Fit, HD, Filter, Fullscreen
         let rtl_txt = if prefs.rtl_manga { "RTL" } else { "LTR" }.to_string();
         let layout_txt = prefs.layout_mode.short_label().to_string();
         let fit_txt = prefs.fit_mode.label().to_string();
+        let hd_txt = "HD".to_string();
         let filter_txt = reading_filter.label().to_string();
 
         let rtl_w = pill_w(&rtl_txt, 38.0);
         let layout_w = pill_w(&layout_txt, 54.0);
         let fit_w = pill_w(&fit_txt, 56.0);
+        let hd_w = pill_w(&hd_txt, 34.0);
         let filter_w = pill_w(&filter_txt, 54.0);
 
         let right_total = rtl_w as i32
@@ -1449,6 +1733,8 @@ impl<'a> PdfViewerApp<'a> {
             + layout_w as i32
             + gap
             + fit_w as i32
+            + gap
+            + hd_w as i32
             + gap
             + filter_w as i32
             + gap
@@ -1481,6 +1767,13 @@ impl<'a> PdfViewerApp<'a> {
                 prefs.layout_mode != ComicLayoutMode::SinglePage,
             ),
             (ComicBottomHit::CycleFit, fit_w, None, Some(fit_txt), false),
+            (
+                ComicBottomHit::ToggleCrispUpscale,
+                hd_w,
+                None,
+                Some(hd_txt),
+                prefs.crisp_upscale,
+            ),
             (
                 ComicBottomHit::ToggleFilter,
                 filter_w,
@@ -1755,6 +2048,10 @@ impl<'a> PdfViewerApp<'a> {
                 self.save_session_to_ini();
                 self.status_notice = Some(format!("Comic Fit: {}", self.comic_prefs.fit_mode.label()));
             }
+            ComicBottomHit::ToggleCrispUpscale => {
+                self.toggle_comic_crisp_upscale();
+                return;
+            }
             ComicBottomHit::ToggleFilter => {
                 self.set_reading_filter(self.reading_filter.next());
                 return;
@@ -1794,12 +2091,14 @@ mod tests {
             layout_mode: ComicLayoutMode::TwoPageSpread,
             cover_first: false,
             fit_mode: ComicFitMode::FitWidth,
+            crisp_upscale: false,
         };
         let ini = PdfViewerApp::serialize_session_ini(&cfg);
         assert!(ini.contains("comic_rtl=1"));
         assert!(ini.contains("comic_layout=spread"));
         assert!(ini.contains("comic_cover_first=0"));
         assert!(ini.contains("comic_fit=width"));
+        assert!(ini.contains("comic_crisp_upscale=0"));
 
         let parsed = PdfViewerApp::parse_session_ini(&ini);
         assert_eq!(parsed.comic_prefs, cfg.comic_prefs);
@@ -1817,6 +2116,44 @@ mod tests {
         // Inside clip [4..10, 4..10] should be red; outside should remain black
         assert_eq!(buf[5 * 20 + 5], 0x00FF_0000);
         assert_eq!(buf[2 * 20 + 2], 0x0000_0000);
+    }
+
+    #[test]
+    fn test_comic_bicubic_cas_upscale() {
+        // 1. Solid flat image must stay exact with zero ringing/artifacts
+        let flat = ComicPageBitmap {
+            width: 8,
+            height: 8,
+            pixels: vec![0x0034_78BC; 64],
+        };
+        let up_flat = PdfViewerApp::upscale_comic_bicubic_cas(&flat, 24, 24);
+        assert_eq!(up_flat.len(), 24 * 24);
+        assert!(up_flat.iter().all(|&p| p == 0x0034_78BC));
+
+        // 2. Soft mid-gray vertical step edge: left = 60, right = 200 -> 2x upscale
+        //    must stay bounded, preserve left/right plateaus, and produce crisp contrast across the edge.
+        let mut step_pixels = vec![0u32; 16 * 16];
+        for y in 0..16 {
+            for x in 0..16 {
+                let v = if x < 8 { 60u32 } else { 200u32 };
+                step_pixels[y * 16 + x] = (v << 16) | (v << 8) | v;
+            }
+        }
+        let step_bmp = ComicPageBitmap {
+            width: 16,
+            height: 16,
+            pixels: step_pixels,
+        };
+        let up = PdfViewerApp::upscale_comic_bicubic_cas(&step_bmp, 32, 32);
+        assert_eq!(up.len(), 32 * 32);
+        let mid_row = 16 * 32;
+        let left_val = (up[mid_row + 4] >> 16) & 0xFF;
+        let right_val = (up[mid_row + 27] >> 16) & 0xFF;
+        assert_eq!(left_val, 60);
+        assert_eq!(right_val, 200);
+        let edge_l = (up[mid_row + 15] >> 16) & 0xFF;
+        let edge_r = (up[mid_row + 16] >> 16) & 0xFF;
+        assert!(edge_r > edge_l + 60, "Expected crisp step across edge, got {} -> {}", edge_l, edge_r);
     }
 
     #[test]
@@ -1847,7 +2184,7 @@ mod tests {
         // Stepping backward from spread (1, 2) returns to cover 0
         assert_eq!(PdfViewerApp::comic_step_index(6, 1, ComicLayoutMode::TwoPageSpread, true, -1), 0);
 
-        // Bottom bar hit testing (Sidebar, Page pill, Scrubber, RTL toggle)
+        // Bottom bar hit testing (Sidebar, Page pill, Scrubber, RTL toggle, HD pill)
         let rects = PdfViewerApp::comic_bottom_bar_rects_for(
             1000,
             700,
@@ -1862,6 +2199,7 @@ mod tests {
                 layout_mode: ComicLayoutMode::TwoPageSpread,
                 cover_first: true,
                 fit_mode: ComicFitMode::FitPage,
+                crisp_upscale: true,
             },
             ReadingFilter::Normal,
         );
@@ -1869,6 +2207,12 @@ mod tests {
         assert!(matches!(scrubber_hit, Some(ComicBottomHit::Scrubber(_))));
         let sb_btn_hit = PdfViewerApp::hit_test_comic_bottom_rects(20.0, 686.0, &rects);
         assert_eq!(sb_btn_hit, Some(ComicBottomHit::ToggleSidebar));
+        assert!(
+            rects.iter().any(|(hit, _, _, _, _, _, lbl, active)| {
+                *hit == ComicBottomHit::ToggleCrispUpscale && lbl.as_deref() == Some("HD") && *active
+            }),
+            "Expected active HD pill in CBZ bottom bar"
+        );
 
         // Sidebar thumbnail hit testing on first card
         let sb_hit = PdfViewerApp::hit_test_comic_sidebar_at(60.0, 140.0, 220, 672, 56, 1.0, true, 6, 0);
