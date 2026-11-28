@@ -1891,6 +1891,7 @@ impl<'a> PdfViewerApp<'a> {
 
         if self.is_showing_landing_page() && self.should_show_quran_landing() {
             self.ensure_quran_loaded();
+            self.sync_quran_scroll_to_selected(width, height, top_bars_h, status_bar_h, scale_factor);
         }
         if !self.showing_today_tab && !self.showing_landing_tab && self.active_doc_kind() == super::theme::DocKind::Epub {
             self.record_epub_page_visit();
