@@ -347,6 +347,7 @@ pub fn parse_epub_bytes(data: &[u8], fallback_title: &str) -> Result<MarkdownDoc
     if toc.is_empty() {
         toc = build_toc_from_headings(&headings);
     }
+    ensure_toc_chapter_page_breaks(&mut blocks, &mut headings, &mut toc);
 
     Ok(MarkdownDoc {
         title: title.clone(),
@@ -944,6 +945,90 @@ fn build_toc_from_headings(headings: &[MdHeading]) -> Vec<TocEntry> {
         }
     }
     root
+}
+
+fn normalized_alpha_tokens(s: &str) -> Vec<String> {
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_lowercase())
+        .collect()
+}
+
+fn heading_matches_toc_title(heading_text: &str, toc_title: &str) -> bool {
+    let h_toks = normalized_alpha_tokens(heading_text);
+    let t_toks = normalized_alpha_tokens(toc_title);
+    if h_toks.is_empty() || t_toks.is_empty() {
+        return false;
+    }
+    let shared = t_toks.iter().filter(|w| h_toks.contains(*w)).count();
+    shared * 2 >= t_toks.len().min(h_toks.len()).max(1)
+}
+
+fn snap_toc_entries_to_preceding_headings(entries: &mut [TocEntry], blocks: &[MdBlock]) {
+    for entry in entries.iter_mut() {
+        if entry.block_idx > 0 && entry.block_idx < blocks.len() {
+            if let MdBlock::Heading { spans, .. } = &blocks[entry.block_idx - 1] {
+                let heading_text: String = spans.iter().map(|s| s.as_plain_text()).collect();
+                if heading_matches_toc_title(&heading_text, &entry.title) {
+                    entry.block_idx -= 1;
+                }
+            }
+        }
+        snap_toc_entries_to_preceding_headings(&mut entry.children, blocks);
+    }
+}
+
+fn remap_toc_block_indices(entries: &mut [TocEntry], inserted_orig: &[usize]) {
+    for entry in entries.iter_mut() {
+        let delta = inserted_orig.partition_point(|&ins| ins <= entry.block_idx);
+        entry.block_idx += delta;
+        remap_toc_block_indices(&mut entry.children, inserted_orig);
+    }
+}
+
+/// Ensures that every top-level EPUB TOC chapter starts at the top of a clean new page,
+/// even when multiple chapters are packed into a single HTML spine file with fragment anchors.
+/// Also snaps anchors placed in an empty paragraph immediately after their chapter heading
+/// back onto the heading block so the heading itself lands at the top of the new page.
+fn ensure_toc_chapter_page_breaks(
+    blocks: &mut Vec<MdBlock>,
+    headings: &mut [MdHeading],
+    toc: &mut [TocEntry],
+) {
+    if blocks.is_empty() || toc.is_empty() {
+        return;
+    }
+
+    snap_toc_entries_to_preceding_headings(toc, blocks);
+
+    let mut chapter_starts: Vec<usize> = toc.iter().map(|e| e.block_idx).collect();
+    if toc.len() == 1 && !toc[0].children.is_empty() {
+        chapter_starts.extend(toc[0].children.iter().map(|c| c.block_idx));
+    }
+    chapter_starts.retain(|&idx| idx > 0 && idx < blocks.len());
+    chapter_starts.sort_unstable();
+    chapter_starts.dedup();
+
+    if chapter_starts.is_empty() {
+        return;
+    }
+
+    let mut inserted_orig: Vec<usize> = Vec::new();
+    for orig_idx in chapter_starts {
+        let cur_idx = orig_idx + inserted_orig.len();
+        if cur_idx > 0 && !matches!(blocks.get(cur_idx - 1), Some(MdBlock::PageBreak)) {
+            blocks.insert(cur_idx, MdBlock::PageBreak);
+            inserted_orig.push(orig_idx);
+        }
+    }
+
+    if !inserted_orig.is_empty() {
+        for h in headings.iter_mut() {
+            let delta = inserted_orig.partition_point(|&ins| ins <= h.block_idx);
+            h.block_idx += delta;
+        }
+        remap_toc_block_indices(toc, &inserted_orig);
+    }
 }
 
 /// Replaces common HTML4 named entities (which XML parsers reject without a DTD) with
@@ -2431,6 +2516,75 @@ mod tests {
         assert!(
             doc.blocks[ch1_idx..ch2_idx].iter().any(|b| matches!(b, MdBlock::PageBreak)),
             "Expected MdBlock::PageBreak between Chapter 1 and Chapter 2"
+        );
+    }
+
+    #[test]
+    fn test_epub_single_file_toc_anchors_force_chapter_page_breaks() {
+        let mut zw = ZipWriter::new();
+        zw.add_stored("mimetype", b"application/epub+zip");
+        zw.add_deflated(
+            "META-INF/container.xml",
+            br#"<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+              <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+            </container>"#,
+        );
+        zw.add_deflated(
+            "OEBPS/content.opf",
+            br#"<package xmlns="http://www.idpf.org/opf" version="2.0">
+              <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Stories</dc:title></metadata>
+              <manifest>
+                <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+                <item id="all" href="stories.html" media-type="application/xhtml+xml"/>
+              </manifest>
+              <spine toc="ncx"><itemref idref="all"/></spine>
+            </package>"#,
+        );
+        zw.add_deflated(
+            "OEBPS/toc.ncx",
+            br#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+              <navMap>
+                <navPoint id="p1" playOrder="1"><navLabel><text>01. First Story</text></navLabel><content src="stories.html#s1"/></navPoint>
+                <navPoint id="p2" playOrder="2"><navLabel><text>02. Second Story</text></navLabel><content src="stories.html#s2"/></navPoint>
+                <navPoint id="p3" playOrder="3"><navLabel><text>03. Third Story</text></navLabel><content src="stories.html#s3"/></navPoint>
+              </navMap>
+            </ncx>"#,
+        );
+        zw.add_deflated(
+            "OEBPS/stories.html",
+            br#"<html xmlns="http://www.w3.org/1999/xhtml"><body>
+              <h3>01. First Story</h3>
+              <p><a id="s1"></a><br/></p>
+              <p>Body of story one.</p>
+              <h3>02. Second Story</h3>
+              <p><a id="s2"></a><br/></p>
+              <p>Body of story two.</p>
+              <p><a id="s3"></a><span>03. Third Story</span></p>
+              <p>Body of story three.</p>
+            </body></html>"#,
+        );
+
+        let doc = parse_epub_bytes(&zw.finish(), "Stories").expect("parse single-file epub");
+        let toc = &doc.book_meta.as_ref().expect("book_meta").toc;
+        assert_eq!(toc.len(), 3);
+
+        // Chapter 1 snaps back onto its <h3> heading at block 0
+        assert_eq!(toc[0].block_idx, 0);
+        assert!(matches!(doc.blocks[toc[0].block_idx], MdBlock::Heading { .. }));
+
+        // Chapter 2 snaps back onto its <h3> heading AND is preceded by an MdBlock::PageBreak
+        assert!(toc[1].block_idx > 0);
+        assert!(
+            matches!(doc.blocks[toc[1].block_idx - 1], MdBlock::PageBreak),
+            "Chapter 2 must start after an explicit PageBreak"
+        );
+        assert!(matches!(doc.blocks[toc[1].block_idx], MdBlock::Heading { .. }));
+
+        // Chapter 3 (inline anchor in <p>) is preceded by an MdBlock::PageBreak
+        assert!(toc[2].block_idx > toc[1].block_idx);
+        assert!(
+            matches!(doc.blocks[toc[2].block_idx - 1], MdBlock::PageBreak),
+            "Chapter 3 must start after an explicit PageBreak"
         );
     }
 }

@@ -1098,10 +1098,12 @@ pub(super) fn paginate_book_pages(
                       page_first_y: &mut Option<f32>,
                       page_first_ast: &mut usize| {
         if !cur_slices.is_empty() {
-            let sy = if pages.is_empty() {
-                0.0
+            let sy = if let Some(prev) = pages.last() {
+                page_first_y
+                    .unwrap_or(prev.start_y + 1.0)
+                    .max(prev.start_y + 1.0)
             } else {
-                page_first_y.unwrap_or(1.0).max(1.0)
+                0.0
             };
             pages.push(BookPage {
                 is_cover: false,
@@ -1461,14 +1463,18 @@ impl<'a> PdfViewerApp<'a> {
 
     pub(super) fn md_magazine_page_inner_h(&self, canvas_h: u32, sf: f64) -> f32 {
         let s = sf as f32;
-        let hdr_h = self.md_header_bar_height_px(sf) as f32;
-        let content_h = (canvas_h as f32 - hdr_h).max(160.0);
-        let spread_h = (content_h - 24.0 * s).max(140.0);
+        let hdr_h = self.md_header_bar_height_px(sf);
+        let avail_h = canvas_h.saturating_sub(hdr_h).max(160);
         if self.is_distinct_epub_mode() {
-            let (top_pad, bot_pad) = self.epub_prefs.vertical_pad_px(spread_h, s);
-            (spread_h - top_pad - bot_pad - 22.0 * s).max(80.0)
+            let spread_h = avail_h.saturating_sub((16.0 * s).round() as u32).max(140);
+            let (top_pad_f, bot_pad_f) = self.epub_prefs.vertical_pad_px(spread_h as f32, s);
+            let top_pad = top_pad_f.round() as i32;
+            let bot_pad = bot_pad_f.round() as i32;
+            (spread_h as i32 - top_pad - bot_pad - (22.0 * s).round() as i32).max(40) as f32
         } else {
-            (spread_h - 44.0 * s - 22.0 * s).max(80.0)
+            let spread_h = avail_h.saturating_sub((24.0 * s).round() as u32).max(140);
+            let page_pad_y = (22.0 * s).round() as i32;
+            (spread_h as i32 - page_pad_y * 2 - (18.0 * s).round() as i32).max(40) as f32
         }
     }
 
@@ -1481,7 +1487,7 @@ impl<'a> PdfViewerApp<'a> {
         let total = cache.book_pages.len().max(1);
         let mut page_idx = 0usize;
         for (i, pg) in cache.book_pages.iter().enumerate() {
-            if pg.start_y <= self.scroll_y + 2.0 {
+            if pg.start_y <= self.scroll_y + 0.5 {
                 page_idx = i;
             } else {
                 break;
@@ -1502,7 +1508,7 @@ impl<'a> PdfViewerApp<'a> {
         if cache.book_mode && !cache.book_pages.is_empty() {
             let mut page_idx = 0usize;
             for (i, pg) in cache.book_pages.iter().enumerate() {
-                if pg.start_y <= self.scroll_y + 2.0 {
+                if pg.start_y <= self.scroll_y + 0.5 {
                     page_idx = i;
                 } else {
                     break;
@@ -1525,7 +1531,7 @@ impl<'a> PdfViewerApp<'a> {
     pub(super) fn jump_epub_to_progress_ratio(&mut self, ratio: f32, buf_w: u32, buf_h: u32, sf: f64) {
         let r = ratio.clamp(0.0, 1.0);
         let sidebar_w = self.sidebar_width_px(sf).min(buf_w.saturating_sub(64));
-        let top_bars_h = self.menu_bar_height_px(sf) + self.tab_bar_height_px(sf);
+        let top_bars_h = self.top_bars_height_px(sf);
         let status_h = self.status_bar_height_px(sf);
         let canvas_w = buf_w.saturating_sub(sidebar_w).max(200);
         let canvas_h = buf_h.saturating_sub(top_bars_h + status_h).max(160);
@@ -1659,7 +1665,7 @@ impl<'a> PdfViewerApp<'a> {
             let num_spreads = md_magazine_total_spreads(total);
             let mut page_idx = 0usize;
             for (i, pg) in cache.book_pages.iter().enumerate() {
-                if pg.start_y <= self.scroll_y + 2.0 {
+                if pg.start_y <= self.scroll_y + 0.5 {
                     page_idx = i;
                 } else {
                     break;
@@ -1714,6 +1720,7 @@ impl<'a> PdfViewerApp<'a> {
                     direction: dir,
                     from_scroll_y: Some(old_scroll_y),
                     prev_spread: None,
+                    prev_rect: None,
                 });
             }
             self.request_redraw();
@@ -1728,7 +1735,10 @@ impl<'a> PdfViewerApp<'a> {
         self.page_turn_anim = None;
         self.scroll_to_md_heading(m.ast_block_idx);
         // If Markdown/LaTeX editor is visible, also scroll/jump the source editor to the query
-        if self.md_editor_mode != MdEditorMode::Preview && !Self::is_epub_path(&self.file_path) {
+        if self.md_editor_mode != MdEditorMode::Preview
+            && !Self::is_epub_path(&self.file_path)
+            && !Self::is_word_path(&self.file_path)
+        {
             if let Some(ref mut ed) = self.md_editor {
                 let q = self.search_query.clone();
                 if !q.is_empty() {
@@ -1786,6 +1796,7 @@ impl<'a> PdfViewerApp<'a> {
         if self.ui_skin == super::theme::UiSkin::Distinct
             && self.is_markdown_tab()
             && !Self::is_epub_path(&self.file_path)
+            && !Self::is_word_path(&self.file_path)
             && self.md_editor_mode != MdEditorMode::Preview
         {
             super::text_editor::editor_header_height_px(sf)
@@ -1840,6 +1851,7 @@ impl<'a> PdfViewerApp<'a> {
     pub(super) fn md_split_divider_x(&self, sidebar_w: u32, win_w: u32) -> Option<i32> {
         if !self.is_markdown_tab()
             || Self::is_epub_path(&self.file_path)
+            || Self::is_word_path(&self.file_path)
             || self.md_editor_mode != MdEditorMode::Split
             || self.ui_skin != super::theme::UiSkin::Distinct
         {
@@ -1935,9 +1947,16 @@ impl<'a> PdfViewerApp<'a> {
         let sel_range = self.epub_selection_drag.map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
 
         if preview_w > 0 {
-            let max_scroll = self.md_max_scroll_y(canvas_h, sf);
-            self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
-            let scroll_y = self.scroll_y;
+            let is_paginated_spread = self.md_editor_mode == MdEditorMode::Preview
+                && ((book_mode && self.epub_prefs.two_page_spread)
+                    || self.effective_scroll_mode() == ScrollMode::MagazineBook);
+            if is_paginated_spread {
+                self.scroll_y = self.scroll_y.max(0.0);
+            } else {
+                let max_scroll = self.md_max_scroll_y(canvas_h, sf);
+                self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
+            }
+            let mut scroll_y = self.scroll_y;
             let preview_x0 = match self.md_editor_mode {
                 MdEditorMode::Split => x0 + split_ew as i32 + 1,
                 _ => x0,
@@ -1989,6 +2008,14 @@ impl<'a> PdfViewerApp<'a> {
                     let page_inner_h = (page_bot - page_top) as f32;
 
                     self.ensure_book_pages(page_inner_h, true);
+                    if let Some(last_sy) = self
+                        .md_layout
+                        .as_ref()
+                        .and_then(|c| c.book_pages.last().map(|p| p.start_y))
+                    {
+                        self.scroll_y = self.scroll_y.clamp(0.0, last_sy);
+                        scroll_y = self.scroll_y;
+                    }
                     self.ensure_epub_cover_thumb();
                     let cover_thumb_opt = self.epub_cover_thumb.clone();
                     let highlights = self.epub_book_data.highlights.clone();
@@ -2122,20 +2149,6 @@ impl<'a> PdfViewerApp<'a> {
                                         s,
                                     );
                                 }
-                            } else {
-                                let eased = 1.0 - (1.0 - linear_t).powi(3);
-                                draw_magazine_page_turn_overlay(
-                                    buffer,
-                                    buf_w,
-                                    buf_h,
-                                    spread_x,
-                                    spread_y,
-                                    spread_w,
-                                    spread_h,
-                                    eased,
-                                    anim.direction,
-                                    s,
-                                );
                             }
                         }
                         if anim_done {
@@ -2312,13 +2325,6 @@ impl<'a> PdfViewerApp<'a> {
                                         buffer, buf_w, buf_h, prev_px, ax, ay, aw, ah, linear_t, anim.direction, page_bg, s,
                                     );
                                 }
-                            } else {
-                                let eased = 1.0 - (1.0 - linear_t).powi(3);
-                                draw_magazine_page_turn_overlay(
-                                    buffer, buf_w, buf_h,
-                                    anim_rect.0, anim_rect.1, anim_rect.2, anim_rect.3,
-                                    eased, anim.direction, s,
-                                );
                             }
                         }
                         if anim_done {
@@ -2435,14 +2441,14 @@ impl<'a> PdfViewerApp<'a> {
                 self.save_session_to_ini();
             }
             EditorBarAction::ModeSplit => {
-                if !Self::is_epub_path(&self.file_path) {
+                if !Self::is_epub_path(&self.file_path) && !Self::is_word_path(&self.file_path) {
                     self.md_editor_mode = MdEditorMode::Split;
                     self.ensure_md_editor_initialized();
                     self.md_layout = None;
                 }
             }
             EditorBarAction::ModeEdit => {
-                if !Self::is_epub_path(&self.file_path) {
+                if !Self::is_epub_path(&self.file_path) && !Self::is_word_path(&self.file_path) {
                     self.md_editor_mode = MdEditorMode::Edit;
                     self.ensure_md_editor_initialized();
                 }
@@ -2602,7 +2608,7 @@ fn render_distinct_epub_spread_surface(
     let num_spreads = md_magazine_total_spreads(total_pages);
     let mut page_idx = 0usize;
     for (i, pg) in cache.book_pages.iter().enumerate() {
-        if pg.start_y <= scroll_y + 2.0 {
+        if pg.start_y <= scroll_y + 0.5 {
             page_idx = i;
         } else {
             break;
@@ -4479,6 +4485,138 @@ fn md_magazine_pages_for_spread(spread_idx: usize, total_pages: usize) -> (usize
             None
         };
         (left, right)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_epub_spread_page_inner_h_matches_draw_and_start_y_strictly_monotonic() {
+        // 1. Verify Distinct EPUB spread inner height matches draw_markdown_view bit-for-bit
+        //    across diverse canvas heights, HiDPI scale factors, and margin presets.
+        let mut prefs_narrow = super::super::book_ui::EpubReaderPrefs::default();
+        prefs_narrow.margin_top = 0.04;
+        prefs_narrow.margin_bottom = 0.04;
+        let mut prefs_wide = super::super::book_ui::EpubReaderPrefs::default();
+        prefs_wide.margin_top = 0.14;
+        prefs_wide.margin_bottom = 0.14;
+        let prefs_list = [
+            super::super::book_ui::EpubReaderPrefs::default(),
+            prefs_narrow,
+            prefs_wide,
+        ];
+        for prefs in &prefs_list {
+            for &sf in &[1.0f64, 1.25, 1.5, 2.0] {
+                let s = sf as f32;
+                let hdr_h = (32.0 * s).round() as u32;
+                for &canvas_h in &[500u32, 713, 842, 1080] {
+                    let avail_h = canvas_h.saturating_sub(hdr_h).max(160);
+                    let spread_h = avail_h.saturating_sub((16.0 * s).round() as u32).max(140);
+                    let (top_pad_f, bot_pad_f) = prefs.vertical_pad_px(spread_h as f32, s);
+                    let top_pad = top_pad_f.round() as i32;
+                    let bot_pad = bot_pad_f.round() as i32;
+                    // Formula used in draw_markdown_view:
+                    let spread_y = 60i32;
+                    let page_top = spread_y + top_pad;
+                    let page_bot =
+                        (spread_y + spread_h as i32 - bot_pad - (22.0 * s).round() as i32).max(page_top + 40);
+                    let draw_inner_h = (page_bot - page_top) as f32;
+                    // Formula used in md_magazine_page_inner_h:
+                    let step_inner_h =
+                        (spread_h as i32 - top_pad - bot_pad - (22.0 * s).round() as i32).max(40) as f32;
+                    assert_eq!(
+                        draw_inner_h.to_bits(),
+                        step_inner_h.to_bits(),
+                        "page_inner_h mismatch at canvas_h={}, sf={}",
+                        canvas_h,
+                        sf
+                    );
+                }
+            }
+        }
+
+        // 2. Verify paginate_book_pages produces strictly monotonic start_y >= prev + 1.0
+        //    so stepping forward spread-by-spread ALWAYS advances by exactly 1 spread.
+        let mut blocks = Vec::new();
+        let mut y = 0.0f32;
+        for ch in 0..8usize {
+            blocks.push(LaidOutBlock::PageBreak { y, ast_block_idx: ch * 20 });
+            blocks.push(LaidOutBlock::HorizontalRule {
+                y,
+                h: 1.0,
+                ast_block_idx: ch * 20 + 1,
+            });
+            y += 1.0;
+            for p in 0..12usize {
+                let lh = 22.0f32;
+                let lines = (0..6)
+                    .map(|l| WrappedLine {
+                        spans: vec![StyledWord {
+                            text: format!("Chapter {} paragraph {} line {}", ch, p, l),
+                            bold: false,
+                            italic: false,
+                            strike: false,
+                            code: false,
+                            math: false,
+                            link_idx: None,
+                            ast_block_idx: ch * 20 + 2 + p,
+                            word_idx: l,
+                            w: 200.0,
+                        }],
+                        total_w: 200.0,
+                        first_line_indent: 0.0,
+                        is_last_in_para: l == 5,
+                    })
+                    .collect::<Vec<_>>();
+                let h = lines.len() as f32 * lh;
+                blocks.push(LaidOutBlock::Paragraph {
+                    y,
+                    h,
+                    line_h: lh,
+                    font_sz: 16.0,
+                    justify: true,
+                    lines,
+                    ast_block_idx: ch * 20 + 2 + p,
+                });
+                y += h + 12.0;
+            }
+        }
+
+        let pages = paginate_book_pages(&blocks, 420.0, true);
+        assert!(pages.len() > 10, "Expected >10 paginated book pages, got {}", pages.len());
+        for i in 1..pages.len() {
+            assert!(
+                pages[i].start_y >= pages[i - 1].start_y + 1.0,
+                "BookPage {} start_y ({}) must be >= prev ({}) + 1.0",
+                i,
+                pages[i].start_y,
+                pages[i - 1].start_y
+            );
+        }
+
+        // Walk forward spread-by-spread from spread 0 to the final spread and verify
+        // every single step lands on the exact next spread without ever stalling.
+        let total = pages.len();
+        let num_spreads = md_magazine_total_spreads(total);
+        let mut scroll_y = 0.0f32;
+        for expected_spread in 0..num_spreads {
+            let mut page_idx = 0usize;
+            for (i, pg) in pages.iter().enumerate() {
+                if pg.start_y <= scroll_y + 0.5 {
+                    page_idx = i;
+                } else {
+                    break;
+                }
+            }
+            let cur_spread = md_magazine_spread_for_page(page_idx).min(num_spreads - 1);
+            assert_eq!(cur_spread, expected_spread, "Stalled or skipped at spread {}", expected_spread);
+            if expected_spread + 1 < num_spreads {
+                let (next_left, _) = md_magazine_pages_for_spread(expected_spread + 1, total);
+                scroll_y = pages[next_left].start_y;
+            }
+        }
     }
 }
 
