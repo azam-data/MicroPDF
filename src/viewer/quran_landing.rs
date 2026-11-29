@@ -213,8 +213,7 @@ impl<'a> PdfViewerApp<'a> {
                 let total_h = (end_y - (inner_y - scroll.max(0.0) as i32)).max(0);
                 (segs, None, total_h)
             }
-            QuranHit::TransScroll | QuranHit::TafsirScroll => {
-                let is_tafsir = pane == QuranHit::TafsirScroll;
+            QuranHit::TransScroll => {
                 let start_y = inner_y - scroll.max(0.0) as i32;
                 match self.quran_lang {
                     QuranLang::En => {
@@ -222,10 +221,7 @@ impl<'a> PdfViewerApp<'a> {
                             .ayahs
                             .iter()
                             .enumerate()
-                            .map(|(i, a)| {
-                                let txt = if is_tafsir { &a.en_tafsir } else { &a.en_trans };
-                                (i, format!("[{}] {}", a.num, txt))
-                            })
+                            .map(|(i, a)| (i, format!("[{}] {}", a.num, a.en_trans)))
                             .collect();
                         let (segs, end_y) = build_wrapped_segments(&items, area_x, area_w, start_y, q_body_lh, q_body_sz, pad_x, false);
                         (segs, None, (end_y - start_y).max(0))
@@ -235,10 +231,7 @@ impl<'a> PdfViewerApp<'a> {
                             .ayahs
                             .iter()
                             .enumerate()
-                            .map(|(i, a)| {
-                                let txt = if is_tafsir { &a.bn_tafsir } else { &a.bn_trans };
-                                (i, format!("[{}] {}", a.num, txt))
-                            })
+                            .map(|(i, a)| (i, format!("[{}] {}", a.num, a.bn_trans)))
                             .collect();
                         let (segs, end_y) = build_wrapped_segments(&items, area_x, area_w, start_y, q_body_lh, q_body_sz, pad_x, false);
                         (segs, None, (end_y - start_y).max(0))
@@ -248,10 +241,7 @@ impl<'a> PdfViewerApp<'a> {
                             .ayahs
                             .iter()
                             .enumerate()
-                            .map(|(i, a)| {
-                                let txt = if is_tafsir { &a.en_tafsir } else { &a.en_trans };
-                                (i, format!("[{}] {}", a.num, txt))
-                            })
+                            .map(|(i, a)| (i, format!("[{}] {}", a.num, a.en_trans)))
                             .collect();
                         let (mut segs, mid_y) = build_wrapped_segments(&en_items, area_x, area_w, start_y, q_body_lh, q_body_sz, pad_x, false);
                         let div_y = mid_y + (6.0 * s).round() as i32;
@@ -259,11 +249,48 @@ impl<'a> PdfViewerApp<'a> {
                             .ayahs
                             .iter()
                             .enumerate()
-                            .map(|(i, a)| {
-                                let txt = if is_tafsir { &a.bn_tafsir } else { &a.bn_trans };
-                                (i, format!("[{}] {}", a.num, txt))
-                            })
+                            .map(|(i, a)| (i, format!("[{}] {}", a.num, a.bn_trans)))
                             .collect();
+                        let (bn_segs, end_y) = build_wrapped_segments(&bn_items, area_x, area_w, div_y + (8.0 * s).round() as i32, q_body_lh, q_body_sz, pad_x, false);
+                        segs.extend(bn_segs);
+                        (segs, Some(div_y), (end_y - start_y).max(0))
+                    }
+                }
+            }
+            QuranHit::TafsirScroll => {
+                let start_y = inner_y - scroll.max(0.0) as i32;
+                let fmt_groups = |is_bn: bool| -> Vec<(usize, String)> {
+                    surah
+                        .tafsir_groups(is_bn)
+                        .into_iter()
+                        .map(|(st, en, txt)| {
+                            let a_st = surah.ayahs.get(st).map(|a| a.num).unwrap_or(st as u16 + 1);
+                            let a_en = surah.ayahs.get(en).map(|a| a.num).unwrap_or(en as u16 + 1);
+                            let tag = if a_st == a_en {
+                                format!("[{a_st}]")
+                            } else {
+                                format!("[{a_st}-{a_en}]")
+                            };
+                            (st, format!("{tag} {txt}"))
+                        })
+                        .collect()
+                };
+                match self.quran_lang {
+                    QuranLang::En => {
+                        let items = fmt_groups(false);
+                        let (segs, end_y) = build_wrapped_segments(&items, area_x, area_w, start_y, q_body_lh, q_body_sz, pad_x, false);
+                        (segs, None, (end_y - start_y).max(0))
+                    }
+                    QuranLang::Bn => {
+                        let items = fmt_groups(true);
+                        let (segs, end_y) = build_wrapped_segments(&items, area_x, area_w, start_y, q_body_lh, q_body_sz, pad_x, false);
+                        (segs, None, (end_y - start_y).max(0))
+                    }
+                    QuranLang::Both => {
+                        let en_items = fmt_groups(false);
+                        let (mut segs, mid_y) = build_wrapped_segments(&en_items, area_x, area_w, start_y, q_body_lh, q_body_sz, pad_x, false);
+                        let div_y = mid_y + (6.0 * s).round() as i32;
+                        let bn_items = fmt_groups(true);
                         let (bn_segs, end_y) = build_wrapped_segments(&bn_items, area_x, area_w, div_y + (8.0 * s).round() as i32, q_body_lh, q_body_sz, pad_x, false);
                         segs.extend(bn_segs);
                         (segs, Some(div_y), (end_y - start_y).max(0))
@@ -300,7 +327,12 @@ impl<'a> PdfViewerApp<'a> {
                 let inner_y = b.y + hdr_h + (4.0 * s).round() as i32;
                 let inner_h = b.h.saturating_sub(hdr_h as u32 + (6.0 * s).round() as u32) as i32;
                 let (segs, _, _) = self.build_pane_segments(&surah, pane, b.x, b.w, inner_y, 0.0, s);
-                if let Some(first) = segs.iter().find(|sg| sg.ayah_idx == sel_idx) {
+                let target_idx = if pane == QuranHit::TafsirScroll {
+                    surah.tafsir_group_start(sel_idx, self.quran_lang == QuranLang::Bn)
+                } else {
+                    sel_idx
+                };
+                if let Some(first) = segs.iter().find(|sg| sg.ayah_idx == target_idx) {
                     let rel_y = (first.y - inner_y).max(0);
                     let cur_scroll = match pane {
                         QuranHit::ArabicScroll => self.quran_ar_scroll,
@@ -741,9 +773,16 @@ impl<'a> PdfViewerApp<'a> {
                             fill_rect_clipped(buffer, buf_w, buf_h, b.x + (12.0 * s).round() as i32, dy, b.w.saturating_sub((24.0 * s).round() as u32), 1, pal.border);
                         }
                     }
+                    let tafsir_sel_en = surah.tafsir_group_start(sel_idx, false);
+                    let tafsir_sel_bn = surah.tafsir_group_start(sel_idx, true);
                     for seg in segs {
                         if seg.y + seg.h as i32 > inner_y && seg.y < inner_y + inner_h as i32 {
-                            if seg.ayah_idx == sel_idx {
+                            let is_sel = match self.quran_lang {
+                                QuranLang::En => seg.ayah_idx == tafsir_sel_en,
+                                QuranLang::Bn => seg.ayah_idx == tafsir_sel_bn,
+                                QuranLang::Both => seg.ayah_idx == tafsir_sel_en || seg.ayah_idx == tafsir_sel_bn,
+                            };
+                            if is_sel {
                                 let hi_y = seg.y.max(inner_y);
                                 let hi_h = (seg.y + seg.h as i32).min(inner_y + inner_h as i32) - hi_y;
                                 if hi_h > 2 {
@@ -771,7 +810,8 @@ impl<'a> PdfViewerApp<'a> {
                 let ar_lib_sz = (16.0 * s).clamp(13.0, 26.0);
                 for &(s_num, a_num) in &self.vault_data.quran_bookmarks {
                     if let Some(surah) = self.quran_surahs.iter().find(|su| su.num == s_num) {
-                        if let Some(a) = surah.ayahs.get(a_num.saturating_sub(1) as usize) {
+                        let a_idx = a_num.saturating_sub(1) as usize;
+                        if let Some(a) = surah.ayahs.get(a_idx) {
                             if by >= area.y && by + card_h <= area.y + area.h as i32 {
                                 fill_rounded_rect(buffer, buf_w, buf_h, area.x, by, item_w, card_h as u32, 8.0, pal.card_inner);
                                 stroke_rounded_rect(buffer, buf_w, buf_h, area.x, by, item_w, card_h as u32, 8.0, pal.border);
@@ -789,9 +829,9 @@ impl<'a> PdfViewerApp<'a> {
                                 draw_shaped_text_clipped(buffer, buf_w, buf_h, area.x + (12.0 * s).round() as i32, by + (56.0 * s).round() as i32, area.x + item_w as i32 - (12.0 * s).round() as i32, area.y, area.y + area.h as i32, tr, small_sz, pal.fg, false);
 
                                 let tj = if self.quran_lang == QuranLang::Bn {
-                                    format!("তাফসীর: {}", a.bn_tafsir)
+                                    format!("তাফসীর: {}", surah.tafsir_for_ayah(a_idx, true))
                                 } else {
-                                    format!("Tafsir: {}", a.en_tafsir)
+                                    format!("Tafsir: {}", surah.tafsir_for_ayah(a_idx, false))
                                 };
                                 draw_shaped_text_clipped(buffer, buf_w, buf_h, area.x + (12.0 * s).round() as i32, by + (78.0 * s).round() as i32, area.x + item_w as i32 - (12.0 * s).round() as i32, area.y, area.y + area.h as i32, &tj, small_sz, pal.muted, false);
                             }

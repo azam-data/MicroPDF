@@ -2,12 +2,16 @@
 //!
 //! Rasterizes shaped OpenType glyph IDs directly into the `softbuffer` `0x00RRGGBB`
 //! buffer using `ab_glyph`, with a strictly bounded glyph-alpha cache and lazy
-//! OS font loading (zero idle RAM when unused).
+//! embedded font decompression (zero idle RAM when unused).
 
 use ab_glyph::{Font, FontVec, Glyph, GlyphId, PxScale, ScaleFont};
 use std::collections::HashMap;
+use std::io::Read;
 use std::sync::{Mutex, OnceLock};
 use unicode_bidi::BidiInfo;
+
+static ARABIC_FONT_Z: &[u8] = include_bytes!("../../assets/arabic_regular.ttf.z");
+static BANGLA_FONT_Z: &[u8] = include_bytes!("../../assets/bangla_regular.ttf.z");
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ScriptKind {
@@ -47,6 +51,17 @@ struct ShapedCache {
 
 static SHAPED_CACHE: OnceLock<Mutex<ShapedCache>> = OnceLock::new();
 
+fn try_load_embedded_font(compressed: &[u8]) -> Option<ScriptFontSlot> {
+    let mut decoder = flate2::read::ZlibDecoder::new(compressed);
+    let mut raw = Vec::new();
+    decoder.read_to_end(&mut raw).ok()?;
+    let ab_font = FontVec::try_from_vec_and_index(raw.clone(), 0).ok()?;
+    if rustybuzz::Face::from_slice(&raw, 0).is_some() {
+        return Some(ScriptFontSlot { raw, ab_font });
+    }
+    None
+}
+
 fn try_load_font_paths(paths: &[&str]) -> Option<ScriptFontSlot> {
     for p in paths {
         if let Ok(raw) = std::fs::read(p) {
@@ -64,44 +79,34 @@ fn get_script_font(script: ScriptKind) -> Option<&'static ScriptFontSlot> {
     match script {
         ScriptKind::Arabic => ARABIC_FONT
             .get_or_init(|| {
-                try_load_font_paths(&[
-                    #[cfg(target_os = "windows")]
-                    r"C:\Windows\Fonts\trado.ttf",
-                    #[cfg(target_os = "windows")]
-                    r"C:\Windows\Fonts\segoeui.ttf",
-                    #[cfg(target_os = "windows")]
-                    r"C:\Windows\Fonts\arial.ttf",
-                    #[cfg(target_os = "macos")]
-                    "/System/Library/Fonts/GeezaPro.ttc",
-                    #[cfg(target_os = "macos")]
-                    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-                    #[cfg(target_os = "linux")]
-                    "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
-                    #[cfg(target_os = "linux")]
-                    "/usr/share/fonts/truetype/amiri/Amiri-Regular.ttf",
-                    #[cfg(target_os = "linux")]
-                    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                ])
+                try_load_embedded_font(ARABIC_FONT_Z).or_else(|| {
+                    try_load_font_paths(&[
+                        #[cfg(target_os = "windows")]
+                        r"C:\Windows\Fonts\trado.ttf",
+                        #[cfg(target_os = "windows")]
+                        r"C:\Windows\Fonts\segoeui.ttf",
+                        #[cfg(target_os = "macos")]
+                        "/System/Library/Fonts/GeezaPro.ttc",
+                        #[cfg(target_os = "linux")]
+                        "/usr/share/fonts/truetype/amiri/Amiri-Regular.ttf",
+                    ])
+                })
             })
             .as_ref(),
         ScriptKind::Bangla => BANGLA_FONT
             .get_or_init(|| {
-                try_load_font_paths(&[
-                    #[cfg(target_os = "windows")]
-                    r"C:\Windows\Fonts\Nirmala.ttf",
-                    #[cfg(target_os = "windows")]
-                    r"C:\Windows\Fonts\vrinda.ttf",
-                    #[cfg(target_os = "macos")]
-                    "/System/Library/Fonts/KohinoorBangla.ttc",
-                    #[cfg(target_os = "macos")]
-                    "/System/Library/Fonts/Supplemental/Bangla Sangam MN.ttc",
-                    #[cfg(target_os = "linux")]
-                    "/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf",
-                    #[cfg(target_os = "linux")]
-                    "/usr/share/fonts/truetype/lohit-bengali/Lohit-Bengali.ttf",
-                    #[cfg(target_os = "linux")]
-                    "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
-                ])
+                try_load_embedded_font(BANGLA_FONT_Z).or_else(|| {
+                    try_load_font_paths(&[
+                        #[cfg(target_os = "windows")]
+                        r"C:\Windows\Fonts\Nirmala.ttc",
+                        #[cfg(target_os = "windows")]
+                        r"C:\Windows\Fonts\Nirmala.ttf",
+                        #[cfg(target_os = "macos")]
+                        "/System/Library/Fonts/KohinoorBangla.ttc",
+                        #[cfg(target_os = "linux")]
+                        "/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf",
+                    ])
+                })
             })
             .as_ref(),
         ScriptKind::Latin => LATIN_FONT
@@ -119,6 +124,10 @@ fn get_script_font(script: ScriptKind) -> Option<&'static ScriptFontSlot> {
             })
             .as_ref(),
     }
+}
+
+pub fn has_script_font(script: ScriptKind) -> bool {
+    get_script_font(script).is_some()
 }
 
 pub fn detect_script(text: &str) -> ScriptKind {
@@ -171,11 +180,23 @@ fn shape_run(text: &str, script: ScriptKind, size_px: f32, rtl: bool) -> Vec<(u1
     out
 }
 
+static MEASURE_CACHE: OnceLock<Mutex<HashMap<(ScriptKind, u16, String), f32>>> = OnceLock::new();
+
 pub fn measure_shaped_text(text: &str, size_px: f32) -> f32 {
     let script = detect_script(text);
     if script == ScriptKind::Latin {
         return super::ui_draw::measure_text(text, size_px, false);
     }
+    let size_q4 = (size_px.clamp(8.0, 72.0) * 16.0).round() as u16;
+    if text.len() <= 96 {
+        let cache = MEASURE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(guard) = cache.lock() {
+            if let Some(&w) = guard.get(&(script, size_q4, text.to_string())) {
+                return w;
+            }
+        }
+    }
+    let snapped_px = (size_q4 as f32) / 16.0;
     let bidi = BidiInfo::new(text, None);
     let mut total = 0.0f32;
     for para in &bidi.paragraphs {
@@ -184,16 +205,26 @@ pub fn measure_shaped_text(text: &str, size_px: f32) -> f32 {
         for run in runs {
             let slice = &text[run.clone()];
             let rtl = levels[run.start].is_rtl();
-            for &(_, adv, _, _) in &shape_run(slice, script, size_px, rtl) {
+            for &(_, adv, _, _) in &shape_run(slice, script, snapped_px, rtl) {
                 total += adv;
             }
         }
     }
-    if total > 0.0 {
+    let measured = if total > 0.0 {
         total
     } else {
         super::ui_draw::measure_text(text, size_px, false)
+    };
+    if text.len() <= 96 {
+        let cache = MEASURE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(mut guard) = cache.lock() {
+            if guard.len() >= 8192 {
+                guard.clear();
+            }
+            guard.insert((script, size_q4, text.to_string()), measured);
+        }
     }
+    measured
 }
 
 /// Draws complex-script (Arabic RTL or Bangla) or Latin text clipped to
@@ -344,3 +375,33 @@ pub fn draw_shaped_text_clipped(
     }
     pen_x.round() as i32
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_bangla_and_arabic_fonts_load_and_shape() {
+        assert!(
+            get_script_font(ScriptKind::Bangla).is_some(),
+            "Embedded Kalpurush Bangla font must load"
+        );
+        assert!(
+            get_script_font(ScriptKind::Arabic).is_some(),
+            "Embedded Amiri Arabic font must load"
+        );
+
+        let bn_sample = "[1] বলুন, তিনিই আল্লাহ, একক।";
+        assert_eq!(detect_script(bn_sample), ScriptKind::Bangla);
+        let bn_shaped = shape_run(bn_sample, ScriptKind::Bangla, 16.0, false);
+        assert!(!bn_shaped.is_empty());
+        assert!(measure_shaped_text(bn_sample, 16.0) > 40.0);
+
+        let ar_sample = "قُلْ هُوَ ٱللَّهُ أَحَدٌ";
+        assert_eq!(detect_script(ar_sample), ScriptKind::Arabic);
+        let ar_shaped = shape_run(ar_sample, ScriptKind::Arabic, 22.0, true);
+        assert!(!ar_shaped.is_empty());
+        assert!(measure_shaped_text(ar_sample, 22.0) > 40.0);
+    }
+}
+

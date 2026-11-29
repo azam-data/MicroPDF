@@ -29,6 +29,72 @@ pub struct QuranSurah {
     pub ayahs: Vec<QuranAyah>,
 }
 
+impl QuranSurah {
+    /// Returns `(start_idx, end_idx_inclusive, text)` for each non-empty tafsir group.
+    /// Ibn Kathir frequently explains a consecutive range of ayahs under the first ayah of the group.
+    pub fn tafsir_groups(&self, is_bn: bool) -> Vec<(usize, usize, &str)> {
+        let mut starts: Vec<(usize, &str)> = Vec::new();
+        for (i, a) in self.ayahs.iter().enumerate() {
+            let txt = if is_bn { a.bn_tafsir.as_str() } else { a.en_tafsir.as_str() };
+            if !txt.is_empty() {
+                starts.push((i, txt));
+            }
+        }
+        let n = self.ayahs.len();
+        let mut groups = Vec::with_capacity(starts.len());
+        for (gi, &(start, txt)) in starts.iter().enumerate() {
+            let end = if gi + 1 < starts.len() {
+                starts[gi + 1].0.saturating_sub(1)
+            } else {
+                n.saturating_sub(1)
+            };
+            groups.push((start, end.max(start), txt));
+        }
+        groups
+    }
+
+    /// Returns the lead ayah index of the tafsir group covering `ayah_idx`.
+    pub fn tafsir_group_start(&self, ayah_idx: usize, is_bn: bool) -> usize {
+        if self.ayahs.is_empty() {
+            return 0;
+        }
+        let idx = ayah_idx.min(self.ayahs.len() - 1);
+        for i in (0..=idx).rev() {
+            let txt = if is_bn {
+                self.ayahs[i].bn_tafsir.as_str()
+            } else {
+                self.ayahs[i].en_tafsir.as_str()
+            };
+            if !txt.is_empty() {
+                return i;
+            }
+        }
+        0
+    }
+
+    /// Returns the tafsir text covering `ayah_idx` (resolving grouped commentaries).
+    pub fn tafsir_for_ayah(&self, ayah_idx: usize, is_bn: bool) -> &str {
+        if self.ayahs.is_empty() {
+            return "";
+        }
+        let start = self.tafsir_group_start(ayah_idx, is_bn);
+        let txt = if is_bn {
+            self.ayahs[start].bn_tafsir.as_str()
+        } else {
+            self.ayahs[start].en_tafsir.as_str()
+        };
+        if !txt.is_empty() {
+            return txt;
+        }
+        // Fallback to first non-empty tafsir in the surah if ayah 0 was empty
+        self.ayahs
+            .iter()
+            .map(|a| if is_bn { a.bn_tafsir.as_str() } else { a.en_tafsir.as_str() })
+            .find(|t| !t.is_empty())
+            .unwrap_or("")
+    }
+}
+
 fn unesc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars();
@@ -126,12 +192,14 @@ mod tests {
         let total_ayahs: usize = surahs.iter().map(|s| s.ayahs.len()).sum();
         assert_eq!(total_ayahs, 564);
         for s in &surahs {
-            for a in &s.ayahs {
+            assert!(!s.tafsir_groups(false).is_empty(), "Missing EN tafsir for surah {}", s.num);
+            assert!(!s.tafsir_groups(true).is_empty(), "Missing BN tafsir for surah {}", s.num);
+            for (i, a) in s.ayahs.iter().enumerate() {
                 assert!(!a.ar.is_empty());
                 assert!(!a.en_trans.is_empty());
-                assert!(!a.en_tafsir.is_empty());
                 assert!(!a.bn_trans.is_empty());
-                assert!(!a.bn_tafsir.is_empty());
+                assert!(!s.tafsir_for_ayah(i, false).is_empty(), "Missing EN tafsir for {}:{}", s.num, a.num);
+                assert!(!s.tafsir_for_ayah(i, true).is_empty(), "Missing BN tafsir for {}:{}", s.num, a.num);
             }
         }
         let d = daily_surah_num(2026, 11, 28, &surahs);

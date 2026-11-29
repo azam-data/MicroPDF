@@ -149,27 +149,25 @@ fn decompress_font(compressed: &[u8]) -> Option<FontVec> {
 fn load_os_fallback_font() -> Option<FontVec> {
     let candidates: &[&str] = &[
         #[cfg(target_os = "windows")]
-        r"C:\Windows\Fonts\Nirmala.ttf",
-        #[cfg(target_os = "windows")]
         r"C:\Windows\Fonts\segoeui.ttf",
         #[cfg(target_os = "windows")]
         r"C:\Windows\Fonts\arial.ttf",
+        #[cfg(target_os = "windows")]
+        r"C:\Windows\Fonts\Nirmala.ttc",
         #[cfg(target_os = "macos")]
         "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
         #[cfg(target_os = "macos")]
-        "/System/Library/Fonts/KohinoorBangla.ttc",
-        #[cfg(target_os = "macos")]
         "/System/Library/Fonts/Helvetica.ttc",
         #[cfg(target_os = "linux")]
-        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
-        #[cfg(target_os = "linux")]
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        #[cfg(target_os = "linux")]
+        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
         #[cfg(target_os = "linux")]
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     ];
     for path in candidates {
         if let Ok(bytes) = std::fs::read(path) {
-            if let Ok(font) = FontVec::try_from_vec(bytes) {
+            if let Ok(font) = FontVec::try_from_vec_and_index(bytes, 0) {
                 return Some(font);
             }
         }
@@ -606,6 +604,14 @@ pub fn measure_text_styled(text: &str, style: TextStyle) -> f32 {
     if text.is_empty() {
         return 0.0;
     }
+    if !text.is_ascii() {
+        let script = super::bidi_shaper::detect_script(text);
+        if script != super::bidi_shaper::ScriptKind::Latin
+            && super::bidi_shaper::has_script_font(script)
+        {
+            return super::bidi_shaper::measure_shaped_text(text, style.size_px);
+        }
+    }
     let (_, snapped_px) = snap_size_q4(style.size_px);
     let scale = PxScale::from(snapped_px);
     if style.family == FontFamily::CustomOs {
@@ -706,6 +712,27 @@ pub fn draw_text_styled_clipped(
     style: TextStyle,
     color: u32,
 ) -> i32 {
+    if !text.is_ascii() {
+        let script = super::bidi_shaper::detect_script(text);
+        if script != super::bidi_shaper::ScriptKind::Latin
+            && super::bidi_shaper::has_script_font(script)
+        {
+            return super::bidi_shaper::draw_shaped_text_clipped(
+                buffer,
+                buf_w,
+                buf_h,
+                x,
+                y_top,
+                max_x,
+                0,
+                buf_h as i32,
+                text,
+                style.size_px,
+                color,
+                script == super::bidi_shaper::ScriptKind::Arabic,
+            );
+        }
+    }
     let sr = (color >> 16) & 0xFF;
     let sg = (color >> 8) & 0xFF;
     let sb = color & 0xFF;
