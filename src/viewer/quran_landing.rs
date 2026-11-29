@@ -245,7 +245,7 @@ impl<'a> PdfViewerApp<'a> {
         let hdr_h = (20.0 * s).round() as i32;
         let pad_v = (9.0 * s).round() as i32;
         let card_gap = (8.0 * s).round() as i32;
-        let text_max_w = (area_w as f32 - (44.0 * s)).max(80.0);
+        let text_max_w = (area_w as f32 - (58.0 * s)).max(80.0);
 
         let mut cards = Vec::with_capacity(surah.ayahs.len());
         let mut y = start_y;
@@ -288,7 +288,7 @@ impl<'a> PdfViewerApp<'a> {
         let hdr_h = (22.0 * s).round() as i32;
         let pad_v = (10.0 * s).round() as i32;
         let card_gap = (10.0 * s).round() as i32;
-        let text_max_w = (area_w as f32 - (44.0 * s)).max(80.0);
+        let text_max_w = (area_w as f32 - (58.0 * s)).max(80.0);
 
         let mut cards = Vec::new();
         let mut y = start_y;
@@ -1350,7 +1350,7 @@ impl<'a> PdfViewerApp<'a> {
                     fill_rounded_rect(buffer, buf_w, buf_h, ax + (12.0 * s).round() as i32, ay + (9.0 * s).round() as i32, (4.0 * s).round().max(3.0) as u32, (14.0 * s).round() as u32, 2.0, pal.bookmark);
                     let surah_up = format!("SURAH {} • ", surah.name_en.to_uppercase());
                     let tx_end = draw_text(buffer, buf_w, buf_h, ax + (22.0 * s).round() as i32, ay + (9.0 * s).round() as i32, &surah_up, small_sz, pal.muted, true);
-                    draw_shaped_text_clipped(buffer, buf_w, buf_h, tx_end, ay + (7.0 * s).round() as i32, ax + aw as i32 - (260.0 * s).round() as i32, ay, ay + hdr_h, &surah.name_ar, body_sz, pal.muted, true);
+                    draw_shaped_text_clipped(buffer, buf_w, buf_h, tx_end, ay + (5.0 * s).round() as i32, ax + aw as i32 - (260.0 * s).round() as i32, ay, ay + hdr_h, &surah.name_ar, (15.5 * s).clamp(13.0, 22.0), pal.muted, true);
 
                     // Right header: Panes toggle pills + Makkiyah badge + Hide button
                     if let Some(b) = lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::ToggleTrans)) {
@@ -1386,30 +1386,37 @@ impl<'a> PdfViewerApp<'a> {
                         draw_text(buffer, buf_w, buf_h, hide_b.x + ((hide_b.w as f32 - lw) * 0.5).round() as i32, hide_b.y + (4.0 * s).round() as i32, "Hide", tiny_sz, pal.muted, false);
                     }
 
-                    // Body: Centered Golden Bismillah + Centered Arabic Verses
+                    // Body: Centered Golden Bismillah + Centered Arabic Verses (vertically centered when fitting)
                     let body_y = ay + hdr_h + (4.0 * s).round() as i32;
                     let body_h = ah.saturating_sub((hdr_h + foot_h + (8.0 * s).round() as i32) as u32);
                     let bismillah = "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ";
-                    let bis_sz = (ar_sz * 0.88).clamp(14.0, 34.0);
+                    let bis_sz = (ar_sz * 0.84).clamp(14.0, 32.0);
                     let bis_h = (ar_sz * 1.45).round() as i32;
-                    let bis_y = body_y + (2.0 * s).round() as i32 - self.quran_ar_scroll.max(0.0) as i32;
-                    if bis_y + bis_h > body_y && bis_y < body_y + body_h as i32 {
-                        let bw_txt = measure_shaped_text(bismillah, bis_sz);
-                        let bx_c = ax + ((aw as f32 - bw_txt) * 0.5).round() as i32;
-                        draw_shaped_text_clipped(buffer, buf_w, buf_h, bx_c, bis_y, ax + aw as i32 - 12, body_y, body_y + body_h as i32, bismillah, bis_sz, pal.bookmark, true);
-                    }
-
                     let items: Vec<(usize, String)> = surah
                         .ayahs
                         .iter()
                         .enumerate()
                         .map(|(i, a)| (i, format!("{} ﴿{}﴾", a.ar, to_arabic_digits(a.num as usize))))
                         .collect();
-                    let line_h = (ar_sz * 1.75).round() as i32;
-                    let start_y = body_y + bis_h - self.quran_ar_scroll.max(0.0) as i32;
-                    let (segs, end_y) = build_centered_arabic_segments(&items, ax, aw, start_y, line_h, ar_sz, (16.0 * s).round() as i32);
-                    let total_h = (end_y - (body_y - self.quran_ar_scroll.max(0.0) as i32)).max(0) as f32;
-                    for seg in segs {
+                    let line_h = (ar_sz * 1.72).round() as i32;
+                    let (probe_segs, probe_end_y) = build_centered_arabic_segments(&items, ax, aw, 0, line_h, ar_sz, (16.0 * s).round() as i32);
+                    let content_h = bis_h + probe_end_y;
+                    let v_off = if (content_h as u32) < body_h {
+                        ((body_h as i32 - content_h) / 2).max(0)
+                    } else {
+                        0
+                    };
+                    let bis_y = body_y + v_off - self.quran_ar_scroll.max(0.0) as i32;
+                    if bis_y + bis_h > body_y && bis_y < body_y + body_h as i32 {
+                        let bw_txt = measure_shaped_text(bismillah, bis_sz);
+                        let bx_c = ax + ((aw as f32 - bw_txt) * 0.5).round() as i32;
+                        draw_shaped_text_clipped(buffer, buf_w, buf_h, bx_c, bis_y, ax + aw as i32 - 12, body_y, body_y + body_h as i32, bismillah, bis_sz, pal.bookmark, true);
+                    }
+
+                    let shift_y = body_y + v_off + bis_h - self.quran_ar_scroll.max(0.0) as i32;
+                    let total_h = content_h.max(0) as f32;
+                    for mut seg in probe_segs {
+                        seg.y += shift_y;
                         if seg.y + seg.h as i32 > body_y && seg.y < body_y + body_h as i32 {
                             if seg.ayah_idx == sel_idx {
                                 let hi_y = seg.y.max(body_y);
@@ -1544,7 +1551,7 @@ impl<'a> PdfViewerApp<'a> {
                         }
                         let mut ly = c.y + pad_v + card_hdr_h;
                         for line in &c.lines {
-                            if ly + q_body_lh > body_y && ly < clip_bot {
+                            if ly >= body_y && ly + q_body_lh <= clip_bot {
                                 draw_shaped_text_clipped(buffer, buf_w, buf_h, text_x, ly, max_tx, body_y, clip_bot, line, q_body_sz, pal.fg, false);
                             }
                             ly += q_body_lh;
@@ -1556,7 +1563,7 @@ impl<'a> PdfViewerApp<'a> {
                             }
                             ly += (10.0 * s).round() as i32;
                             for line in &c.bn_lines {
-                                if ly + q_body_lh > body_y && ly < clip_bot {
+                                if ly >= body_y && ly + q_body_lh <= clip_bot {
                                     draw_shaped_text_clipped(buffer, buf_w, buf_h, text_x, ly, max_tx, body_y, clip_bot, line, q_body_sz, pal.fg, false);
                                 }
                                 ly += q_body_lh;
@@ -1656,12 +1663,12 @@ impl<'a> PdfViewerApp<'a> {
                         let text_x = card_x + (13.0 * s).round() as i32;
                         let max_tx = card_x + card_w as i32 - (10.0 * s).round() as i32;
                         let hy = c.y + pad_v;
-                        if hy + (16.0 * s).round() as i32 > body_y && hy < clip_bot {
+                        if hy >= body_y && hy + (16.0 * s).round() as i32 <= clip_bot {
                             draw_shaped_text_clipped(buffer, buf_w, buf_h, text_x, hy, max_tx, body_y, clip_bot, &c.header, small_sz, hdr_col, false);
                         }
                         let mut ly = c.y + pad_v + card_hdr_h;
                         for line in &c.lines {
-                            if ly + q_body_lh > body_y && ly < clip_bot {
+                            if ly >= body_y && ly + q_body_lh <= clip_bot {
                                 draw_shaped_text_clipped(buffer, buf_w, buf_h, text_x, ly, max_tx, body_y, clip_bot, line, q_body_sz, pal.fg, false);
                             }
                             ly += q_body_lh;
@@ -1775,3 +1782,54 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::PdfEngine;
+    use crate::viewer::state::ReadingFilter;
+    use std::path::PathBuf;
+
+    fn save_argb_png(buf: &[u32], w: u32, h: u32, path: &std::path::Path) {
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for &px in buf {
+            rgba.push(((px >> 16) & 0xFF) as u8);
+            rgba.push(((px >> 8) & 0xFF) as u8);
+            rgba.push((px & 0xFF) as u8);
+            rgba.push(255);
+        }
+        let img = image::RgbaImage::from_raw(w, h, rgba).expect("valid rgba image");
+        img.save(path).expect("save snapshot png");
+    }
+
+    #[test]
+    fn snapshot_quran_landing_light_and_dark() {
+        let Ok(out_dir) = std::env::var("MICROPDF_SNAPSHOT_DIR") else {
+            return;
+        };
+        let Ok(engine) = PdfEngine::new() else {
+            return;
+        };
+        let mut app = PdfViewerApp::new(&engine, None).expect("app");
+        app.landing_page_mode = LandingPageMode::QuranAmpara;
+        app.vault_stealth_hidden = false;
+        app.quran_active_surah = 108;
+        app.recent_files = vec![
+            PathBuf::from("C:/Docs/Holy-Quran-Hafs-Madina.pdf"),
+            PathBuf::from("C:/Docs/Tafsir_Ibn_Kathir_Vol1.pdf"),
+            PathBuf::from("C:/Docs/Tajweed_Rules_Summary.pdf"),
+        ];
+
+        let (w, h) = (1280u32, 960u32);
+        let mut buf = vec![0u32; (w * h) as usize];
+
+        app.reading_filter = ReadingFilter::Normal;
+        app.render_frame_into_buffer(&mut buf, w, h, 1.0);
+        save_argb_png(&buf, w, h, &PathBuf::from(&out_dir).join("quran_light_actual.png"));
+
+        app.reading_filter = ReadingFilter::DarkInvert;
+        app.render_frame_into_buffer(&mut buf, w, h, 1.0);
+        save_argb_png(&buf, w, h, &PathBuf::from(&out_dir).join("quran_dark_actual.png"));
+    }
+}
+

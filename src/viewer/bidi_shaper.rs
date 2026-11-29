@@ -180,9 +180,59 @@ fn shape_run(text: &str, script: ScriptKind, size_px: f32, rtl: bool) -> Vec<(u1
     out
 }
 
+fn char_strong_script(ch: char) -> Option<ScriptKind> {
+    let u = ch as u32;
+    if (0x0600..=0x06FF).contains(&u)
+        || (0x0750..=0x077F).contains(&u)
+        || (0x08A0..=0x08FF).contains(&u)
+        || (0xFB50..=0xFDFF).contains(&u)
+        || (0xFE70..=0xFEFF).contains(&u)
+        || (0xFD3E..=0xFD3F).contains(&u)
+    {
+        return Some(ScriptKind::Arabic);
+    }
+    if (0x0980..=0x09FF).contains(&u) {
+        return Some(ScriptKind::Bangla);
+    }
+    if ch.is_alphanumeric() {
+        return Some(ScriptKind::Latin);
+    }
+    None
+}
+
+fn split_script_runs(text: &str) -> Vec<(ScriptKind, &str)> {
+    let mut out = Vec::new();
+    let mut cur_script: Option<ScriptKind> = None;
+    let mut run_start = 0usize;
+
+    for (idx, ch) in text.char_indices() {
+        let strong = char_strong_script(ch);
+        if let Some(sc) = strong {
+            if let Some(cur) = cur_script {
+                if cur != sc {
+                    if idx > run_start {
+                        out.push((cur, &text[run_start..idx]));
+                    }
+                    run_start = idx;
+                    cur_script = Some(sc);
+                }
+            } else {
+                cur_script = Some(sc);
+            }
+        }
+    }
+    if run_start < text.len() {
+        out.push((cur_script.unwrap_or(ScriptKind::Latin), &text[run_start..]));
+    }
+    out
+}
+
 static MEASURE_CACHE: OnceLock<Mutex<HashMap<(ScriptKind, u16, String), f32>>> = OnceLock::new();
 
 pub fn measure_shaped_text(text: &str, size_px: f32) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
     let script = detect_script(text);
     if script == ScriptKind::Latin {
         return super::ui_draw::measure_text(text, size_px, false);
@@ -197,16 +247,29 @@ pub fn measure_shaped_text(text: &str, size_px: f32) -> f32 {
         }
     }
     let snapped_px = (size_q4 as f32) / 16.0;
-    let bidi = BidiInfo::new(text, None);
     let mut total = 0.0f32;
-    for para in &bidi.paragraphs {
-        let line_range = para.range.clone();
-        let (levels, runs) = bidi.visual_runs(para, line_range);
-        for run in runs {
-            let slice = &text[run.clone()];
-            let rtl = levels[run.start].is_rtl();
-            for &(_, adv, _, _) in &shape_run(slice, script, snapped_px, rtl) {
-                total += adv;
+    for (run_script, run_slice) in split_script_runs(text) {
+        if run_script == ScriptKind::Latin {
+            total += super::ui_draw::measure_text(run_slice, size_px, false);
+        } else {
+            let bidi = BidiInfo::new(
+                run_slice,
+                Some(if run_script == ScriptKind::Arabic {
+                    unicode_bidi::Level::rtl()
+                } else {
+                    unicode_bidi::Level::ltr()
+                }),
+            );
+            for para in &bidi.paragraphs {
+                let line_range = para.range.clone();
+                let (levels, runs) = bidi.visual_runs(para, line_range);
+                for run in runs {
+                    let slice = &run_slice[run.clone()];
+                    let rtl = levels[run.start].is_rtl();
+                    for &(_, adv, _, _) in &shape_run(slice, run_script, snapped_px, rtl) {
+                        total += adv;
+                    }
+                }
             }
         }
     }
@@ -244,30 +307,17 @@ pub fn draw_shaped_text_clipped(
     color: u32,
     base_rtl: bool,
 ) -> i32 {
-    let script = detect_script(text);
-    if script == ScriptKind::Latin {
+    let whole_script = detect_script(text);
+    if whole_script == ScriptKind::Latin {
         if y_top + (size_px.ceil() as i32) < clip_y0 || y_top >= clip_y1 {
             return x;
         }
         return super::ui_draw::draw_text_clipped(buffer, buf_w, buf_h, x, y_top, max_x, text, size_px, color, false);
     }
-    let Some(slot) = get_script_font(script) else {
-        return super::ui_draw::draw_text_clipped(buffer, buf_w, buf_h, x, y_top, max_x, text, size_px, color, false);
-    };
 
     let size_q4 = (size_px.clamp(8.0, 72.0) * 16.0).round() as u16;
     let snapped_px = (size_q4 as f32) / 16.0;
     let px_scale = PxScale::from(snapped_px);
-    let ascent = slot.ab_font.as_scaled(px_scale).ascent();
-
-    let bidi = BidiInfo::new(
-        text,
-        Some(if base_rtl {
-            unicode_bidi::Level::rtl()
-        } else {
-            unicode_bidi::Level::ltr()
-        }),
-    );
 
     let sr = (color >> 16) & 0xFF;
     let sg = (color >> 8) & 0xFF;
@@ -284,13 +334,53 @@ pub fn draw_shaped_text_clipped(
     });
 
     let mut pen_x = x as f32;
-    for para in &bidi.paragraphs {
-        let line_range = para.range.clone();
-        let (levels, runs) = bidi.visual_runs(para, line_range);
-        for run in runs {
-            let slice = &text[run.clone()];
-            let rtl = levels[run.start].is_rtl();
-            let shaped = shape_run(slice, script, snapped_px, rtl);
+    let mut script_runs = split_script_runs(text);
+    if base_rtl && script_runs.len() > 1 {
+        script_runs.reverse();
+    }
+
+    for (script, run_slice) in script_runs {
+        if script == ScriptKind::Latin {
+            if y_top + (size_px.ceil() as i32) >= y0_clip && y_top < y1_clip {
+                let end_x = super::ui_draw::draw_text_clipped(
+                    buffer,
+                    buf_w,
+                    buf_h,
+                    pen_x.round() as i32,
+                    y_top,
+                    max_x,
+                    run_slice,
+                    size_px,
+                    color,
+                    false,
+                );
+                pen_x = end_x as f32;
+            } else {
+                pen_x += super::ui_draw::measure_text(run_slice, size_px, false);
+            }
+            continue;
+        }
+        let Some(slot) = get_script_font(script) else {
+            let end_x = super::ui_draw::draw_text_clipped(buffer, buf_w, buf_h, pen_x.round() as i32, y_top, max_x, run_slice, size_px, color, false);
+            pen_x = end_x as f32;
+            continue;
+        };
+        let ascent = slot.ab_font.as_scaled(px_scale).ascent();
+        let bidi = BidiInfo::new(
+            run_slice,
+            Some(if script == ScriptKind::Arabic {
+                unicode_bidi::Level::rtl()
+            } else {
+                unicode_bidi::Level::ltr()
+            }),
+        );
+        for para in &bidi.paragraphs {
+            let line_range = para.range.clone();
+            let (levels, runs) = bidi.visual_runs(para, line_range);
+            for run in runs {
+                let slice = &run_slice[run.clone()];
+                let rtl = levels[run.start].is_rtl();
+                let shaped = shape_run(slice, script, snapped_px, rtl);
             for (gid, adv, x_off, y_off) in shaped {
                 let key = ShapedGlyphKey { script, gid, size_q4 };
                 let mut guard = cache_lock.lock().unwrap();
@@ -371,6 +461,7 @@ pub fn draw_shaped_text_clipped(
                 }
                 pen_x += adv;
             }
+        }
         }
     }
     pen_x.round() as i32

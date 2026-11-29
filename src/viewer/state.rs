@@ -2370,7 +2370,7 @@ impl<'a> PdfViewerApp<'a> {
             quran_active_surah: 0,
             quran_selected_ayah: 0,
             quran_lang: QuranLang::En,
-            quran_arabic_size: 20.0,
+            quran_arabic_size: 26.0,
             quran_show_library: false,
             quran_dropdown_open: false,
             quran_dropdown_scroll: 0,
