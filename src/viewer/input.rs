@@ -6662,6 +6662,19 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                     self.request_redraw();
                     return;
                 }
+                if let Some(splitter) = self.quran_drag_splitter {
+                    self.handle_quran_splitter_drag(
+                        splitter,
+                        position.x,
+                        position.y,
+                        win_w,
+                        win_h,
+                        top_bars_h,
+                        status_bar_h,
+                        sf,
+                    );
+                    return;
+                }
                 if self.md_editor.as_ref().is_some_and(|e| e.scrollbar_drag) {
                     if let Some((ex, ey, ew, eh)) = self.md_editor_rect(sidebar_w, top_bars_h, win_w, win_h, status_bar_h, sf) {
                         let zoom = self.zoom_level;
@@ -7191,8 +7204,20 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                         let grab = !pointer
                             && (self.mouse_mode == MouseMode::Hand
                                 || self.compare_mode.as_ref().is_some_and(|c| c.max_pan_x > 1.0 || c.max_scroll_y > 1.0));
-                        w.set_cursor(if new_hover == Some(UiHit::MdSplitDivider) {
+                        w.set_cursor(if new_hover == Some(UiHit::MdSplitDivider)
+                            || matches!(
+                                new_hover,
+                                Some(UiHit::Quran(QuranHit::DragSplitter(
+                                    QuranSplitter::Sidebar | QuranSplitter::PanesHorizontal
+                                )))
+                            )
+                        {
                             CursorIcon::ColResize
+                        } else if matches!(
+                            new_hover,
+                            Some(UiHit::Quran(QuranHit::DragSplitter(QuranSplitter::ArabicVertical)))
+                        ) {
+                            CursorIcon::RowResize
                         } else if pointer {
                             CursorIcon::Pointer
                         } else if grab {
@@ -7339,6 +7364,11 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                 }
                 if state == ElementState::Released && self.md_split_drag {
                     self.md_split_drag = false;
+                    self.request_redraw();
+                    return;
+                }
+                if state == ElementState::Released && self.quran_drag_splitter.is_some() {
+                    self.quran_drag_splitter = None;
                     self.request_redraw();
                     return;
                 }

@@ -1147,6 +1147,13 @@ pub(super) enum HomeHit {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum QuranSplitter {
+    Sidebar,
+    ArabicVertical,
+    PanesHorizontal,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum QuranHit {
     SurahDropdown,
     SurahOption(usize),
@@ -1158,6 +1165,10 @@ pub(super) enum QuranHit {
     NextAyah,
     ToggleBookmarkSelected,
     ReturnToday,
+    ToggleArabic,
+    ToggleTrans,
+    ToggleTafsir,
+    DragSplitter(QuranSplitter),
     SelectAyah(usize),
     OpenBookmark(usize),
     RemoveBookmark(usize),
@@ -1911,6 +1922,13 @@ pub struct PdfViewerApp<'a> {
     pub(super) quran_tr_scroll: f32,
     pub(super) quran_tj_scroll: f32,
     pub(super) quran_lib_scroll: f32,
+    pub(super) quran_show_arabic: bool,
+    pub(super) quran_show_trans: bool,
+    pub(super) quran_show_tafsir: bool,
+    pub(super) quran_sidebar_w: f32,
+    pub(super) quran_arabic_frac: f32,
+    pub(super) quran_split_ratio: f32,
+    pub(super) quran_drag_splitter: Option<QuranSplitter>,
     /// Declared in strict drop order: `surface` drops first, then `context`, then `window`.
     pub(super) surface: Option<Surface<Rc<Window>, Rc<Window>>>,
     pub(super) context: Option<SoftContext<Rc<Window>>>,
@@ -2361,6 +2379,13 @@ impl<'a> PdfViewerApp<'a> {
             quran_tr_scroll: 0.0,
             quran_tj_scroll: 0.0,
             quran_lib_scroll: 0.0,
+            quran_show_arabic: true,
+            quran_show_trans: true,
+            quran_show_tafsir: true,
+            quran_sidebar_w: 272.0,
+            quran_arabic_frac: 0.36,
+            quran_split_ratio: 0.48,
+            quran_drag_splitter: None,
             surface: None,
             context: None,
             window: None,

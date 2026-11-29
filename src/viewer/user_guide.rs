@@ -692,7 +692,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 5,
-                text: "A deterministic daily Surah is selected each morning, or pick any Surah (78-114) from the dropdown or Random button. Switch between EN, বাংলা, or Both, click any ayah across the Arabic, Translation, and Tafsir sections, and press Bookmark to save it to your Bookmark Library.",
+                text: "A deterministic daily Surah is selected each morning, or pick any Surah (78-114) from the dropdown or Random button. Switch between EN, বাংলা, or Both, drag the splitters to resize the sidebar, Arabic panel, or side-by-side Translation and Tafsir panes, toggle any pane on or off, click any ayah card to synchronize all panes, and press Bookmark to save it to your Bookmark Library.",
             },
             GuideBlock::Tip(
                 "Both the Today tab and the Ampara Quran widget automatically adapt to all 6 Reading Modes (Normal, E-Ink, Sepia, Sage, Dark, and Night) via the V key or bottom bar picker.",
