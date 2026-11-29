@@ -162,6 +162,11 @@ fn shape_run(text: &str, script: ScriptKind, size_px: f32, rtl: bool) -> Vec<(u1
     } else {
         rustybuzz::Direction::LeftToRight
     });
+    match script {
+        ScriptKind::Arabic => buf.set_script(rustybuzz::script::ARABIC),
+        ScriptKind::Bangla => buf.set_script(rustybuzz::script::BENGALI),
+        ScriptKind::Latin => buf.set_script(rustybuzz::script::LATIN),
+    }
     let output = rustybuzz::shape(&face, &[], buf);
     let upem = face.units_per_em().max(1) as f32;
     let scale = size_px / upem;
@@ -317,7 +322,6 @@ pub fn draw_shaped_text_clipped(
 
     let size_q4 = (size_px.clamp(8.0, 72.0) * 16.0).round() as u16;
     let snapped_px = (size_q4 as f32) / 16.0;
-    let px_scale = PxScale::from(snapped_px);
 
     let sr = (color >> 16) & 0xFF;
     let sg = (color >> 8) & 0xFF;
@@ -365,7 +369,9 @@ pub fn draw_shaped_text_clipped(
             pen_x = end_x as f32;
             continue;
         };
-        let ascent = slot.ab_font.as_scaled(px_scale).ascent();
+        let upem = slot.ab_font.units_per_em().unwrap_or(1000.0).max(1.0);
+        let ab_px_scale = PxScale::from(snapped_px * (slot.ab_font.height_unscaled() / upem));
+        let ascent = slot.ab_font.as_scaled(ab_px_scale).ascent();
         let bidi = BidiInfo::new(
             run_slice,
             Some(if script == ScriptKind::Arabic {
@@ -391,7 +397,7 @@ pub fn draw_shaped_text_clipped(
                     }
                     let glyph = Glyph {
                         id: GlyphId(gid),
-                        scale: px_scale,
+                        scale: ab_px_scale,
                         position: ab_glyph::point(0.0, ascent),
                     };
                     let bmp = if let Some(og) = slot.ab_font.outline_glyph(glyph) {

@@ -4,7 +4,9 @@
 //! side-by-side resizable Translation & Tafsir panes with per-ayah cards, and Bookmark Library).
 
 use crate::prayer_times::now_civil;
-use crate::quran_data::{daily_surah_num, load_ampara_surahs, to_arabic_digits, QuranSurah};
+use crate::quran_data::{
+    daily_surah_num, load_ampara_surahs, surah_revelation_and_page, to_arabic_digits, QuranSurah,
+};
 
 use super::bidi_shaper::{draw_shaped_text_clipped, measure_shaped_text};
 use super::overlays::OverlayHit;
@@ -49,6 +51,182 @@ struct CardBlock {
     lines: Vec<String>,
     /// Optional second language block (used in `Both` mode for Translation cards).
     bn_lines: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+enum TafsirBlock {
+    Paragraph(Vec<String>),
+    ArabicCallout(Vec<String>),
+}
+
+#[derive(Clone, Debug)]
+struct TafsirCardBlock {
+    ayah_idx: usize,
+    y: i32,
+    h: u32,
+    header: String,
+    blocks: Vec<TafsirBlock>,
+}
+
+fn format_recent_meta(path: &std::path::Path) -> String {
+    if let Ok(meta) = std::fs::metadata(path) {
+        let len = meta.len();
+        let size_str = if len >= 1024 * 1024 {
+            format!("{:.1} MB", len as f64 / (1024.0 * 1024.0))
+        } else if len >= 1024 {
+            format!("{:.0} KB", len as f64 / 1024.0)
+        } else {
+            format!("{len} B")
+        };
+        if let Ok(mtime) = meta.modified() {
+            if let Ok(elapsed) = mtime.elapsed() {
+                let secs = elapsed.as_secs();
+                let rel = if secs < 3600 {
+                    "Just now".to_string()
+                } else if secs < 86_400 {
+                    "Today".to_string()
+                } else if secs < 172_800 {
+                    "Yesterday".to_string()
+                } else if secs < 7 * 86_400 {
+                    format!("{} days ago", secs / 86_400)
+                } else if secs < 30 * 86_400 {
+                    format!("{} weeks ago", (secs / (7 * 86_400)).max(1))
+                } else {
+                    format!("{} months ago", (secs / (30 * 86_400)).max(1))
+                };
+                return format!("{size_str} • {rel}");
+            }
+        }
+        return size_str;
+    }
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_uppercase();
+    let parent = path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or("");
+    if ext.is_empty() {
+        parent.to_string()
+    } else if parent.is_empty() {
+        ext
+    } else {
+        format!("{ext} • {parent}")
+    }
+}
+
+fn is_arabic_quote_segment(s: &str) -> bool {
+    let ar_chars = s
+        .chars()
+        .filter(|&c| {
+            let u = c as u32;
+            (0x0600..=0x06FF).contains(&u) || (0xFB50..=0xFDFF).contains(&u) || (0xFE70..=0xFEFF).contains(&u)
+        })
+        .count();
+    ar_chars >= 12
+}
+
+/// Splits raw Ibn Kathir commentary into structured prose paragraphs and centered Arabic callout boxes.
+fn split_tafsir_raw_blocks(text: &str) -> Vec<(bool, String)> {
+    let mut out: Vec<(bool, String)> = Vec::new();
+    let mut rest = text.trim();
+
+    let push_prose = |prose: &str, dst: &mut Vec<(bool, String)>| {
+        let cleaned = prose.trim();
+        if cleaned.is_empty() {
+            return;
+        }
+        // Group every ~3 sentences into clean readable paragraphs
+        let mut cur = String::new();
+        let mut sent_count = 0usize;
+        for word in cleaned.split_whitespace() {
+            if !cur.is_empty() {
+                cur.push(' ');
+            }
+            cur.push_str(word);
+            if word.ends_with('.') || word.ends_with('।') || word.ends_with('?') || word.ends_with('!') {
+                sent_count += 1;
+                if sent_count >= 3 && cur.len() >= 140 {
+                    dst.push((false, std::mem::take(&mut cur)));
+                    sent_count = 0;
+                }
+            }
+        }
+        if !cur.trim().is_empty() {
+            dst.push((false, cur));
+        }
+    };
+
+    while let Some(open_idx) = rest.find('«') {
+        let before = &rest[..open_idx];
+        let after_open = &rest[open_idx + '«'.len_utf8()..];
+        if let Some(close_idx) = after_open.find('»') {
+            let quoted = after_open[..close_idx].trim();
+            if is_arabic_quote_segment(quoted) {
+                push_prose(before, &mut out);
+                out.push((true, quoted.to_string()));
+            } else {
+                let mut combined = before.to_string();
+                combined.push('«');
+                combined.push_str(quoted);
+                combined.push('»');
+                push_prose(&combined, &mut out);
+            }
+            rest = &after_open[close_idx + '»'.len_utf8()..];
+        } else {
+            break;
+        }
+    }
+    push_prose(rest, &mut out);
+    if out.is_empty() {
+        out.push((false, text.to_string()));
+    }
+    out
+}
+
+/// Draws an RTL Arabic line where verse medallions `﴿...﴾` are tinted in golden-amber.
+#[allow(clippy::too_many_arguments)]
+fn draw_arabic_with_gold_markers(
+    buffer: &mut [u32],
+    buf_w: u32,
+    buf_h: u32,
+    x: i32,
+    y_top: i32,
+    max_x: i32,
+    clip_y0: i32,
+    clip_y1: i32,
+    text: &str,
+    size_px: f32,
+    text_color: u32,
+    gold_color: u32,
+) {
+    // Split into (is_marker, slice) chunks; in RTL visual order, trailing markers appear on the LEFT.
+    let mut parts: Vec<(bool, &str)> = Vec::new();
+    let mut cur = text;
+    while let Some(s_idx) = cur.find('﴿') {
+        if s_idx > 0 {
+            parts.push((false, &cur[..s_idx]));
+        }
+        let after = &cur[s_idx..];
+        if let Some(e_idx) = after.find('﴾') {
+            let end = e_idx + '﴾'.len_utf8();
+            parts.push((true, &after[..end]));
+            cur = &after[end..];
+        } else {
+            parts.push((false, after));
+            cur = "";
+            break;
+        }
+    }
+    if !cur.is_empty() {
+        parts.push((false, cur));
+    }
+    if parts.len() <= 1 {
+        let col = if parts.first().is_some_and(|p| p.0) { gold_color } else { text_color };
+        draw_shaped_text_clipped(buffer, buf_w, buf_h, x, y_top, max_x, clip_y0, clip_y1, text, size_px, col, true);
+        return;
+    }
+    // Draw from left to right in visual RTL order (reverse logical order)
+    let mut pen_x = x;
+    for (is_marker, slice) in parts.into_iter().rev() {
+        let col = if is_marker { gold_color } else { text_color };
+        pen_x = draw_shaped_text_clipped(buffer, buf_w, buf_h, pen_x, y_top, max_x, clip_y0, clip_y1, slice, size_px, col, true);
+    }
 }
 
 fn pt_in(px: f64, py: f64, x: i32, y: i32, w: u32, h: u32) -> bool {
@@ -282,13 +460,18 @@ impl<'a> PdfViewerApp<'a> {
         area_w: u32,
         start_y: i32,
         s: f32,
-    ) -> (Vec<CardBlock>, i32) {
+    ) -> (Vec<TafsirCardBlock>, i32) {
         let body_sz = self.quran_body_px(s);
-        let body_lh = (body_sz * 1.52).round().max(16.0) as i32;
-        let hdr_h = (22.0 * s).round() as i32;
+        let body_lh = (body_sz * 1.50).round().max(16.0) as i32;
+        let ar_callout_sz = (body_sz * 1.18).clamp(13.0, 26.0);
+        let ar_callout_lh = (ar_callout_sz * 1.65).round().max(22.0) as i32;
+        let hdr_h = (24.0 * s).round() as i32;
         let pad_v = (10.0 * s).round() as i32;
+        let para_gap = (7.0 * s).round() as i32;
+        let callout_pad = (8.0 * s).round() as i32;
         let card_gap = (10.0 * s).round() as i32;
         let text_max_w = (area_w as f32 - (58.0 * s)).max(80.0);
+        let callout_max_w = (text_max_w - 22.0 * s).max(60.0);
 
         let mut cards = Vec::new();
         let mut y = start_y;
@@ -306,17 +489,32 @@ impl<'a> PdfViewerApp<'a> {
                 } else if a_st == a_en {
                     format!("Tafsir of Ayah {a_st} • Ibn Kathir")
                 } else {
-                    format!("Tafsir of Ayahs {a_st}–{a_en} • Ibn Kathir")
+                    format!("Context & Tafsir of Ayahs {a_st}–{a_en} • Ibn Kathir")
                 };
-                let lines = wrap_text_lines(txt, text_max_w, body_sz);
-                let h = pad_v + hdr_h + (lines.len() as i32 * body_lh) + pad_v;
-                cards.push(CardBlock {
+                let raw_blocks = split_tafsir_raw_blocks(txt);
+                let mut blocks = Vec::with_capacity(raw_blocks.len());
+                let mut h = pad_v + hdr_h;
+                for (bi, (is_ar, btxt)) in raw_blocks.into_iter().enumerate() {
+                    if bi > 0 {
+                        h += para_gap;
+                    }
+                    if is_ar {
+                        let lines = wrap_text_lines(&btxt, callout_max_w, ar_callout_sz);
+                        h += callout_pad * 2 + (lines.len() as i32 * ar_callout_lh);
+                        blocks.push(TafsirBlock::ArabicCallout(lines));
+                    } else {
+                        let lines = wrap_text_lines(&btxt, text_max_w, body_sz);
+                        h += lines.len() as i32 * body_lh;
+                        blocks.push(TafsirBlock::Paragraph(lines));
+                    }
+                }
+                h += pad_v;
+                cards.push(TafsirCardBlock {
                     ayah_idx: st,
                     y,
-                    h: h.max(44) as u32,
+                    h: h.max(48) as u32,
                     header,
-                    lines,
-                    bn_lines: Vec::new(),
+                    blocks,
                 });
                 y += h + card_gap;
             }
@@ -505,7 +703,15 @@ impl<'a> PdfViewerApp<'a> {
             hit: UiHit::Overlay(OverlayHit::WelcomeFavorites),
         });
 
-        // Left Recent Files rows
+        // Left Recent Files refresh icon + rows
+        let ref_sz = (18.0 * s).round() as u32;
+        hits.push(QuranHitBox {
+            x: cx + left_w as i32 - (10.0 * s).round() as i32 - ref_sz as i32,
+            y: recent_y + (6.0 * s).round() as i32,
+            w: ref_sz,
+            h: ref_sz,
+            hit: UiHit::Quran(QuranHit::RefreshRecent),
+        });
         let rec_list_y = recent_y + (34.0 * s).round() as i32;
         let rec_row_h = (34.0 * s).round() as i32;
         let max_rec = ((recent_h as i32 - (40.0 * s).round() as i32) / rec_row_h).clamp(1, 10) as usize;
@@ -519,35 +725,34 @@ impl<'a> PdfViewerApp<'a> {
             });
         }
 
-        // Right Row 1: Unified Single-Line Top Control Bar
-        let bar_h = (42.0 * s).round() as u32;
+        // Right Row 1: Unified Single-Line Top Control Bar (uniform 28px control height)
+        let bar_h = (44.0 * s).round() as u32;
         let topbar_rect = (rx, cy, rw, bar_h);
-        let ctrl_h = (26.0 * s).round() as u32;
+        let ctrl_h = (28.0 * s).round() as u32;
         let ctrl_y = cy + ((bar_h.saturating_sub(ctrl_h)) / 2) as i32;
         let inner_pad = (10.0 * s).round() as i32;
 
         // Right-aligned controls (anchored from right edge so nothing ever overlaps!)
         let mut r_cur = rx + rw as i32 - inner_pad;
-        let sz_w = (26.0 * s).round() as u32;
+        let sz_w = (28.0 * s).round() as u32;
         r_cur -= sz_w as i32;
         hits.push(QuranHitBox { x: r_cur, y: ctrl_y, w: sz_w, h: ctrl_h, hit: UiHit::Quran(QuranHit::ArabicSize(1)) });
         r_cur -= sz_w as i32;
         hits.push(QuranHitBox { x: r_cur, y: ctrl_y, w: sz_w, h: ctrl_h, hit: UiHit::Quran(QuranHit::ArabicSize(-1)) });
         r_cur -= (7.0 * s).round() as i32;
 
-        let bm_lib_w = (102.0 * s).round() as u32;
+        let bm_lib_w = (106.0 * s).round() as u32;
         r_cur -= bm_lib_w as i32;
         hits.push(QuranHitBox { x: r_cur, y: ctrl_y, w: bm_lib_w, h: ctrl_h, hit: UiHit::Quran(QuranHit::ToggleLibrary) });
         r_cur -= (7.0 * s).round() as i32;
 
-        let rand_w = (68.0 * s).round() as u32;
+        let rand_w = (76.0 * s).round() as u32;
         r_cur -= rand_w as i32;
         hits.push(QuranHitBox { x: r_cur, y: ctrl_y, w: rand_w, h: ctrl_h, hit: UiHit::Quran(QuranHit::Random) });
         r_cur -= (7.0 * s).round() as i32;
 
-        let lang_seg_w = (38.0 * s).round() as u32;
-        for (lang, idx) in [(QuranLang::Both, 0), (QuranLang::Bn, 1), (QuranLang::En, 2)] {
-            let _ = idx;
+        let lang_seg_w = (40.0 * s).round() as u32;
+        for lang in [QuranLang::Both, QuranLang::Bn, QuranLang::En] {
             r_cur -= lang_seg_w as i32;
             hits.push(QuranHitBox { x: r_cur, y: ctrl_y, w: lang_seg_w, h: ctrl_h, hit: UiHit::Quran(QuranHit::Lang(lang)) });
         }
@@ -999,6 +1204,9 @@ impl<'a> PdfViewerApp<'a> {
                     self.quran_show_arabic = true;
                 }
             }
+            QuranHit::RefreshRecent => {
+                self.recent_files.retain(|p| p.exists());
+            }
             QuranHit::DragSplitter(sp) => {
                 self.quran_drag_splitter = Some(sp);
             }
@@ -1173,6 +1381,23 @@ impl<'a> PdfViewerApp<'a> {
         fill_rounded_rect(buffer, buf_w, buf_h, rcx, rcy, rcw, rch, 8.0, pal.card);
         stroke_rounded_rect(buffer, buf_w, buf_h, rcx, rcy, rcw, rch, 8.0, pal.border);
         draw_text(buffer, buf_w, buf_h, rcx + (12.0 * s).round() as i32, rcy + (10.0 * s).round() as i32, "RECENT FILES", tiny_sz, pal.muted, true);
+        if let Some(ref_b) = lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::RefreshRecent)) {
+            let hovered = self.hovered_widget == Some(ref_b.hit);
+            if hovered {
+                fill_rounded_rect(buffer, buf_w, buf_h, ref_b.x, ref_b.y, ref_b.w, ref_b.h, 4.0, pal.card_inner);
+            }
+            let ico_sz = (11.0 * s).round() as u32;
+            draw_icon(
+                buffer,
+                buf_w,
+                buf_h,
+                UiIcon::Rotate,
+                ref_b.x + ((ref_b.w.saturating_sub(ico_sz)) / 2) as i32,
+                ref_b.y + ((ref_b.h.saturating_sub(ico_sz)) / 2) as i32,
+                ico_sz,
+                if hovered { pal.fg } else { pal.muted },
+            );
+        }
         fill_rect(buffer, buf_w, buf_h, rcx + 1, rcy + (28.0 * s).round() as i32, rcw.saturating_sub(2), 1, pal.border);
 
         if self.recent_files.is_empty() {
@@ -1194,8 +1419,7 @@ impl<'a> PdfViewerApp<'a> {
                         let tx = h.x + (24.0 * s).round() as i32;
                         let tr_name = truncate_ellipsis(name, (h.w as f32 - 30.0 * s).max(40.0), small_sz, true);
                         draw_text_clipped(buffer, buf_w, buf_h, tx, h.y + (4.0 * s).round() as i32, h.x + h.w as i32 - 6, &tr_name, small_sz, pal.fg, true);
-                        let parent = path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or("");
-                        let sub = if ext.is_empty() { parent.to_string() } else if parent.is_empty() { ext } else { format!("{ext} • {parent}") };
+                        let sub = format_recent_meta(path);
                         let tr_sub = truncate_ellipsis(&sub, (h.w as f32 - 30.0 * s).max(40.0), tiny_sz, false);
                         draw_text_clipped(buffer, buf_w, buf_h, tx, h.y + (18.0 * s).round() as i32, h.x + h.w as i32 - 6, &tr_sub, tiny_sz, pal.muted, false);
                     }
@@ -1220,6 +1444,7 @@ impl<'a> PdfViewerApp<'a> {
 
         let daily_num = self.daily_pick_num();
         let active_surah = self.active_surah();
+        let ctrl_text_y_off = (7.0 * s).round() as i32;
 
         // Surah Dropdown
         if let Some(b) = lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::SurahDropdown)) {
@@ -1229,8 +1454,8 @@ impl<'a> PdfViewerApp<'a> {
                 .map(|su| format!("{}. {} ({})", su.num, su.name_en, su.meaning_en))
                 .unwrap_or_else(|| "Select Surah".to_string());
             let tr = truncate_ellipsis(&label, (b.w as f32 - 24.0 * s).max(30.0), small_sz, true);
-            draw_text_clipped(buffer, buf_w, buf_h, b.x + (8.0 * s).round() as i32, b.y + (6.0 * s).round() as i32, b.x + b.w as i32 - (18.0 * s).round() as i32, &tr, small_sz, pal.fg, true);
-            draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronDown, b.x + b.w as i32 - (16.0 * s).round() as i32, b.y + (8.0 * s).round() as i32, (10.0 * s).round() as u32, pal.muted);
+            draw_text_clipped(buffer, buf_w, buf_h, b.x + (8.0 * s).round() as i32, b.y + ctrl_text_y_off, b.x + b.w as i32 - (18.0 * s).round() as i32, &tr, small_sz, pal.fg, true);
+            draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronDown, b.x + b.w as i32 - (16.0 * s).round() as i32, b.y + (9.0 * s).round() as i32, (10.0 * s).round() as u32, pal.muted);
         }
 
         // Ayah Nav + Bookmark Recessed Group
@@ -1246,12 +1471,12 @@ impl<'a> PdfViewerApp<'a> {
 
             let sel_1 = self.quran_selected_ayah + 1;
             let ayah_lbl = format!("Ayah {}:{}", self.quran_active_surah, sel_1);
-            draw_text_clipped(buffer, buf_w, buf_h, grp_x + (7.0 * s).round() as i32, prev_b.y + (6.0 * s).round() as i32, prev_b.x - 2, &ayah_lbl, small_sz, pal.accent, true);
+            draw_text_clipped(buffer, buf_w, buf_h, grp_x + (7.0 * s).round() as i32, prev_b.y + ctrl_text_y_off, prev_b.x - 2, &ayah_lbl, small_sz, pal.accent, true);
 
             let ico_sz = (10.0 * s).round() as u32;
             draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronLeft, prev_b.x + ((prev_b.w.saturating_sub(ico_sz)) / 2) as i32, prev_b.y + ((prev_b.h.saturating_sub(ico_sz)) / 2) as i32, ico_sz, pal.fg);
             draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronRight, next_b.x + ((next_b.w.saturating_sub(ico_sz)) / 2) as i32, next_b.y + ((next_b.h.saturating_sub(ico_sz)) / 2) as i32, ico_sz, pal.fg);
-            fill_rect(buffer, buf_w, buf_h, next_b.x + next_b.w as i32 + 2, prev_b.y + 4, 1, prev_b.h.saturating_sub(8), pal.border);
+            fill_rect(buffer, buf_w, buf_h, next_b.x + next_b.w as i32 + 2, prev_b.y + 5, 1, prev_b.h.saturating_sub(10), pal.border);
 
             let is_bm = self.is_ayah_bookmarked(self.quran_active_surah, sel_1 as u16);
             if is_bm {
@@ -1260,46 +1485,63 @@ impl<'a> PdfViewerApp<'a> {
             let st_ico = (11.0 * s).round() as u32;
             draw_icon(buffer, buf_w, buf_h, UiIcon::Star, bm_b.x + (5.0 * s).round() as i32, bm_b.y + ((bm_b.h.saturating_sub(st_ico)) / 2) as i32, st_ico, pal.bookmark);
             let bm_txt = if is_bm { "Saved" } else { "Bookmark" };
-            draw_text(buffer, buf_w, buf_h, bm_b.x + (19.0 * s).round() as i32, bm_b.y + (6.0 * s).round() as i32, bm_txt, small_sz, pal.bookmark, is_bm);
+            draw_text(buffer, buf_w, buf_h, bm_b.x + (19.0 * s).round() as i32, bm_b.y + ctrl_text_y_off, bm_txt, small_sz, pal.bookmark, is_bm);
         }
 
-        // Today's Pick Pill
+        // Today's Pick Pill (with star icon)
         if let Some(b) = lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::ReturnToday)) {
             let is_today = self.quran_active_surah == daily_num;
             let bg = if is_today { pal.bookmark_soft } else { pal.card_inner };
             let fg = if is_today { pal.bookmark } else { pal.accent };
             fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, (b.h as f32) * 0.5, bg);
             stroke_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, (b.h as f32) * 0.5, if is_today { pal.bookmark } else { pal.border });
+            let ico_sz = (10.0 * s).round() as u32;
             let lbl = if is_today { "Today's Pick" } else { "Daily Pick" };
             let lw = measure_text(lbl, tiny_sz, true);
-            draw_text(buffer, buf_w, buf_h, b.x + ((b.w as f32 - lw) * 0.5).round() as i32, b.y + (7.0 * s).round() as i32, lbl, tiny_sz, fg, true);
+            let total_w = ico_sz as f32 + 4.0 * s + lw;
+            let sx_p = b.x + ((b.w as f32 - total_w) * 0.5).round() as i32;
+            draw_icon(buffer, buf_w, buf_h, UiIcon::Star, sx_p, b.y + ((b.h.saturating_sub(ico_sz)) / 2) as i32, ico_sz, fg);
+            draw_text(buffer, buf_w, buf_h, sx_p + ico_sz as i32 + (4.0 * s).round() as i32, b.y + (8.0 * s).round() as i32, lbl, tiny_sz, fg, true);
         }
 
-        // Language Segmented Control (EN | বাংলা | Both)
+        // Connected Language Segmented Control [ EN | বাংলা | Both ]
+        if let (Some(en_b), Some(both_b)) = (
+            lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::Lang(QuranLang::En))),
+            lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::Lang(QuranLang::Both))),
+        ) {
+            let seg_w = (both_b.x + both_b.w as i32 - en_b.x) as u32;
+            fill_rounded_rect(buffer, buf_w, buf_h, en_b.x, en_b.y, seg_w, en_b.h, 6.0, pal.card_inner);
+            stroke_rounded_rect(buffer, buf_w, buf_h, en_b.x, en_b.y, seg_w, en_b.h, 6.0, pal.border);
+        }
         for (lang, lbl) in [(QuranLang::En, "EN"), (QuranLang::Bn, "বাংলা"), (QuranLang::Both, "Both")] {
             if let Some(b) = lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::Lang(lang))) {
                 let active = self.quran_lang == lang;
-                fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 5.0, if active { pal.accent } else { pal.card_inner });
-                if !active {
-                    stroke_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 5.0, pal.border);
+                if active {
+                    fill_rounded_rect(buffer, buf_w, buf_h, b.x + 2, b.y + 2, b.w.saturating_sub(4), b.h.saturating_sub(4), 4.0, pal.accent);
+                } else if lang != QuranLang::En {
+                    fill_rect(buffer, buf_w, buf_h, b.x, b.y + 6, 1, b.h.saturating_sub(12), pal.border);
                 }
                 let col = if active { 0x00FFFFFF } else { pal.muted };
                 if lang == QuranLang::Bn {
                     let lw = measure_shaped_text(lbl, small_sz);
-                    draw_shaped_text_clipped(buffer, buf_w, buf_h, b.x + ((b.w as f32 - lw) * 0.5).round() as i32, b.y + (5.0 * s).round() as i32, b.x + b.w as i32 - 2, b.y, b.y + b.h as i32, lbl, small_sz, col, false);
+                    draw_shaped_text_clipped(buffer, buf_w, buf_h, b.x + ((b.w as f32 - lw) * 0.5).round() as i32, b.y + (6.0 * s).round() as i32, b.x + b.w as i32 - 2, b.y, b.y + b.h as i32, lbl, small_sz, col, false);
                 } else {
                     let lw = measure_text(lbl, small_sz, active);
-                    draw_text(buffer, buf_w, buf_h, b.x + ((b.w as f32 - lw) * 0.5).round() as i32, b.y + (6.0 * s).round() as i32, lbl, small_sz, col, active);
+                    draw_text(buffer, buf_w, buf_h, b.x + ((b.w as f32 - lw) * 0.5).round() as i32, b.y + ctrl_text_y_off, lbl, small_sz, col, active);
                 }
             }
         }
 
-        // Random Button
+        // Random Button (with icon)
         if let Some(b) = lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::Random)) {
             fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 6.0, pal.card_inner);
             stroke_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 6.0, pal.border);
+            let ico_sz = (11.0 * s).round() as u32;
             let lw = measure_text("Random", small_sz, false);
-            draw_text(buffer, buf_w, buf_h, b.x + ((b.w as f32 - lw) * 0.5).round() as i32, b.y + (6.0 * s).round() as i32, "Random", small_sz, pal.fg, false);
+            let total_w = ico_sz as f32 + 4.0 * s + lw;
+            let sx_r = b.x + ((b.w as f32 - total_w) * 0.5).round() as i32;
+            draw_icon(buffer, buf_w, buf_h, UiIcon::Rotate, sx_r, b.y + ((b.h.saturating_sub(ico_sz)) / 2) as i32, ico_sz, pal.muted);
+            draw_text(buffer, buf_w, buf_h, sx_r + ico_sz as i32 + (4.0 * s).round() as i32, b.y + ctrl_text_y_off, "Random", small_sz, pal.fg, false);
         }
 
         // Bookmarks [N] Button
@@ -1309,24 +1551,29 @@ impl<'a> PdfViewerApp<'a> {
             stroke_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 6.0, if active { pal.bookmark } else { pal.border });
             let ico_sz = (11.0 * s).round() as u32;
             draw_icon(buffer, buf_w, buf_h, UiIcon::Star, b.x + (7.0 * s).round() as i32, b.y + ((b.h.saturating_sub(ico_sz)) / 2) as i32, ico_sz, pal.bookmark);
-            draw_text(buffer, buf_w, buf_h, b.x + (21.0 * s).round() as i32, b.y + (6.0 * s).round() as i32, "Bookmarks", small_sz, pal.bookmark, active);
+            draw_text(buffer, buf_w, buf_h, b.x + (21.0 * s).round() as i32, b.y + ctrl_text_y_off, "Bookmarks", small_sz, pal.bookmark, active);
             let cnt = format!("{}", self.vault_data.quran_bookmarks.len());
             let cw_pill = (measure_text(&cnt, tiny_sz, true) + 9.0 * s).max(16.0 * s).round() as u32;
             let px_c = b.x + b.w as i32 - cw_pill as i32 - (5.0 * s).round() as i32;
-            let py_c = b.y + (5.0 * s).round() as i32;
-            let ph_c = b.h.saturating_sub((10.0 * s).round() as u32);
+            let py_c = b.y + (6.0 * s).round() as i32;
+            let ph_c = b.h.saturating_sub((12.0 * s).round() as u32);
             fill_rounded_rect(buffer, buf_w, buf_h, px_c, py_c, cw_pill, ph_c, (ph_c as f32) * 0.5, pal.bookmark_soft);
             let cnt_w = measure_text(&cnt, tiny_sz, true);
             draw_text(buffer, buf_w, buf_h, px_c + ((cw_pill as f32 - cnt_w) * 0.5).round() as i32, py_c + (2.0 * s).round() as i32, &cnt, tiny_sz, pal.bookmark, true);
         }
 
-        // A- / A+ Stepper
-        for (delta, lbl) in [(-1i8, "A-"), (1i8, "A+")] {
-            if let Some(b) = lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::ArabicSize(delta))) {
-                fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 5.0, pal.card_inner);
-                stroke_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 5.0, pal.border);
+        // Connected A- | A+ Stepper
+        if let (Some(minus_b), Some(plus_b)) = (
+            lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::ArabicSize(-1))),
+            lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::ArabicSize(1))),
+        ) {
+            let st_w = (plus_b.x + plus_b.w as i32 - minus_b.x) as u32;
+            fill_rounded_rect(buffer, buf_w, buf_h, minus_b.x, minus_b.y, st_w, minus_b.h, 6.0, pal.card_inner);
+            stroke_rounded_rect(buffer, buf_w, buf_h, minus_b.x, minus_b.y, st_w, minus_b.h, 6.0, pal.border);
+            fill_rect(buffer, buf_w, buf_h, plus_b.x, minus_b.y + 6, 1, minus_b.h.saturating_sub(12), pal.border);
+            for (b, lbl) in [(minus_b, "A-"), (plus_b, "A+")] {
                 let lw = measure_text(lbl, small_sz, true);
-                draw_text(buffer, buf_w, buf_h, b.x + ((b.w as f32 - lw) * 0.5).round() as i32, b.y + (6.0 * s).round() as i32, lbl, small_sz, pal.fg, true);
+                draw_text(buffer, buf_w, buf_h, b.x + ((b.w as f32 - lw) * 0.5).round() as i32, b.y + ctrl_text_y_off, lbl, small_sz, pal.fg, true);
             }
         }
 
@@ -1335,6 +1582,7 @@ impl<'a> PdfViewerApp<'a> {
         // =====================================================================
         let hdr_h = (32.0 * s).round() as i32;
         let foot_h = (24.0 * s).round() as i32;
+        let gold_marker_col = if matches!(self.reading_filter, super::state::ReadingFilter::DarkInvert | super::state::ReadingFilter::NightAmber) { 0x00F59E0B } else { 0x00D97706 };
 
         if !self.quran_show_library {
             if let Some(surah) = active_surah {
@@ -1347,58 +1595,64 @@ impl<'a> PdfViewerApp<'a> {
                     fill_rect(buffer, buf_w, buf_h, ax + 1, ay + hdr_h, aw.saturating_sub(2), 1, pal.border);
 
                     // Gold vertical accent pill + SURAH NAME • Arabic
-                    fill_rounded_rect(buffer, buf_w, buf_h, ax + (12.0 * s).round() as i32, ay + (9.0 * s).round() as i32, (4.0 * s).round().max(3.0) as u32, (14.0 * s).round() as u32, 2.0, pal.bookmark);
+                    fill_rounded_rect(buffer, buf_w, buf_h, ax + (12.0 * s).round() as i32, ay + (9.0 * s).round() as i32, (4.0 * s).round().max(3.0) as u32, (14.0 * s).round() as u32, 2.0, gold_marker_col);
                     let surah_up = format!("SURAH {} • ", surah.name_en.to_uppercase());
                     let tx_end = draw_text(buffer, buf_w, buf_h, ax + (22.0 * s).round() as i32, ay + (9.0 * s).round() as i32, &surah_up, small_sz, pal.muted, true);
-                    draw_shaped_text_clipped(buffer, buf_w, buf_h, tx_end, ay + (5.0 * s).round() as i32, ax + aw as i32 - (260.0 * s).round() as i32, ay, ay + hdr_h, &surah.name_ar, (15.5 * s).clamp(13.0, 22.0), pal.muted, true);
+                    draw_shaped_text_clipped(buffer, buf_w, buf_h, tx_end, ay + (5.0 * s).round() as i32, ax + aw as i32 - (280.0 * s).round() as i32, ay, ay + hdr_h, &surah.name_ar, (15.0 * s).clamp(12.0, 22.0), pal.muted, true);
 
-                    // Right header: Panes toggle pills + Makkiyah badge + Hide button
-                    if let Some(b) = lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::ToggleTrans)) {
-                        let lbl_x = b.x - (44.0 * s).round() as i32;
-                        draw_text(buffer, buf_w, buf_h, lbl_x, b.y + (4.0 * s).round() as i32, "Panes:", tiny_sz, pal.muted, true);
-                        fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 5.0, if self.quran_show_trans { pal.accent } else { pal.card_inner });
-                        if !self.quran_show_trans {
-                            stroke_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 5.0, pal.border);
+                    // Right header: Tactile recessed Panes: [● Translation] [● Tafsir] + Makkiyah badge + Hide button
+                    if let (Some(tr_b), Some(tf_b)) = (
+                        lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::ToggleTrans)),
+                        lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::ToggleTafsir)),
+                    ) {
+                        let lbl_x = tr_b.x - (44.0 * s).round() as i32;
+                        let grp_x = lbl_x - (6.0 * s).round() as i32;
+                        let grp_w = (tf_b.x + tf_b.w as i32 - grp_x) as u32 + (4.0 * s).round() as u32;
+                        fill_rounded_rect(buffer, buf_w, buf_h, grp_x, tr_b.y - 2, grp_w, tr_b.h + 4, 5.0, pal.card_inner);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, grp_x, tr_b.y - 2, grp_w, tr_b.h + 4, 5.0, pal.border);
+                        draw_text(buffer, buf_w, buf_h, lbl_x, tr_b.y + (4.0 * s).round() as i32, "Panes:", tiny_sz, pal.muted, true);
+
+                        for (b, on, lbl) in [(tr_b, self.quran_show_trans, "Translation"), (tf_b, self.quran_show_tafsir, "Tafsir")] {
+                            fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 4.0, if on { pal.accent } else { pal.card });
+                            if !on {
+                                stroke_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 4.0, pal.border);
+                            }
+                            let dot_sz = (5.0 * s).round().max(4.0) as u32;
+                            let lw = measure_text(lbl, tiny_sz, true);
+                            let total_w = dot_sz as f32 + 4.0 * s + lw;
+                            let sx_p = b.x + ((b.w as f32 - total_w) * 0.5).round() as i32;
+                            fill_rounded_rect(buffer, buf_w, buf_h, sx_p, b.y + ((b.h.saturating_sub(dot_sz)) / 2) as i32, dot_sz, dot_sz, (dot_sz as f32) * 0.5, if on { 0x00FFFFFF } else { pal.muted });
+                            draw_text(buffer, buf_w, buf_h, sx_p + dot_sz as i32 + (4.0 * s).round() as i32, b.y + (4.0 * s).round() as i32, lbl, tiny_sz, if on { 0x00FFFFFF } else { pal.muted }, true);
                         }
-                        let lw = measure_text("Translation", tiny_sz, true);
-                        draw_text(buffer, buf_w, buf_h, b.x + ((b.w as f32 - lw) * 0.5).round() as i32, b.y + (4.0 * s).round() as i32, "Translation", tiny_sz, if self.quran_show_trans { 0x00FFFFFF } else { pal.muted }, true);
-                    }
-                    if let Some(b) = lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::ToggleTafsir)) {
-                        fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 5.0, if self.quran_show_tafsir { pal.accent } else { pal.card_inner });
-                        if !self.quran_show_tafsir {
-                            stroke_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 5.0, pal.border);
-                        }
-                        let lw = measure_text("Tafsir", tiny_sz, true);
-                        draw_text(buffer, buf_w, buf_h, b.x + ((b.w as f32 - lw) * 0.5).round() as i32, b.y + (4.0 * s).round() as i32, "Tafsir", tiny_sz, if self.quran_show_tafsir { 0x00FFFFFF } else { pal.muted }, true);
                     }
                     if let Some(hide_b) = lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::ToggleArabic)) {
                         let rev = if surah.revelation.eq_ignore_ascii_case("makkah") { "Makkiyah" } else { "Madaniyah" };
                         let meta = format!("{rev} • {} Verses", surah.ayahs.len());
                         let mw = (measure_text(&meta, tiny_sz, false) + 14.0 * s).round() as u32;
                         let mx = hide_b.x - mw as i32 - (6.0 * s).round() as i32;
-                        fill_rounded_rect(buffer, buf_w, buf_h, mx, hide_b.y, mw, hide_b.h, 5.0, pal.card_inner);
-                        stroke_rounded_rect(buffer, buf_w, buf_h, mx, hide_b.y, mw, hide_b.h, 5.0, pal.border);
+                        fill_rounded_rect(buffer, buf_w, buf_h, mx, hide_b.y, mw, hide_b.h, 4.0, pal.card_inner);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, mx, hide_b.y, mw, hide_b.h, 4.0, pal.border);
                         draw_text(buffer, buf_w, buf_h, mx + (7.0 * s).round() as i32, hide_b.y + (4.0 * s).round() as i32, &meta, tiny_sz, pal.muted, false);
 
-                        fill_rounded_rect(buffer, buf_w, buf_h, hide_b.x, hide_b.y, hide_b.w, hide_b.h, 5.0, pal.card_inner);
-                        stroke_rounded_rect(buffer, buf_w, buf_h, hide_b.x, hide_b.y, hide_b.w, hide_b.h, 5.0, pal.border);
+                        fill_rounded_rect(buffer, buf_w, buf_h, hide_b.x, hide_b.y, hide_b.w, hide_b.h, 4.0, pal.card_inner);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, hide_b.x, hide_b.y, hide_b.w, hide_b.h, 4.0, pal.border);
                         let lw = measure_text("Hide", tiny_sz, false);
                         draw_text(buffer, buf_w, buf_h, hide_b.x + ((hide_b.w as f32 - lw) * 0.5).round() as i32, hide_b.y + (4.0 * s).round() as i32, "Hide", tiny_sz, pal.muted, false);
                     }
 
-                    // Body: Centered Golden Bismillah + Centered Arabic Verses (vertically centered when fitting)
+                    // Body: Centered Golden Bismillah + Centered Arabic Verses with Golden Ayah Medallions
                     let body_y = ay + hdr_h + (4.0 * s).round() as i32;
                     let body_h = ah.saturating_sub((hdr_h + foot_h + (8.0 * s).round() as i32) as u32);
                     let bismillah = "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ";
                     let bis_sz = (ar_sz * 0.84).clamp(14.0, 32.0);
-                    let bis_h = (ar_sz * 1.45).round() as i32;
+                    let bis_h = (ar_sz * 1.55).round() as i32;
                     let items: Vec<(usize, String)> = surah
                         .ayahs
                         .iter()
                         .enumerate()
                         .map(|(i, a)| (i, format!("{} ﴿{}﴾", a.ar, to_arabic_digits(a.num as usize))))
                         .collect();
-                    let line_h = (ar_sz * 1.72).round() as i32;
+                    let line_h = (ar_sz * 1.85).round() as i32;
                     let (probe_segs, probe_end_y) = build_centered_arabic_segments(&items, ax, aw, 0, line_h, ar_sz, (16.0 * s).round() as i32);
                     let content_h = bis_h + probe_end_y;
                     let v_off = if (content_h as u32) < body_h {
@@ -1410,7 +1664,7 @@ impl<'a> PdfViewerApp<'a> {
                     if bis_y + bis_h > body_y && bis_y < body_y + body_h as i32 {
                         let bw_txt = measure_shaped_text(bismillah, bis_sz);
                         let bx_c = ax + ((aw as f32 - bw_txt) * 0.5).round() as i32;
-                        draw_shaped_text_clipped(buffer, buf_w, buf_h, bx_c, bis_y, ax + aw as i32 - 12, body_y, body_y + body_h as i32, bismillah, bis_sz, pal.bookmark, true);
+                        draw_shaped_text_clipped(buffer, buf_w, buf_h, bx_c, bis_y, ax + aw as i32 - 12, body_y, body_y + body_h as i32, bismillah, bis_sz, gold_marker_col, true);
                     }
 
                     let shift_y = body_y + v_off + bis_h - self.quran_ar_scroll.max(0.0) as i32;
@@ -1424,19 +1678,33 @@ impl<'a> PdfViewerApp<'a> {
                                 if hi_h > 2 {
                                     fill_rounded_rect(buffer, buf_w, buf_h, seg.x - 4, hi_y, seg.w + 8, hi_h as u32, 5.0, pal.accent_soft);
                                     if seg.y + seg.h as i32 <= body_y + body_h as i32 {
-                                        fill_rect(buffer, buf_w, buf_h, seg.x - 4, seg.y + seg.h as i32 - 2, seg.w + 8, 2, pal.bookmark);
+                                        fill_rect(buffer, buf_w, buf_h, seg.x - 4, seg.y + seg.h as i32 - 2, seg.w + 8, 2, gold_marker_col);
                                     }
                                 }
                             }
-                            draw_shaped_text_clipped(buffer, buf_w, buf_h, seg.x, seg.y, ax + aw as i32 - 12, body_y, body_y + body_h as i32, &seg.text, ar_sz, pal.fg, true);
+                            draw_arabic_with_gold_markers(
+                                buffer,
+                                buf_w,
+                                buf_h,
+                                seg.x,
+                                seg.y,
+                                ax + aw as i32 - 12,
+                                body_y,
+                                body_y + body_h as i32,
+                                &seg.text,
+                                ar_sz,
+                                pal.fg,
+                                gold_marker_col,
+                            );
                         }
                     }
                     draw_pane_scrollbar(buffer, buf_w, buf_h, ax, body_y, aw, body_h, self.quran_ar_scroll, total_h, pal.border);
 
-                    // Footer bar
+                    // Footer bar with exact Revelation Order • Juz 30 • Page N
                     let fy = ay + ah as i32 - foot_h;
                     fill_rect(buffer, buf_w, buf_h, ax + 1, fy, aw.saturating_sub(2), 1, pal.border);
-                    let foot_l = format!("Juz 30 (Ampara) • Surah {} • {} Verses", surah.num, surah.ayahs.len());
+                    let (rev_ord, mushaf_page) = surah_revelation_and_page(surah.num);
+                    let foot_l = format!("Revelation Order: {rev_ord} • Juz 30 • Page {mushaf_page}");
                     draw_text(buffer, buf_w, buf_h, ax + (12.0 * s).round() as i32, fy + (6.0 * s).round() as i32, &foot_l, tiny_sz, pal.muted, false);
                     let foot_r = "Rasm Uthmani";
                     let fr_w = measure_text(foot_r, tiny_sz, true);
@@ -1586,13 +1854,19 @@ impl<'a> PdfViewerApp<'a> {
                     let mid_x = vx + (vw as i32 / 2);
                     let mid_y = vy + (vh as i32 / 2);
                     fill_rect(buffer, buf_w, buf_h, mid_x, vy + 10, 1, vh.saturating_sub(20), if active { pal.accent } else { pal.border });
+                    let pill_w = (8.0 * s).round().max(7.0) as u32;
+                    let pill_h = (36.0 * s).round() as u32;
+                    let px_p = mid_x - (pill_w as i32 / 2);
+                    let py_p = mid_y - (pill_h as i32 / 2);
+                    fill_rounded_rect(buffer, buf_w, buf_h, px_p, py_p, pill_w, pill_h, (pill_w as f32) * 0.5, pal.card);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, px_p, py_p, pill_w, pill_h, (pill_w as f32) * 0.5, if active { pal.accent } else { pal.border });
                     let dot_col = if active { pal.accent } else { pal.muted };
                     for d in -1i32..=1 {
                         fill_rounded_rect(buffer, buf_w, buf_h, mid_x - 1, mid_y + d * (7.0 * s).round() as i32 - 1, 3, 3, 1.5, dot_col);
                     }
                 }
 
-                // 3E. Right Bottom Pane: TAFSIR (Structured Ibn Kathir Cards)
+                // 3E. Right Bottom Pane: TAFSIR (Structured Ibn Kathir Reading & Callout Cards)
                 if let Some((jx, jy, jw, jh)) = lay.tafsir_rect {
                     fill_rounded_rect(buffer, buf_w, buf_h, jx, jy, jw, jh, 8.0, pal.card);
                     stroke_rounded_rect(buffer, buf_w, buf_h, jx, jy, jw, jh, 8.0, pal.border);
@@ -1623,7 +1897,7 @@ impl<'a> PdfViewerApp<'a> {
                     let lr_w = measure_shaped_text(lang_r, small_sz);
                     draw_shaped_text_clipped(buffer, buf_w, buf_h, close_x - (8.0 * s).round() as i32 - lr_w.round() as i32, jy + (9.0 * s).round() as i32, close_x - 2, jy, jy + hdr_h, lang_r, small_sz, pal.success, false);
 
-                    // Body: Structured Ibn Kathir group cards
+                    // Body: Structured Ibn Kathir group cards with paragraphs + Arabic quote callout boxes
                     let body_y = jy + hdr_h + (8.0 * s).round() as i32;
                     let body_h = jh.saturating_sub((hdr_h + foot_h + (12.0 * s).round() as i32) as u32);
                     let clip_bot = body_y + body_h as i32;
@@ -1632,7 +1906,13 @@ impl<'a> PdfViewerApp<'a> {
                     let card_x = jx + (10.0 * s).round() as i32;
                     let card_w = jw.saturating_sub((24.0 * s).round() as u32);
                     let pad_v = (10.0 * s).round() as i32;
-                    let card_hdr_h = (22.0 * s).round() as i32;
+                    let card_hdr_h = (24.0 * s).round() as i32;
+                    let para_gap = (7.0 * s).round() as i32;
+                    let callout_pad = (8.0 * s).round() as i32;
+                    let ar_callout_sz = (q_body_sz * 1.18).clamp(13.0, 26.0);
+                    let ar_callout_lh = (ar_callout_sz * 1.65).round().max(22.0) as i32;
+                    let callout_bg = if matches!(self.reading_filter, super::state::ReadingFilter::DarkInvert | super::state::ReadingFilter::NightAmber) { 0x0022242A } else { 0x00FEFCE8 };
+                    let callout_border = if matches!(self.reading_filter, super::state::ReadingFilter::DarkInvert | super::state::ReadingFilter::NightAmber) { pal.border } else { 0x00FDE68A };
                     let sel_en = surah.tafsir_group_start(sel_idx, false);
                     let sel_bn = surah.tafsir_group_start(sel_idx, true);
 
@@ -1651,7 +1931,7 @@ impl<'a> PdfViewerApp<'a> {
                         let hdr_col = match ci % 3 {
                             0 => pal.success,
                             1 => pal.accent,
-                            _ => pal.bookmark,
+                            _ => gold_marker_col,
                         };
                         if vh > 2 {
                             fill_rounded_rect(buffer, buf_w, buf_h, card_x, vy0, card_w, vh, 6.0, pal.card_inner);
@@ -1664,14 +1944,48 @@ impl<'a> PdfViewerApp<'a> {
                         let max_tx = card_x + card_w as i32 - (10.0 * s).round() as i32;
                         let hy = c.y + pad_v;
                         if hy >= body_y && hy + (16.0 * s).round() as i32 <= clip_bot {
-                            draw_shaped_text_clipped(buffer, buf_w, buf_h, text_x, hy, max_tx, body_y, clip_bot, &c.header, small_sz, hdr_col, false);
+                            // Topic header accent dot + colored heading
+                            fill_rounded_rect(buffer, buf_w, buf_h, text_x, hy + (3.0 * s).round() as i32, (6.0 * s).round().max(5.0) as u32, (6.0 * s).round().max(5.0) as u32, 3.0, hdr_col);
+                            draw_shaped_text_clipped(buffer, buf_w, buf_h, text_x + (11.0 * s).round() as i32, hy, max_tx, body_y, clip_bot, &c.header, small_sz, hdr_col, false);
                         }
                         let mut ly = c.y + pad_v + card_hdr_h;
-                        for line in &c.lines {
-                            if ly >= body_y && ly + q_body_lh <= clip_bot {
-                                draw_shaped_text_clipped(buffer, buf_w, buf_h, text_x, ly, max_tx, body_y, clip_bot, line, q_body_sz, pal.fg, false);
+                        for (bi, blk) in c.blocks.iter().enumerate() {
+                            if bi > 0 {
+                                ly += para_gap;
                             }
-                            ly += q_body_lh;
+                            match blk {
+                                TafsirBlock::Paragraph(lines) => {
+                                    for line in lines {
+                                        if ly >= body_y && ly + q_body_lh <= clip_bot {
+                                            draw_shaped_text_clipped(buffer, buf_w, buf_h, text_x, ly, max_tx, body_y, clip_bot, line, q_body_sz, pal.fg, false);
+                                        }
+                                        ly += q_body_lh;
+                                    }
+                                }
+                                TafsirBlock::ArabicCallout(lines) => {
+                                    let box_h = callout_pad * 2 + (lines.len() as i32 * ar_callout_lh);
+                                    let bx0 = text_x;
+                                    let bw0 = (max_tx - text_x).max(40) as u32;
+                                    let by0 = ly.max(body_y);
+                                    let by1 = (ly + box_h).min(clip_bot);
+                                    let bh0 = (by1 - by0).max(0) as u32;
+                                    if bh0 > 4 {
+                                        fill_rounded_rect(buffer, buf_w, buf_h, bx0, by0, bw0, bh0, 5.0, callout_bg);
+                                        stroke_rounded_rect(buffer, buf_w, buf_h, bx0, by0, bw0, bh0, 5.0, callout_border);
+                                        fill_rect(buffer, buf_w, buf_h, bx0, by0 + 2, 3, bh0.saturating_sub(4), gold_marker_col);
+                                    }
+                                    let mut qy = ly + callout_pad;
+                                    for line in lines {
+                                        if qy >= body_y && qy + ar_callout_lh <= clip_bot {
+                                            let lw = measure_shaped_text(line, ar_callout_sz);
+                                            let cx_q = (bx0 + ((bw0 as f32 - lw) * 0.5).round() as i32).max(bx0 + (10.0 * s).round() as i32);
+                                            draw_shaped_text_clipped(buffer, buf_w, buf_h, cx_q, qy, bx0 + bw0 as i32 - (8.0 * s).round() as i32, body_y, clip_bot, line, ar_callout_sz, pal.fg, true);
+                                        }
+                                        qy += ar_callout_lh;
+                                    }
+                                    ly += box_h;
+                                }
+                            }
                         }
                     }
                     draw_pane_scrollbar(buffer, buf_w, buf_h, jx, body_y, jw, body_h, self.quran_tj_scroll, total_h as f32, pal.border);

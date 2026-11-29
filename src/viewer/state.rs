@@ -1168,6 +1168,7 @@ pub(super) enum QuranHit {
     ToggleArabic,
     ToggleTrans,
     ToggleTafsir,
+    RefreshRecent,
     DragSplitter(QuranSplitter),
     SelectAyah(usize),
     OpenBookmark(usize),
