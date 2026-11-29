@@ -679,7 +679,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Inside Today, track Today's Focus tasks, jot notes in the scrollable Scratchpad, save timestamped Work Diary entries, log daily water glasses, and view automatic EPUB reading momentum (Today, Week, Month, Year) plus your Finished EPUBs table and 12-month calendar.",
+                text: "Inside Today, track Today's Focus tasks, Scratchpad notes, and Work Diary entries (each with Calendar drill-down, Finder search, scrollbar, and bottom resize handle), run the Pomodoro Focus Timer (Focus 25m / Short 5m / Long 15m), log daily water glasses in the Hydration Log, and view Reading Momentum plus your Finished Books list & 12-month calendar filter. Use the v/+ button on any card header to collapse or expand it.",
             },
             GuideBlock::Step {
                 number: 3,

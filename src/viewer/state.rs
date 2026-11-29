@@ -1123,13 +1123,37 @@ pub(super) enum HomeFocusField {
     TodoInput,
     Scratchpad,
     DiaryInput,
+    Finder(u8),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum PomodoroMode {
+    Focus,
+    ShortBreak,
+    LongBreak,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum CardDrillMode {
+    Default,
+    CalendarMonths(i32),
+    CalendarDays(i32, u8),
+    DayEntries(String),
+    Finder,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum BooksDrillMode {
+    Default,
+    CalendarMonths(i32),
+    MonthFiltered(i32, u8),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum HomeHit {
     PrayerSettings,
-    WaterCup(u8),
     WaterDelta(i8),
+    WaterReset,
     TodoInput,
     TodoAdd,
     TodoToggle(usize),
@@ -1137,13 +1161,39 @@ pub(super) enum HomeHit {
     Scratchpad,
     ScratchpadClear,
     DiaryInput,
+    DiaryTag(u8),
     DiarySave,
+    DiaryClear,
     TargetDelta(i8),
     MarkCurrentEpubFinished,
+    BooksCalendarToggle,
+    BooksYearDelta(i8),
+    BooksSelectMonth(u8),
+    BooksBackDefault,
     TodoScrollArea,
     ScratchScrollArea,
     DiaryScrollArea,
     BooksScrollArea,
+    PageScrollArea,
+    // Pomodoro Timer
+    TimerMode(PomodoroMode),
+    TimerStartPause,
+    TimerReset,
+    TimerSkip,
+    TimerMuteToggle,
+    // Card collapse toggles (0=Prayer, 1=Focus, 2=Scratch, 3=Diary, 4=Timer, 5=Hydration, 6=Momentum, 7=Books)
+    ToggleCollapse(u8),
+    // Bottom resize drag handles (0=Focus, 1=Scratch, 2=Diary, 3=Books)
+    ResizeCard(u8),
+    // Left 3 cards Calendar & Finder drill-downs (card 0=Focus, 1=Scratch, 2=Diary)
+    CardCalendarBtn(u8),
+    CardFinderBtn(u8),
+    CardBackBtn(u8),
+    CardYearDelta(u8, i8),
+    CardSelectMonth(u8, u8),
+    CardSelectDay(u8, u8),
+    CardFinderInput(u8),
+    CardFinderPickDate(u8, usize),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -1245,6 +1295,7 @@ pub(super) struct MarkFinishedModal {
     pub(super) author: String,
     pub(super) genre: String,
     pub(super) pages: u32,
+    pub(super) rating: u8,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -1910,6 +1961,19 @@ pub struct PdfViewerApp<'a> {
     pub(super) home_scratch_scroll: f32,
     pub(super) home_diary_scroll: f32,
     pub(super) home_books_scroll: f32,
+    pub(super) home_page_scroll: f32,
+    pub(super) home_collapsed: [bool; 8],
+    pub(super) home_card_modes: [CardDrillMode; 3],
+    pub(super) home_books_mode: BooksDrillMode,
+    pub(super) home_finder_queries: [String; 3],
+    pub(super) home_drag_resize: Option<u8>,
+    pub(super) home_clock_last_sec: u8,
+    pub(super) pomodoro_mode: PomodoroMode,
+    pub(super) pomodoro_running: bool,
+    pub(super) pomodoro_remaining_secs: u32,
+    pub(super) pomodoro_last_tick: std::time::Instant,
+    pub(super) pomodoro_cycles_done: u8,
+    pub(super) pomodoro_muted: bool,
     pub(super) quran_surahs: Vec<crate::quran_data::QuranSurah>,
     pub(super) quran_active_surah: u8,
     pub(super) quran_selected_ayah: usize,
@@ -2367,6 +2431,23 @@ impl<'a> PdfViewerApp<'a> {
             home_scratch_scroll: 0.0,
             home_diary_scroll: 0.0,
             home_books_scroll: 0.0,
+            home_page_scroll: 0.0,
+            home_collapsed: [false; 8],
+            home_card_modes: [
+                CardDrillMode::Default,
+                CardDrillMode::Default,
+                CardDrillMode::Default,
+            ],
+            home_books_mode: BooksDrillMode::Default,
+            home_finder_queries: [String::new(), String::new(), String::new()],
+            home_drag_resize: None,
+            home_clock_last_sec: 255,
+            pomodoro_mode: PomodoroMode::Focus,
+            pomodoro_running: false,
+            pomodoro_remaining_secs: 25 * 60,
+            pomodoro_last_tick: std::time::Instant::now(),
+            pomodoro_cycles_done: 0,
+            pomodoro_muted: false,
             quran_surahs: Vec::new(),
             quran_active_surah: 0,
             quran_selected_ayah: 0,

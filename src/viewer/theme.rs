@@ -629,6 +629,7 @@ impl UiTheme {
 /// 6-mode palette for the Pinned `Today` Tab and Quran Landing Page,
 /// harmonized with `ReadingFilter` (`Normal`, `E-Ink`, `Sepia`, `Sage`, `Dark`, `Night`).
 #[derive(Copy, Clone, Debug)]
+#[allow(dead_code)]
 pub struct DashboardPalette {
     pub bg: u32,
     pub card: u32,

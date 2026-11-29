@@ -129,6 +129,65 @@ pub fn now_civil(tz_offset_min: i32) -> (i32, u8, u8, u8, u8) {
     unix_to_civil(secs, tz_offset_min)
 }
 
+pub fn now_civil_hms(tz_offset_min: i32) -> (i32, u8, u8, u8, u8, u8) {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let (y, m, d, h, min) = unix_to_civil(secs, tz_offset_min);
+    let sec = ((secs + (tz_offset_min as i64) * 60).rem_euclid(60)) as u8;
+    (y, m, d, h, min, sec)
+}
+
+/// Returns `0 = Sunday .. 6 = Saturday` using Sakamoto's algorithm.
+pub fn weekday_from_ymd(year: i32, month: u8, day: u8) -> u8 {
+    const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let mut y = year;
+    let m = month.clamp(1, 12) as usize;
+    if m < 3 {
+        y -= 1;
+    }
+    ((y + y / 4 - y / 100 + y / 400 + T[m - 1] + day as i32).rem_euclid(7)) as u8
+}
+
+pub fn days_in_month(year: i32, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 30,
+    }
+}
+
+/// Computes Qibla bearing in degrees `(0..360)` and cardinal direction towards the Kaaba.
+pub fn qibla_bearing(lat_deg: f64, lon_deg: f64) -> (u16, &'static str) {
+    let lat1 = lat_deg.to_radians();
+    let lon1 = lon_deg.to_radians();
+    let lat2 = 21.4225_f64.to_radians();
+    let lon2 = 39.8262_f64.to_radians();
+    let d_lon = lon2 - lon1;
+    let y = d_lon.sin() * lat2.cos();
+    let x = lat1.cos() * lat2.sin() - lat1.sin() * lat2.cos() * d_lon.cos();
+    let deg = y.atan2(x).to_degrees().rem_euclid(360.0).round() as u16 % 360;
+    let dir = match deg {
+        23..=67 => "NE",
+        68..=112 => "E",
+        113..=157 => "SE",
+        158..=202 => "S",
+        203..=247 => "SW",
+        248..=292 => "W",
+        293..=337 => "NW",
+        _ => "N",
+    };
+    (deg, dir)
+}
+
 pub fn format_ymd(year: i32, month: u8, day: u8) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }

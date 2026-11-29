@@ -146,6 +146,8 @@ pub struct TodoItem {
     pub id: u64,
     pub text: String,
     pub done: bool,
+    pub date: String,
+    pub tag: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,12 +164,14 @@ pub struct FinishedEpub {
     pub genre: String,
     pub finish_date: String,
     pub pages: u32,
+    pub rating: u8,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct VaultData {
     pub todos: Vec<TodoItem>,
     pub scratchpad: String,
+    pub scratchpad_history: BTreeMap<String, String>,
     pub diary: Vec<DiaryEntry>,
     pub water_cups: BTreeMap<String, u8>,
     pub water_goal: u8,
@@ -178,6 +182,9 @@ pub struct VaultData {
     pub finished_epubs: Vec<FinishedEpub>,
     pub yearly_book_target: u32,
     pub quran_bookmarks: Vec<(u8, u16)>,
+    pub pomodoro_day: String,
+    pub pomodoro_mins: u32,
+    pub card_heights: [f32; 4],
 }
 
 impl Default for VaultData {
@@ -185,6 +192,7 @@ impl Default for VaultData {
         Self {
             todos: Vec::new(),
             scratchpad: String::new(),
+            scratchpad_history: BTreeMap::new(),
             diary: Vec::new(),
             water_cups: BTreeMap::new(),
             water_goal: 8,
@@ -194,6 +202,9 @@ impl Default for VaultData {
             finished_epubs: Vec::new(),
             yearly_book_target: 12,
             quran_bookmarks: Vec::new(),
+            pomodoro_day: String::new(),
+            pomodoro_mins: 0,
+            card_heights: [340.0, 340.0, 260.0, 420.0],
         }
     }
 }
@@ -423,9 +434,24 @@ fn serialize_vault(data: &VaultData) -> String {
         data.prayer.mazhab.to_code(),
     ));
     out.push_str(&format!("scratchpad={}\n", esc(&data.scratchpad)));
+    out.push_str(&format!("pomodoro={}|{}\n", esc(&data.pomodoro_day), data.pomodoro_mins));
+    out.push_str(&format!(
+        "card_heights={:.1}|{:.1}|{:.1}|{:.1}\n",
+        data.card_heights[0], data.card_heights[1], data.card_heights[2], data.card_heights[3]
+    ));
 
+    for (date, text) in &data.scratchpad_history {
+        out.push_str(&format!("scratch_day={}|{}\n", esc(date), esc(text)));
+    }
     for t in &data.todos {
-        out.push_str(&format!("todo={}|{}|{}\n", t.id, u8::from(t.done), esc(&t.text)));
+        out.push_str(&format!(
+            "todo_v2={}|{}|{}|{}|{}\n",
+            t.id,
+            u8::from(t.done),
+            esc(&t.date),
+            esc(&t.tag),
+            esc(&t.text)
+        ));
     }
     for d in &data.diary {
         out.push_str(&format!("diary={}|{}|{}\n", esc(&d.date), esc(&d.time), esc(&d.text)));
@@ -441,12 +467,13 @@ fn serialize_vault(data: &VaultData) -> String {
     }
     for b in &data.finished_epubs {
         out.push_str(&format!(
-            "finished_book={}|{}|{}|{}|{}\n",
+            "finished_book_v2={}|{}|{}|{}|{}|{}\n",
             esc(&b.title),
             esc(&b.author),
             esc(&b.genre),
             esc(&b.finish_date),
-            b.pages
+            b.pages,
+            b.rating.clamp(1, 5)
         ));
     }
     for &(surah, ayah) in &data.quran_bookmarks {
@@ -493,13 +520,53 @@ fn parse_vault(raw: &str) -> VaultData {
             "scratchpad" => {
                 data.scratchpad = unesc(val);
             }
+            "scratch_day" => {
+                if let Some((d, t)) = val.split_once('|') {
+                    data.scratchpad_history.insert(unesc(d), unesc(t));
+                }
+            }
+            "pomodoro" => {
+                if let Some((d, m)) = val.split_once('|') {
+                    data.pomodoro_day = unesc(d);
+                    if let Ok(mins) = m.trim().parse::<u32>() {
+                        data.pomodoro_mins = mins;
+                    }
+                }
+            }
+            "card_heights" => {
+                let parts: Vec<&str> = val.split('|').collect();
+                if parts.len() == 4 {
+                    for (i, p) in parts.iter().enumerate() {
+                        if let Ok(h) = p.trim().parse::<f32>() {
+                            data.card_heights[i] = h.clamp(220.0, 820.0);
+                        }
+                    }
+                }
+            }
             "todo" => {
                 let parts: Vec<&str> = val.splitn(3, '|').collect();
                 if parts.len() == 3 {
                     let id = parts[0].parse::<u64>().unwrap_or(0);
                     let done = parts[1] == "1";
                     let text = unesc(parts[2]);
-                    data.todos.push(TodoItem { id, text, done });
+                    data.todos.push(TodoItem {
+                        id,
+                        text,
+                        done,
+                        date: String::new(),
+                        tag: String::new(),
+                    });
+                }
+            }
+            "todo_v2" => {
+                let parts: Vec<&str> = val.splitn(5, '|').collect();
+                if parts.len() == 5 {
+                    let id = parts[0].parse::<u64>().unwrap_or(0);
+                    let done = parts[1] == "1";
+                    let date = unesc(parts[2]);
+                    let tag = unesc(parts[3]);
+                    let text = unesc(parts[4]);
+                    data.todos.push(TodoItem { id, text, done, date, tag });
                 }
             }
             "diary" => {
@@ -542,6 +609,22 @@ fn parse_vault(raw: &str) -> VaultData {
                         genre: unesc(parts[2]),
                         finish_date: unesc(parts[3]),
                         pages,
+                        rating: 5,
+                    });
+                }
+            }
+            "finished_book_v2" => {
+                let parts: Vec<&str> = val.splitn(6, '|').collect();
+                if parts.len() == 6 {
+                    let pages = parts[4].parse::<u32>().unwrap_or(0);
+                    let rating = parts[5].parse::<u8>().unwrap_or(5).clamp(1, 5);
+                    data.finished_epubs.push(FinishedEpub {
+                        title: unesc(parts[0]),
+                        author: unesc(parts[1]),
+                        genre: unesc(parts[2]),
+                        finish_date: unesc(parts[3]),
+                        pages,
+                        rating,
                     });
                 }
             }
@@ -568,10 +651,16 @@ mod tests {
     fn vault_round_trip_and_portability() {
         let mut data = VaultData::default();
         data.scratchpad = "Line 1\nLine 2 | pipe \\ slash".to_string();
+        data.scratchpad_history.insert("2026-11-28".to_string(), data.scratchpad.clone());
+        data.pomodoro_day = "2026-11-28".to_string();
+        data.pomodoro_mins = 50;
+        data.card_heights = [360.0, 320.0, 280.0, 440.0];
         data.todos.push(TodoItem {
             id: 42,
             text: "Test | todo".to_string(),
             done: true,
+            date: "2026-11-28".to_string(),
+            tag: "09:30".to_string(),
         });
         data.diary.push(DiaryEntry {
             date: "2026-11-28".to_string(),
@@ -586,6 +675,7 @@ mod tests {
             genre: "Engineering".to_string(),
             finish_date: "2026-11-11".to_string(),
             pages: 310,
+            rating: 5,
         });
         data.quran_bookmarks.push((94, 5));
 

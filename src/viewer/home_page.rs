@@ -1,19 +1,32 @@
-//! Pinned `Today` Tab (`src/viewer/home_page.rs`) & Prayer / Mark-Finished Modals.
+//! Pinned Encrypted `Today` Tab — High-Density 2-Column Productivity & Reading Workspace.
 //!
-//! Pure CPU-rendered into `softbuffer` (`0x00RRGGBB`) via `ui_draw.rs`, harmonized
-//! across all 6 `ReadingFilter` palettes via `DashboardPalette`.
+//! Pure CPU-rendered into the `softbuffer` `0x00RRGGBB` pixel slice via `ui_draw.rs`,
+//! adapting to all 6 `ReadingFilter` palettes and persisting inside `micropdf_vault.enc`.
 
-use super::render::{blend_rect_rgba, fill_rect_clipped};
-use super::state::*;
-use super::theme::DashboardPalette;
-use super::ui_draw::*;
 use crate::prayer_times::{
-    cities_for_country, compute_prayer_times, format_hhmm, format_tz_offset, format_ymd,
-    now_civil, unique_countries,
+    cities_for_country, compute_prayer_times, days_in_month, format_hhmm, format_tz_offset,
+    format_ymd, now_civil, now_civil_hms, qibla_bearing, unique_countries, weekday_from_ymd,
 };
 use crate::vault::{CalcMethod, DiaryEntry, FinishedEpub, Mazhab, TodoItem};
 
-#[derive(Copy, Clone, Debug)]
+use super::bidi_shaper::draw_shaped_text_clipped;
+use super::state::{
+    BooksDrillMode, CardDrillMode, HomeFocusField, HomeHit, MarkFinishedHit, MarkFinishedModal,
+    PdfViewerApp, PomodoroMode, PrayerModalHit, PrayerSettingsModal, UiHit,
+};
+use super::theme::DashboardPalette;
+use super::ui_draw::{
+    draw_icon, draw_text, draw_text_clipped, draw_text_vcenter, fill_rounded_rect,
+    fill_rounded_rect_alpha, measure_text, stroke_rounded_rect, truncate_ellipsis, UiIcon,
+};
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn fill_rect(buffer: &mut [u32], buf_w: u32, buf_h: u32, x: i32, y: i32, w: u32, h: u32, color: u32) {
+    fill_rounded_rect(buffer, buf_w, buf_h, x, y, w, h, 0.0, color);
+}
+
+#[derive(Clone, Debug)]
 struct HomeHitBox {
     x: i32,
     y: i32,
@@ -22,89 +35,74 @@ struct HomeHitBox {
     hit: HomeHit,
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Clone, Debug)]
 struct TodayLayout {
-    cx: i32,
-    cy: i32,
-    cw: u32,
-    hdr_h: u32,
-    prayer_x: i32,
-    prayer_w: u32,
-    r1_y: i32,
-    r1_h: u32,
-    mom_w: u32,
-    water_x: i32,
-    water_w: u32,
-    r2_y: i32,
-    r2_h: u32,
-    col_w: u32,
-    c1_x: i32,
-    c2_x: i32,
-    c3_x: i32,
-    r3_y: i32,
-    r3_h: u32,
-    books_w: u32,
-    cal_x: i32,
-    cal_w: u32,
+    hits: Vec<HomeHitBox>,
+    content_total_h: u32,
+    greeting_rect: (i32, i32, u32, u32),
+    prayer_rect: (i32, i32, u32, u32),
+    focus_rect: (i32, i32, u32, u32),
+    scratch_rect: (i32, i32, u32, u32),
+    diary_rect: (i32, i32, u32, u32),
+    timer_rect: (i32, i32, u32, u32),
+    hydration_rect: (i32, i32, u32, u32),
+    momentum_rect: (i32, i32, u32, u32),
+    books_rect: (i32, i32, u32, u32),
 }
 
-fn format_pretty_date(year: i32, month: u8, day: u8) -> String {
-    // Sakamoto's day-of-week algorithm (0=Sun..6=Sat)
-    const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
-    let y = if month < 3 { year - 1 } else { year };
-    let dow = ((y + y / 4 - y / 100 + y / 400 + T[(month.clamp(1, 12) - 1) as usize] + day as i32)
-        .rem_euclid(7)) as usize;
-    const DAYS: [&str; 7] = [
-        "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
-    ];
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    format!(
-        "{}, {} {}, {}",
-        DAYS[dow],
-        MONTHS[(month.clamp(1, 12) - 1) as usize],
-        day,
-        year
-    )
+fn pt_in(px: f64, py: f64, x: i32, y: i32, w: u32, h: u32) -> bool {
+    px >= x as f64 && px < (x + w as i32) as f64 && py >= y as f64 && py < (y + h as i32) as f64
 }
 
-fn draw_water_drop(buffer: &mut [u32], buf_w: u32, buf_h: u32, cx: f32, cy: f32, r: f32, color: u32) {
-    // Bottom bulb of droplet
-    fill_circle_aa(buffer, buf_w, buf_h, cx, cy + r * 0.25, r * 0.72, color);
-    // Tapered upper peak
-    let steps = (r * 1.1).ceil().max(2.0) as i32;
-    for i in 0..=steps {
-        let t = (i as f32) / (steps as f32);
-        let py = cy + r * 0.25 - t * (r * 1.15);
-        let pr = (r * 0.65 * (1.0 - t * 0.85)).max(0.8);
-        fill_circle_aa(buffer, buf_w, buf_h, cx, py, pr, color);
+fn month_short(m: u8) -> &'static str {
+    match m {
+        1 => "Jan",
+        2 => "Feb",
+        3 => "Mar",
+        4 => "Apr",
+        5 => "May",
+        6 => "Jun",
+        7 => "Jul",
+        8 => "Aug",
+        9 => "Sep",
+        10 => "Oct",
+        11 => "Nov",
+        _ => "Dec",
     }
 }
 
-fn draw_subtle_scrollbar(
-    buffer: &mut [u32],
-    buf_w: u32,
-    buf_h: u32,
-    area_x: i32,
-    area_y: i32,
-    area_w: u32,
-    area_h: u32,
-    scroll: f32,
-    content_h: f32,
-    color: u32,
-) {
-    let view_h = area_h as f32;
-    if content_h <= view_h + 2.0 || view_h < 24.0 {
-        return;
+fn weekday_full(wd: u8) -> &'static str {
+    match wd {
+        0 => "Sunday",
+        1 => "Monday",
+        2 => "Tuesday",
+        3 => "Wednesday",
+        4 => "Thursday",
+        5 => "Friday",
+        _ => "Saturday",
     }
-    let bar_w = 4u32;
-    let bx = area_x + area_w as i32 - bar_w as i32 - 2;
-    let thumb_h = ((view_h / content_h) * view_h).clamp(18.0, view_h - 6.0);
-    let max_scroll = (content_h - view_h).max(1.0);
-    let ratio = (scroll / max_scroll).clamp(0.0, 1.0);
-    let by = area_y + ((view_h - thumb_h) * ratio).round() as i32;
-    fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bar_w, thumb_h.round() as u32, 2.0, color);
+}
+
+fn weekday_short(wd: u8) -> &'static str {
+    match wd {
+        0 => "Sun",
+        1 => "Mon",
+        2 => "Tue",
+        3 => "Wed",
+        4 => "Thu",
+        5 => "Fri",
+        _ => "Sat",
+    }
+}
+
+fn format_pretty_date(ymd: &str) -> String {
+    let parts: Vec<&str> = ymd.split('-').collect();
+    if parts.len() == 3 {
+        let m = parts[1].parse::<u8>().unwrap_or(1);
+        let d = parts[2].parse::<u8>().unwrap_or(1);
+        return format!("{} {:02}, {}", month_short(m), d, parts[0]);
+    }
+    ymd.to_string()
 }
 
 fn wrap_lines(text: &str, max_w: f32, size_px: f32) -> Vec<String> {
@@ -121,13 +119,11 @@ fn wrap_lines(text: &str, max_w: f32, size_px: f32) -> Vec<String> {
             } else {
                 format!("{cur} {word}")
             };
-            if measure_text(&cand, size_px, false) <= max_w {
-                cur = cand;
-            } else {
-                if !cur.is_empty() {
-                    lines.push(cur);
-                }
+            if measure_text(&cand, size_px, false) > max_w && !cur.is_empty() {
+                lines.push(cur);
                 cur = word.to_string();
+            } else {
+                cur = cand;
             }
         }
         lines.push(cur);
@@ -138,8 +134,138 @@ fn wrap_lines(text: &str, max_w: f32, size_px: f32) -> Vec<String> {
     lines
 }
 
+fn draw_scrollbar(
+    buffer: &mut [u32],
+    buf_w: u32,
+    buf_h: u32,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    scroll: f32,
+    total_h: f32,
+    color: u32,
+) {
+    if total_h <= h as f32 + 2.0 || h < 16 {
+        return;
+    }
+    let track_h = h.saturating_sub(8) as f32;
+    let thumb_h = ((h as f32 / total_h) * track_h).clamp(18.0, track_h);
+    let max_scroll = (total_h - h as f32).max(1.0);
+    let ratio = (scroll / max_scroll).clamp(0.0, 1.0);
+    let ty = y + 4 + ((track_h - thumb_h) * ratio).round() as i32;
+    fill_rounded_rect(buffer, buf_w, buf_h, x + w as i32 - 5, ty, 3, thumb_h.round() as u32, 1.5, color);
+}
+
+fn draw_resize_grip(
+    buffer: &mut [u32],
+    buf_w: u32,
+    buf_h: u32,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    active: bool,
+    pal: &DashboardPalette,
+) {
+    let grip_w = 34u32.min(w.saturating_sub(24));
+    let gx = x + ((w.saturating_sub(grip_w)) / 2) as i32;
+    let gy = y + (h as i32 / 2) - 1;
+    fill_rounded_rect(
+        buffer,
+        buf_w,
+        buf_h,
+        gx,
+        gy,
+        grip_w,
+        3,
+        1.5,
+        if active { pal.accent } else { pal.border },
+    );
+}
+
 impl<'a> PdfViewerApp<'a> {
-    /// Records an EPUB page visit for today's automatic reading momentum.
+    pub(super) fn tick_today_timers(&mut self) {
+        let now = std::time::Instant::now();
+        let (y, m, d, _, _, sec) = now_civil_hms(self.vault_data.prayer.tz_offset_min);
+        let today_ymd = format_ymd(y, m, d);
+
+        if self.pomodoro_running {
+            let elapsed = now.duration_since(self.pomodoro_last_tick).as_secs() as u32;
+            if elapsed >= 1 {
+                self.pomodoro_last_tick = now;
+                if self.pomodoro_remaining_secs > elapsed {
+                    self.pomodoro_remaining_secs -= elapsed;
+                } else {
+                    self.pomodoro_remaining_secs = 0;
+                    self.pomodoro_running = false;
+                    if self.pomodoro_mode == PomodoroMode::Focus {
+                        if self.vault_data.pomodoro_day != today_ymd {
+                            self.vault_data.pomodoro_day = today_ymd.clone();
+                            self.vault_data.pomodoro_mins = 0;
+                        }
+                        self.vault_data.pomodoro_mins = self.vault_data.pomodoro_mins.saturating_add(25);
+                        self.pomodoro_cycles_done = (self.pomodoro_cycles_done + 1).min(4);
+                        self.save_vault();
+                        self.pomodoro_mode = if self.pomodoro_cycles_done >= 4 {
+                            PomodoroMode::LongBreak
+                        } else {
+                            PomodoroMode::ShortBreak
+                        };
+                        self.pomodoro_remaining_secs = if self.pomodoro_mode == PomodoroMode::LongBreak {
+                            15 * 60
+                        } else {
+                            5 * 60
+                        };
+                        if !self.pomodoro_muted {
+                            self.status_notice = Some("Focus session complete! Time for a break.".to_string());
+                        }
+                    } else {
+                        self.pomodoro_mode = PomodoroMode::Focus;
+                        self.pomodoro_remaining_secs = 25 * 60;
+                        if !self.pomodoro_muted {
+                            self.status_notice = Some("Break complete! Ready for next Focus session.".to_string());
+                        }
+                    }
+                }
+                if self.showing_today_tab && self.vault_unlocked {
+                    self.request_redraw();
+                }
+            }
+        }
+
+        if self.showing_today_tab && self.vault_unlocked && sec != self.home_clock_last_sec {
+            self.home_clock_last_sec = sec;
+            self.request_redraw();
+        }
+    }
+
+    pub(super) fn handle_today_resize_drag(&mut self, card_idx: u8, py: f64, sf: f64) {
+        let s = sf as f32;
+        let idx = (card_idx as usize).min(3);
+        let top_bars_h = self.menu_bar_height_px(sf) + self.tab_bar_height_px(sf);
+        let status_bar_h = self.status_bar_height_px(sf);
+        let (win_w, win_h) = self
+            .window
+            .as_ref()
+            .map(|w| {
+                let sz = w.inner_size();
+                (sz.width.max(800), sz.height.max(600))
+            })
+            .unwrap_or((1280, 900));
+        let lay = self.layout_today_page(win_w, win_h, top_bars_h, status_bar_h, sf);
+        let rect = match idx {
+            0 => lay.focus_rect,
+            1 => lay.scratch_rect,
+            2 => lay.diary_rect,
+            _ => lay.books_rect,
+        };
+        let new_h = ((py as f32 - rect.1 as f32) / s).clamp(220.0, 820.0);
+        self.vault_data.card_heights[idx] = new_h;
+        self.request_redraw();
+    }
+
+    /// Records a single unique EPUB page visit into the unlocked vault (0-cost when locked).
     pub(super) fn record_epub_page_visit(&mut self) {
         if !self.vault_unlocked || self.active_doc_kind() != super::theme::DocKind::Epub {
             return;
@@ -149,7 +275,7 @@ impl<'a> PdfViewerApp<'a> {
         let book_key = self
             .file_path
             .file_name()
-            .and_then(|s| s.to_str())
+            .and_then(|n| n.to_str())
             .unwrap_or("epub");
         let visit_key = format!("{ymd}|{book_key}|{}", self.current_page_index);
         if self.vault_data.epub_visited_pages.insert(visit_key) {
@@ -183,310 +309,546 @@ impl<'a> PdfViewerApp<'a> {
                     .replace('_', " "),
                 pg,
             ),
-            None => ("Finished EPUB".to_string(), 250),
+            None => ("Finished Book".to_string(), 250),
         };
         self.mark_finished_modal = Some(MarkFinishedModal {
             title,
             author: "Unknown Author".to_string(),
             genre: "Non-Fiction".to_string(),
             pages,
+            rating: 5,
         });
         self.request_redraw();
     }
 
-    fn compute_epub_momentum(&self) -> (u32, u32, u32, u32) {
+    fn compute_epub_momentum(&self) -> (u32, f32, u32, u32) {
         let (y, m, d, _, _) = now_civil(self.vault_data.prayer.tz_offset_min);
         let today_str = format_ymd(y, m, d);
         let month_prefix = format!("{y:04}-{m:02}-");
         let year_prefix = format!("{y:04}-");
 
         let today = *self.vault_data.epub_daily_pages.get(&today_str).unwrap_or(&0);
-        let mut week = 0u32;
+        let mut week_sum = 0u32;
         let mut month = 0u32;
         let mut year = 0u32;
 
-        let now_secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|dur| dur.as_secs() as i64)
-            .unwrap_or(0);
-        let mut week_dates = Vec::with_capacity(7);
-        for offset in 0..7i64 {
-            let (wy, wm, wd, _, _) = crate::prayer_times::unix_to_civil(
-                now_secs - offset * 86_400,
-                self.vault_data.prayer.tz_offset_min,
-            );
-            week_dates.push(format_ymd(wy, wm, wd));
+        for (k, &v) in &self.vault_data.epub_daily_pages {
+            if k.starts_with(&year_prefix) {
+                year = year.saturating_add(v);
+            }
+            if k.starts_with(&month_prefix) {
+                month = month.saturating_add(v);
+            }
+            if let Some((ky, km, kd)) = parse_ymd(k) {
+                if ky == y && km == m && kd <= d && (d - kd) < 7 {
+                    week_sum = week_sum.saturating_add(v);
+                }
+            }
         }
+        (today, week_sum as f32 / 7.0, month, year)
+    }
 
-        for (date_k, &pages) in &self.vault_data.epub_daily_pages {
-            if week_dates.iter().any(|wd| wd == date_k) {
-                week = week.saturating_add(pages);
+    fn earliest_year_for_card(&self, card_idx: u8, cur_year: i32) -> i32 {
+        let mut min_y = cur_year;
+        match card_idx {
+            0 => {
+                for t in &self.vault_data.todos {
+                    if let Some((y, _, _)) = parse_ymd(&t.date) {
+                        min_y = min_y.min(y);
+                    }
+                }
             }
-            if date_k.starts_with(&month_prefix) {
-                month = month.saturating_add(pages);
+            1 => {
+                for k in self.vault_data.scratchpad_history.keys() {
+                    if let Some((y, _, _)) = parse_ymd(k) {
+                        min_y = min_y.min(y);
+                    }
+                }
             }
-            if date_k.starts_with(&year_prefix) {
-                year = year.saturating_add(pages);
+            2 => {
+                for d in &self.vault_data.diary {
+                    if let Some((y, _, _)) = parse_ymd(&d.date) {
+                        min_y = min_y.min(y);
+                    }
+                }
+            }
+            _ => {
+                for b in &self.vault_data.finished_epubs {
+                    if let Some((y, _, _)) = parse_ymd(&b.finish_date) {
+                        min_y = min_y.min(y);
+                    }
+                }
             }
         }
-        (today, week, month, year)
+        min_y.min(cur_year)
+    }
+
+    fn card_count_for_month(&self, card_idx: u8, year: i32, month: u8) -> usize {
+        let prefix = format!("{year:04}-{month:02}-");
+        match card_idx {
+            0 => self.vault_data.todos.iter().filter(|t| t.date.starts_with(&prefix)).count(),
+            1 => self
+                .vault_data
+                .scratchpad_history
+                .iter()
+                .filter(|(k, v)| k.starts_with(&prefix) && !v.trim().is_empty())
+                .count(),
+            2 => self.vault_data.diary.iter().filter(|d| d.date.starts_with(&prefix)).count(),
+            _ => self
+                .vault_data
+                .finished_epubs
+                .iter()
+                .filter(|b| b.finish_date.starts_with(&prefix))
+                .count(),
+        }
+    }
+
+    fn card_count_for_day(&self, card_idx: u8, year: i32, month: u8, day: u8) -> usize {
+        let ymd = format_ymd(year, month, day);
+        match card_idx {
+            0 => self.vault_data.todos.iter().filter(|t| t.date == ymd).count(),
+            1 => usize::from(
+                self.vault_data
+                    .scratchpad_history
+                    .get(&ymd)
+                    .is_some_and(|s| !s.trim().is_empty()),
+            ),
+            2 => self.vault_data.diary.iter().filter(|d| d.date == ymd).count(),
+            _ => self.vault_data.finished_epubs.iter().filter(|b| b.finish_date == ymd).count(),
+        }
+    }
+
+    fn finder_results(&self, card_idx: u8) -> Vec<(String, String)> {
+        let q = self.home_finder_queries[card_idx as usize].trim().to_lowercase();
+        let mut out = Vec::new();
+        match card_idx {
+            0 => {
+                for t in &self.vault_data.todos {
+                    if q.is_empty() || t.text.to_lowercase().contains(&q) {
+                        let d = if t.date.is_empty() { "Today".to_string() } else { t.date.clone() };
+                        out.push((d, t.text.clone()));
+                    }
+                }
+            }
+            1 => {
+                for (d, txt) in self.vault_data.scratchpad_history.iter().rev() {
+                    if !txt.trim().is_empty() && (q.is_empty() || txt.to_lowercase().contains(&q)) {
+                        out.push((d.clone(), txt.clone()));
+                    }
+                }
+            }
+            _ => {
+                for d in &self.vault_data.diary {
+                    if q.is_empty() || d.text.to_lowercase().contains(&q) {
+                        out.push((d.date.clone(), format!("{} — {}", d.time, d.text)));
+                    }
+                }
+            }
+        }
+        out
     }
 
     fn layout_today_page(
         &self,
         buf_w: u32,
-        buf_h: u32,
+        _buf_h: u32,
         top_bars_h: u32,
-        status_bar_h: u32,
+        _status_bar_h: u32,
         sf: f64,
-    ) -> (Vec<HomeHitBox>, TodayLayout) {
+    ) -> TodayLayout {
         let s = sf as f32;
-        let avail_h = buf_h.saturating_sub(top_bars_h + status_bar_h);
-        let pad_x = (28.0 * s).round() as i32;
-        let pad_y = (16.0 * s).round() as i32;
-        let cw = buf_w
-            .saturating_sub((pad_x * 2) as u32)
-            .min((1260.0 * s).round() as u32);
-        let cx = ((buf_w.saturating_sub(cw)) / 2) as i32;
-        let cy = top_bars_h as i32 + pad_y;
-        let gap = (14.0 * s).round() as i32;
-        let c_pad = (14.0 * s).round() as i32;
+        let pad_x = (18.0 * s).round() as i32;
+        let pad_y = (14.0 * s).round() as i32;
+        let gap = (12.0 * s).round() as i32;
+        let content_w = buf_w.saturating_sub((pad_x * 2) as u32).min((1640.0 * s).round() as u32);
+        let x0 = ((buf_w.saturating_sub(content_w)) / 2) as i32;
+        let scroll = self.home_page_scroll.max(0.0).round() as i32;
+        let y0 = top_bars_h as i32 + pad_y - scroll;
+
+        let left_w = ((content_w as i32 - gap) as f32 * 0.65).round().max(420.0 * s) as u32;
+        let right_x = x0 + left_w as i32 + gap;
+        let right_w = content_w.saturating_sub(left_w + gap as u32);
+        let collapsed_h = (40.0 * s).round() as u32;
 
         let mut hits = Vec::new();
 
-        // Header + Prayer Strip
-        let hdr_h = (74.0 * s).round() as u32;
-        let prayer_w = (490.0 * s).round().min(cw as f32 * 0.54) as u32;
-        let prayer_x = cx + cw as i32 - prayer_w as i32;
-        let set_w = (58.0 * s).round() as u32;
-        let set_h = (20.0 * s).round() as u32;
+        // ---------------------------------------------------------------------
+        // LEFT COLUMN (~65%)
+        // ---------------------------------------------------------------------
+        let mut ly = y0;
+
+        // 1. Greeting & Live Clock Hero Card
+        let greet_h = (132.0 * s).round() as u32;
+        let greeting_rect = (x0, ly, left_w, greet_h);
+        ly += greet_h as i32 + gap;
+
+        // 2. Prayer & Sun Schedule Card (7 columns)
+        let prayer_h = if self.home_collapsed[0] {
+            collapsed_h
+        } else {
+            (136.0 * s).round() as u32
+        };
+        let prayer_rect = (x0, ly, left_w, prayer_h);
+        let p_col_btn = (22.0 * s).round() as u32;
         hits.push(HomeHitBox {
-            x: prayer_x + prayer_w as i32 - set_w as i32 - (10.0 * s).round() as i32,
-            y: cy + (7.0 * s).round() as i32,
-            w: set_w,
-            h: set_h,
-            hit: HomeHit::PrayerSettings,
+            x: x0 + left_w as i32 - (12.0 * s).round() as i32 - p_col_btn as i32,
+            y: prayer_rect.1 + (9.0 * s).round() as i32,
+            w: p_col_btn,
+            h: p_col_btn,
+            hit: HomeHit::ToggleCollapse(0),
         });
-
-        // Row 1: EPUB Reading Momentum (58%) + Water Log (42%)
-        let r1_y = cy + hdr_h as i32 + (18.0 * s).round() as i32;
-        let r1_h = (126.0 * s).round() as u32;
-        let mom_w = ((cw as i32 - gap) as f32 * 0.58).round() as u32;
-        let water_x = cx + mom_w as i32 + gap;
-        let water_w = cw.saturating_sub(mom_w + gap as u32);
-
-        let goal = self.vault_data.water_goal.max(1).min(12);
-        let cup_gap = (6.0 * s).round() as i32;
-        let cups_w = water_w.saturating_sub((c_pad * 2) as u32) as i32;
-        let cup_w = ((cups_w - cup_gap * (goal as i32 - 1)) / goal as i32).max(16) as u32;
-        let cup_y = r1_y + (46.0 * s).round() as i32;
-        let cup_h = (32.0 * s).round() as u32;
-        for i in 0..goal {
+        if !self.home_collapsed[0] {
             hits.push(HomeHitBox {
-                x: water_x + c_pad + (i as i32) * (cup_w as i32 + cup_gap),
-                y: cup_y,
-                w: cup_w,
-                h: cup_h,
-                hit: HomeHit::WaterCup(i + 1),
+                x: x0 + left_w as i32 - (12.0 * s).round() as i32 - p_col_btn as i32 * 2 - (4.0 * s).round() as i32,
+                y: prayer_rect.1 + (9.0 * s).round() as i32,
+                w: p_col_btn,
+                h: p_col_btn,
+                hit: HomeHit::PrayerSettings,
             });
         }
-        let btn_h = (20.0 * s).round() as u32;
-        let wbtn_y = r1_y + r1_h as i32 - btn_h as i32 - (10.0 * s).round() as i32;
-        let minus_w = (28.0 * s).round() as u32;
-        let plus_w = (58.0 * s).round() as u32;
-        hits.push(HomeHitBox {
-            x: water_x + water_w as i32 - c_pad - plus_w as i32 - minus_w as i32 - (6.0 * s).round() as i32,
-            y: wbtn_y,
-            w: minus_w,
-            h: btn_h,
-            hit: HomeHit::WaterDelta(-1),
-        });
-        hits.push(HomeHitBox {
-            x: water_x + water_w as i32 - c_pad - plus_w as i32,
-            y: wbtn_y,
-            w: plus_w,
-            h: btn_h,
-            hit: HomeHit::WaterDelta(1),
-        });
+        ly += prayer_h as i32 + gap;
 
-        // Row 2: 3 equal scrollable columns (Focus, Scratchpad, Work Diary)
-        let r2_y = r1_y + r1_h as i32 + gap;
-        let bottom_y = cy + avail_h as i32 - pad_y * 2;
-        let rem_h = (bottom_y - r2_y - gap).max((300.0 * s).round() as i32);
-        let r2_h = ((rem_h as f32 * 0.52).round() as u32)
-            .clamp((176.0 * s).round() as u32, (280.0 * s).round() as u32);
-        let col_w = ((cw as i32 - gap * 2) / 3).max(160) as u32;
-        let c1_x = cx;
-        let c2_x = cx + col_w as i32 + gap;
-        let c3_x = c2_x + col_w as i32 + gap;
-        let inp_h = (28.0 * s).round() as u32;
-        let add_w = (50.0 * s).round() as u32;
-        let inp_gap = (6.0 * s).round() as i32;
+        // 3. Side-by-side Today's Focus & Scratchpad
+        let half_w = ((left_w as i32 - gap) / 2).max(200) as u32;
+        let scratch_x = x0 + half_w as i32 + gap;
+        let scratch_w = left_w.saturating_sub(half_w + gap as u32);
+        let focus_h = if self.home_collapsed[1] {
+            collapsed_h
+        } else {
+            (self.vault_data.card_heights[0] * s).clamp(220.0 * s, 820.0 * s).round() as u32
+        };
+        let scratch_h = if self.home_collapsed[2] {
+            collapsed_h
+        } else {
+            (self.vault_data.card_heights[1] * s).clamp(220.0 * s, 820.0 * s).round() as u32
+        };
+        let focus_rect = (x0, ly, half_w, focus_h);
+        let scratch_rect = (scratch_x, ly, scratch_w, scratch_h);
 
-        // Col 1: Focus
-        hits.push(HomeHitBox {
-            x: c1_x + col_w as i32 - c_pad - (64.0 * s).round() as i32,
-            y: r2_y + (12.0 * s).round() as i32,
-            w: (64.0 * s).round() as u32,
-            h: (20.0 * s).round() as u32,
-            hit: HomeHit::TodoClearDone,
-        });
-        let inp_y = r2_y + (46.0 * s).round() as i32;
-        hits.push(HomeHitBox {
-            x: c1_x + c_pad,
-            y: inp_y,
-            w: col_w.saturating_sub((c_pad * 2) as u32 + add_w + inp_gap as u32),
-            h: inp_h,
-            hit: HomeHit::TodoInput,
-        });
-        hits.push(HomeHitBox {
-            x: c1_x + col_w as i32 - c_pad - add_w as i32,
-            y: inp_y,
-            w: add_w,
-            h: inp_h,
-            hit: HomeHit::TodoAdd,
-        });
-        let list_y = inp_y + inp_h as i32 + (8.0 * s).round() as i32;
-        let list_h = (r2_y + r2_h as i32 - list_y - (12.0 * s).round() as i32).max(40) as u32;
-        hits.push(HomeHitBox {
-            x: c1_x + c_pad,
-            y: list_y,
-            w: col_w.saturating_sub((c_pad * 2) as u32),
-            h: list_h,
-            hit: HomeHit::TodoScrollArea,
-        });
-        let row_h = (28.0 * s).round() as i32;
-        let row_gap = (5.0 * s).round() as i32;
-        let todo_scroll = self.home_todo_scroll.max(0.0) as i32;
-        for i in 0..self.vault_data.todos.len() {
-            let ry = list_y + (i as i32) * (row_h + row_gap) - todo_scroll;
-            if ry >= list_y && ry + row_h <= list_y + list_h as i32 {
+        let add_prod_controls = |hits: &mut Vec<HomeHitBox>, rect: (i32, i32, u32, u32), card_idx: u8, collapse_idx: u8, resize_idx: u8, mode: &CardDrillMode| {
+            let (cx, cy, cw, ch) = rect;
+            let b_sz = (20.0 * s).round() as u32;
+            let by = cy + (9.0 * s).round() as i32;
+            let mut rx = cx + cw as i32 - (10.0 * s).round() as i32 - b_sz as i32;
+            hits.push(HomeHitBox { x: rx, y: by, w: b_sz, h: b_sz, hit: HomeHit::ToggleCollapse(collapse_idx) });
+            if !self.home_collapsed[collapse_idx as usize] {
+                rx -= b_sz as i32 + (4.0 * s).round() as i32;
+                hits.push(HomeHitBox { x: rx, y: by, w: b_sz, h: b_sz, hit: HomeHit::CardFinderBtn(card_idx) });
+                rx -= b_sz as i32 + (4.0 * s).round() as i32;
+                hits.push(HomeHitBox { x: rx, y: by, w: b_sz, h: b_sz, hit: HomeHit::CardCalendarBtn(card_idx) });
+
+                if *mode != CardDrillMode::Default {
+                    hits.push(HomeHitBox {
+                        x: cx + (12.0 * s).round() as i32,
+                        y: cy + (42.0 * s).round() as i32,
+                        w: (66.0 * s).round() as u32,
+                        h: (22.0 * s).round() as u32,
+                        hit: HomeHit::CardBackBtn(card_idx),
+                    });
+                }
+
+                match mode {
+                    CardDrillMode::Default => {}
+                    CardDrillMode::CalendarMonths(_) => {
+                        let nav_y = cy + (42.0 * s).round() as i32;
+                        hits.push(HomeHitBox { x: cx + cw as i32 - (74.0 * s).round() as i32, y: nav_y, w: (22.0 * s).round() as u32, h: (22.0 * s).round() as u32, hit: HomeHit::CardYearDelta(card_idx, -1) });
+                        hits.push(HomeHitBox { x: cx + cw as i32 - (32.0 * s).round() as i32, y: nav_y, w: (22.0 * s).round() as u32, h: (22.0 * s).round() as u32, hit: HomeHit::CardYearDelta(card_idx, 1) });
+                        let gx0 = cx + (12.0 * s).round() as i32;
+                        let gy0 = cy + (72.0 * s).round() as i32;
+                        let g_gap = (6.0 * s).round() as i32;
+                        let cell_w = ((cw as i32 - (24.0 * s).round() as i32 - g_gap * 3) / 4).max(36) as u32;
+                        let cell_h = (38.0 * s).round() as u32;
+                        for m in 1u8..=12 {
+                            let col = ((m - 1) % 4) as i32;
+                            let row = ((m - 1) / 4) as i32;
+                            hits.push(HomeHitBox {
+                                x: gx0 + col * (cell_w as i32 + g_gap),
+                                y: gy0 + row * (cell_h as i32 + g_gap),
+                                w: cell_w,
+                                h: cell_h,
+                                hit: HomeHit::CardSelectMonth(card_idx, m),
+                            });
+                        }
+                    }
+                    CardDrillMode::CalendarDays(yr, mo) => {
+                        let days = days_in_month(*yr, *mo);
+                        let first_wd = weekday_from_ymd(*yr, *mo, 1) as i32;
+                        let gx0 = cx + (12.0 * s).round() as i32;
+                        let gy0 = cy + (88.0 * s).round() as i32;
+                        let g_gap = (4.0 * s).round() as i32;
+                        let cell_w = ((cw as i32 - (24.0 * s).round() as i32 - g_gap * 6) / 7).max(20) as u32;
+                        let cell_h = (22.0 * s).round() as u32;
+                        for day in 1u8..=days {
+                            let slot = first_wd + (day as i32 - 1);
+                            let col = slot % 7;
+                            let row = slot / 7;
+                            hits.push(HomeHitBox {
+                                x: gx0 + col * (cell_w as i32 + g_gap),
+                                y: gy0 + row * (cell_h as i32 + g_gap),
+                                w: cell_w,
+                                h: cell_h,
+                                hit: HomeHit::CardSelectDay(card_idx, day),
+                            });
+                        }
+                    }
+                    CardDrillMode::DayEntries(_) => {}
+                    CardDrillMode::Finder => {
+                        hits.push(HomeHitBox {
+                            x: cx + (84.0 * s).round() as i32,
+                            y: cy + (42.0 * s).round() as i32,
+                            w: cw.saturating_sub((96.0 * s).round() as u32),
+                            h: (24.0 * s).round() as u32,
+                            hit: HomeHit::CardFinderInput(card_idx),
+                        });
+                        let list_y = cy + (74.0 * s).round() as i32;
+                        let row_h = (28.0 * s).round() as i32;
+                        let vis_rows = ((ch as i32 - (94.0 * s).round() as i32) / row_h).max(1) as usize;
+                        for r in 0..vis_rows {
+                            hits.push(HomeHitBox {
+                                x: cx + (12.0 * s).round() as i32,
+                                y: list_y + (r as i32) * row_h,
+                                w: cw.saturating_sub((24.0 * s).round() as u32),
+                                h: (row_h - 3) as u32,
+                                hit: HomeHit::CardFinderPickDate(card_idx, r),
+                            });
+                        }
+                    }
+                }
+
+                // Bottom resize grip
                 hits.push(HomeHitBox {
-                    x: c1_x + c_pad,
-                    y: ry,
-                    w: col_w.saturating_sub((c_pad * 2) as u32 + (8.0 * s).round() as u32),
-                    h: row_h as u32,
-                    hit: HomeHit::TodoToggle(i),
+                    x: cx,
+                    y: cy + ch as i32 - (12.0 * s).round() as i32,
+                    w: cw,
+                    h: (12.0 * s).round() as u32,
+                    hit: HomeHit::ResizeCard(resize_idx),
                 });
             }
+        };
+
+        add_prod_controls(&mut hits, focus_rect, 0, 1, 0, &self.home_card_modes[0]);
+        if !self.home_collapsed[1] && self.home_card_modes[0] == CardDrillMode::Default {
+            let (fx, fy, fw, fh) = focus_rect;
+            let in_y = fy + (44.0 * s).round() as i32;
+            let add_w = (58.0 * s).round() as u32;
+            let in_w = fw.saturating_sub((30.0 * s).round() as u32 + add_w);
+            hits.push(HomeHitBox { x: fx + (12.0 * s).round() as i32, y: in_y, w: in_w, h: (28.0 * s).round() as u32, hit: HomeHit::TodoInput });
+            hits.push(HomeHitBox { x: fx + fw as i32 - (12.0 * s).round() as i32 - add_w as i32, y: in_y, w: add_w, h: (28.0 * s).round() as u32, hit: HomeHit::TodoAdd });
+            hits.push(HomeHitBox { x: fx + fw as i32 - (74.0 * s).round() as i32, y: fy + fh as i32 - (32.0 * s).round() as i32, w: (62.0 * s).round() as u32, h: (18.0 * s).round() as u32, hit: HomeHit::TodoClearDone });
+            let list_y = fy + (80.0 * s).round() as i32;
+            let list_h = fh.saturating_sub((118.0 * s).round() as u32);
+            let row_h = (32.0 * s).round() as i32;
+            let mut ry = list_y - self.home_todo_scroll.max(0.0) as i32;
+            for i in 0..self.vault_data.todos.len() {
+                if ry + row_h > list_y && ry < list_y + list_h as i32 {
+                    hits.push(HomeHitBox {
+                        x: fx + (12.0 * s).round() as i32,
+                        y: ry.max(list_y),
+                        w: fw.saturating_sub((28.0 * s).round() as u32),
+                        h: (row_h - 4) as u32,
+                        hit: HomeHit::TodoToggle(i),
+                    });
+                }
+                ry += row_h;
+            }
+            hits.push(HomeHitBox { x: fx + (10.0 * s).round() as i32, y: list_y, w: fw.saturating_sub((20.0 * s).round() as u32), h: list_h, hit: HomeHit::TodoScrollArea });
         }
 
-        // Col 2: Scratchpad
-        let scr_y = r2_y + (46.0 * s).round() as i32;
-        let scr_h = (r2_y + r2_h as i32 - scr_y - (26.0 * s).round() as i32).max(40) as u32;
-        hits.push(HomeHitBox {
-            x: c2_x + col_w as i32 - c_pad - (42.0 * s).round() as i32,
-            y: r2_y + r2_h as i32 - (22.0 * s).round() as i32,
-            w: (42.0 * s).round() as u32,
-            h: (18.0 * s).round() as u32,
-            hit: HomeHit::ScratchpadClear,
-        });
-        hits.push(HomeHitBox {
-            x: c2_x + c_pad,
-            y: scr_y,
-            w: col_w.saturating_sub((c_pad * 2) as u32),
-            h: scr_h,
-            hit: HomeHit::Scratchpad,
-        });
-        hits.push(HomeHitBox {
-            x: c2_x + c_pad,
-            y: scr_y,
-            w: col_w.saturating_sub((c_pad * 2) as u32),
-            h: scr_h,
-            hit: HomeHit::ScratchScrollArea,
-        });
+        add_prod_controls(&mut hits, scratch_rect, 1, 2, 1, &self.home_card_modes[1]);
+        if !self.home_collapsed[2] && self.home_card_modes[1] == CardDrillMode::Default {
+            let (sx, sy, sw, sh) = scratch_rect;
+            let body_y = sy + (42.0 * s).round() as i32;
+            let body_h = sh.saturating_sub((80.0 * s).round() as u32);
+            hits.push(HomeHitBox { x: sx + (12.0 * s).round() as i32, y: body_y, w: sw.saturating_sub((24.0 * s).round() as u32), h: body_h, hit: HomeHit::Scratchpad });
+            hits.push(HomeHitBox { x: sx + (12.0 * s).round() as i32, y: body_y, w: sw.saturating_sub((24.0 * s).round() as u32), h: body_h, hit: HomeHit::ScratchScrollArea });
+            hits.push(HomeHitBox { x: sx + sw as i32 - (74.0 * s).round() as i32, y: sy + sh as i32 - (32.0 * s).round() as i32, w: (62.0 * s).round() as u32, h: (18.0 * s).round() as u32, hit: HomeHit::ScratchpadClear });
+        }
 
-        // Col 3: Work Diary
-        hits.push(HomeHitBox {
-            x: c3_x + c_pad,
-            y: inp_y,
-            w: col_w.saturating_sub((c_pad * 2) as u32 + add_w + inp_gap as u32),
-            h: inp_h,
-            hit: HomeHit::DiaryInput,
-        });
-        hits.push(HomeHitBox {
-            x: c3_x + col_w as i32 - c_pad - add_w as i32,
-            y: inp_y,
-            w: add_w,
-            h: inp_h,
-            hit: HomeHit::DiarySave,
-        });
-        hits.push(HomeHitBox {
-            x: c3_x + c_pad,
-            y: list_y,
-            w: col_w.saturating_sub((c_pad * 2) as u32),
-            h: list_h,
-            hit: HomeHit::DiaryScrollArea,
-        });
+        ly += focus_h.max(scratch_h) as i32 + gap;
 
-        // Row 3: Finished EPUBs Table (65%) + 12-Month Calendar (35%)
-        let r3_y = r2_y + r2_h as i32 + gap;
-        let r3_h = (bottom_y - r3_y).max((165.0 * s).round() as i32) as u32;
-        let books_w = ((cw as i32 - gap) as f32 * 0.65).round() as u32;
-        let cal_x = cx + books_w as i32 + gap;
-        let cal_w = cw.saturating_sub(books_w + gap as u32);
-
-        let pm_sz = (22.0 * s).round() as u32;
-        let num_w = (26.0 * s).round() as i32;
-        let sub_r = cx + books_w as i32 - c_pad - (8.0 * s).round() as i32;
-        let pm_y = r3_y + (16.0 * s).round() as i32;
-        hits.push(HomeHitBox {
-            x: sub_r - pm_sz as i32,
-            y: pm_y,
-            w: pm_sz,
-            h: pm_sz,
-            hit: HomeHit::TargetDelta(1),
-        });
-        hits.push(HomeHitBox {
-            x: sub_r - pm_sz as i32 * 2 - num_w,
-            y: pm_y,
-            w: pm_sz,
-            h: pm_sz,
-            hit: HomeHit::TargetDelta(-1),
-        });
-        let log_w = (76.0 * s).round() as u32;
-        let target_card_w = (240.0 * s).round() as i32;
-        hits.push(HomeHitBox {
-            x: cx + books_w as i32 - c_pad - target_card_w - (8.0 * s).round() as i32 - log_w as i32,
-            y: pm_y,
-            w: log_w,
-            h: pm_sz,
-            hit: HomeHit::MarkCurrentEpubFinished,
-        });
-        let tbl_y = r3_y + (56.0 * s).round() as i32;
-        hits.push(HomeHitBox {
-            x: cx + c_pad,
-            y: tbl_y,
-            w: books_w.saturating_sub((c_pad * 2) as u32),
-            h: (r3_y + r3_h as i32 - tbl_y - (12.0 * s).round() as i32).max(48) as u32,
-            hit: HomeHit::BooksScrollArea,
-        });
-
-        let layout = TodayLayout {
-            cx,
-            cy,
-            cw,
-            hdr_h,
-            prayer_x,
-            prayer_w,
-            r1_y,
-            r1_h,
-            mom_w,
-            water_x,
-            water_w,
-            r2_y,
-            r2_h,
-            col_w,
-            c1_x,
-            c2_x,
-            c3_x,
-            r3_y,
-            r3_h,
-            books_w,
-            cal_x,
-            cal_w,
+        // 4. Full-Width Work Diary & Reflection Card
+        let diary_h = if self.home_collapsed[3] {
+            collapsed_h
+        } else {
+            (self.vault_data.card_heights[2] * s).clamp(220.0 * s, 820.0 * s).round() as u32
         };
-        (hits, layout)
+        let diary_rect = (x0, ly, left_w, diary_h);
+        add_prod_controls(&mut hits, diary_rect, 2, 3, 2, &self.home_card_modes[2]);
+        if !self.home_collapsed[3] && self.home_card_modes[2] == CardDrillMode::Default {
+            let (dx, dy, dw, dh) = diary_rect;
+            // Tag chips (#DeepWork, #EPUB, #Idea)
+            let tag_y = dy + (42.0 * s).round() as i32;
+            let mut tx_r = dx + dw as i32 - (14.0 * s).round() as i32;
+            for (idx, lbl) in [(2u8, "#Idea"), (1u8, "#EPUB"), (0u8, "#DeepWork")] {
+                let tw = (measure_text(lbl, (10.0 * s).max(9.0), true) + 14.0 * s).round() as u32;
+                tx_r -= tw as i32;
+                hits.push(HomeHitBox { x: tx_r, y: tag_y, w: tw, h: (20.0 * s).round() as u32, hit: HomeHit::DiaryTag(idx) });
+                tx_r -= (5.0 * s).round() as i32;
+            }
+            let box_y = dy + (68.0 * s).round() as i32;
+            let box_h = dh.saturating_sub((114.0 * s).round() as u32);
+            hits.push(HomeHitBox { x: dx + (14.0 * s).round() as i32, y: box_y, w: dw.saturating_sub((28.0 * s).round() as u32), h: box_h, hit: HomeHit::DiaryInput });
+            hits.push(HomeHitBox { x: dx + (14.0 * s).round() as i32, y: box_y, w: dw.saturating_sub((28.0 * s).round() as u32), h: box_h, hit: HomeHit::DiaryScrollArea });
+            let foot_y = dy + dh as i32 - (38.0 * s).round() as i32;
+            let save_w = (98.0 * s).round() as u32;
+            hits.push(HomeHitBox { x: dx + dw as i32 - (14.0 * s).round() as i32 - save_w as i32, y: foot_y, w: save_w, h: (26.0 * s).round() as u32, hit: HomeHit::DiarySave });
+            hits.push(HomeHitBox { x: dx + dw as i32 - (14.0 * s).round() as i32 - save_w as i32 - (52.0 * s).round() as i32, y: foot_y + 2, w: (44.0 * s).round() as u32, h: (22.0 * s).round() as u32, hit: HomeHit::DiaryClear });
+        }
+        ly += diary_h as i32 + gap;
+
+        // ---------------------------------------------------------------------
+        // RIGHT COLUMN (~35%)
+        // ---------------------------------------------------------------------
+        let mut ry = y0;
+
+        // 5. Focus Timer (Pomodoro)
+        let timer_h = if self.home_collapsed[4] { collapsed_h } else { (194.0 * s).round() as u32 };
+        let timer_rect = (right_x, ry, right_w, timer_h);
+        let r_btn = (20.0 * s).round() as u32;
+        hits.push(HomeHitBox { x: right_x + right_w as i32 - (12.0 * s).round() as i32 - r_btn as i32, y: ry + (9.0 * s).round() as i32, w: r_btn, h: r_btn, hit: HomeHit::ToggleCollapse(4) });
+        if !self.home_collapsed[4] {
+            hits.push(HomeHitBox { x: right_x + right_w as i32 - (12.0 * s).round() as i32 - r_btn as i32 * 2 - (4.0 * s).round() as i32, y: ry + (9.0 * s).round() as i32, w: r_btn, h: r_btn, hit: HomeHit::TimerMuteToggle });
+            let seg_x = right_x + (14.0 * s).round() as i32;
+            let seg_w = right_w.saturating_sub((28.0 * s).round() as u32);
+            let seg_y = ry + (38.0 * s).round() as i32;
+            let seg_each = (seg_w / 3).max(40);
+            for (mi, mode) in [(0, PomodoroMode::Focus), (1, PomodoroMode::ShortBreak), (2, PomodoroMode::LongBreak)] {
+                hits.push(HomeHitBox { x: seg_x + mi * seg_each as i32, y: seg_y, w: seg_each, h: (26.0 * s).round() as u32, hit: HomeHit::TimerMode(mode) });
+            }
+            let act_y = ry + (146.0 * s).round() as i32;
+            let start_w = (82.0 * s).round() as u32;
+            let rst_w = (58.0 * s).round() as u32;
+            let skp_w = (34.0 * s).round() as u32;
+            hits.push(HomeHitBox { x: seg_x, y: act_y, w: start_w, h: (28.0 * s).round() as u32, hit: HomeHit::TimerStartPause });
+            hits.push(HomeHitBox { x: seg_x + start_w as i32 + (6.0 * s).round() as i32, y: act_y, w: rst_w, h: (28.0 * s).round() as u32, hit: HomeHit::TimerReset });
+            hits.push(HomeHitBox { x: seg_x + start_w as i32 + rst_w as i32 + (12.0 * s).round() as i32, y: act_y, w: skp_w, h: (28.0 * s).round() as u32, hit: HomeHit::TimerSkip });
+        }
+        ry += timer_h as i32 + gap;
+
+        // 6. Hydration Log
+        let hyd_h = if self.home_collapsed[5] { collapsed_h } else { (148.0 * s).round() as u32 };
+        let hydration_rect = (right_x, ry, right_w, hyd_h);
+        hits.push(HomeHitBox { x: right_x + right_w as i32 - (12.0 * s).round() as i32 - r_btn as i32, y: ry + (9.0 * s).round() as i32, w: r_btn, h: r_btn, hit: HomeHit::ToggleCollapse(5) });
+        if !self.home_collapsed[5] {
+            let plus_x = right_x + right_w as i32 - (12.0 * s).round() as i32 - r_btn as i32 * 2 - (6.0 * s).round() as i32;
+            let minus_x = plus_x - r_btn as i32 - (4.0 * s).round() as i32;
+            let rst_x = minus_x - (44.0 * s).round() as i32;
+            hits.push(HomeHitBox { x: plus_x, y: ry + (9.0 * s).round() as i32, w: r_btn, h: r_btn, hit: HomeHit::WaterDelta(1) });
+            hits.push(HomeHitBox { x: minus_x, y: ry + (9.0 * s).round() as i32, w: r_btn, h: r_btn, hit: HomeHit::WaterDelta(-1) });
+            hits.push(HomeHitBox { x: rst_x, y: ry + (9.0 * s).round() as i32, w: (40.0 * s).round() as u32, h: r_btn, hit: HomeHit::WaterReset });
+            // Beaker click increments water
+            hits.push(HomeHitBox { x: right_x + (16.0 * s).round() as i32, y: ry + (48.0 * s).round() as i32, w: (44.0 * s).round() as u32, h: (54.0 * s).round() as u32, hit: HomeHit::WaterDelta(1) });
+        }
+        ry += hyd_h as i32 + gap;
+
+        // 7. Reading Momentum (2x2 Grid)
+        let mom_h = if self.home_collapsed[6] { collapsed_h } else { (194.0 * s).round() as u32 };
+        let momentum_rect = (right_x, ry, right_w, mom_h);
+        hits.push(HomeHitBox { x: right_x + right_w as i32 - (12.0 * s).round() as i32 - r_btn as i32, y: ry + (9.0 * s).round() as i32, w: r_btn, h: r_btn, hit: HomeHit::ToggleCollapse(6) });
+        ry += mom_h as i32 + gap;
+
+        // 8. Finished Books & Goal Tracker (Collapsible + Resizable + Calendar Flip)
+        let books_h = if self.home_collapsed[7] {
+            collapsed_h
+        } else {
+            (self.vault_data.card_heights[3] * s).clamp(240.0 * s, 820.0 * s).round() as u32
+        };
+        let books_rect = (right_x, ry, right_w, books_h);
+        hits.push(HomeHitBox { x: right_x + right_w as i32 - (12.0 * s).round() as i32 - r_btn as i32, y: ry + (9.0 * s).round() as i32, w: r_btn, h: r_btn, hit: HomeHit::ToggleCollapse(7) });
+        if !self.home_collapsed[7] {
+            hits.push(HomeHitBox {
+                x: right_x + right_w as i32 - (12.0 * s).round() as i32 - r_btn as i32 * 2 - (4.0 * s).round() as i32,
+                y: ry + (9.0 * s).round() as i32,
+                w: r_btn,
+                h: r_btn,
+                hit: HomeHit::BooksCalendarToggle,
+            });
+            hits.push(HomeHitBox {
+                x: right_x + (14.0 * s).round() as i32,
+                y: ry + (38.0 * s).round() as i32,
+                w: (88.0 * s).round() as u32,
+                h: (24.0 * s).round() as u32,
+                hit: HomeHit::MarkCurrentEpubFinished,
+            });
+            match self.home_books_mode {
+                BooksDrillMode::Default | BooksDrillMode::MonthFiltered(_, _) => {
+                    if matches!(self.home_books_mode, BooksDrillMode::MonthFiltered(_, _)) {
+                        hits.push(HomeHitBox {
+                            x: right_x + (108.0 * s).round() as i32,
+                            y: ry + (38.0 * s).round() as i32,
+                            w: (68.0 * s).round() as u32,
+                            h: (24.0 * s).round() as u32,
+                            hit: HomeHit::BooksBackDefault,
+                        });
+                    }
+                    let tgt_y = ry + (68.0 * s).round() as i32;
+                    hits.push(HomeHitBox { x: right_x + right_w as i32 - (44.0 * s).round() as i32, y: tgt_y, w: (16.0 * s).round() as u32, h: (16.0 * s).round() as u32, hit: HomeHit::TargetDelta(-1) });
+                    hits.push(HomeHitBox { x: right_x + right_w as i32 - (24.0 * s).round() as i32, y: tgt_y, w: (16.0 * s).round() as u32, h: (16.0 * s).round() as u32, hit: HomeHit::TargetDelta(1) });
+                    let list_y = ry + (92.0 * s).round() as i32;
+                    let list_h = books_h.saturating_sub((130.0 * s).round() as u32);
+                    hits.push(HomeHitBox { x: right_x + (12.0 * s).round() as i32, y: list_y, w: right_w.saturating_sub((24.0 * s).round() as u32), h: list_h, hit: HomeHit::BooksScrollArea });
+                    hits.push(HomeHitBox {
+                        x: right_x + right_w as i32 - (175.0 * s).round() as i32,
+                        y: ry + books_h as i32 - (32.0 * s).round() as i32,
+                        w: (162.0 * s).round() as u32,
+                        h: (20.0 * s).round() as u32,
+                        hit: HomeHit::BooksCalendarToggle,
+                    });
+                }
+                BooksDrillMode::CalendarMonths(_) => {
+                    hits.push(HomeHitBox {
+                        x: right_x + (108.0 * s).round() as i32,
+                        y: ry + (38.0 * s).round() as i32,
+                        w: (68.0 * s).round() as u32,
+                        h: (24.0 * s).round() as u32,
+                        hit: HomeHit::BooksBackDefault,
+                    });
+                    let yr_y = ry + (70.0 * s).round() as i32;
+                    hits.push(HomeHitBox { x: right_x + right_w as i32 - (74.0 * s).round() as i32, y: yr_y, w: (22.0 * s).round() as u32, h: (22.0 * s).round() as u32, hit: HomeHit::BooksYearDelta(-1) });
+                    hits.push(HomeHitBox { x: right_x + right_w as i32 - (32.0 * s).round() as i32, y: yr_y, w: (22.0 * s).round() as u32, h: (22.0 * s).round() as u32, hit: HomeHit::BooksYearDelta(1) });
+                    let gx0 = right_x + (14.0 * s).round() as i32;
+                    let gy0 = ry + (100.0 * s).round() as i32;
+                    let g_gap = (6.0 * s).round() as i32;
+                    let cw = ((right_w as i32 - (28.0 * s).round() as i32 - g_gap * 2) / 3).max(40) as u32;
+                    let ch = (42.0 * s).round() as u32;
+                    for m in 1u8..=12 {
+                        let col = ((m - 1) % 3) as i32;
+                        let row = ((m - 1) / 3) as i32;
+                        hits.push(HomeHitBox {
+                            x: gx0 + col * (cw as i32 + g_gap),
+                            y: gy0 + row * (ch as i32 + g_gap),
+                            w: cw,
+                            h: ch,
+                            hit: HomeHit::BooksSelectMonth(m),
+                        });
+                    }
+                }
+            }
+            // Bottom resize grip for Books card
+            hits.push(HomeHitBox {
+                x: right_x,
+                y: ry + books_h as i32 - (12.0 * s).round() as i32,
+                w: right_w,
+                h: (12.0 * s).round() as u32,
+                hit: HomeHit::ResizeCard(3),
+            });
+        }
+        ry += books_h as i32 + gap;
+
+        let max_bottom = ly.max(ry) + scroll - top_bars_h as i32 + pad_y;
+        TodayLayout {
+            hits,
+            content_total_h: max_bottom.max(0) as u32,
+            greeting_rect,
+            prayer_rect,
+            focus_rect,
+            scratch_rect,
+            diary_rect,
+            timer_rect,
+            hydration_rect,
+            momentum_rect,
+            books_rect,
+        }
     }
 
     pub(super) fn draw_today_page(
@@ -498,636 +860,876 @@ impl<'a> PdfViewerApp<'a> {
         status_bar_h: u32,
         sf: f64,
     ) {
-        let pal = DashboardPalette::from_reading_filter(self.reading_filter);
         let s = sf as f32;
-        fill_rect_clipped(
-            buffer,
-            buf_w,
-            buf_h,
-            0,
-            top_bars_h as i32,
-            buf_w,
-            buf_h.saturating_sub(top_bars_h + status_bar_h),
-            pal.bg,
-        );
+        let pal = DashboardPalette::from_reading_filter(self.reading_filter);
+        let lay = self.layout_today_page(buf_w, buf_h, top_bars_h, status_bar_h, sf);
+        let avail_h = buf_h.saturating_sub(top_bars_h + status_bar_h);
+        let clip_top = top_bars_h as i32;
+        let clip_bot = (top_bars_h + avail_h) as i32;
 
-        let (hits, l) = self.layout_today_page(buf_w, buf_h, top_bars_h, status_bar_h, sf);
-        let c_pad = (14.0 * s).round() as i32;
-        let rad = (12.0 * s).clamp(8.0, 16.0);
-        let sm_rad = (8.0 * s).clamp(5.0, 10.0);
+        fill_rect(buffer, buf_w, buf_h, 0, clip_top, buf_w, avail_h, pal.bg);
 
-        let (year, month, day, hour, min) = now_civil(self.vault_data.prayer.tz_offset_min);
-        let now_mins = (hour as i32) * 60 + (min as i32);
-        let greeting = if hour < 12 {
-            "Good Morning"
-        } else if hour < 17 {
-            "Good Afternoon"
-        } else {
-            "Good Evening"
-        };
+        let h1_sz = (24.0 * s).clamp(16.0, 34.0);
+        let clk_sz = (24.0 * s).clamp(16.0, 34.0);
+        let h2_sz = (12.0 * s).clamp(10.0, 18.0);
+        let body_sz = (11.5 * s).clamp(9.5, 17.0);
+        let small_sz = (10.0 * s).clamp(8.5, 15.0);
+        let tiny_sz = (9.0 * s).clamp(8.0, 13.0);
 
-        let title_sz = (21.0 * s).clamp(16.0, 34.0);
-        let h2_sz = (13.0 * s).clamp(11.0, 22.0);
-        let body_sz = (11.5 * s).clamp(10.0, 18.0);
-        let small_sz = (10.0 * s).clamp(9.0, 16.0);
-        let tiny_sz = (9.2 * s).clamp(8.5, 14.0);
+        let (y, m, d, hr, mn, sec) = now_civil_hms(self.vault_data.prayer.tz_offset_min);
+        let today_ymd = format_ymd(y, m, d);
+        let wd = weekday_from_ymd(y, m, d);
 
-        // Header Left: Greeting + Inline Rounded Date Pill + Inspiring Quote
-        draw_text(buffer, buf_w, buf_h, l.cx, l.cy + (6.0 * s).round() as i32, greeting, title_sz, pal.fg, true);
-        let gw = measure_text(greeting, title_sz, true).ceil() as i32;
-        let pill_txt = format_pretty_date(year, month, day);
-        let pill_w = (measure_text(&pill_txt, small_sz, false).ceil() as u32) + (18.0 * s).round() as u32;
-        let pill_h = (22.0 * s).round() as u32;
-        let pill_x = l.cx + gw + (12.0 * s).round() as i32;
-        let pill_y = l.cy + (8.0 * s).round() as i32;
-        if pill_x + pill_w as i32 <= l.prayer_x - (10.0 * s).round() as i32 {
-            fill_rounded_rect(buffer, buf_w, buf_h, pill_x, pill_y, pill_w, pill_h, (pill_h as f32) * 0.5, pal.card);
-            stroke_rounded_rect(buffer, buf_w, buf_h, pill_x, pill_y, pill_w, pill_h, (pill_h as f32) * 0.5, pal.border);
-            draw_text_vcenter(buffer, buf_w, buf_h, pill_x + (9.0 * s).round() as i32, pill_y, pill_h, pill_x + pill_w as i32 - 4, &pill_txt, small_sz, pal.muted, false);
-        }
-        draw_text_clipped(
-            buffer,
-            buf_w,
-            buf_h,
-            l.cx,
-            l.cy + (38.0 * s).round() as i32,
-            l.prayer_x - (12.0 * s).round() as i32,
-            "Small, steady pages build a library; quiet, intentional hours build a life.",
-            body_sz,
-            pal.muted,
-            false,
-        );
-        let loc_txt = format!("{}, {}", self.vault_data.prayer.city, self.vault_data.prayer.country);
-        draw_text_clipped(
-            buffer,
-            buf_w,
-            buf_h,
-            l.cx,
-            l.cy + (56.0 * s).round() as i32,
-            l.prayer_x - (12.0 * s).round() as i32,
-            &loc_txt,
-            small_sz,
-            pal.accent,
-            false,
-        );
+        // =====================================================================
+        // CARD 1: AMBIENT GREETING & LIVE CLOCK
+        // =====================================================================
+        let (gx, gy, gw, gh) = lay.greeting_rect;
+        if gy + gh as i32 > clip_top && gy < clip_bot {
+            fill_rounded_rect(buffer, buf_w, buf_h, gx, gy, gw, gh, 10.0, pal.card);
+            stroke_rounded_rect(buffer, buf_w, buf_h, gx, gy, gw, gh, 10.0, pal.border);
 
-        // Header Right: Compact 5-Time Prayer + Sunrise/Sunset Strip
-        fill_rounded_rect(buffer, buf_w, buf_h, l.prayer_x, l.cy, l.prayer_w, l.hdr_h, rad, pal.card);
-        stroke_rounded_rect(buffer, buf_w, buf_h, l.prayer_x, l.cy, l.prayer_w, l.hdr_h, rad, pal.border);
+            let p = (16.0 * s).round() as i32;
+            // Brand badge
+            let badge_sz = (26.0 * s).round() as u32;
+            fill_rounded_rect(buffer, buf_w, buf_h, gx + p, gy + (12.0 * s).round() as i32, badge_sz, badge_sz, 6.0, pal.bookmark_soft);
+            draw_icon(buffer, buf_w, buf_h, UiIcon::Sun, gx + p + (6.0 * s).round() as i32, gy + (18.0 * s).round() as i32, (14.0 * s).round() as u32, pal.bookmark);
+            draw_text(buffer, buf_w, buf_h, gx + p + badge_sz as i32 + (8.0 * s).round() as i32, gy + (12.0 * s).round() as i32, "MICROPDF", small_sz, pal.fg, true);
+            draw_text(buffer, buf_w, buf_h, gx + p + badge_sz as i32 + (8.0 * s).round() as i32, gy + (25.0 * s).round() as i32, "Workspace • Today", tiny_sz, pal.muted, false);
 
-        let pt = compute_prayer_times(year, month, day, &self.vault_data.prayer);
-        let slots = [
-            ("Fajr", pt.fajr, true),
-            ("Sunrise", pt.sunrise, false),
-            ("Dhuhr", pt.dhuhr, true),
-            ("Asr", pt.asr, true),
-            ("Maghrib", pt.maghrib, true),
-            ("Sunset", pt.sunset, false),
-            ("Isha", pt.isha, true),
-        ];
-        let next_idx = slots
-            .iter()
-            .position(|&(_, m, is_salah)| is_salah && m > now_mins)
-            .unwrap_or(0);
+            // Date Pill & Session Status Pill on right
+            let date_str = format!("{}, {} {:02}, {:04}", weekday_full(wd), month_short(m), d, y);
+            let dw_pill = (measure_text(&date_str, small_sz, true) + 26.0 * s).round() as u32;
+            let dx_pill = gx + gw as i32 - p - dw_pill as i32;
+            fill_rounded_rect(buffer, buf_w, buf_h, dx_pill, gy + (12.0 * s).round() as i32, dw_pill, (24.0 * s).round() as u32, 12.0, pal.card_inner);
+            stroke_rounded_rect(buffer, buf_w, buf_h, dx_pill, gy + (12.0 * s).round() as i32, dw_pill, (24.0 * s).round() as u32, 12.0, pal.border);
+            fill_rounded_rect(buffer, buf_w, buf_h, dx_pill + (9.0 * s).round() as i32, gy + (21.0 * s).round() as i32, 6, 6, 3.0, pal.bookmark);
+            draw_text(buffer, buf_w, buf_h, dx_pill + (19.0 * s).round() as i32, gy + (18.0 * s).round() as i32, &date_str, small_sz, pal.fg, true);
 
-        let sun_sz = (13.0 * s).round() as u32;
-        draw_icon(buffer, buf_w, buf_h, UiIcon::Sun, l.prayer_x + (10.0 * s).round() as i32, l.cy + (9.0 * s).round() as i32, sun_sz, pal.accent);
-        let p_hdr = format!(
-            "Prayer & Sun ({}) · Next: {} {}",
-            self.vault_data.prayer.mazhab.short_label(),
-            slots[next_idx].0,
-            format_hhmm(slots[next_idx].1)
-        );
-        draw_text_clipped(
-            buffer,
-            buf_w,
-            buf_h,
-            l.prayer_x + (28.0 * s).round() as i32,
-            l.cy + (9.0 * s).round() as i32,
-            l.prayer_x + l.prayer_w as i32 - (74.0 * s).round() as i32,
-            &p_hdr,
-            small_sz,
-            pal.muted,
-            true,
-        );
+            let sess_lbl = if self.pomodoro_running { "Focus Running" } else { "Session Ready" };
+            let sw_pill = (measure_text(sess_lbl, tiny_sz, true) + 24.0 * s).round() as u32;
+            let sx_pill = gx + gw as i32 - p - sw_pill as i32;
+            fill_rounded_rect(buffer, buf_w, buf_h, sx_pill, gy + (44.0 * s).round() as i32, sw_pill, (22.0 * s).round() as u32, 11.0, pal.card_inner);
+            stroke_rounded_rect(buffer, buf_w, buf_h, sx_pill, gy + (44.0 * s).round() as i32, sw_pill, (22.0 * s).round() as u32, 11.0, pal.border);
+            fill_rounded_rect(buffer, buf_w, buf_h, sx_pill + (8.0 * s).round() as i32, gy + (52.0 * s).round() as i32, 6, 6, 3.0, pal.success);
+            draw_text(buffer, buf_w, buf_h, sx_pill + (18.0 * s).round() as i32, gy + (49.0 * s).round() as i32, sess_lbl, tiny_sz, pal.fg, true);
 
-        if let Some(gb) = hits.iter().find(|h| h.hit == HomeHit::PrayerSettings) {
-            let hov = self.hovered_widget == Some(UiHit::Home(HomeHit::PrayerSettings));
-            fill_rounded_rect(buffer, buf_w, buf_h, gb.x, gb.y, gb.w, gb.h, 5.0, if hov { pal.accent_soft } else { pal.pill });
-            stroke_rounded_rect(buffer, buf_w, buf_h, gb.x, gb.y, gb.w, gb.h, 5.0, pal.border);
-            let lw = measure_text("Settings", tiny_sz, false);
-            draw_text_vcenter(buffer, buf_w, buf_h, gb.x + ((gb.w as f32 - lw) * 0.5).round() as i32, gb.y, gb.h, gb.x + gb.w as i32, "Settings", tiny_sz, pal.fg, false);
+            // Live Digital Clock: 09:42 :15 AM
+            draw_text(buffer, buf_w, buf_h, gx + p, gy + (44.0 * s).round() as i32, "CURRENT TIME", tiny_sz, pal.muted, true);
+            let hr12 = match hr % 12 { 0 => 12, x => x };
+            let ampm = if hr < 12 { "AM" } else { "PM" };
+            let hm_str = format!("{hr12:02}:{mn:02}");
+            let sec_str = format!(" :{sec:02}");
+            let hm_end = draw_text(buffer, buf_w, buf_h, gx + p, gy + (57.0 * s).round() as i32, &hm_str, clk_sz, pal.fg, true);
+            let sec_end = draw_text(buffer, buf_w, buf_h, hm_end, gy + (65.0 * s).round() as i32, &sec_str, (13.0 * s).max(11.0), pal.bookmark, true);
+            draw_text(buffer, buf_w, buf_h, sec_end + (5.0 * s).round() as i32, gy + (66.0 * s).round() as i32, ampm, small_sz, pal.muted, true);
+
+            // Welcome headline + subtitle
+            let greet = if hr < 12 { "Good Morning" } else if hr < 17 { "Good Afternoon" } else { "Good Evening" };
+            draw_text(buffer, buf_w, buf_h, gx + p, gy + (94.0 * s).round() as i32, greet, h1_sz, pal.fg, true);
+            let sub = "Ready for a focused reading & synthesis session";
+            let sub_w = measure_text(sub, small_sz, false);
+            draw_text(buffer, buf_w, buf_h, (gx + gw as i32 - p - sub_w.round() as i32).max(gx + (220.0 * s).round() as i32), gy + (104.0 * s).round() as i32, sub, small_sz, pal.muted, false);
         }
 
-        let cell_gap = (5.0 * s).round() as i32;
-        let p_pad = (10.0 * s).round() as i32;
-        let cell_w = ((l.prayer_w as i32 - p_pad * 2 - cell_gap * 6) / 7).max(36) as u32;
-        let cell_y = l.cy + (30.0 * s).round() as i32;
-        let cell_h = (36.0 * s).round() as u32;
-        for (i, (name, mins, is_salah)) in slots.iter().enumerate() {
-            let sx = l.prayer_x + p_pad + (i as i32) * (cell_w as i32 + cell_gap);
-            let is_next = i == next_idx;
-            let bg = if is_next {
-                pal.accent
-            } else if *is_salah {
-                pal.pill
-            } else {
-                pal.card_inner
-            };
-            fill_rounded_rect(buffer, buf_w, buf_h, sx, cell_y, cell_w, cell_h, 6.0, bg);
-            if !is_salah {
-                draw_dashed_rect(buffer, buf_w, buf_h, sx, cell_y, cell_w, cell_h, 3, 3, pal.border);
+        // =====================================================================
+        // CARD 2: PRAYER & SUN SCHEDULE (7 COLUMNS)
+        // =====================================================================
+        let (px, py, pw, ph) = lay.prayer_rect;
+        if py + ph as i32 > clip_top && py < clip_bot {
+            fill_rounded_rect(buffer, buf_w, buf_h, px, py, pw, ph, 10.0, pal.card);
+            stroke_rounded_rect(buffer, buf_w, buf_h, px, py, pw, ph, 10.0, pal.border);
+            let pad = (12.0 * s).round() as i32;
+            fill_rounded_rect(buffer, buf_w, buf_h, px + pad, py + (15.0 * s).round() as i32, 7, 7, 3.5, pal.success);
+            let hdr_t = format!("PRAYER & SUN ({})", self.vault_data.prayer.mazhab.short_label());
+            draw_text(buffer, buf_w, buf_h, px + pad + 13, py + (12.0 * s).round() as i32, &hdr_t, small_sz, pal.fg, true);
+
+            let pt = compute_prayer_times(y, m, d, &self.vault_data.prayer);
+            let now_min = (hr as i32) * 60 + (mn as i32);
+            let slots: [(&str, i32, &str); 7] = [
+                ("FAJR", pt.fajr, "Dawn"),
+                ("SUNRISE", pt.sunrise, "Shuruq"),
+                ("DHUHR", pt.dhuhr, "Midday"),
+                ("ASR", pt.asr, "Afternoon"),
+                ("SUNSET", pt.sunset, "Dusk"),
+                ("MAGHRIB", pt.maghrib, "Evening"),
+                ("ISHA", pt.isha, "Night"),
+            ];
+            let active_idx = slots.iter().rposition(|&(_, t, _)| now_min >= t).unwrap_or(6);
+            let next_idx = slots.iter().position(|&(_, t, _)| t > now_min).unwrap_or(0);
+            let next_lbl = format!("Next: {} {}", slots[next_idx].0, format_hhmm(slots[next_idx].1));
+
+            // Collapse & Settings buttons
+            if let Some(cb) = lay.hits.iter().find(|h| h.hit == HomeHit::ToggleCollapse(0)) {
+                draw_text(buffer, buf_w, buf_h, cb.x + (6.0 * s).round() as i32, cb.y + (4.0 * s).round() as i32, if self.home_collapsed[0] { "+" } else { "v" }, small_sz, pal.muted, true);
             }
-            let fg1 = if is_next { pal.accent_fg } else { pal.muted };
-            let fg2 = if is_next { pal.accent_fg } else { pal.fg };
-            let nw = measure_text(name, tiny_sz, false);
-            draw_text_clipped(buffer, buf_w, buf_h, sx + ((cell_w as f32 - nw) * 0.5).round().max(2.0) as i32, cell_y + (4.0 * s).round() as i32, sx + cell_w as i32 - 2, name, tiny_sz, fg1, false);
-            let t_str = format_hhmm(*mins);
-            let tw = measure_text(&t_str, small_sz, true);
-            draw_text_clipped(buffer, buf_w, buf_h, sx + ((cell_w as f32 - tw) * 0.5).round().max(2.0) as i32, cell_y + (18.0 * s).round() as i32, sx + cell_w as i32 - 2, &t_str, small_sz, fg2, true);
-        }
+            if !self.home_collapsed[0] {
+                if let Some(sb) = lay.hits.iter().find(|h| h.hit == HomeHit::PrayerSettings) {
+                    fill_rounded_rect(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, 5.0, pal.card_inner);
+                    draw_icon(buffer, buf_w, buf_h, UiIcon::Sun, sb.x + (4.0 * s).round() as i32, sb.y + (4.0 * s).round() as i32, (13.0 * s).round() as u32, pal.muted);
+                    let np_w = (measure_text(&next_lbl, tiny_sz, true) + 16.0 * s).round() as u32;
+                    let np_x = sb.x - np_w as i32 - (8.0 * s).round() as i32;
+                    fill_rounded_rect(buffer, buf_w, buf_h, np_x, sb.y, np_w, sb.h, 11.0, pal.accent_soft);
+                    draw_text(buffer, buf_w, buf_h, np_x + (8.0 * s).round() as i32, sb.y + (5.0 * s).round() as i32, &next_lbl, tiny_sz, pal.success, true);
+                }
 
-        // Subtle horizontal divider below header
-        fill_rect_clipped(buffer, buf_w, buf_h, l.cx, l.cy + l.hdr_h as i32 + (9.0 * s).round() as i32, l.cw, 1, pal.border);
+                let row_y = py + (38.0 * s).round() as i32;
+                let row_h = (64.0 * s).round() as u32;
+                let c_gap = (6.0 * s).round() as i32;
+                let col_w = ((pw as i32 - pad * 2 - c_gap * 6) / 7).max(40) as u32;
+                for (i, &(name, mins, sub)) in slots.iter().enumerate() {
+                    let cx = px + pad + (i as i32) * (col_w as i32 + c_gap);
+                    let is_act = i == active_idx;
+                    fill_rounded_rect(buffer, buf_w, buf_h, cx, row_y, col_w, row_h, 7.0, if is_act { pal.accent } else { pal.card_inner });
+                    if !is_act {
+                        stroke_rounded_rect(buffer, buf_w, buf_h, cx, row_y, col_w, row_h, 7.0, pal.border);
+                    }
+                    let fg_n = if is_act { 0x00DBEAFE } else { pal.muted };
+                    let fg_t = if is_act { 0x00FFFFFF } else { pal.fg };
+                    let fg_s = if is_act { 0x00FDE68A } else if name == "SUNRISE" || name == "SUNSET" { pal.bookmark } else { pal.muted };
 
-        // Row 1: Reading Momentum + Water Log
-        fill_rounded_rect(buffer, buf_w, buf_h, l.cx, l.r1_y, l.mom_w, l.r1_h, rad, pal.card);
-        stroke_rounded_rect(buffer, buf_w, buf_h, l.cx, l.r1_y, l.mom_w, l.r1_h, rad, pal.border);
+                    let nw = measure_text(name, tiny_sz, true);
+                    draw_text(buffer, buf_w, buf_h, cx + ((col_w as f32 - nw) * 0.5).round() as i32, row_y + (7.0 * s).round() as i32, name, tiny_sz, fg_n, true);
+                    let t_str = format_hhmm(mins);
+                    let tw = measure_text(&t_str, h2_sz, true);
+                    draw_text(buffer, buf_w, buf_h, cx + ((col_w as f32 - tw) * 0.5).round() as i32, row_y + (24.0 * s).round() as i32, &t_str, h2_sz, fg_t, true);
+                    let sub_lbl = if is_act { "Active" } else { sub };
+                    let sw = measure_text(sub_lbl, tiny_sz, is_act);
+                    draw_text(buffer, buf_w, buf_h, cx + ((col_w as f32 - sw) * 0.5).round() as i32, row_y + (45.0 * s).round() as i32, sub_lbl, tiny_sz, fg_s, is_act);
+                }
 
-        let badge_sz = (28.0 * s).round() as u32;
-        fill_rounded_rect(buffer, buf_w, buf_h, l.cx + c_pad, l.r1_y + (10.0 * s).round() as i32, badge_sz, badge_sz, 7.0, pal.accent_soft);
-        let ic_sz = (15.0 * s).round() as u32;
-        draw_icon(buffer, buf_w, buf_h, UiIcon::Document, l.cx + c_pad + ((badge_sz - ic_sz) / 2) as i32, l.r1_y + (10.0 * s).round() as i32 + ((badge_sz - ic_sz) / 2) as i32, ic_sz, pal.accent);
-        draw_text(buffer, buf_w, buf_h, l.cx + c_pad + badge_sz as i32 + (10.0 * s).round() as i32, l.r1_y + (10.0 * s).round() as i32, "EPUB Reading Momentum", h2_sz, pal.fg, true);
-        draw_text(buffer, buf_w, buf_h, l.cx + c_pad + badge_sz as i32 + (10.0 * s).round() as i32, l.r1_y + (26.0 * s).round() as i32, "Automatically summed from daily EPUB reading", small_sz, pal.muted, false);
-
-        // Auto-tracked pill
-        let at_lbl = "Auto-tracked";
-        let at_w = (measure_text(at_lbl, tiny_sz, false).ceil() as u32) + (16.0 * s).round() as u32;
-        let at_h = (20.0 * s).round() as u32;
-        let at_x = l.cx + l.mom_w as i32 - c_pad - at_w as i32;
-        fill_rounded_rect(buffer, buf_w, buf_h, at_x, l.r1_y + (12.0 * s).round() as i32, at_w, at_h, (at_h as f32) * 0.5, pal.card_inner);
-        stroke_rounded_rect(buffer, buf_w, buf_h, at_x, l.r1_y + (12.0 * s).round() as i32, at_w, at_h, (at_h as f32) * 0.5, pal.border);
-        draw_text_vcenter(buffer, buf_w, buf_h, at_x + (8.0 * s).round() as i32, l.r1_y + (12.0 * s).round() as i32, at_h, at_x + at_w as i32 - 4, at_lbl, tiny_sz, pal.muted, false);
-
-        let (p_today, p_week, p_month, p_year) = self.compute_epub_momentum();
-        let m_cards = [
-            ("Today", p_today.to_string(), "From today's sessions".to_string(), pal.success),
-            ("This Week", p_week.to_string(), format!("{:.1} / day avg", p_week as f32 / 7.0), pal.muted),
-            ("This Month", p_month.to_string(), format!("{year:04}-{month:02}"), pal.muted),
-            ("This Year", p_year.to_string(), format!("{year:04} total"), pal.muted),
-        ];
-        let mc_gap = (8.0 * s).round() as i32;
-        let mc_w = ((l.mom_w as i32 - c_pad * 2 - mc_gap * 3) / 4).max(60) as u32;
-        let mc_y = l.r1_y + (48.0 * s).round() as i32;
-        let mc_h = (64.0 * s).round() as u32;
-        for (i, (lbl, val, sub, sub_col)) in m_cards.iter().enumerate() {
-            let mx = l.cx + c_pad + (i as i32) * (mc_w as i32 + mc_gap);
-            fill_rounded_rect(buffer, buf_w, buf_h, mx, mc_y, mc_w, mc_h, sm_rad, pal.card_inner);
-            stroke_rounded_rect(buffer, buf_w, buf_h, mx, mc_y, mc_w, mc_h, sm_rad, pal.border);
-            draw_text(buffer, buf_w, buf_h, mx + (10.0 * s).round() as i32, mc_y + (6.0 * s).round() as i32, lbl, small_sz, pal.muted, false);
-            draw_text(buffer, buf_w, buf_h, mx + (10.0 * s).round() as i32, mc_y + (22.0 * s).round() as i32, val, (17.0 * s).clamp(13.0, 26.0), if i == 3 { pal.accent } else { pal.fg }, true);
-            draw_text_clipped(buffer, buf_w, buf_h, mx + (10.0 * s).round() as i32, mc_y + (44.0 * s).round() as i32, mx + mc_w as i32 - 6, sub, tiny_sz, *sub_col, false);
-        }
-
-        // Water Drinking Log Card
-        fill_rounded_rect(buffer, buf_w, buf_h, l.water_x, l.r1_y, l.water_w, l.r1_h, rad, pal.card);
-        stroke_rounded_rect(buffer, buf_w, buf_h, l.water_x, l.r1_y, l.water_w, l.r1_h, rad, pal.border);
-
-        fill_rounded_rect(buffer, buf_w, buf_h, l.water_x + c_pad, l.r1_y + (10.0 * s).round() as i32, badge_sz, badge_sz, 7.0, pal.water_soft);
-        draw_water_drop(buffer, buf_w, buf_h, (l.water_x + c_pad) as f32 + badge_sz as f32 * 0.5, (l.r1_y + (10.0 * s).round() as i32) as f32 + badge_sz as f32 * 0.54, 6.0 * s, pal.water);
-
-        let ymd_today = format_ymd(year, month, day);
-        let cups = *self.vault_data.water_cups.get(&ymd_today).unwrap_or(&0);
-        let goal = self.vault_data.water_goal.max(1).min(12);
-        draw_text(buffer, buf_w, buf_h, l.water_x + c_pad + badge_sz as i32 + (10.0 * s).round() as i32, l.r1_y + (10.0 * s).round() as i32, "Water Drinking Log", h2_sz, pal.fg, true);
-        draw_text(buffer, buf_w, buf_h, l.water_x + c_pad + badge_sz as i32 + (10.0 * s).round() as i32, l.r1_y + (26.0 * s).round() as i32, "Daily hydration · 250 ml per glass", small_sz, pal.muted, false);
-        let w_sum = format!("{cups} / {goal}");
-        let w_sum_w = measure_text(&w_sum, h2_sz, true);
-        draw_text(buffer, buf_w, buf_h, l.water_x + l.water_w as i32 - c_pad - w_sum_w.round() as i32, l.r1_y + (12.0 * s).round() as i32, &w_sum, h2_sz, pal.water, true);
-
-        for hb in hits.iter().filter(|h| matches!(h.hit, HomeHit::WaterCup(_))) {
-            if let HomeHit::WaterCup(idx) = hb.hit {
-                let filled = idx <= cups;
-                let hov = self.hovered_widget == Some(UiHit::Home(hb.hit));
-                fill_rounded_rect(buffer, buf_w, buf_h, hb.x, hb.y, hb.w, hb.h, 6.0, if filled { pal.water_soft } else if hov { pal.pill } else { pal.card_inner });
-                stroke_rounded_rect(buffer, buf_w, buf_h, hb.x, hb.y, hb.w, hb.h, 6.0, if filled { pal.water } else { pal.border });
-                draw_water_drop(
-                    buffer,
-                    buf_w,
-                    buf_h,
-                    hb.x as f32 + hb.w as f32 * 0.5,
-                    hb.y as f32 + hb.h as f32 * 0.54,
-                    (5.2 * s).clamp(4.0, 8.0),
-                    if filled { pal.water } else { pal.border },
+                let (q_deg, q_dir) = qibla_bearing(self.vault_data.prayer.lat, self.vault_data.prayer.lon);
+                let foot_l = format!(
+                    "Auto-calculated • {} / {} • Qibla {}° {}",
+                    self.vault_data.prayer.mazhab.short_label(),
+                    self.vault_data.prayer.method.to_code().to_uppercase(),
+                    q_deg,
+                    q_dir
                 );
+                fill_rounded_rect(buffer, buf_w, buf_h, px + pad, py + ph as i32 - (17.0 * s).round() as i32, 6, 6, 3.0, pal.success);
+                draw_text(buffer, buf_w, buf_h, px + pad + 10, py + ph as i32 - (20.0 * s).round() as i32, &foot_l, tiny_sz, pal.muted, false);
+                let foot_r = format!("Local: {} {} {:02}, {:04}", weekday_short(wd), month_short(m), d, y);
+                let fr_w = measure_text(&foot_r, tiny_sz, false);
+                draw_text(buffer, buf_w, buf_h, px + pw as i32 - pad - fr_w.round() as i32, py + ph as i32 - (20.0 * s).round() as i32, &foot_r, tiny_sz, pal.muted, false);
             }
         }
 
-        // Hydration Progress Bar
-        let bar_y = l.r1_y + (84.0 * s).round() as i32;
-        let bar_h = (6.0 * s).round().max(4.0) as u32;
-        let bar_w = l.water_w.saturating_sub((c_pad * 2) as u32);
-        fill_rounded_rect(buffer, buf_w, buf_h, l.water_x + c_pad, bar_y, bar_w, bar_h, bar_h as f32 * 0.5, pal.pill);
-        let fill_w = ((bar_w as f32) * (cups as f32 / goal as f32).clamp(0.0, 1.0)).round() as u32;
-        if fill_w > 0 {
-            fill_rounded_rect(buffer, buf_w, buf_h, l.water_x + c_pad, bar_y, fill_w.max(bar_h), bar_h, bar_h as f32 * 0.5, pal.water);
-        }
+        // =====================================================================
+        // CARDS 3, 4, 5: TODAY'S FOCUS, SCRATCHPAD, WORK DIARY (WITH CALENDAR & FINDER)
+        // =====================================================================
+        let left_cards = [
+            (lay.focus_rect, 0u8, 1u8, 0u8, "TODAY'S FOCUS", pal.accent),
+            (lay.scratch_rect, 1u8, 2u8, 1u8, "SCRATCHPAD", pal.success),
+            (lay.diary_rect, 2u8, 3u8, 2u8, "WORK DIARY & REFLECTION", pal.accent),
+        ];
 
-        let ml_txt = format!("{} ml of {} ml", (cups as u32) * 250, (goal as u32) * 250);
-        draw_text(buffer, buf_w, buf_h, l.water_x + c_pad, l.r1_y + l.r1_h as i32 - (26.0 * s).round() as i32, &ml_txt, small_sz, pal.muted, false);
-        for hb in hits.iter().filter(|h| matches!(h.hit, HomeHit::WaterDelta(_))) {
-            let hov = self.hovered_widget == Some(UiHit::Home(hb.hit));
-            let lbl = if hb.hit == HomeHit::WaterDelta(-1) { "-1" } else { "+1 glass" };
-            fill_rounded_rect(buffer, buf_w, buf_h, hb.x, hb.y, hb.w, hb.h, 5.0, if hov { pal.pill } else { pal.card_inner });
-            stroke_rounded_rect(buffer, buf_w, buf_h, hb.x, hb.y, hb.w, hb.h, 5.0, pal.border);
-            let lw = measure_text(lbl, tiny_sz, false);
-            draw_text_vcenter(buffer, buf_w, buf_h, hb.x + ((hb.w as f32 - lw) * 0.5).round() as i32, hb.y, hb.h, hb.x + hb.w as i32, lbl, tiny_sz, pal.fg, false);
-        }
+        for &(rect, card_idx, col_idx, res_idx, title, dot_col) in &left_cards {
+            let (cx, cy, cw, ch) = rect;
+            if cy + ch as i32 <= clip_top || cy >= clip_bot {
+                continue;
+            }
+            fill_rounded_rect(buffer, buf_w, buf_h, cx, cy, cw, ch, 10.0, pal.card);
+            stroke_rounded_rect(buffer, buf_w, buf_h, cx, cy, cw, ch, 10.0, pal.border);
+            let pad = (12.0 * s).round() as i32;
+            fill_rounded_rect(buffer, buf_w, buf_h, cx + pad, cy + (15.0 * s).round() as i32, 6, 6, 3.0, dot_col);
+            let title_end = draw_text(buffer, buf_w, buf_h, cx + pad + 11, cy + (12.0 * s).round() as i32, title, small_sz, pal.fg, true);
 
-        // Row 2: 3 Equal Scrollable Cards
-        for &cx_col in &[l.c1_x, l.c2_x, l.c3_x] {
-            fill_rounded_rect(buffer, buf_w, buf_h, cx_col, l.r2_y, l.col_w, l.r2_h, rad, pal.card);
-            stroke_rounded_rect(buffer, buf_w, buf_h, cx_col, l.r2_y, l.col_w, l.r2_h, rad, pal.border);
-        }
-
-        // Col 1: Today's Focus
-        let done_n = self.vault_data.todos.iter().filter(|t| t.done).count();
-        draw_text(buffer, buf_w, buf_h, l.c1_x + c_pad, l.r2_y + (10.0 * s).round() as i32, "Today's Focus", h2_sz, pal.fg, true);
-        draw_text(buffer, buf_w, buf_h, l.c1_x + c_pad, l.r2_y + (26.0 * s).round() as i32, &format!("{done_n} of {} completed", self.vault_data.todos.len()), small_sz, pal.muted, false);
-        if let Some(hb) = hits.iter().find(|h| h.hit == HomeHit::TodoClearDone) {
-            let hov = self.hovered_widget == Some(UiHit::Home(HomeHit::TodoClearDone));
-            draw_text_vcenter(buffer, buf_w, buf_h, hb.x, hb.y, hb.h, hb.x + hb.w as i32, "Clear done", small_sz, if hov { pal.fg } else { pal.muted }, false);
-        }
-        if let Some(hb) = hits.iter().find(|h| h.hit == HomeHit::TodoInput) {
-            let active = self.home_focus == HomeFocusField::TodoInput;
-            fill_rounded_rect(buffer, buf_w, buf_h, hb.x, hb.y, hb.w, hb.h, 6.0, pal.card_inner);
-            stroke_rounded_rect(buffer, buf_w, buf_h, hb.x, hb.y, hb.w, hb.h, 6.0, if active { pal.accent } else { pal.border });
-            let txt = if self.home_todo_input.is_empty() && !active { "Add a task..." } else { &self.home_todo_input };
-            let disp = if active { format!("{txt}|") } else { txt.to_string() };
-            draw_text_vcenter(buffer, buf_w, buf_h, hb.x + (8.0 * s).round() as i32, hb.y, hb.h, hb.x + hb.w as i32 - 6, &disp, body_sz, if self.home_todo_input.is_empty() && !active { pal.muted } else { pal.fg }, false);
-        }
-        if let Some(hb) = hits.iter().find(|h| h.hit == HomeHit::TodoAdd) {
-            fill_rounded_rect(buffer, buf_w, buf_h, hb.x, hb.y, hb.w, hb.h, 6.0, pal.accent);
-            let lw = measure_text("Add", body_sz, true);
-            draw_text_vcenter(buffer, buf_w, buf_h, hb.x + ((hb.w as f32 - lw) * 0.5).round() as i32, hb.y, hb.h, hb.x + hb.w as i32, "Add", body_sz, pal.accent_fg, true);
-        }
-        if let Some(area) = hits.iter().find(|h| h.hit == HomeHit::TodoScrollArea) {
-            let row_h = (28.0 * s).round() as i32;
-            let row_gap = (5.0 * s).round() as i32;
-            let content_h = (self.vault_data.todos.len() as f32) * ((row_h + row_gap) as f32);
-            for hb in hits.iter().filter(|h| matches!(h.hit, HomeHit::TodoToggle(_))) {
-                if let HomeHit::TodoToggle(i) = hb.hit {
-                    if let Some(t) = self.vault_data.todos.get(i) {
-                        fill_rounded_rect(buffer, buf_w, buf_h, hb.x, hb.y, hb.w, hb.h, 7.0, pal.card_inner);
-                        stroke_rounded_rect(buffer, buf_w, buf_h, hb.x, hb.y, hb.w, hb.h, 7.0, pal.border);
-                        let box_sz = (14.0 * s).round() as u32;
-                        let bx = hb.x + (8.0 * s).round() as i32;
-                        let by = hb.y + ((hb.h.saturating_sub(box_sz)) / 2) as i32;
-                        fill_rounded_rect(buffer, buf_w, buf_h, bx, by, box_sz, box_sz, 3.0, if t.done { pal.accent } else { pal.card_inner });
-                        stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, box_sz, box_sz, 3.0, if t.done { pal.accent } else { pal.border });
-                        if t.done {
-                            draw_icon(buffer, buf_w, buf_h, UiIcon::Check, bx + 2, by + 2, box_sz.saturating_sub(4), pal.accent_fg);
-                        }
-                        let tx = bx + box_sz as i32 + (8.0 * s).round() as i32;
-                        let max_tw = (hb.x + hb.w as i32 - tx - 8).max(20) as f32;
-                        let lbl = truncate_ellipsis(&t.text, max_tw, body_sz, false);
-                        draw_text_vcenter(buffer, buf_w, buf_h, tx, hb.y, hb.h, hb.x + hb.w as i32 - 6, &lbl, body_sz, if t.done { pal.muted } else { pal.fg }, false);
-                        if t.done {
-                            let lw = measure_text(&lbl, body_sz, false).min(max_tw).round() as u32;
-                            fill_rect_clipped(buffer, buf_w, buf_h, tx, hb.y + (hb.h as i32) / 2, lw, 1, pal.muted);
-                        }
-                    }
+            let badge = match card_idx {
+                0 => {
+                    let done = self.vault_data.todos.iter().filter(|t| t.done).count();
+                    format!("{done}/{} done", self.vault_data.todos.len())
                 }
-            }
-            draw_subtle_scrollbar(buffer, buf_w, buf_h, area.x, area.y, area.w, area.h, self.home_todo_scroll, content_h, pal.border);
-        }
-
-        // Col 2: Scratchpad
-        draw_text(buffer, buf_w, buf_h, l.c2_x + c_pad, l.r2_y + (10.0 * s).round() as i32, "Scratchpad", h2_sz, pal.fg, true);
-        draw_text(buffer, buf_w, buf_h, l.c2_x + c_pad, l.r2_y + (26.0 * s).round() as i32, "Quick thoughts & snippets", small_sz, pal.muted, false);
-        let sv_lbl = "Saved locally";
-        let sv_w = measure_text(sv_lbl, tiny_sz, false);
-        draw_text(buffer, buf_w, buf_h, l.c2_x + l.col_w as i32 - c_pad - sv_w.round() as i32, l.r2_y + (14.0 * s).round() as i32, sv_lbl, tiny_sz, pal.muted, false);
-        if let Some(hb) = hits.iter().find(|h| h.hit == HomeHit::ScratchpadClear) {
-            let hov = self.hovered_widget == Some(UiHit::Home(HomeHit::ScratchpadClear));
-            draw_text_vcenter(buffer, buf_w, buf_h, hb.x, hb.y, hb.h, hb.x + hb.w as i32, "Clear", small_sz, if hov { pal.fg } else { pal.muted }, false);
-        }
-        if let Some(hb) = hits.iter().find(|h| h.hit == HomeHit::Scratchpad) {
-            let active = self.home_focus == HomeFocusField::Scratchpad;
-            fill_rounded_rect(buffer, buf_w, buf_h, hb.x, hb.y, hb.w, hb.h, 8.0, pal.card_inner);
-            stroke_rounded_rect(buffer, buf_w, buf_h, hb.x, hb.y, hb.w, hb.h, 8.0, if active { pal.accent } else { pal.border });
-            let lines = wrap_lines(&self.vault_data.scratchpad, (hb.w as f32 - (22.0 * s)).max(40.0), body_sz);
-            let line_h = (17.0 * s).round() as i32;
-            let pad_i = (8.0 * s).round() as i32;
-            let scroll = self.home_scratch_scroll.max(0.0) as i32;
-            for (li, line) in lines.iter().enumerate() {
-                let ly = hb.y + pad_i + (li as i32) * line_h - scroll;
-                if ly >= hb.y + 2 && ly + line_h <= hb.y + hb.h as i32 - 2 {
-                    let is_last = li + 1 == lines.len();
-                    let disp = if active && is_last { format!("{line}|") } else { line.clone() };
-                    draw_text_clipped(buffer, buf_w, buf_h, hb.x + pad_i, ly, hb.x + hb.w as i32 - pad_i - 4, &disp, body_sz, pal.fg, false);
-                }
-            }
-            if self.vault_data.scratchpad.is_empty() && !active {
-                draw_text_clipped(buffer, buf_w, buf_h, hb.x + pad_i, hb.y + pad_i, hb.x + hb.w as i32 - pad_i, "Jot anything down here...", body_sz, pal.muted, false);
-            }
-            draw_subtle_scrollbar(buffer, buf_w, buf_h, hb.x, hb.y, hb.w, hb.h, self.home_scratch_scroll, (lines.len() as f32) * line_h as f32 + (pad_i * 2) as f32, pal.border);
-        }
-        let ch_lbl = format!("{} chars", self.vault_data.scratchpad.chars().count());
-        draw_text(buffer, buf_w, buf_h, l.c2_x + c_pad, l.r2_y + l.r2_h as i32 - (20.0 * s).round() as i32, &ch_lbl, small_sz, pal.muted, false);
-
-        // Col 3: Work Diary
-        draw_text(buffer, buf_w, buf_h, l.c3_x + c_pad, l.r2_y + (10.0 * s).round() as i32, "Work Diary", h2_sz, pal.fg, true);
-        draw_text(buffer, buf_w, buf_h, l.c3_x + c_pad, l.r2_y + (26.0 * s).round() as i32, "Log book of what happened today", small_sz, pal.muted, false);
-        let lb_w = (54.0 * s).round() as u32;
-        let lb_h = (18.0 * s).round() as u32;
-        let lb_x = l.c3_x + l.col_w as i32 - c_pad - lb_w as i32;
-        fill_rounded_rect(buffer, buf_w, buf_h, lb_x, l.r2_y + (12.0 * s).round() as i32, lb_w, lb_h, 5.0, pal.pill);
-        let lb_tw = measure_text("Logbook", tiny_sz, false);
-        draw_text_vcenter(buffer, buf_w, buf_h, lb_x + ((lb_w as f32 - lb_tw) * 0.5).round() as i32, l.r2_y + (12.0 * s).round() as i32, lb_h, lb_x + lb_w as i32, "Logbook", tiny_sz, pal.muted, false);
-
-        if let Some(hb) = hits.iter().find(|h| h.hit == HomeHit::DiaryInput) {
-            let active = self.home_focus == HomeFocusField::DiaryInput;
-            fill_rounded_rect(buffer, buf_w, buf_h, hb.x, hb.y, hb.w, hb.h, 6.0, pal.card_inner);
-            stroke_rounded_rect(buffer, buf_w, buf_h, hb.x, hb.y, hb.w, hb.h, 6.0, if active { pal.accent } else { pal.border });
-            let txt = if self.home_diary_input.is_empty() && !active { "Log what happened..." } else { &self.home_diary_input };
-            let disp = if active { format!("{txt}|") } else { txt.to_string() };
-            draw_text_vcenter(buffer, buf_w, buf_h, hb.x + (8.0 * s).round() as i32, hb.y, hb.h, hb.x + hb.w as i32 - 6, &disp, body_sz, if self.home_diary_input.is_empty() && !active { pal.muted } else { pal.fg }, false);
-        }
-        if let Some(hb) = hits.iter().find(|h| h.hit == HomeHit::DiarySave) {
-            fill_rounded_rect(buffer, buf_w, buf_h, hb.x, hb.y, hb.w, hb.h, 6.0, pal.card_inner);
-            stroke_rounded_rect(buffer, buf_w, buf_h, hb.x, hb.y, hb.w, hb.h, 6.0, pal.border);
-            let lw = measure_text("Save", body_sz, true);
-            draw_text_vcenter(buffer, buf_w, buf_h, hb.x + ((hb.w as f32 - lw) * 0.5).round() as i32, hb.y, hb.h, hb.x + hb.w as i32, "Save", body_sz, pal.fg, true);
-        }
-        if let Some(area) = hits.iter().find(|h| h.hit == HomeHit::DiaryScrollArea) {
-            let line_h = (16.0 * s).round() as i32;
-            let hdr_step = (20.0 * s).round() as i32;
-            let card_gap = (6.0 * s).round() as i32;
-            let mut dy = area.y - self.home_diary_scroll.max(0.0) as i32;
-            let mut total_h = 0i32;
-            let item_w = area.w.saturating_sub((8.0 * s).round() as u32);
-            for entry in &self.vault_data.diary {
-                let d_lines = wrap_lines(&entry.text, (item_w as f32 - (16.0 * s)).max(40.0), body_sz);
-                let eh = hdr_step + (d_lines.len() as i32) * line_h + (8.0 * s).round() as i32;
-                total_h += eh + card_gap;
-                if dy >= area.y && dy + eh <= area.y + area.h as i32 {
-                    fill_rounded_rect(buffer, buf_w, buf_h, area.x, dy, item_w, eh as u32, 7.0, pal.card_inner);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, area.x, dy, item_w, eh as u32, 7.0, pal.border);
-                    let hdr = format!("{} · {}", entry.date, entry.time);
-                    draw_text_clipped(buffer, buf_w, buf_h, area.x + (8.0 * s).round() as i32, dy + (5.0 * s).round() as i32, area.x + item_w as i32 - 8, &hdr, small_sz, pal.accent, true);
-                    for (li, line_s) in d_lines.iter().enumerate() {
-                        let ly = dy + hdr_step + (li as i32) * line_h;
-                        draw_text_clipped(buffer, buf_w, buf_h, area.x + (8.0 * s).round() as i32, ly, area.x + item_w as i32 - 8, line_s, body_sz, pal.fg, false);
-                    }
-                }
-                dy += eh + card_gap;
-            }
-            draw_subtle_scrollbar(buffer, buf_w, buf_h, area.x, area.y, area.w, area.h, self.home_diary_scroll, total_h as f32, pal.border);
-        }
-
-        // Row 3: Finished EPUBs Table + 12-Month Calendar
-        fill_rounded_rect(buffer, buf_w, buf_h, l.cx, l.r3_y, l.books_w, l.r3_h, rad, pal.card);
-        stroke_rounded_rect(buffer, buf_w, buf_h, l.cx, l.r3_y, l.books_w, l.r3_h, rad, pal.border);
-
-        let year_str = format!("{year:04}-");
-        let finished_this_year: Vec<&FinishedEpub> = self
-            .vault_data
-            .finished_epubs
-            .iter()
-            .filter(|b| b.finish_date.starts_with(&year_str))
-            .collect();
-        let finished_cnt = finished_this_year.len() as u32;
-        let target = self.vault_data.yearly_book_target.max(1);
-        let left_cnt = target.saturating_sub(finished_cnt);
-
-        let b_title = format!("{year} Finished EPUBs");
-        draw_text(buffer, buf_w, buf_h, l.cx + c_pad, l.r3_y + (12.0 * s).round() as i32, &b_title, h2_sz, pal.fg, true);
-        let bt_w = measure_text(&b_title, h2_sz, true).ceil() as i32;
-        let fin_badge = format!("{finished_cnt} finished");
-        let fb_w = (measure_text(&fin_badge, tiny_sz, true).ceil() as u32) + (14.0 * s).round() as u32;
-        let fb_h = (18.0 * s).round() as u32;
-        fill_rounded_rect(buffer, buf_w, buf_h, l.cx + c_pad + bt_w + (8.0 * s).round() as i32, l.r3_y + (11.0 * s).round() as i32, fb_w, fb_h, fb_h as f32 * 0.5, pal.accent_soft);
-        draw_text_vcenter(buffer, buf_w, buf_h, l.cx + c_pad + bt_w + (15.0 * s).round() as i32, l.r3_y + (11.0 * s).round() as i32, fb_h, l.cx + l.books_w as i32, &fin_badge, tiny_sz, pal.accent, true);
-        draw_text(buffer, buf_w, buf_h, l.cx + c_pad, l.r3_y + (32.0 * s).round() as i32, "Completed books with author, genre, finish date & pages", small_sz, pal.muted, false);
-
-        // Yearly Target Sub-card with Progress Bar & -/+ buttons
-        let target_card_w = (240.0 * s).round() as u32;
-        let target_card_h = (38.0 * s).round() as u32;
-        let tc_x = l.cx + l.books_w as i32 - c_pad - target_card_w as i32;
-        let tc_y = l.r3_y + (9.0 * s).round() as i32;
-        fill_rounded_rect(buffer, buf_w, buf_h, tc_x, tc_y, target_card_w, target_card_h, 8.0, pal.card_inner);
-        stroke_rounded_rect(buffer, buf_w, buf_h, tc_x, tc_y, target_card_w, target_card_h, 8.0, pal.border);
-
-        let left_lbl = if left_cnt == 0 {
-            format!("Target {target} met!")
-        } else {
-            format!("{left_cnt} left to {target}")
-        };
-        draw_text(buffer, buf_w, buf_h, tc_x + (10.0 * s).round() as i32, tc_y + (6.0 * s).round() as i32, &left_lbl, tiny_sz, pal.accent, true);
-        let tbar_w = (138.0 * s).round() as u32;
-        let tbar_h = (5.0 * s).round().max(4.0) as u32;
-        let tbar_y = tc_y + (23.0 * s).round() as i32;
-        fill_rounded_rect(buffer, buf_w, buf_h, tc_x + (10.0 * s).round() as i32, tbar_y, tbar_w, tbar_h, 2.5, pal.pill);
-        let tfill = ((tbar_w as f32) * (finished_cnt as f32 / target as f32).clamp(0.0, 1.0)).round() as u32;
-        if tfill > 0 {
-            fill_rounded_rect(buffer, buf_w, buf_h, tc_x + (10.0 * s).round() as i32, tbar_y, tfill.max(tbar_h), tbar_h, 2.5, pal.accent);
-        }
-
-        if let Some(hb) = hits.iter().find(|h| h.hit == HomeHit::MarkCurrentEpubFinished) {
-            fill_rounded_rect(buffer, buf_w, buf_h, hb.x, hb.y, hb.w, hb.h, 5.0, pal.accent_soft);
-            let lw = measure_text("+ Log EPUB", tiny_sz, true);
-            draw_text_vcenter(buffer, buf_w, buf_h, hb.x + ((hb.w as f32 - lw) * 0.5).round() as i32, hb.y, hb.h, hb.x + hb.w as i32, "+ Log EPUB", tiny_sz, pal.accent, true);
-        }
-
-        let mut minus_right = tc_x + (160.0 * s).round() as i32;
-        for hb in hits.iter().filter(|h| matches!(h.hit, HomeHit::TargetDelta(_))) {
-            let lbl = if hb.hit == HomeHit::TargetDelta(-1) {
-                minus_right = hb.x + hb.w as i32;
-                "-"
-            } else {
-                "+"
+                1 => format!("{} chars", self.vault_data.scratchpad.chars().count()),
+                _ => "Logbook".to_string(),
             };
-            fill_rounded_rect(buffer, buf_w, buf_h, hb.x, hb.y, hb.w, hb.h, 4.0, pal.card);
-            stroke_rounded_rect(buffer, buf_w, buf_h, hb.x, hb.y, hb.w, hb.h, 4.0, pal.border);
-            let lw = measure_text(lbl, body_sz, true);
-            draw_text_vcenter(buffer, buf_w, buf_h, hb.x + ((hb.w as f32 - lw) * 0.5).round() as i32, hb.y, hb.h, hb.x + hb.w as i32, lbl, body_sz, pal.fg, true);
-        }
-        let t_lbl = format!("{target}");
-        let tw = measure_text(&t_lbl, body_sz, true);
-        let num_w = (26.0 * s).round() as f32;
-        draw_text_vcenter(buffer, buf_w, buf_h, minus_right + ((num_w - tw) * 0.5).round() as i32, l.r3_y + (16.0 * s).round() as i32, (22.0 * s).round() as u32, minus_right + num_w as i32, &t_lbl, body_sz, pal.fg, true);
+            let bw_p = (measure_text(&badge, tiny_sz, true) + 12.0 * s).round() as u32;
+            if title_end + (8.0 * s).round() as i32 + bw_p as i32 + (80.0 * s).round() as i32 <= cx + cw as i32 {
+                fill_rounded_rect(buffer, buf_w, buf_h, title_end + (8.0 * s).round() as i32, cy + (9.0 * s).round() as i32, bw_p, (19.0 * s).round() as u32, 9.5, pal.card_inner);
+                draw_text(buffer, buf_w, buf_h, title_end + (14.0 * s).round() as i32, cy + (13.0 * s).round() as i32, &badge, tiny_sz, pal.muted, true);
+            }
 
-        // Finished Books Table
-        if let Some(area) = hits.iter().find(|h| h.hit == HomeHit::BooksScrollArea) {
-            fill_rounded_rect(buffer, buf_w, buf_h, area.x, area.y, area.w, area.h, 8.0, pal.card_inner);
-            stroke_rounded_rect(buffer, buf_w, buf_h, area.x, area.y, area.w, area.h, 8.0, pal.border);
-
-            let th_h = (26.0 * s).round() as i32;
-            fill_rounded_rect(buffer, buf_w, buf_h, area.x, area.y, area.w, th_h as u32, 6.0, pal.pill);
-            let c_title = area.x + (10.0 * s).round() as i32;
-            let c_author = area.x + ((area.w as f32 * 0.33) as i32);
-            let c_genre = area.x + ((area.w as f32 * 0.56) as i32);
-            let c_date = area.x + ((area.w as f32 * 0.75) as i32);
-            let c_pages = area.x + area.w as i32 - (52.0 * s).round() as i32;
-
-            draw_text_vcenter(buffer, buf_w, buf_h, c_title, area.y, th_h as u32, c_author, "Title", small_sz, pal.muted, true);
-            draw_text_vcenter(buffer, buf_w, buf_h, c_author, area.y, th_h as u32, c_genre, "Author", small_sz, pal.muted, true);
-            draw_text_vcenter(buffer, buf_w, buf_h, c_genre, area.y, th_h as u32, c_date, "Genre", small_sz, pal.muted, true);
-            draw_text_vcenter(buffer, buf_w, buf_h, c_date, area.y, th_h as u32, c_pages, "Finished", small_sz, pal.muted, true);
-            draw_text_vcenter(buffer, buf_w, buf_h, c_pages, area.y, th_h as u32, area.x + area.w as i32 - 6, "Pages", small_sz, pal.muted, true);
-
-            let row_h = (28.0 * s).round() as i32;
-            let mut ry = area.y + th_h - self.home_books_scroll.max(0.0) as i32;
-            for b in &finished_this_year {
-                if ry >= area.y + th_h && ry + row_h <= area.y + area.h as i32 {
-                    fill_rect_clipped(buffer, buf_w, buf_h, area.x + 2, ry + row_h - 1, area.w.saturating_sub(4), 1, pal.border);
-                    let t_s = truncate_ellipsis(&b.title, (c_author - c_title - 8).max(20) as f32, body_sz, true);
-                    let a_s = truncate_ellipsis(&b.author, (c_genre - c_author - 8).max(20) as f32, body_sz, false);
-                    let g_s = truncate_ellipsis(&b.genre, (c_date - c_genre - 18).max(20) as f32, tiny_sz, false);
-                    let p_s = format!("{}p", b.pages);
-                    draw_text_vcenter(buffer, buf_w, buf_h, c_title, ry, row_h as u32, c_author - 4, &t_s, body_sz, pal.fg, true);
-                    draw_text_vcenter(buffer, buf_w, buf_h, c_author, ry, row_h as u32, c_genre - 4, &a_s, body_sz, pal.muted, false);
-                    // Genre Pill Badge
-                    let gp_w = (measure_text(&g_s, tiny_sz, false).ceil() as u32 + (12.0 * s).round() as u32).min((c_date - c_genre - 6).max(24) as u32);
-                    let gp_h = (18.0 * s).round() as u32;
-                    let gp_y = ry + ((row_h as u32).saturating_sub(gp_h) / 2) as i32;
-                    fill_rounded_rect(buffer, buf_w, buf_h, c_genre, gp_y, gp_w, gp_h, gp_h as f32 * 0.5, pal.pill);
-                    draw_text_vcenter(buffer, buf_w, buf_h, c_genre + (6.0 * s).round() as i32, gp_y, gp_h, c_genre + gp_w as i32 - 4, &g_s, tiny_sz, pal.fg, false);
-
-                    draw_text_vcenter(buffer, buf_w, buf_h, c_date, ry, row_h as u32, c_pages - 4, &b.finish_date, small_sz, pal.muted, false);
-                    draw_text_vcenter(buffer, buf_w, buf_h, c_pages, ry, row_h as u32, area.x + area.w as i32 - 8, &p_s, body_sz, pal.fg, true);
+            // Header action buttons: Calendar, Finder, Collapse
+            if let Some(b) = lay.hits.iter().find(|h| h.hit == HomeHit::ToggleCollapse(col_idx)) {
+                draw_text(buffer, buf_w, buf_h, b.x + (6.0 * s).round() as i32, b.y + (3.0 * s).round() as i32, if self.home_collapsed[col_idx as usize] { "+" } else { "v" }, small_sz, pal.muted, true);
+            }
+            if self.home_collapsed[col_idx as usize] {
+                continue;
+            }
+            if let Some(b) = lay.hits.iter().find(|h| h.hit == HomeHit::CardFinderBtn(card_idx)) {
+                let act = matches!(self.home_card_modes[card_idx as usize], CardDrillMode::Finder);
+                if act {
+                    fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 4.0, pal.accent_soft);
                 }
-                ry += row_h;
+                draw_icon(buffer, buf_w, buf_h, UiIcon::Search, b.x + (4.0 * s).round() as i32, b.y + (4.0 * s).round() as i32, (12.0 * s).round() as u32, if act { pal.accent } else { pal.muted });
             }
-            if finished_this_year.is_empty() {
-                draw_text(buffer, buf_w, buf_h, c_title, area.y + th_h + (12.0 * s).round() as i32, "No finished EPUBs recorded yet this year. Click '+ Log EPUB' to add one.", body_sz, pal.muted, false);
+            if let Some(b) = lay.hits.iter().find(|h| h.hit == HomeHit::CardCalendarBtn(card_idx)) {
+                let act = matches!(self.home_card_modes[card_idx as usize], CardDrillMode::CalendarMonths(_) | CardDrillMode::CalendarDays(_, _) | CardDrillMode::DayEntries(_));
+                if act {
+                    fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 4.0, pal.accent_soft);
+                }
+                draw_icon(buffer, buf_w, buf_h, UiIcon::Grid, b.x + (4.0 * s).round() as i32, b.y + (4.0 * s).round() as i32, (12.0 * s).round() as u32, if act { pal.accent } else { pal.muted });
             }
-            draw_subtle_scrollbar(buffer, buf_w, buf_h, area.x, area.y + th_h, area.w, area.h.saturating_sub(th_h as u32), self.home_books_scroll, (finished_this_year.len() as f32) * row_h as f32, pal.border);
-        }
 
-        // 12-Month Calendar Card
-        fill_rounded_rect(buffer, buf_w, buf_h, l.cal_x, l.r3_y, l.cal_w, l.r3_h, rad, pal.card);
-        stroke_rounded_rect(buffer, buf_w, buf_h, l.cal_x, l.r3_y, l.cal_w, l.r3_h, rad, pal.border);
-        draw_text(buffer, buf_w, buf_h, l.cal_x + c_pad, l.r3_y + (12.0 * s).round() as i32, &format!("{year} Reading Calendar"), h2_sz, pal.fg, true);
-        draw_text(buffer, buf_w, buf_h, l.cal_x + c_pad, l.r3_y + (28.0 * s).round() as i32, "Books finished per month", small_sz, pal.muted, false);
-        let m12_w = (62.0 * s).round() as u32;
-        let m12_h = (18.0 * s).round() as u32;
-        let m12_x = l.cal_x + l.cal_w as i32 - c_pad - m12_w as i32;
-        fill_rounded_rect(buffer, buf_w, buf_h, m12_x, l.r3_y + (12.0 * s).round() as i32, m12_w, m12_h, 5.0, pal.pill);
-        let m12_tw = measure_text("12 months", tiny_sz, false);
-        draw_text_vcenter(buffer, buf_w, buf_h, m12_x + ((m12_w as f32 - m12_tw) * 0.5).round() as i32, l.r3_y + (12.0 * s).round() as i32, m12_h, m12_x + m12_w as i32, "12 months", tiny_sz, pal.muted, false);
+            // Card Body by Drill-Down Mode
+            match &self.home_card_modes[card_idx as usize] {
+                CardDrillMode::Default => {
+                    if card_idx == 0 {
+                        // TODAY'S FOCUS
+                        if let Some(ib) = lay.hits.iter().find(|h| h.hit == HomeHit::TodoInput) {
+                            let foc = self.home_focus == HomeFocusField::TodoInput;
+                            fill_rounded_rect(buffer, buf_w, buf_h, ib.x, ib.y, ib.w, ib.h, 6.0, pal.card_inner);
+                            stroke_rounded_rect(buffer, buf_w, buf_h, ib.x, ib.y, ib.w, ib.h, 6.0, if foc { pal.accent } else { pal.border });
+                            let txt = if self.home_todo_input.is_empty() && !foc {
+                                "Add an intentional task..."
+                            } else {
+                                self.home_todo_input.as_str()
+                            };
+                            let disp = if foc { format!("{}|", self.home_todo_input) } else { txt.to_string() };
+                            draw_text_vcenter(buffer, buf_w, buf_h, ib.x + 8, ib.y, ib.h, ib.x + ib.w as i32 - 6, &disp, body_sz, if self.home_todo_input.is_empty() && !foc { pal.muted } else { pal.fg }, false);
+                        }
+                        if let Some(ab) = lay.hits.iter().find(|h| h.hit == HomeHit::TodoAdd) {
+                            fill_rounded_rect(buffer, buf_w, buf_h, ab.x, ab.y, ab.w, ab.h, 6.0, pal.accent);
+                            let lw = measure_text("+ Add", small_sz, true);
+                            draw_text_vcenter(buffer, buf_w, buf_h, ab.x + ((ab.w as f32 - lw) * 0.5).round() as i32, ab.y, ab.h, ab.x + ab.w as i32, "+ Add", small_sz, 0x00FFFFFF, true);
+                        }
+                        let list_y = cy + (80.0 * s).round() as i32;
+                        let list_h = ch.saturating_sub((118.0 * s).round() as u32);
+                        let row_h = (32.0 * s).round() as i32;
+                        let mut ry = list_y - self.home_todo_scroll.max(0.0) as i32;
+                        for t in &self.vault_data.todos {
+                            if ry >= list_y && ry + row_h - 4 <= list_y + list_h as i32 {
+                                fill_rounded_rect(buffer, buf_w, buf_h, cx + pad, ry, cw.saturating_sub((pad * 2 + 8) as u32), (row_h - 4) as u32, 6.0, pal.card_inner);
+                                stroke_rounded_rect(buffer, buf_w, buf_h, cx + pad, ry, cw.saturating_sub((pad * 2 + 8) as u32), (row_h - 4) as u32, 6.0, pal.border);
+                                let chk_x = cx + pad + (8.0 * s).round() as i32;
+                                let chk_y = ry + (7.0 * s).round() as i32;
+                                let chk_sz = (14.0 * s).round() as u32;
+                                fill_rounded_rect(buffer, buf_w, buf_h, chk_x, chk_y, chk_sz, chk_sz, 3.0, if t.done { pal.accent } else { pal.card });
+                                stroke_rounded_rect(buffer, buf_w, buf_h, chk_x, chk_y, chk_sz, chk_sz, 3.0, if t.done { pal.accent } else { pal.border });
+                                if t.done {
+                                    draw_icon(buffer, buf_w, buf_h, UiIcon::Check, chk_x + 2, chk_y + 2, chk_sz.saturating_sub(4), 0x00FFFFFF);
+                                }
+                                let tx = chk_x + chk_sz as i32 + (8.0 * s).round() as i32;
+                                let max_tx = cx + cw as i32 - pad - (48.0 * s).round() as i32;
+                                let tr = truncate_ellipsis(&t.text, (max_tx - tx).max(30) as f32, body_sz, false);
+                                draw_shaped_text_clipped(buffer, buf_w, buf_h, tx, ry + (7.0 * s).round() as i32, max_tx, list_y, list_y + list_h as i32, &tr, body_sz, if t.done { pal.muted } else { pal.fg }, false);
+                                if t.done {
+                                    let lw = measure_text(&tr, body_sz, false).min((max_tx - tx) as f32);
+                                    fill_rect(buffer, buf_w, buf_h, tx, ry + (14.0 * s).round() as i32, lw.round().max(8.0) as u32, 1, pal.muted);
+                                }
+                                if !t.tag.is_empty() {
+                                    let tw = measure_text(&t.tag, tiny_sz, false);
+                                    draw_text(buffer, buf_w, buf_h, cx + cw as i32 - pad - 10 - tw.round() as i32, ry + (8.0 * s).round() as i32, &t.tag, tiny_sz, pal.muted, false);
+                                }
+                            }
+                            ry += row_h;
+                        }
+                        if self.vault_data.todos.is_empty() {
+                            draw_text(buffer, buf_w, buf_h, cx + pad, list_y + 8, "No tasks yet — type above and press Enter", small_sz, pal.muted, false);
+                        }
+                        draw_scrollbar(buffer, buf_w, buf_h, cx, list_y, cw - 6, list_h, self.home_todo_scroll, (self.vault_data.todos.len() as i32 * row_h) as f32, pal.border);
+                        draw_text(buffer, buf_w, buf_h, cx + pad, cy + ch as i32 - (30.0 * s).round() as i32, "Pro-tip: Press Enter to queue tasks", tiny_sz, pal.muted, false);
+                        draw_text(buffer, buf_w, buf_h, cx + cw as i32 - pad - (58.0 * s).round() as i32, cy + ch as i32 - (30.0 * s).round() as i32, "Clear done", tiny_sz, pal.fg, true);
+                    } else if card_idx == 1 {
+                        // SCRATCHPAD
+                        let body_y = cy + (42.0 * s).round() as i32;
+                        let body_h = ch.saturating_sub((80.0 * s).round() as u32);
+                        let foc = self.home_focus == HomeFocusField::Scratchpad;
+                        fill_rounded_rect(buffer, buf_w, buf_h, cx + pad, body_y, cw.saturating_sub((pad * 2) as u32), body_h, 6.0, pal.card_inner);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, cx + pad, body_y, cw.saturating_sub((pad * 2) as u32), body_h, 6.0, if foc { pal.accent } else { pal.border });
+                        let disp = if self.vault_data.scratchpad.is_empty() && !foc {
+                            "Jot quick thoughts, reading quotes, or synthesis notes..."
+                        } else if foc {
+                            // handled below
+                            ""
+                        } else {
+                            self.vault_data.scratchpad.as_str()
+                        };
+                        let text_owned = if foc { format!("{}|", self.vault_data.scratchpad) } else { disp.to_string() };
+                        let lines = wrap_lines(&text_owned, (cw as f32 - (pad * 2 + 22) as f32).max(60.0), body_sz);
+                        let lh = (body_sz * 1.48).round() as i32;
+                        let mut ly = body_y + (8.0 * s).round() as i32 - self.home_scratch_scroll.max(0.0) as i32;
+                        let col = if self.vault_data.scratchpad.is_empty() && !foc { pal.muted } else { pal.fg };
+                        for line in &lines {
+                            if ly >= body_y && ly + lh <= body_y + body_h as i32 {
+                                draw_shaped_text_clipped(buffer, buf_w, buf_h, cx + pad + 8, ly, cx + cw as i32 - pad - 10, body_y, body_y + body_h as i32, line, body_sz, col, false);
+                            }
+                            ly += lh;
+                        }
+                        draw_scrollbar(buffer, buf_w, buf_h, cx + pad, body_y, cw.saturating_sub((pad * 2) as u32), body_h, self.home_scratch_scroll, (lines.len() as i32 * lh + 16) as f32, pal.border);
+                        fill_rounded_rect(buffer, buf_w, buf_h, cx + pad, cy + ch as i32 - (27.0 * s).round() as i32, 6, 6, 3.0, pal.success);
+                        draw_text(buffer, buf_w, buf_h, cx + pad + 10, cy + ch as i32 - (30.0 * s).round() as i32, "Saved locally", tiny_sz, pal.muted, false);
+                        draw_text(buffer, buf_w, buf_h, cx + cw as i32 - pad - (54.0 * s).round() as i32, cy + ch as i32 - (30.0 * s).round() as i32, "Clear text", tiny_sz, pal.fg, true);
+                    } else {
+                        // WORK DIARY & REFLECTION (Clean-Slate)
+                        draw_text(buffer, buf_w, buf_h, cx + pad, cy + (44.0 * s).round() as i32, "Clean Slate Reflection • Distraction-free logbook", small_sz, pal.muted, false);
+                        for (idx, lbl) in [(0u8, "#DeepWork"), (1u8, "#EPUB"), (2u8, "#Idea")] {
+                            if let Some(tb) = lay.hits.iter().find(|h| h.hit == HomeHit::DiaryTag(idx)) {
+                                fill_rounded_rect(buffer, buf_w, buf_h, tb.x, tb.y, tb.w, tb.h, 10.0, pal.card_inner);
+                                stroke_rounded_rect(buffer, buf_w, buf_h, tb.x, tb.y, tb.w, tb.h, 10.0, pal.border);
+                                let lw = measure_text(lbl, tiny_sz, true);
+                                draw_text(buffer, buf_w, buf_h, tb.x + ((tb.w as f32 - lw) * 0.5).round() as i32, tb.y + (5.0 * s).round() as i32, lbl, tiny_sz, pal.muted, true);
+                            }
+                        }
+                        let box_y = cy + (68.0 * s).round() as i32;
+                        let box_h = ch.saturating_sub((114.0 * s).round() as u32);
+                        let foc = self.home_focus == HomeFocusField::DiaryInput;
+                        fill_rounded_rect(buffer, buf_w, buf_h, cx + pad, box_y, cw.saturating_sub((pad * 2) as u32), box_h, 6.0, pal.card_inner);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, cx + pad, box_y, cw.saturating_sub((pad * 2) as u32), box_h, 6.0, if foc { pal.accent } else { pal.border });
+                        let text_owned = if self.home_diary_input.is_empty() && !foc {
+                            "Type today's insights, reading synthesis, or completed milestones... Press Save Entry for a fresh clean slate.".to_string()
+                        } else if foc {
+                            format!("{}|", self.home_diary_input)
+                        } else {
+                            self.home_diary_input.clone()
+                        };
+                        let lines = wrap_lines(&text_owned, (cw as f32 - (pad * 2 + 22) as f32).max(80.0), body_sz);
+                        let lh = (body_sz * 1.48).round() as i32;
+                        let mut ly = box_y + (8.0 * s).round() as i32 - self.home_diary_scroll.max(0.0) as i32;
+                        let col = if self.home_diary_input.is_empty() && !foc { pal.muted } else { pal.fg };
+                        for line in &lines {
+                            if ly >= box_y && ly + lh <= box_y + box_h as i32 {
+                                draw_shaped_text_clipped(buffer, buf_w, buf_h, cx + pad + 8, ly, cx + cw as i32 - pad - 10, box_y, box_y + box_h as i32, line, body_sz, col, false);
+                            }
+                            ly += lh;
+                        }
+                        draw_scrollbar(buffer, buf_w, buf_h, cx + pad, box_y, cw.saturating_sub((pad * 2) as u32), box_h, self.home_diary_scroll, (lines.len() as i32 * lh + 16) as f32, pal.border);
 
-        let mut month_counts = [0u32; 12];
-        for b in &finished_this_year {
-            if let Some(m_str) = b.finish_date.get(5..7) {
-                if let Ok(m_num) = m_str.parse::<usize>() {
-                    if (1..=12).contains(&m_num) {
-                        month_counts[m_num - 1] += 1;
+                        let foot_y = cy + ch as i32 - (38.0 * s).round() as i32;
+                        fill_rounded_rect(buffer, buf_w, buf_h, cx + pad, foot_y + 10, 6, 6, 3.0, pal.success);
+                        draw_text(buffer, buf_w, buf_h, cx + pad + 10, foot_y + 6, "Entries archived to searchable logbook", tiny_sz, pal.muted, false);
+                        if let Some(cb) = lay.hits.iter().find(|h| h.hit == HomeHit::DiaryClear) {
+                            draw_text(buffer, buf_w, buf_h, cb.x + 6, cb.y + 5, "Clear", small_sz, pal.muted, false);
+                        }
+                        if let Some(sb) = lay.hits.iter().find(|h| h.hit == HomeHit::DiarySave) {
+                            fill_rounded_rect(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, 6.0, pal.accent);
+                            let lw = measure_text("Save Entry", small_sz, true);
+                            draw_text_vcenter(buffer, buf_w, buf_h, sb.x + ((sb.w as f32 - lw) * 0.5).round() as i32, sb.y, sb.h, sb.x + sb.w as i32, "Save Entry", small_sz, 0x00FFFFFF, true);
+                        }
+                    }
+                }
+                CardDrillMode::CalendarMonths(yr) => {
+                    if let Some(bb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardBackBtn(card_idx)) {
+                        fill_rounded_rect(buffer, buf_w, buf_h, bb.x, bb.y, bb.w, bb.h, 5.0, pal.card_inner);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, bb.x, bb.y, bb.w, bb.h, 5.0, pal.border);
+                        draw_text_vcenter(buffer, buf_w, buf_h, bb.x + 10, bb.y, bb.h, bb.x + bb.w as i32, "<- Back", tiny_sz, pal.accent, true);
+                    }
+                    let yr_lbl = format!("{yr}");
+                    draw_text(buffer, buf_w, buf_h, cx + cw as i32 - (52.0 * s).round() as i32, cy + (47.0 * s).round() as i32, &yr_lbl, small_sz, pal.fg, true);
+                    for (delta, lbl) in [(-1i8, "<"), (1i8, ">")] {
+                        if let Some(yb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardYearDelta(card_idx, delta)) {
+                            fill_rounded_rect(buffer, buf_w, buf_h, yb.x, yb.y, yb.w, yb.h, 4.0, pal.card_inner);
+                            stroke_rounded_rect(buffer, buf_w, buf_h, yb.x, yb.y, yb.w, yb.h, 4.0, pal.border);
+                            draw_text_vcenter(buffer, buf_w, buf_h, yb.x + 7, yb.y, yb.h, yb.x + yb.w as i32, lbl, small_sz, pal.fg, true);
+                        }
+                    }
+                    for mo in 1u8..=12 {
+                        if let Some(mb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardSelectMonth(card_idx, mo)) {
+                            let cnt = self.card_count_for_month(card_idx, *yr, mo);
+                            fill_rounded_rect(buffer, buf_w, buf_h, mb.x, mb.y, mb.w, mb.h, 6.0, if cnt > 0 { pal.accent_soft } else { pal.card_inner });
+                            stroke_rounded_rect(buffer, buf_w, buf_h, mb.x, mb.y, mb.w, mb.h, 6.0, if cnt > 0 { pal.accent } else { pal.border });
+                            draw_text(buffer, buf_w, buf_h, mb.x + 8, mb.y + 6, month_short(mo), tiny_sz, if cnt > 0 { pal.accent } else { pal.muted }, true);
+                            draw_text(buffer, buf_w, buf_h, mb.x + 8, mb.y + 20, &format!("{cnt}"), small_sz, pal.fg, cnt > 0);
+                        }
+                    }
+                }
+                CardDrillMode::CalendarDays(yr, mo) => {
+                    if let Some(bb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardBackBtn(card_idx)) {
+                        fill_rounded_rect(buffer, buf_w, buf_h, bb.x, bb.y, bb.w, bb.h, 5.0, pal.card_inner);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, bb.x, bb.y, bb.w, bb.h, 5.0, pal.border);
+                        draw_text_vcenter(buffer, buf_w, buf_h, bb.x + 10, bb.y, bb.h, bb.x + bb.w as i32, "<- Back", tiny_sz, pal.accent, true);
+                    }
+                    draw_text(buffer, buf_w, buf_h, cx + (88.0 * s).round() as i32, cy + (46.0 * s).round() as i32, &format!("{} {}", month_short(*mo), yr), small_sz, pal.fg, true);
+                    let gx0 = cx + (12.0 * s).round() as i32;
+                    let g_gap = (4.0 * s).round() as i32;
+                    let cell_w = ((cw as i32 - (24.0 * s).round() as i32 - g_gap * 6) / 7).max(20) as u32;
+                    for wd_i in 0..7u8 {
+                        draw_text(buffer, buf_w, buf_h, gx0 + wd_i as i32 * (cell_w as i32 + g_gap) + 4, cy + (70.0 * s).round() as i32, weekday_short(wd_i), tiny_sz, pal.muted, true);
+                    }
+                    for day in 1u8..=days_in_month(*yr, *mo) {
+                        if let Some(db) = lay.hits.iter().find(|h| h.hit == HomeHit::CardSelectDay(card_idx, day)) {
+                            let cnt = self.card_count_for_day(card_idx, *yr, *mo, day);
+                            fill_rounded_rect(buffer, buf_w, buf_h, db.x, db.y, db.w, db.h, 4.0, if cnt > 0 { pal.accent_soft } else { pal.card_inner });
+                            stroke_rounded_rect(buffer, buf_w, buf_h, db.x, db.y, db.w, db.h, 4.0, if cnt > 0 { pal.accent } else { pal.border });
+                            draw_text_vcenter(buffer, buf_w, buf_h, db.x + 6, db.y, db.h, db.x + db.w as i32, &format!("{day}"), tiny_sz, if cnt > 0 { pal.accent } else { pal.muted }, cnt > 0);
+                        }
+                    }
+                }
+                CardDrillMode::DayEntries(ymd) => {
+                    if let Some(bb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardBackBtn(card_idx)) {
+                        fill_rounded_rect(buffer, buf_w, buf_h, bb.x, bb.y, bb.w, bb.h, 5.0, pal.card_inner);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, bb.x, bb.y, bb.w, bb.h, 5.0, pal.border);
+                        draw_text_vcenter(buffer, buf_w, buf_h, bb.x + 10, bb.y, bb.h, bb.x + bb.w as i32, "<- Back", tiny_sz, pal.accent, true);
+                    }
+                    draw_text(buffer, buf_w, buf_h, cx + (88.0 * s).round() as i32, cy + (46.0 * s).round() as i32, &format_pretty_date(ymd), small_sz, pal.accent, true);
+                    let list_y = cy + (72.0 * s).round() as i32;
+                    let list_h = ch.saturating_sub((92.0 * s).round() as u32);
+                    let mut ey = list_y;
+                    let lh = (18.0 * s).round() as i32;
+                    let items: Vec<String> = match card_idx {
+                        0 => self.vault_data.todos.iter().filter(|t| &t.date == ymd).map(|t| format!("{} {}", if t.done { "[x]" } else { "[ ]" }, t.text)).collect(),
+                        1 => self.vault_data.scratchpad_history.get(ymd).map(|txt| wrap_lines(txt, (cw as f32 - 36.0 * s).max(60.0), body_sz)).unwrap_or_default(),
+                        _ => self.vault_data.diary.iter().filter(|d| &d.date == ymd).map(|d| format!("[{}] {}", d.time, d.text)).collect(),
+                    };
+                    if items.is_empty() {
+                        draw_text(buffer, buf_w, buf_h, cx + pad, ey + 6, "No entries recorded on this date.", small_sz, pal.muted, false);
+                    } else {
+                        for line in &items {
+                            if ey + lh <= list_y + list_h as i32 {
+                                draw_shaped_text_clipped(buffer, buf_w, buf_h, cx + pad, ey, cx + cw as i32 - pad, list_y, list_y + list_h as i32, line, body_sz, pal.fg, false);
+                            }
+                            ey += lh;
+                        }
+                    }
+                }
+                CardDrillMode::Finder => {
+                    if let Some(bb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardBackBtn(card_idx)) {
+                        fill_rounded_rect(buffer, buf_w, buf_h, bb.x, bb.y, bb.w, bb.h, 5.0, pal.card_inner);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, bb.x, bb.y, bb.w, bb.h, 5.0, pal.border);
+                        draw_text_vcenter(buffer, buf_w, buf_h, bb.x + 10, bb.y, bb.h, bb.x + bb.w as i32, "<- Back", tiny_sz, pal.accent, true);
+                    }
+                    if let Some(fb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardFinderInput(card_idx)) {
+                        let foc = self.home_focus == HomeFocusField::Finder(card_idx);
+                        fill_rounded_rect(buffer, buf_w, buf_h, fb.x, fb.y, fb.w, fb.h, 5.0, pal.card_inner);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, fb.x, fb.y, fb.w, fb.h, 5.0, if foc { pal.accent } else { pal.border });
+                        let q = &self.home_finder_queries[card_idx as usize];
+                        let disp = if q.is_empty() && !foc { "Search previous entries...".to_string() } else if foc { format!("{q}|") } else { q.clone() };
+                        draw_text_vcenter(buffer, buf_w, buf_h, fb.x + 8, fb.y, fb.h, fb.x + fb.w as i32 - 6, &disp, small_sz, if q.is_empty() && !foc { pal.muted } else { pal.fg }, false);
+                    }
+                    let results = self.finder_results(card_idx);
+                    if results.is_empty() {
+                        draw_text(buffer, buf_w, buf_h, cx + pad, cy + (80.0 * s).round() as i32, "No matching entries found.", small_sz, pal.muted, false);
+                    } else {
+                        for (idx, (d, txt)) in results.iter().enumerate() {
+                            if let Some(rb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardFinderPickDate(card_idx, idx)) {
+                                fill_rounded_rect(buffer, buf_w, buf_h, rb.x, rb.y, rb.w, rb.h, 5.0, pal.card_inner);
+                                stroke_rounded_rect(buffer, buf_w, buf_h, rb.x, rb.y, rb.w, rb.h, 5.0, pal.border);
+                                let line = format!("{d}: {txt}");
+                                let tr = truncate_ellipsis(&line, (rb.w as f32 - 14.0 * s).max(40.0), small_sz, false);
+                                draw_shaped_text_clipped(buffer, buf_w, buf_h, rb.x + 7, rb.y + 5, rb.x + rb.w as i32 - 6, rb.y, rb.y + rb.h as i32, &tr, small_sz, pal.fg, false);
+                            }
+                        }
                     }
                 }
             }
-        }
-        const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-        let mgap = (6.0 * s).round() as i32;
-        let grid_top = l.r3_y + (48.0 * s).round() as i32;
-        let footer_h = (28.0 * s).round() as i32;
-        let m_w = ((l.cal_w as i32 - c_pad * 2 - mgap * 2) / 3).max(46) as u32;
-        let m_h = ((l.r3_y + l.r3_h as i32 - footer_h - grid_top - mgap * 3) / 4).max(20) as u32;
-        let mut best_m = 0usize;
-        for (i, m_name) in MONTHS.iter().enumerate() {
-            if month_counts[i] > month_counts[best_m] {
-                best_m = i;
-            }
-            let col = (i % 3) as i32;
-            let row = (i / 3) as i32;
-            let mx = l.cal_x + c_pad + col * (m_w as i32 + mgap);
-            let my = grid_top + row * (m_h as i32 + mgap);
-            let cnt = month_counts[i];
-            fill_rounded_rect(buffer, buf_w, buf_h, mx, my, m_w, m_h, 6.0, if cnt > 0 { pal.accent_soft } else { pal.card_inner });
-            stroke_rounded_rect(buffer, buf_w, buf_h, mx, my, m_w, m_h, 6.0, if cnt > 0 { pal.accent } else { pal.border });
-            draw_text_vcenter(buffer, buf_w, buf_h, mx + (8.0 * s).round() as i32, my, m_h, mx + m_w as i32 - (24.0 * s).round() as i32, m_name, small_sz, if cnt > 0 { pal.fg } else { pal.muted }, cnt > 0);
-            let c_str = format!("{cnt}");
-            let cb_w = (18.0 * s).round() as u32;
-            let cb_h = (16.0 * s).round() as u32;
-            let cb_x = mx + m_w as i32 - cb_w as i32 - (6.0 * s).round() as i32;
-            let cb_y = my + ((m_h.saturating_sub(cb_h)) / 2) as i32;
-            fill_rounded_rect(buffer, buf_w, buf_h, cb_x, cb_y, cb_w, cb_h, 4.0, if cnt > 0 { pal.accent } else { pal.pill });
-            let cw_t = measure_text(&c_str, tiny_sz, true);
-            draw_text_vcenter(buffer, buf_w, buf_h, cb_x + ((cb_w as f32 - cw_t) * 0.5).round() as i32, cb_y, cb_h, cb_x + cb_w as i32, &c_str, tiny_sz, if cnt > 0 { pal.accent_fg } else { pal.muted }, true);
+
+            // Bottom tactile drag-resize grip
+            let res_act = self.home_drag_resize == Some(res_idx)
+                || self.hovered_widget == Some(UiHit::Home(HomeHit::ResizeCard(res_idx)));
+            draw_resize_grip(buffer, buf_w, buf_h, cx, cy + ch as i32 - (10.0 * s).round() as i32, cw, (10.0 * s).round() as u32, res_act, &pal);
         }
 
-        // Calendar Footer (Best month + Total)
-        let fy = l.r3_y + l.r3_h as i32 - footer_h;
-        fill_rect_clipped(buffer, buf_w, buf_h, l.cal_x + c_pad, fy, l.cal_w.saturating_sub((c_pad * 2) as u32), 1, pal.border);
-        let best_txt = if month_counts[best_m] > 0 {
-            format!("Best: {} ({})", MONTHS[best_m], month_counts[best_m])
-        } else {
-            "Best: —".to_string()
-        };
-        draw_text_vcenter(buffer, buf_w, buf_h, l.cal_x + c_pad, fy + 2, (footer_h - 4) as u32, l.cal_x + l.cal_w as i32 / 2, &best_txt, small_sz, pal.muted, false);
-        let tot_txt = format!("Total: {finished_cnt} books");
-        let tot_w = measure_text(&tot_txt, small_sz, true);
-        draw_text_vcenter(buffer, buf_w, buf_h, l.cal_x + l.cal_w as i32 - c_pad - tot_w.round() as i32, fy + 2, (footer_h - 4) as u32, l.cal_x + l.cal_w as i32 - c_pad + 4, &tot_txt, small_sz, pal.accent, true);
+        // =====================================================================
+        // RIGHT COLUMN CARD 1: FOCUS TIMER (POMODORO)
+        // =====================================================================
+        let (tx, ty, tw, th) = lay.timer_rect;
+        if ty + th as i32 > clip_top && ty < clip_bot {
+            fill_rounded_rect(buffer, buf_w, buf_h, tx, ty, tw, th, 10.0, pal.card);
+            stroke_rounded_rect(buffer, buf_w, buf_h, tx, ty, tw, th, 10.0, pal.border);
+            let pad = (14.0 * s).round() as i32;
+            let coral = 0x00EF4444;
+            fill_rounded_rect(buffer, buf_w, buf_h, tx + pad, ty + (15.0 * s).round() as i32, 6, 6, 3.0, coral);
+            let tend = draw_text(buffer, buf_w, buf_h, tx + pad + 11, ty + (12.0 * s).round() as i32, "FOCUS TIMER", small_sz, pal.fg, true);
+            let sess_txt = format!("Session {}/4", (self.pomodoro_cycles_done + 1).min(4));
+            let sw = (measure_text(&sess_txt, tiny_sz, true) + 12.0 * s).round() as u32;
+            fill_rounded_rect(buffer, buf_w, buf_h, tend + 8, ty + (9.0 * s).round() as i32, sw, (19.0 * s).round() as u32, 9.5, 0x00FEE2E2);
+            draw_text(buffer, buf_w, buf_h, tend + 14, ty + (13.0 * s).round() as i32, &sess_txt, tiny_sz, coral, true);
+
+            if let Some(cb) = lay.hits.iter().find(|h| h.hit == HomeHit::ToggleCollapse(4)) {
+                draw_text(buffer, buf_w, buf_h, cb.x + (6.0 * s).round() as i32, cb.y + (3.0 * s).round() as i32, if self.home_collapsed[4] { "+" } else { "v" }, small_sz, pal.muted, true);
+            }
+            if !self.home_collapsed[4] {
+                if let Some(mb) = lay.hits.iter().find(|h| h.hit == HomeHit::TimerMuteToggle) {
+                    draw_text(buffer, buf_w, buf_h, mb.x + 3, mb.y + 3, if self.pomodoro_muted { "M" } else { "S" }, tiny_sz, pal.muted, true);
+                }
+                // Mode segmented bar
+                fill_rounded_rect(buffer, buf_w, buf_h, tx + pad, ty + (38.0 * s).round() as i32, tw.saturating_sub((pad * 2) as u32), (26.0 * s).round() as u32, 6.0, pal.card_inner);
+                for (mode, lbl) in [(PomodoroMode::Focus, "Focus (25m)"), (PomodoroMode::ShortBreak, "Short (5m)"), (PomodoroMode::LongBreak, "Long (15m)")] {
+                    if let Some(b) = lay.hits.iter().find(|h| h.hit == HomeHit::TimerMode(mode)) {
+                        let act = self.pomodoro_mode == mode;
+                        if act {
+                            fill_rounded_rect(buffer, buf_w, buf_h, b.x + 2, b.y + 2, b.w.saturating_sub(4), b.h.saturating_sub(4), 4.0, pal.card);
+                            stroke_rounded_rect(buffer, buf_w, buf_h, b.x + 2, b.y + 2, b.w.saturating_sub(4), b.h.saturating_sub(4), 4.0, pal.border);
+                        }
+                        let lw = measure_text(lbl, tiny_sz, act);
+                        draw_text_vcenter(buffer, buf_w, buf_h, b.x + ((b.w as f32 - lw) * 0.5).round() as i32, b.y, b.h, b.x + b.w as i32, lbl, tiny_sz, if act { pal.fg } else { pal.muted }, act);
+                    }
+                }
+                // Big countdown
+                let mins = self.pomodoro_remaining_secs / 60;
+                let secs = self.pomodoro_remaining_secs % 60;
+                let time_str = format!("{mins:02}:{secs:02}");
+                draw_text(buffer, buf_w, buf_h, tx + pad, ty + (78.0 * s).round() as i32, &time_str, (30.0 * s).clamp(20.0, 42.0), pal.fg, true);
+
+                // Cycle dots on right
+                let cyc_x = tx + tw as i32 - pad - (52.0 * s).round() as i32;
+                draw_text(buffer, buf_w, buf_h, cyc_x + 8, ty + (82.0 * s).round() as i32, "CYCLE", tiny_sz, pal.muted, true);
+                for ci in 0..4u8 {
+                    let dx_c = cyc_x + (ci as i32) * 13;
+                    let filled = ci < self.pomodoro_cycles_done;
+                    fill_rounded_rect(buffer, buf_w, buf_h, dx_c, ty + (98.0 * s).round() as i32, 9, 9, 4.5, if filled { coral } else { pal.card_inner });
+                    if !filled {
+                        stroke_rounded_rect(buffer, buf_w, buf_h, dx_c, ty + (98.0 * s).round() as i32, 9, 9, 4.5, pal.border);
+                    }
+                }
+
+                // Action buttons
+                if let Some(sb) = lay.hits.iter().find(|h| h.hit == HomeHit::TimerStartPause) {
+                    fill_rounded_rect(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, 6.0, coral);
+                    let lbl = if self.pomodoro_running { "Pause" } else { "Start" };
+                    let lw = measure_text(lbl, small_sz, true);
+                    draw_text_vcenter(buffer, buf_w, buf_h, sb.x + ((sb.w as f32 - lw) * 0.5).round() as i32, sb.y, sb.h, sb.x + sb.w as i32, lbl, small_sz, 0x00FFFFFF, true);
+                }
+                if let Some(rb) = lay.hits.iter().find(|h| h.hit == HomeHit::TimerReset) {
+                    fill_rounded_rect(buffer, buf_w, buf_h, rb.x, rb.y, rb.w, rb.h, 6.0, pal.card_inner);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, rb.x, rb.y, rb.w, rb.h, 6.0, pal.border);
+                    let lw = measure_text("Reset", small_sz, false);
+                    draw_text_vcenter(buffer, buf_w, buf_h, rb.x + ((rb.w as f32 - lw) * 0.5).round() as i32, rb.y, rb.h, rb.x + rb.w as i32, "Reset", small_sz, pal.fg, false);
+                }
+                if let Some(kb) = lay.hits.iter().find(|h| h.hit == HomeHit::TimerSkip) {
+                    fill_rounded_rect(buffer, buf_w, buf_h, kb.x, kb.y, kb.w, kb.h, 6.0, pal.card_inner);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, kb.x, kb.y, kb.w, kb.h, 6.0, pal.border);
+                    draw_text_vcenter(buffer, buf_w, buf_h, kb.x + 8, kb.y, kb.h, kb.x + kb.w as i32, ">>", tiny_sz, pal.muted, true);
+                }
+                let p_mins = if self.vault_data.pomodoro_day == today_ymd { self.vault_data.pomodoro_mins } else { 0 };
+                let done_lbl = format!("Today: {p_mins}m done");
+                let dlw = measure_text(&done_lbl, tiny_sz, true);
+                draw_text(buffer, buf_w, buf_h, tx + tw as i32 - pad - dlw.round() as i32, ty + (154.0 * s).round() as i32, &done_lbl, tiny_sz, pal.muted, true);
+            }
+        }
+
+        // =====================================================================
+        // RIGHT COLUMN CARD 2: HYDRATION LOG (BEAKER + 5/8 GLASSES)
+        // =====================================================================
+        let (hx, hy, hw, hh) = lay.hydration_rect;
+        if hy + hh as i32 > clip_top && hy < clip_bot {
+            fill_rounded_rect(buffer, buf_w, buf_h, hx, hy, hw, hh, 10.0, pal.card);
+            stroke_rounded_rect(buffer, buf_w, buf_h, hx, hy, hw, hh, 10.0, pal.border);
+            let pad = (14.0 * s).round() as i32;
+            fill_rounded_rect(buffer, buf_w, buf_h, hx + pad, hy + (15.0 * s).round() as i32, 6, 6, 3.0, pal.accent);
+            draw_text(buffer, buf_w, buf_h, hx + pad + 11, hy + (12.0 * s).round() as i32, "Hydration Log", small_sz, pal.fg, true);
+            if let Some(cb) = lay.hits.iter().find(|h| h.hit == HomeHit::ToggleCollapse(5)) {
+                draw_text(buffer, buf_w, buf_h, cb.x + (6.0 * s).round() as i32, cb.y + (3.0 * s).round() as i32, if self.home_collapsed[5] { "+" } else { "v" }, small_sz, pal.muted, true);
+            }
+            if !self.home_collapsed[5] {
+                for (hit, lbl) in [(HomeHit::WaterDelta(-1), "-"), (HomeHit::WaterDelta(1), "+")] {
+                    if let Some(b) = lay.hits.iter().find(|h| h.hit == hit) {
+                        fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 5.0, pal.card_inner);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 5.0, pal.border);
+                        draw_text_vcenter(buffer, buf_w, buf_h, b.x + 6, b.y, b.h, b.x + b.w as i32, lbl, small_sz, pal.fg, true);
+                    }
+                }
+                if let Some(rb) = lay.hits.iter().find(|h| h.hit == HomeHit::WaterReset) {
+                    draw_text_vcenter(buffer, buf_w, buf_h, rb.x + 4, rb.y, rb.h, rb.x + rb.w as i32, "Reset", tiny_sz, pal.muted, false);
+                }
+
+                let cups = *self.vault_data.water_cups.get(&today_ymd).unwrap_or(&0);
+                let goal = self.vault_data.water_goal.max(1);
+                let ratio = (cups as f32 / goal as f32).clamp(0.0, 1.0);
+
+                // Stylized Beaker
+                let bx_k = hx + pad + 4;
+                let by_k = hy + (50.0 * s).round() as i32;
+                let bw_k = (34.0 * s).round() as u32;
+                let bh_k = (46.0 * s).round() as u32;
+                fill_rounded_rect(buffer, buf_w, buf_h, bx_k, by_k, bw_k, bh_k, 5.0, pal.card_inner);
+                let fill_h = ((bh_k.saturating_sub(6) as f32) * ratio).round() as u32;
+                if fill_h > 0 {
+                    fill_rounded_rect(buffer, buf_w, buf_h, bx_k + 3, by_k + bh_k as i32 - 3 - fill_h as i32, bw_k.saturating_sub(6), fill_h, 3.0, 0x000EA5E9);
+                }
+                stroke_rounded_rect(buffer, buf_w, buf_h, bx_k, by_k, bw_k, bh_k, 5.0, pal.border);
+
+                draw_text(buffer, buf_w, buf_h, bx_k + bw_k as i32 + 12, by_k + 10, "LOGGED", tiny_sz, pal.muted, true);
+                draw_text(buffer, buf_w, buf_h, bx_k + bw_k as i32 + 12, by_k + 24, &format!("{} ml", cups as u32 * 250), small_sz, pal.fg, true);
+
+                let big_c = format!("{cups}");
+                let bc_w = measure_text(&big_c, h1_sz, true);
+                let slash_c = format!(" / {goal}");
+                let sc_w = measure_text(&slash_c, small_sz, false);
+                let num_x = hx + hw as i32 - pad - (bc_w + sc_w).round() as i32;
+                draw_text(buffer, buf_w, buf_h, num_x, by_k + 2, &big_c, h1_sz, pal.fg, true);
+                draw_text(buffer, buf_w, buf_h, num_x + bc_w.round() as i32, by_k + 12, &slash_c, small_sz, pal.muted, false);
+                draw_text(buffer, buf_w, buf_h, hx + hw as i32 - pad - (42.0 * s).round() as i32, by_k + 32, "glasses", tiny_sz, pal.muted, false);
+
+                let m_prefix = format!("{y:04}-{m:02}-");
+                let days_hit = self.vault_data.water_cups.iter().filter(|(k, v)| k.starts_with(&m_prefix) && **v >= goal).count();
+                draw_text(buffer, buf_w, buf_h, hx + pad, hy + hh as i32 - (24.0 * s).round() as i32, "Target achieved this month:", tiny_sz, pal.muted, false);
+                let d_lbl = format!("{days_hit} days");
+                let dlw = (measure_text(&d_lbl, tiny_sz, true) + 14.0 * s).round() as u32;
+                fill_rounded_rect(buffer, buf_w, buf_h, hx + hw as i32 - pad - dlw as i32, hy + hh as i32 - (27.0 * s).round() as i32, dlw, (19.0 * s).round() as u32, 9.5, pal.accent_soft);
+                draw_text(buffer, buf_w, buf_h, hx + hw as i32 - pad - dlw as i32 + (7.0 * s).round() as i32, hy + hh as i32 - (23.0 * s).round() as i32, &d_lbl, tiny_sz, pal.accent, true);
+            }
+        }
+
+        // =====================================================================
+        // RIGHT COLUMN CARD 3: READING MOMENTUM (2x2 GRID)
+        // =====================================================================
+        let (mx, my, mw, mh) = lay.momentum_rect;
+        if my + mh as i32 > clip_top && my < clip_bot {
+            fill_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, 10.0, pal.card);
+            stroke_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, 10.0, pal.border);
+            let pad = (14.0 * s).round() as i32;
+            draw_icon(buffer, buf_w, buf_h, UiIcon::Document, mx + pad, my + (11.0 * s).round() as i32, (13.0 * s).round() as u32, pal.accent);
+            draw_text(buffer, buf_w, buf_h, mx + pad + 18, my + (12.0 * s).round() as i32, "READING MOMENTUM", small_sz, pal.fg, true);
+            if let Some(cb) = lay.hits.iter().find(|h| h.hit == HomeHit::ToggleCollapse(6)) {
+                draw_text(buffer, buf_w, buf_h, cb.x + (6.0 * s).round() as i32, cb.y + (3.0 * s).round() as i32, if self.home_collapsed[6] { "+" } else { "v" }, small_sz, pal.muted, true);
+            }
+            if !self.home_collapsed[6] {
+                let aw = (measure_text("Auto-tracked", tiny_sz, true) + 12.0 * s).round() as u32;
+                fill_rounded_rect(buffer, buf_w, buf_h, mx + mw as i32 - pad - (26.0 * s).round() as i32 - aw as i32, my + (9.0 * s).round() as i32, aw, (19.0 * s).round() as u32, 9.5, pal.accent_soft);
+                draw_text(buffer, buf_w, buf_h, mx + mw as i32 - pad - (20.0 * s).round() as i32 - aw as i32, my + (13.0 * s).round() as i32, "Auto-tracked", tiny_sz, pal.success, true);
+
+                let (p_day, p_wk_avg, p_mo, p_yr) = self.compute_epub_momentum();
+                let g_gap = (8.0 * s).round() as i32;
+                let cw_m = ((mw as i32 - pad * 2 - g_gap) / 2).max(80) as u32;
+                let ch_m = (64.0 * s).round() as u32;
+                let gy0 = my + (40.0 * s).round() as i32;
+                let cells = [
+                    (0, 0, "TODAY", format!("{p_day}"), "pages", "Daily reading", pal.success),
+                    (1, 0, "THIS WEEK", format!("{p_wk_avg:.1}"), "p/day", "Steady velocity", pal.accent),
+                    (0, 1, "THIS MONTH", format!("{p_mo}"), "pages", format!("{y:04}-{m:02}").leak(), pal.muted),
+                    (1, 1, "THIS YEAR", format!("{p_yr}"), "pages", format!("{y:04} total").leak(), pal.muted),
+                ];
+                for (ci, ri, lbl, val, unit, sub, sub_col) in cells {
+                    let cx = mx + pad + ci * (cw_m as i32 + g_gap);
+                    let cy = gy0 + ri * (ch_m as i32 + g_gap);
+                    fill_rounded_rect(buffer, buf_w, buf_h, cx, cy, cw_m, ch_m, 7.0, pal.card_inner);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, cx, cy, cw_m, ch_m, 7.0, pal.border);
+                    draw_text(buffer, buf_w, buf_h, cx + 10, cy + 7, lbl, tiny_sz, pal.muted, true);
+                    let vw = draw_text(buffer, buf_w, buf_h, cx + 10, cy + 23, &val, (17.0 * s).clamp(13.0, 24.0), if ci == 1 && ri == 1 { pal.accent } else { pal.fg }, true);
+                    draw_text(buffer, buf_w, buf_h, vw + 4, cy + 28, unit, tiny_sz, pal.muted, false);
+                    draw_text(buffer, buf_w, buf_h, cx + 10, cy + 46, sub, tiny_sz, sub_col, false);
+                }
+            }
+        }
+
+        // =====================================================================
+        // RIGHT COLUMN CARD 4: FINISHED BOOKS & GOAL TRACKER
+        // =====================================================================
+        let (bx, by, bw, bh) = lay.books_rect;
+        if by + bh as i32 > clip_top && by < clip_bot {
+            fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, 10.0, pal.card);
+            stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, 10.0, pal.border);
+            let pad = (14.0 * s).round() as i32;
+            fill_rounded_rect(buffer, buf_w, buf_h, bx + pad, by + (15.0 * s).round() as i32, 6, 6, 3.0, pal.bookmark);
+            let yr_prefix = format!("{y:04}-");
+            let yr_cnt = self.vault_data.finished_epubs.iter().filter(|b| b.finish_date.starts_with(&yr_prefix)).count();
+            let b_hdr = format!("{y} FINISHED BOOKS");
+            let b_end = draw_text(buffer, buf_w, buf_h, bx + pad + 11, by + (12.0 * s).round() as i32, &b_hdr, small_sz, pal.fg, true);
+            let cnt_p = format!("{yr_cnt} finished");
+            let cpw = (measure_text(&cnt_p, tiny_sz, true) + 12.0 * s).round() as u32;
+            fill_rounded_rect(buffer, buf_w, buf_h, b_end + 8, by + (9.0 * s).round() as i32, cpw, (19.0 * s).round() as u32, 9.5, pal.accent_soft);
+            draw_text(buffer, buf_w, buf_h, b_end + 14, by + (13.0 * s).round() as i32, &cnt_p, tiny_sz, pal.accent, true);
+
+            if let Some(cb) = lay.hits.iter().find(|h| h.hit == HomeHit::ToggleCollapse(7)) {
+                draw_text(buffer, buf_w, buf_h, cb.x + (6.0 * s).round() as i32, cb.y + (3.0 * s).round() as i32, if self.home_collapsed[7] { "+" } else { "v" }, small_sz, pal.muted, true);
+            }
+            if !self.home_collapsed[7] {
+                if let Some(cal_b) = lay.hits.iter().find(|h| h.hit == HomeHit::BooksCalendarToggle && h.y < by + 35) {
+                    let act = matches!(self.home_books_mode, BooksDrillMode::CalendarMonths(_));
+                    if act {
+                        fill_rounded_rect(buffer, buf_w, buf_h, cal_b.x, cal_b.y, cal_b.w, cal_b.h, 4.0, pal.accent_soft);
+                    }
+                    draw_icon(buffer, buf_w, buf_h, UiIcon::Grid, cal_b.x + 4, cal_b.y + 4, (12.0 * s).round() as u32, if act { pal.accent } else { pal.muted });
+                }
+                if let Some(lb) = lay.hits.iter().find(|h| h.hit == HomeHit::MarkCurrentEpubFinished) {
+                    fill_rounded_rect(buffer, buf_w, buf_h, lb.x, lb.y, lb.w, lb.h, 6.0, pal.accent);
+                    let lw = measure_text("+ Log Book", tiny_sz, true);
+                    draw_text_vcenter(buffer, buf_w, buf_h, lb.x + ((lb.w as f32 - lw) * 0.5).round() as i32, lb.y, lb.h, lb.x + lb.w as i32, "+ Log Book", tiny_sz, 0x00FFFFFF, true);
+                }
+
+                match self.home_books_mode {
+                    BooksDrillMode::Default | BooksDrillMode::MonthFiltered(_, _) => {
+                        if let BooksDrillMode::MonthFiltered(fy, fm) = self.home_books_mode {
+                            if let Some(bb) = lay.hits.iter().find(|h| h.hit == HomeHit::BooksBackDefault) {
+                                fill_rounded_rect(buffer, buf_w, buf_h, bb.x, bb.y, bb.w, bb.h, 5.0, pal.card_inner);
+                                stroke_rounded_rect(buffer, buf_w, buf_h, bb.x, bb.y, bb.w, bb.h, 5.0, pal.border);
+                                draw_text_vcenter(buffer, buf_w, buf_h, bb.x + 10, bb.y, bb.h, bb.x + bb.w as i32, "<- Back", tiny_sz, pal.accent, true);
+                            }
+                            draw_text(buffer, buf_w, buf_h, bx + (184.0 * s).round() as i32, by + (44.0 * s).round() as i32, &format!("{} {}", month_short(fm), fy), small_sz, pal.bookmark, true);
+                        }
+
+                        // Yearly Target Progress Bar
+                        let tgt_y = by + (68.0 * s).round() as i32;
+                        draw_text(buffer, buf_w, buf_h, bx + pad, tgt_y + 2, "Yearly Target Goal:", tiny_sz, pal.muted, false);
+                        let tgt = self.vault_data.yearly_book_target.max(1);
+                        let pct = ((yr_cnt as f32 / tgt as f32) * 100.0).min(100.0).round() as u32;
+                        let bar_x = bx + pad + (104.0 * s).round() as i32;
+                        let bar_w = bw.saturating_sub((pad * 2 + 210) as u32).max(60);
+                        fill_rounded_rect(buffer, buf_w, buf_h, bar_x, tgt_y + 4, bar_w, 8, 4.0, pal.card_inner);
+                        let fw = ((bar_w as f32) * (yr_cnt as f32 / tgt as f32).clamp(0.0, 1.0)).round() as u32;
+                        if fw > 0 {
+                            fill_rounded_rect(buffer, buf_w, buf_h, bar_x, tgt_y + 4, fw, 8, 4.0, pal.bookmark);
+                        }
+                        draw_text(buffer, buf_w, buf_h, bar_x + bar_w as i32 + 8, tgt_y + 2, &format!("{yr_cnt}/{tgt} ({pct}%)"), tiny_sz, pal.fg, true);
+                        for (hit, lbl) in [(HomeHit::TargetDelta(-1), "-"), (HomeHit::TargetDelta(1), "+")] {
+                            if let Some(tb) = lay.hits.iter().find(|h| h.hit == hit) {
+                                fill_rounded_rect(buffer, buf_w, buf_h, tb.x, tb.y, tb.w, tb.h, 3.0, pal.card_inner);
+                                stroke_rounded_rect(buffer, buf_w, buf_h, tb.x, tb.y, tb.w, tb.h, 3.0, pal.border);
+                                draw_text_vcenter(buffer, buf_w, buf_h, tb.x + 5, tb.y, tb.h, tb.x + tb.w as i32, lbl, tiny_sz, pal.fg, true);
+                            }
+                        }
+
+                        // Filtered or Full Scrollable Book List
+                        let filtered: Vec<&FinishedEpub> = match self.home_books_mode {
+                            BooksDrillMode::MonthFiltered(fy, fm) => {
+                                let pfx = format!("{fy:04}-{fm:02}-");
+                                self.vault_data.finished_epubs.iter().filter(|b| b.finish_date.starts_with(&pfx)).collect()
+                            }
+                            _ => self.vault_data.finished_epubs.iter().collect(),
+                        };
+                        let list_y = by + (92.0 * s).round() as i32;
+                        let list_h = bh.saturating_sub((130.0 * s).round() as u32);
+                        let row_h = (52.0 * s).round() as i32;
+                        let mut ry = list_y - self.home_books_scroll.max(0.0) as i32;
+                        for bk in &filtered {
+                            if ry >= list_y && ry + row_h - 6 <= list_y + list_h as i32 {
+                                let rw = bw.saturating_sub((pad * 2 + 8) as u32);
+                                fill_rounded_rect(buffer, buf_w, buf_h, bx + pad, ry, rw, (row_h - 6) as u32, 7.0, pal.card_inner);
+                                stroke_rounded_rect(buffer, buf_w, buf_h, bx + pad, ry, rw, (row_h - 6) as u32, 7.0, pal.border);
+                                let tr_t = truncate_ellipsis(&bk.title, (rw as f32 - 96.0 * s).max(60.0), small_sz, true);
+                                draw_shaped_text_clipped(buffer, buf_w, buf_h, bx + pad + 10, ry + 7, bx + pad + rw as i32 - 84, list_y, list_y + list_h as i32, &tr_t, small_sz, pal.fg, false);
+                                let meta = format!("{} • {}", bk.author, bk.genre);
+                                let tr_m = truncate_ellipsis(&meta, (rw as f32 - 96.0 * s).max(60.0), tiny_sz, false);
+                                draw_shaped_text_clipped(buffer, buf_w, buf_h, bx + pad + 10, ry + 25, bx + pad + rw as i32 - 84, list_y, list_y + list_h as i32, &tr_m, tiny_sz, pal.muted, false);
+
+                                // 5 Gold Star Rating + Finish Date on right
+                                for si in 0..5u8 {
+                                    let sx = bx + pad + rw as i32 - 74 + (si as i32 * 13);
+                                    draw_icon(buffer, buf_w, buf_h, UiIcon::Star, sx, ry + 7, 10, if si < bk.rating { pal.bookmark } else { pal.border });
+                                }
+                                let dt = format_pretty_date(&bk.finish_date);
+                                let dtw = measure_text(&dt, tiny_sz, false);
+                                draw_text(buffer, buf_w, buf_h, bx + pad + rw as i32 - 10 - dtw.round() as i32, ry + 25, &dt, tiny_sz, pal.muted, false);
+                            }
+                            ry += row_h;
+                        }
+                        if filtered.is_empty() {
+                            draw_text(buffer, buf_w, buf_h, bx + pad, list_y + 10, "No finished books in this view yet.", small_sz, pal.muted, false);
+                        }
+                        draw_scrollbar(buffer, buf_w, buf_h, bx, list_y, bw - 6, list_h, self.home_books_scroll, (filtered.len() as i32 * row_h) as f32, pal.border);
+
+                        draw_text(buffer, buf_w, buf_h, bx + pad, by + bh as i32 - (28.0 * s).round() as i32, "Rating scale: * 1 to 5", tiny_sz, pal.muted, false);
+                        let link = "Show 12-Month Calendar Grid ->";
+                        let lw = measure_text(link, tiny_sz, true);
+                        draw_text(buffer, buf_w, buf_h, bx + bw as i32 - pad - lw.round() as i32, by + bh as i32 - (28.0 * s).round() as i32, link, tiny_sz, pal.accent, true);
+                    }
+                    BooksDrillMode::CalendarMonths(yr) => {
+                        if let Some(bb) = lay.hits.iter().find(|h| h.hit == HomeHit::BooksBackDefault) {
+                            fill_rounded_rect(buffer, buf_w, buf_h, bb.x, bb.y, bb.w, bb.h, 5.0, pal.card_inner);
+                            stroke_rounded_rect(buffer, buf_w, buf_h, bb.x, bb.y, bb.w, bb.h, 5.0, pal.border);
+                            draw_text_vcenter(buffer, buf_w, buf_h, bb.x + 10, bb.y, bb.h, bb.x + bb.w as i32, "<- Back", tiny_sz, pal.accent, true);
+                        }
+                        draw_text(buffer, buf_w, buf_h, bx + pad, by + (74.0 * s).round() as i32, &format!("{yr} Books Completed"), small_sz, pal.fg, true);
+                        for (delta, lbl) in [(-1i8, "<"), (1i8, ">")] {
+                            if let Some(yb) = lay.hits.iter().find(|h| h.hit == HomeHit::BooksYearDelta(delta)) {
+                                fill_rounded_rect(buffer, buf_w, buf_h, yb.x, yb.y, yb.w, yb.h, 4.0, pal.card_inner);
+                                stroke_rounded_rect(buffer, buf_w, buf_h, yb.x, yb.y, yb.w, yb.h, 4.0, pal.border);
+                                draw_text_vcenter(buffer, buf_w, buf_h, yb.x + 7, yb.y, yb.h, yb.x + yb.w as i32, lbl, small_sz, pal.fg, true);
+                            }
+                        }
+                        for mo in 1u8..=12 {
+                            if let Some(mb) = lay.hits.iter().find(|h| h.hit == HomeHit::BooksSelectMonth(mo)) {
+                                let cnt = self.card_count_for_month(3, yr, mo);
+                                fill_rounded_rect(buffer, buf_w, buf_h, mb.x, mb.y, mb.w, mb.h, 6.0, if cnt > 0 { pal.bookmark_soft } else { pal.card_inner });
+                                stroke_rounded_rect(buffer, buf_w, buf_h, mb.x, mb.y, mb.w, mb.h, 6.0, if cnt > 0 { pal.bookmark } else { pal.border });
+                                draw_text(buffer, buf_w, buf_h, mb.x + 8, mb.y + 6, month_short(mo), tiny_sz, if cnt > 0 { pal.bookmark } else { pal.muted }, true);
+                                draw_text(buffer, buf_w, buf_h, mb.x + 8, mb.y + 22, &format!("{cnt} books"), tiny_sz, pal.fg, cnt > 0);
+                            }
+                        }
+                    }
+                }
+                let res_act = self.home_drag_resize == Some(3)
+                    || self.hovered_widget == Some(UiHit::Home(HomeHit::ResizeCard(3)));
+                draw_resize_grip(buffer, buf_w, buf_h, bx, by + bh as i32 - (10.0 * s).round() as i32, bw, (10.0 * s).round() as u32, res_act, &pal);
+            }
+        }
+
+        // Page-level vertical scrollbar
+        draw_scrollbar(buffer, buf_w, buf_h, 0, clip_top, buf_w, avail_h, self.home_page_scroll, lay.content_total_h as f32, pal.border);
     }
 
-    pub(super) fn hit_test_today_page(&self, mx: f64, my: f64, buf_w: u32, buf_h: u32, top_bars_h: u32, status_bar_h: u32, sf: f64) -> Option<HomeHit> {
-        let (hits, _) = self.layout_today_page(buf_w, buf_h, top_bars_h, status_bar_h, sf);
-        for hb in hits.iter().rev() {
-            if mx >= hb.x as f64 && mx < (hb.x + hb.w as i32) as f64 && my >= hb.y as f64 && my < (hb.y + hb.h as i32) as f64 {
-                return Some(hb.hit);
+    pub(super) fn hit_test_today_page(
+        &self,
+        mx: f64,
+        my: f64,
+        buf_w: u32,
+        buf_h: u32,
+        top_bars_h: u32,
+        status_bar_h: u32,
+        sf: f64,
+    ) -> Option<HomeHit> {
+        if my < top_bars_h as f64 || my >= (buf_h.saturating_sub(status_bar_h)) as f64 {
+            return None;
+        }
+        let lay = self.layout_today_page(buf_w, buf_h, top_bars_h, status_bar_h, sf);
+        for h in lay.hits.iter().rev() {
+            if matches!(
+                h.hit,
+                HomeHit::TodoScrollArea
+                    | HomeHit::ScratchScrollArea
+                    | HomeHit::DiaryScrollArea
+                    | HomeHit::BooksScrollArea
+                    | HomeHit::PageScrollArea
+            ) {
+                continue;
+            }
+            if pt_in(mx, my, h.x, h.y, h.w, h.h) {
+                return Some(h.hit);
             }
         }
-        None
+        for h in lay.hits.iter().rev() {
+            if pt_in(mx, my, h.x, h.y, h.w, h.h) {
+                return Some(h.hit);
+            }
+        }
+        Some(HomeHit::PageScrollArea)
     }
 
     pub(super) fn handle_today_click(&mut self, hit: HomeHit) {
-        let (y, m, d, hh, mm) = now_civil(self.vault_data.prayer.tz_offset_min);
-        let today_ymd = format_ymd(y, m, d);
+        let (y, m, d, _, _) = now_civil(self.vault_data.prayer.tz_offset_min);
+        let today = format_ymd(y, m, d);
         match hit {
             HomeHit::PrayerSettings => {
                 let countries = unique_countries();
-                let c_idx = countries
-                    .iter()
-                    .position(|c| c.eq_ignore_ascii_case(&self.vault_data.prayer.country))
-                    .unwrap_or(0);
+                let c_idx = countries.iter().position(|c| c.eq_ignore_ascii_case(&self.vault_data.prayer.country)).unwrap_or(0);
                 let cities = cities_for_country(countries[c_idx]);
-                let city_idx = cities
-                    .iter()
-                    .position(|cp| cp.city.eq_ignore_ascii_case(&self.vault_data.prayer.city))
-                    .unwrap_or(0);
+                let ci_idx = cities.iter().position(|p| p.city.eq_ignore_ascii_case(&self.vault_data.prayer.city)).unwrap_or(0);
                 self.prayer_modal = Some(PrayerSettingsModal {
                     country_idx: c_idx,
-                    city_idx,
+                    city_idx: ci_idx,
                     mazhab: self.vault_data.prayer.mazhab,
                     method: self.vault_data.prayer.method,
                 });
             }
-            HomeHit::WaterCup(idx) => {
-                let cur = *self.vault_data.water_cups.get(&today_ymd).unwrap_or(&0);
-                let next = if cur == idx { idx.saturating_sub(1) } else { idx };
-                self.vault_data.water_cups.insert(today_ymd, next);
+            HomeHit::WaterDelta(delta) => {
+                let cur = *self.vault_data.water_cups.get(&today).unwrap_or(&0) as i32;
+                let next = (cur + delta as i32).clamp(0, 24) as u8;
+                self.vault_data.water_cups.insert(today, next);
                 self.save_vault();
             }
-            HomeHit::WaterDelta(delta) => {
-                let cur = *self.vault_data.water_cups.get(&today_ymd).unwrap_or(&0) as i16;
-                let goal = self.vault_data.water_goal.max(1) as i16;
-                let next = (cur + delta as i16).clamp(0, goal) as u8;
-                self.vault_data.water_cups.insert(today_ymd, next);
+            HomeHit::WaterReset => {
+                self.vault_data.water_cups.insert(today, 0);
                 self.save_vault();
             }
             HomeHit::TodoInput => self.home_focus = HomeFocusField::TodoInput,
-            HomeHit::Scratchpad | HomeHit::ScratchScrollArea => self.home_focus = HomeFocusField::Scratchpad,
-            HomeHit::DiaryInput => self.home_focus = HomeFocusField::DiaryInput,
             HomeHit::TodoAdd => {
                 let txt = self.home_todo_input.trim().to_string();
                 if !txt.is_empty() {
                     let id = self.vault_data.todos.iter().map(|t| t.id).max().unwrap_or(0) + 1;
-                    self.vault_data.todos.insert(0, TodoItem { id, text: txt, done: false });
+                    let (_, _, _, hr, mn) = now_civil(self.vault_data.prayer.tz_offset_min);
+                    self.vault_data.todos.insert(
+                        0,
+                        TodoItem {
+                            id,
+                            text: txt,
+                            done: false,
+                            date: today,
+                            tag: format!("{hr:02}:{mn:02}"),
+                        },
+                    );
                     self.home_todo_input.clear();
                     self.save_vault();
                 }
+                self.home_focus = HomeFocusField::TodoInput;
             }
             HomeHit::TodoToggle(idx) => {
                 if let Some(t) = self.vault_data.todos.get_mut(idx) {
@@ -1139,68 +1741,210 @@ impl<'a> PdfViewerApp<'a> {
                 self.vault_data.todos.retain(|t| !t.done);
                 self.save_vault();
             }
+            HomeHit::Scratchpad => self.home_focus = HomeFocusField::Scratchpad,
             HomeHit::ScratchpadClear => {
                 self.vault_data.scratchpad.clear();
-                self.home_scratch_scroll = 0.0;
+                self.vault_data.scratchpad_history.insert(today, String::new());
                 self.save_vault();
+            }
+            HomeHit::DiaryInput => self.home_focus = HomeFocusField::DiaryInput,
+            HomeHit::DiaryTag(idx) => {
+                let tag = match idx {
+                    0 => "#DeepWork",
+                    1 => "#EPUB",
+                    _ => "#Idea",
+                };
+                if !self.home_diary_input.is_empty() && !self.home_diary_input.ends_with(' ') {
+                    self.home_diary_input.push(' ');
+                }
+                self.home_diary_input.push_str(tag);
+                self.home_diary_input.push(' ');
+                self.home_focus = HomeFocusField::DiaryInput;
+            }
+            HomeHit::DiaryClear => {
+                self.home_diary_input.clear();
             }
             HomeHit::DiarySave => {
                 let txt = self.home_diary_input.trim().to_string();
                 if !txt.is_empty() {
+                    let (_, _, _, hr, mn) = now_civil(self.vault_data.prayer.tz_offset_min);
                     self.vault_data.diary.insert(
                         0,
                         DiaryEntry {
-                            date: today_ymd,
-                            time: format!("{hh:02}:{mm:02}"),
+                            date: today,
+                            time: format!("{hr:02}:{mn:02}"),
                             text: txt,
                         },
                     );
                     self.home_diary_input.clear();
                     self.save_vault();
+                    self.status_notice = Some("Saved entry to Work Diary logbook".to_string());
                 }
             }
             HomeHit::TargetDelta(delta) => {
-                let cur = self.vault_data.yearly_book_target as i32;
-                self.vault_data.yearly_book_target = (cur + delta as i32).clamp(1, 500) as u32;
+                let next = (self.vault_data.yearly_book_target as i32 + delta as i32).clamp(1, 200) as u32;
+                self.vault_data.yearly_book_target = next;
                 self.save_vault();
             }
             HomeHit::MarkCurrentEpubFinished => self.open_mark_finished_modal(),
-            _ => {}
+            HomeHit::BooksCalendarToggle => {
+                self.home_books_mode = match self.home_books_mode {
+                    BooksDrillMode::CalendarMonths(_) => BooksDrillMode::Default,
+                    _ => BooksDrillMode::CalendarMonths(y),
+                };
+            }
+            HomeHit::BooksYearDelta(delta) => {
+                if let BooksDrillMode::CalendarMonths(cur_y) = self.home_books_mode {
+                    let min_y = self.earliest_year_for_card(3, y);
+                    let next_y = (cur_y + delta as i32).clamp(min_y, y);
+                    self.home_books_mode = BooksDrillMode::CalendarMonths(next_y);
+                }
+            }
+            HomeHit::BooksSelectMonth(mo) => {
+                if let BooksDrillMode::CalendarMonths(cur_y) = self.home_books_mode {
+                    self.home_books_mode = BooksDrillMode::MonthFiltered(cur_y, mo);
+                    self.home_books_scroll = 0.0;
+                }
+            }
+            HomeHit::BooksBackDefault => {
+                self.home_books_mode = BooksDrillMode::Default;
+                self.home_books_scroll = 0.0;
+            }
+            HomeHit::TimerMode(mode) => {
+                self.pomodoro_mode = mode;
+                self.pomodoro_running = false;
+                self.pomodoro_remaining_secs = match mode {
+                    PomodoroMode::Focus => 25 * 60,
+                    PomodoroMode::ShortBreak => 5 * 60,
+                    PomodoroMode::LongBreak => 15 * 60,
+                };
+            }
+            HomeHit::TimerStartPause => {
+                self.pomodoro_running = !self.pomodoro_running;
+                self.pomodoro_last_tick = std::time::Instant::now();
+            }
+            HomeHit::TimerReset => {
+                self.pomodoro_running = false;
+                self.pomodoro_remaining_secs = match self.pomodoro_mode {
+                    PomodoroMode::Focus => 25 * 60,
+                    PomodoroMode::ShortBreak => 5 * 60,
+                    PomodoroMode::LongBreak => 15 * 60,
+                };
+            }
+            HomeHit::TimerSkip => {
+                self.pomodoro_running = false;
+                self.pomodoro_mode = match self.pomodoro_mode {
+                    PomodoroMode::Focus => PomodoroMode::ShortBreak,
+                    PomodoroMode::ShortBreak | PomodoroMode::LongBreak => PomodoroMode::Focus,
+                };
+                self.pomodoro_remaining_secs = match self.pomodoro_mode {
+                    PomodoroMode::Focus => 25 * 60,
+                    PomodoroMode::ShortBreak => 5 * 60,
+                    PomodoroMode::LongBreak => 15 * 60,
+                };
+            }
+            HomeHit::TimerMuteToggle => {
+                self.pomodoro_muted = !self.pomodoro_muted;
+            }
+            HomeHit::ToggleCollapse(idx) => {
+                if let Some(slot) = self.home_collapsed.get_mut(idx as usize) {
+                    *slot = !*slot;
+                }
+            }
+            HomeHit::ResizeCard(idx) => {
+                self.home_drag_resize = Some(idx);
+            }
+            HomeHit::CardCalendarBtn(c) => {
+                let ci = (c as usize).min(2);
+                self.home_card_modes[ci] = match self.home_card_modes[ci] {
+                    CardDrillMode::CalendarMonths(_) | CardDrillMode::CalendarDays(_, _) | CardDrillMode::DayEntries(_) => CardDrillMode::Default,
+                    _ => CardDrillMode::CalendarMonths(y),
+                };
+            }
+            HomeHit::CardFinderBtn(c) => {
+                let ci = (c as usize).min(2);
+                self.home_card_modes[ci] = if matches!(self.home_card_modes[ci], CardDrillMode::Finder) {
+                    CardDrillMode::Default
+                } else {
+                    self.home_focus = HomeFocusField::Finder(c);
+                    CardDrillMode::Finder
+                };
+            }
+            HomeHit::CardBackBtn(c) => {
+                let ci = (c as usize).min(2);
+                self.home_card_modes[ci] = match &self.home_card_modes[ci] {
+                    CardDrillMode::DayEntries(ymd) => {
+                        if let Some((ey, em, _)) = parse_ymd(ymd) {
+                            CardDrillMode::CalendarDays(ey, em)
+                        } else {
+                            CardDrillMode::Default
+                        }
+                    }
+                    CardDrillMode::CalendarDays(ey, _) => CardDrillMode::CalendarMonths(*ey),
+                    _ => CardDrillMode::Default,
+                };
+            }
+            HomeHit::CardYearDelta(c, delta) => {
+                let ci = (c as usize).min(2);
+                if let CardDrillMode::CalendarMonths(cur_y) = self.home_card_modes[ci] {
+                    let min_y = self.earliest_year_for_card(c, y);
+                    self.home_card_modes[ci] = CardDrillMode::CalendarMonths((cur_y + delta as i32).clamp(min_y, y));
+                }
+            }
+            HomeHit::CardSelectMonth(c, mo) => {
+                let ci = (c as usize).min(2);
+                if let CardDrillMode::CalendarMonths(cur_y) = self.home_card_modes[ci] {
+                    self.home_card_modes[ci] = CardDrillMode::CalendarDays(cur_y, mo);
+                }
+            }
+            HomeHit::CardSelectDay(c, day) => {
+                let ci = (c as usize).min(2);
+                if let CardDrillMode::CalendarDays(cur_y, mo) = self.home_card_modes[ci] {
+                    self.home_card_modes[ci] = CardDrillMode::DayEntries(format_ymd(cur_y, mo, day));
+                }
+            }
+            HomeHit::CardFinderInput(c) => {
+                self.home_focus = HomeFocusField::Finder(c);
+            }
+            HomeHit::CardFinderPickDate(c, r) => {
+                let results = self.finder_results(c);
+                if let Some((d, _)) = results.get(r) {
+                    self.home_card_modes[(c as usize).min(2)] = CardDrillMode::DayEntries(d.clone());
+                }
+            }
+            HomeHit::TodoScrollArea
+            | HomeHit::ScratchScrollArea
+            | HomeHit::DiaryScrollArea
+            | HomeHit::BooksScrollArea
+            | HomeHit::PageScrollArea => {}
         }
         self.request_redraw();
     }
 
-    pub(super) fn handle_today_wheel(&mut self, mx: f64, my: f64, delta_y: f32, buf_w: u32, buf_h: u32, top_bars_h: u32, status_bar_h: u32, sf: f64) -> bool {
-        let (hits, _) = self.layout_today_page(buf_w, buf_h, top_bars_h, status_bar_h, sf);
-        let step = -delta_y * 24.0;
-        for hb in &hits {
-            if mx >= hb.x as f64 && mx < (hb.x + hb.w as i32) as f64 && my >= hb.y as f64 && my < (hb.y + hb.h as i32) as f64 {
-                match hb.hit {
-                    HomeHit::TodoScrollArea => {
-                        self.home_todo_scroll = (self.home_todo_scroll + step).max(0.0);
-                        self.request_redraw();
-                        return true;
-                    }
-                    HomeHit::ScratchScrollArea | HomeHit::Scratchpad => {
-                        self.home_scratch_scroll = (self.home_scratch_scroll + step).max(0.0);
-                        self.request_redraw();
-                        return true;
-                    }
-                    HomeHit::DiaryScrollArea => {
-                        self.home_diary_scroll = (self.home_diary_scroll + step).max(0.0);
-                        self.request_redraw();
-                        return true;
-                    }
-                    HomeHit::BooksScrollArea => {
-                        self.home_books_scroll = (self.home_books_scroll + step).max(0.0);
-                        self.request_redraw();
-                        return true;
-                    }
-                    _ => {}
-                }
+    pub(super) fn handle_today_wheel(&mut self, mx: f64, my: f64, delta_y: f32, win_w: u32, win_h: u32, top_bars_h: u32, status_bar_h: u32, sf: f64) -> bool {
+        let step = -delta_y * 32.0;
+        match self.hit_test_today_page(mx, my, win_w, win_h, top_bars_h, status_bar_h, sf) {
+            Some(HomeHit::TodoScrollArea) | Some(HomeHit::TodoToggle(_)) => {
+                self.home_todo_scroll = (self.home_todo_scroll + step).max(0.0);
+            }
+            Some(HomeHit::ScratchScrollArea) | Some(HomeHit::Scratchpad) => {
+                self.home_scratch_scroll = (self.home_scratch_scroll + step).max(0.0);
+            }
+            Some(HomeHit::DiaryScrollArea) | Some(HomeHit::DiaryInput) => {
+                self.home_diary_scroll = (self.home_diary_scroll + step).max(0.0);
+            }
+            Some(HomeHit::BooksScrollArea) => {
+                self.home_books_scroll = (self.home_books_scroll + step).max(0.0);
+            }
+            _ => {
+                let lay = self.layout_today_page(win_w, win_h, top_bars_h, status_bar_h, sf);
+                let avail_h = win_h.saturating_sub(top_bars_h + status_bar_h) as f32;
+                let max_scroll = (lay.content_total_h as f32 - avail_h).max(0.0);
+                self.home_page_scroll = (self.home_page_scroll + step).clamp(0.0, max_scroll);
             }
         }
-        false
+        self.request_redraw();
+        true
     }
 
     pub(super) fn handle_today_key(&mut self, event: &winit::event::KeyEvent) -> bool {
@@ -1211,78 +1955,81 @@ impl<'a> PdfViewerApp<'a> {
         if event.state != winit::event::ElementState::Pressed {
             return true;
         }
+        let (y, m, d, _, _) = now_civil(self.vault_data.prayer.tz_offset_min);
+        let today = format_ymd(y, m, d);
+
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => {
                 self.home_focus = HomeFocusField::None;
                 self.request_redraw();
                 return true;
             }
-            Key::Named(NamedKey::Enter) => {
-                match self.home_focus {
-                    HomeFocusField::TodoInput => self.handle_today_click(HomeHit::TodoAdd),
-                    HomeFocusField::DiaryInput => self.handle_today_click(HomeHit::DiarySave),
-                    HomeFocusField::Scratchpad => {
-                        self.vault_data.scratchpad.push('\n');
-                        self.save_vault();
-                        self.request_redraw();
-                    }
-                    HomeFocusField::None => {}
-                }
-                return true;
-            }
             Key::Named(NamedKey::Backspace) => {
                 match self.home_focus {
-                    HomeFocusField::TodoInput => {
-                        self.home_todo_input.pop();
-                    }
-                    HomeFocusField::DiaryInput => {
-                        self.home_diary_input.pop();
-                    }
+                    HomeFocusField::TodoInput => { self.home_todo_input.pop(); }
                     HomeFocusField::Scratchpad => {
                         self.vault_data.scratchpad.pop();
+                        self.vault_data.scratchpad_history.insert(today, self.vault_data.scratchpad.clone());
                         self.save_vault();
                     }
+                    HomeFocusField::DiaryInput => { self.home_diary_input.pop(); }
+                    HomeFocusField::Finder(c) => { self.home_finder_queries[(c as usize).min(2)].pop(); }
                     HomeFocusField::None => {}
                 }
                 self.request_redraw();
                 return true;
             }
+            Key::Named(NamedKey::Enter) => {
+                match self.home_focus {
+                    HomeFocusField::TodoInput => self.handle_today_click(HomeHit::TodoAdd),
+                    HomeFocusField::Scratchpad => {
+                        self.vault_data.scratchpad.push('\n');
+                        self.vault_data.scratchpad_history.insert(today, self.vault_data.scratchpad.clone());
+                        self.save_vault();
+                        self.request_redraw();
+                    }
+                    HomeFocusField::DiaryInput => {
+                        self.home_diary_input.push('\n');
+                        self.request_redraw();
+                    }
+                    HomeFocusField::Finder(_) | HomeFocusField::None => {}
+                }
+                return true;
+            }
             _ => {
-                if !self.cmd_or_ctrl_pressed && !self.ctrl_pressed && !self.alt_pressed {
-                    if let Some(txt) = &event.text {
-                        let clean: String = txt.chars().filter(|c| !c.is_control()).collect();
-                        if !clean.is_empty() {
-                            match self.home_focus {
-                                HomeFocusField::TodoInput => self.home_todo_input.push_str(&clean),
-                                HomeFocusField::DiaryInput => self.home_diary_input.push_str(&clean),
-                                HomeFocusField::Scratchpad => {
-                                    self.vault_data.scratchpad.push_str(&clean);
-                                    self.save_vault();
-                                }
-                                HomeFocusField::None => {}
+                if let Some(txt) = &event.text {
+                    let clean: String = txt.chars().filter(|c| !c.is_control()).collect();
+                    if !clean.is_empty() {
+                        match self.home_focus {
+                            HomeFocusField::TodoInput => self.home_todo_input.push_str(&clean),
+                            HomeFocusField::Scratchpad => {
+                                self.vault_data.scratchpad.push_str(&clean);
+                                self.vault_data.scratchpad_history.insert(today, self.vault_data.scratchpad.clone());
+                                self.save_vault();
                             }
-                            self.request_redraw();
-                            return true;
+                            HomeFocusField::DiaryInput => self.home_diary_input.push_str(&clean),
+                            HomeFocusField::Finder(c) => self.home_finder_queries[(c as usize).min(2)].push_str(&clean),
+                            HomeFocusField::None => {}
                         }
+                        self.request_redraw();
                     }
                 }
+                return true;
             }
         }
-        false
     }
 
-    // --- Prayer Settings Modal (Mazhab + Country/City + Coordinate Confirmation) ---
+    // --- Prayer Location & Mazhab Modal ---
 
     fn layout_prayer_modal(&self, buf_w: u32, buf_h: u32, sf: f64) -> ((i32, i32, u32, u32), Vec<(i32, i32, u32, u32, PrayerModalHit)>) {
         let s = sf as f32;
-        let mw = ((450.0 * s).round() as u32).min(buf_w.saturating_sub(32));
+        let mw = ((470.0 * s).round() as u32).min(buf_w.saturating_sub(32));
         let mh = (300.0 * s).round() as u32;
         let mx = ((buf_w.saturating_sub(mw)) / 2) as i32;
         let my = ((buf_h.saturating_sub(mh)) / 2) as i32;
         let pad = (20.0 * s).round() as i32;
-        let arrow = (28.0 * s).round() as u32;
+        let arrow_w = (28.0 * s).round() as u32;
         let row_h = (28.0 * s).round() as u32;
-        let right_x = mx + mw as i32 - pad;
 
         let mut hits = Vec::new();
         let y_country = my + (56.0 * s).round() as i32;
@@ -1290,21 +2037,22 @@ impl<'a> PdfViewerApp<'a> {
         let y_mazhab = y_city + (44.0 * s).round() as i32;
         let y_method = y_mazhab + (42.0 * s).round() as i32;
 
-        hits.push((right_x - arrow as i32 * 2 - 6, y_country, arrow, row_h, PrayerModalHit::CountryPrev));
-        hits.push((right_x - arrow as i32, y_country, arrow, row_h, PrayerModalHit::CountryNext));
-        hits.push((right_x - arrow as i32 * 2 - 6, y_city, arrow, row_h, PrayerModalHit::CityPrev));
-        hits.push((right_x - arrow as i32, y_city, arrow, row_h, PrayerModalHit::CityNext));
+        let right_edge = mx + mw as i32 - pad;
+        hits.push((right_edge - arrow_w as i32 * 2 - 6, y_country, arrow_w, row_h, PrayerModalHit::CountryPrev));
+        hits.push((right_edge - arrow_w as i32, y_country, arrow_w, row_h, PrayerModalHit::CountryNext));
+        hits.push((right_edge - arrow_w as i32 * 2 - 6, y_city, arrow_w, row_h, PrayerModalHit::CityPrev));
+        hits.push((right_edge - arrow_w as i32, y_city, arrow_w, row_h, PrayerModalHit::CityNext));
 
-        let m_w = (126.0 * s).round() as u32;
-        hits.push((mx + pad, y_mazhab, m_w, row_h, PrayerModalHit::MazhabShafi));
-        hits.push((mx + pad + m_w as i32 + 8, y_mazhab, m_w, row_h, PrayerModalHit::MazhabHanafi));
+        let mz_w = ((mw as i32 - pad * 2 - 8) / 2).max(100) as u32;
+        hits.push((mx + pad, y_mazhab, mz_w, row_h, PrayerModalHit::MazhabShafi));
+        hits.push((mx + pad + mz_w as i32 + 8, y_mazhab, mz_w, row_h, PrayerModalHit::MazhabHanafi));
 
-        hits.push((right_x - arrow as i32 * 2 - 6, y_method, arrow, row_h, PrayerModalHit::MethodPrev));
-        hits.push((right_x - arrow as i32, y_method, arrow, row_h, PrayerModalHit::MethodNext));
+        hits.push((right_edge - arrow_w as i32 * 2 - 6, y_method, arrow_w, row_h, PrayerModalHit::MethodPrev));
+        hits.push((right_edge - arrow_w as i32, y_method, arrow_w, row_h, PrayerModalHit::MethodNext));
 
-        let by = my + mh as i32 - pad - (30.0 * s).round() as i32;
-        hits.push((mx + pad, by, (86.0 * s).round() as u32, (30.0 * s).round() as u32, PrayerModalHit::Close));
-        hits.push((right_x - (110.0 * s).round() as i32, by, (110.0 * s).round() as u32, (30.0 * s).round() as u32, PrayerModalHit::Save));
+        let btn_y = my + mh as i32 - pad - (30.0 * s).round() as i32;
+        hits.push((mx + pad, btn_y, (90.0 * s).round() as u32, (30.0 * s).round() as u32, PrayerModalHit::Close));
+        hits.push((right_edge - (100.0 * s).round() as i32, btn_y, (100.0 * s).round() as u32, (30.0 * s).round() as u32, PrayerModalHit::Save));
 
         ((mx, my, mw, mh), hits)
     }
@@ -1315,7 +2063,8 @@ impl<'a> PdfViewerApp<'a> {
         };
         let theme = self.ui_theme();
         let s = sf as f32;
-        blend_rect_rgba(buffer, buf_w, buf_h, 0, 0, buf_w, buf_h, theme.modal_scrim);
+        let scrim_rgb = (theme.modal_scrim.0 << 16) | (theme.modal_scrim.1 << 8) | theme.modal_scrim.2;
+        fill_rounded_rect_alpha(buffer, buf_w, buf_h, 0, 0, buf_w, buf_h, 0.0, scrim_rgb, theme.modal_scrim.3);
         let ((mx, my, mw, mh), hits) = self.layout_prayer_modal(buf_w, buf_h, sf);
         let rad = (12.0 * s).clamp(8.0, 16.0);
         fill_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, rad, theme.surface_bg);
@@ -1387,11 +2136,7 @@ impl<'a> PdfViewerApp<'a> {
         }
         let (_, hits) = self.layout_prayer_modal(buf_w, buf_h, sf);
         hits.into_iter().find_map(|(x, y, w, h, hit)| {
-            if mx >= x as f64 && mx < (x + w as i32) as f64 && my >= y as f64 && my < (y + h as i32) as f64 {
-                Some(hit)
-            } else {
-                None
-            }
+            if pt_in(mx, my, x, y, w, h) { Some(hit) } else { None }
         })
     }
 
@@ -1404,14 +2149,12 @@ impl<'a> PdfViewerApp<'a> {
             PrayerModalHit::CountryPrev => {
                 pm.country_idx = if pm.country_idx == 0 { countries.len() - 1 } else { pm.country_idx - 1 };
                 pm.city_idx = 0;
-                let cities = cities_for_country(countries[pm.country_idx]);
-                pm.method = cities[0].default_method;
+                pm.method = cities_for_country(countries[pm.country_idx])[0].default_method;
             }
             PrayerModalHit::CountryNext => {
                 pm.country_idx = (pm.country_idx + 1) % countries.len();
                 pm.city_idx = 0;
-                let cities = cities_for_country(countries[pm.country_idx]);
-                pm.method = cities[0].default_method;
+                pm.method = cities_for_country(countries[pm.country_idx])[0].default_method;
             }
             PrayerModalHit::CityPrev => {
                 let cities = cities_for_country(countries[pm.country_idx]);
@@ -1453,16 +2196,16 @@ impl<'a> PdfViewerApp<'a> {
         self.request_redraw();
     }
 
-    // --- Mark Finished EPUB Modal ---
+    // --- Mark Finished Book Modal (with 1-5 Star Rating) ---
 
     fn layout_mark_finished_modal(&self, buf_w: u32, buf_h: u32, sf: f64) -> ((i32, i32, u32, u32), Vec<(i32, i32, u32, u32, MarkFinishedHit)>) {
         let s = sf as f32;
         let mw = ((400.0 * s).round() as u32).min(buf_w.saturating_sub(32));
-        let mh = (200.0 * s).round() as u32;
+        let mh = (224.0 * s).round() as u32;
         let mx = ((buf_w.saturating_sub(mw)) / 2) as i32;
         let my = ((buf_h.saturating_sub(mh)) / 2) as i32;
         let pad = (20.0 * s).round() as i32;
-        let fy = my + (92.0 * s).round() as i32;
+        let fy = my + (90.0 * s).round() as i32;
         let by = my + mh as i32 - pad - (30.0 * s).round() as i32;
         let hits = vec![
             (mx + pad, fy, mw.saturating_sub((pad * 2) as u32), (30.0 * s).round() as u32, MarkFinishedHit::GenreField),
@@ -1478,16 +2221,17 @@ impl<'a> PdfViewerApp<'a> {
         };
         let theme = self.ui_theme();
         let s = sf as f32;
-        blend_rect_rgba(buffer, buf_w, buf_h, 0, 0, buf_w, buf_h, theme.modal_scrim);
+        let scrim_rgb = (theme.modal_scrim.0 << 16) | (theme.modal_scrim.1 << 8) | theme.modal_scrim.2;
+        fill_rounded_rect_alpha(buffer, buf_w, buf_h, 0, 0, buf_w, buf_h, 0.0, scrim_rgb, theme.modal_scrim.3);
         let ((mx, my, mw, mh), hits) = self.layout_mark_finished_modal(buf_w, buf_h, sf);
         fill_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, 12.0, theme.surface_bg);
         stroke_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, 12.0, theme.border_subtle);
 
         let pad = (20.0 * s).round() as i32;
         let sub_sz = (11.5 * s).clamp(10.0, 20.0);
-        draw_text(buffer, buf_w, buf_h, mx + pad, my + (18.0 * s).round() as i32, "Mark EPUB as Finished", (15.0 * s).clamp(12.0, 24.0), theme.text_primary, true);
+        draw_text(buffer, buf_w, buf_h, mx + pad, my + (18.0 * s).round() as i32, "Log Finished Book", (15.0 * s).clamp(12.0, 24.0), theme.text_primary, true);
         draw_text_clipped(buffer, buf_w, buf_h, mx + pad, my + (44.0 * s).round() as i32, mx + mw as i32 - pad, &format!("{} ({}p)", mf.title, mf.pages), sub_sz, theme.text_muted, false);
-        draw_text(buffer, buf_w, buf_h, mx + pad, my + (72.0 * s).round() as i32, "Genre:", sub_sz, theme.text_muted, false);
+        draw_text(buffer, buf_w, buf_h, mx + pad, my + (70.0 * s).round() as i32, "Genre:", sub_sz, theme.text_muted, false);
 
         for (rx, ry, rw, rh, hit) in hits {
             match hit {
@@ -1504,10 +2248,16 @@ impl<'a> PdfViewerApp<'a> {
                 }
                 MarkFinishedHit::Save => {
                     fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0, theme.accent);
-                    let lw = measure_text("Mark Finished", sub_sz, true);
-                    draw_text_vcenter(buffer, buf_w, buf_h, rx + ((rw as f32 - lw) * 0.5).round() as i32, ry, rh, rx + rw as i32, "Mark Finished", sub_sz, theme.text_on_accent, true);
+                    let lw = measure_text("Save Book", sub_sz, true);
+                    draw_text_vcenter(buffer, buf_w, buf_h, rx + ((rw as f32 - lw) * 0.5).round() as i32, ry, rh, rx + rw as i32, "Save Book", sub_sz, theme.text_on_accent, true);
                 }
             }
+        }
+        // Star rating preview
+        let sy = my + (132.0 * s).round() as i32;
+        draw_text(buffer, buf_w, buf_h, mx + pad, sy, "Rating (1-5 keys):", sub_sz, theme.text_muted, false);
+        for si in 0..5u8 {
+            draw_icon(buffer, buf_w, buf_h, UiIcon::Star, mx + pad + (120.0 * s).round() as i32 + (si as i32 * 18), sy, 14, if si < mf.rating { 0x00F59E0B } else { theme.border_subtle });
         }
     }
 
@@ -1517,11 +2267,7 @@ impl<'a> PdfViewerApp<'a> {
         }
         let (_, hits) = self.layout_mark_finished_modal(buf_w, buf_h, sf);
         hits.into_iter().find_map(|(x, y, w, h, hit)| {
-            if mx >= x as f64 && mx < (x + w as i32) as f64 && my >= y as f64 && my < (y + h as i32) as f64 {
-                Some(hit)
-            } else {
-                None
-            }
+            if pt_in(mx, my, x, y, w, h) { Some(hit) } else { None }
         })
     }
 
@@ -1542,10 +2288,11 @@ impl<'a> PdfViewerApp<'a> {
                             genre: if mf.genre.trim().is_empty() { "General".to_string() } else { mf.genre.trim().to_string() },
                             finish_date: format_ymd(y, m, d),
                             pages: mf.pages,
+                            rating: mf.rating.clamp(1, 5),
                         },
                     );
                     self.save_vault();
-                    self.status_notice = Some("Added to Finished EPUBs".to_string());
+                    self.status_notice = Some("Added to Finished Books".to_string());
                 }
             }
         }
@@ -1574,6 +2321,13 @@ impl<'a> PdfViewerApp<'a> {
             }
             _ => {
                 if let Some(txt) = &event.text {
+                    if let Some(d) = txt.chars().next().and_then(|c| c.to_digit(10)) {
+                        if (1..=5).contains(&d) && txt.len() == 1 {
+                            mf.rating = d as u8;
+                            self.request_redraw();
+                            return true;
+                        }
+                    }
                     let clean: String = txt.chars().filter(|c| !c.is_control()).collect();
                     if !clean.is_empty() && mf.genre.len() < 40 {
                         mf.genre.push_str(&clean);
@@ -1583,5 +2337,82 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
         true
+    }
+}
+
+fn parse_ymd(s: &str) -> Option<(i32, u8, u8)> {
+    let mut parts = s.split('-');
+    let y = parts.next()?.parse::<i32>().ok()?;
+    let m = parts.next()?.parse::<u8>().ok()?;
+    let d = parts.next()?.parse::<u8>().ok()?;
+    if (1..=12).contains(&m) && (1..=31).contains(&d) {
+        Some((y, m, d))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::PdfEngine;
+    use crate::viewer::state::ReadingFilter;
+    use std::path::PathBuf;
+
+    fn save_argb_png(buf: &[u32], w: u32, h: u32, path: &std::path::Path) {
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for &px in buf {
+            rgba.push(((px >> 16) & 0xFF) as u8);
+            rgba.push(((px >> 8) & 0xFF) as u8);
+            rgba.push((px & 0xFF) as u8);
+            rgba.push(255);
+        }
+        let img = image::RgbaImage::from_raw(w, h, rgba).expect("valid rgba image");
+        img.save(path).expect("save today snapshot png");
+    }
+
+    #[test]
+    fn snapshot_today_view_light_and_dark() {
+        let Ok(out_dir) = std::env::var("MICROPDF_SNAPSHOT_DIR") else {
+            return;
+        };
+        let Ok(engine) = PdfEngine::new() else {
+            return;
+        };
+        let mut app = PdfViewerApp::new(&engine, None).expect("app");
+        app.showing_today_tab = true;
+        app.vault_unlocked = true;
+        app.vault_stealth_hidden = false;
+        let (y, m, d, _, _) = now_civil(app.vault_data.prayer.tz_offset_min);
+        let today = format_ymd(y, m, d);
+
+        app.vault_data.todos = vec![
+            TodoItem { id: 1, text: "Read 35 pages of Clean Architecture EPUB".into(), done: true, date: today.clone(), tag: "09:30".into() },
+            TodoItem { id: 2, text: "Annotate Chapter 4 highlights".into(), done: true, date: today.clone(), tag: "11:15".into() },
+            TodoItem { id: 3, text: "Review quarterly reading milestones".into(), done: false, date: today.clone(), tag: "High".into() },
+            TodoItem { id: 4, text: "Write evening reflection notes in Diary".into(), done: false, date: today.clone(), tag: "Evening".into() },
+        ];
+        app.vault_data.scratchpad = "• \"Architecture is about the intent of the system, not the framework used.\" (Martin)\n• Check Chapter 7 before tomorrow's synthesis session.".into();
+        app.vault_data.water_cups.insert(today.clone(), 5);
+        app.vault_data.pomodoro_day = today.clone();
+        app.vault_data.pomodoro_mins = 50;
+        app.pomodoro_cycles_done = 3;
+        app.vault_data.epub_daily_pages.insert(today.clone(), 35);
+        app.vault_data.finished_epubs = vec![
+            FinishedEpub { title: "Designing Data-Intensive Applications".into(), author: "Martin Kleppmann".into(), genre: "Engineering".into(), finish_date: format!("{y:04}-{m:02}-18"), pages: 616, rating: 5 },
+            FinishedEpub { title: "Clean Architecture".into(), author: "Robert C. Martin".into(), genre: "Software Design".into(), finish_date: format!("{y:04}-{m:02}-04"), pages: 432, rating: 5 },
+            FinishedEpub { title: "A Philosophy of Software Design".into(), author: "John Ousterhout".into(), genre: "Computer Science".into(), finish_date: format!("{y:04}-10-22"), pages: 190, rating: 5 },
+        ];
+
+        let (w, h) = (1280u32, 1040u32);
+        let mut buf = vec![0u32; (w * h) as usize];
+
+        app.reading_filter = ReadingFilter::Normal;
+        app.render_frame_into_buffer(&mut buf, w, h, 1.0);
+        save_argb_png(&buf, w, h, &PathBuf::from(&out_dir).join("today_light_actual.png"));
+
+        app.reading_filter = ReadingFilter::DarkInvert;
+        app.render_frame_into_buffer(&mut buf, w, h, 1.0);
+        save_argb_png(&buf, w, h, &PathBuf::from(&out_dir).join("today_dark_actual.png"));
     }
 }

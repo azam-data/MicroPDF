@@ -5999,6 +5999,9 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
             event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
         }
         let sending_to_lp = self.lp_job.is_some() && self.poll_lp_job();
+        if self.showing_today_tab && self.vault_unlocked || self.pomodoro_running {
+            self.tick_today_timers();
+        }
         if self.incremental_search.is_some() {
             let still_searching = self.step_incremental_search(Duration::from_millis(8));
             if still_searching {
@@ -6016,11 +6019,13 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
             ));
         } else if self.optimize_job.is_none()
             && !printing
-            && (self.single_instance_listener.is_some()
+            && ((self.showing_today_tab && self.vault_unlocked)
+                || self.pomodoro_running
+                || self.single_instance_listener.is_some()
                 || (self.window_focused && self.doc.is_some()))
         {
             event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
-                Instant::now() + Duration::from_millis(120),
+                Instant::now() + Duration::from_millis(200),
             ));
         }
 
@@ -6675,6 +6680,10 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                     );
                     return;
                 }
+                if let Some(card_idx) = self.home_drag_resize {
+                    self.handle_today_resize_drag(card_idx, position.y, sf);
+                    return;
+                }
                 if self.md_editor.as_ref().is_some_and(|e| e.scrollbar_drag) {
                     if let Some((ex, ey, ew, eh)) = self.md_editor_rect(sidebar_w, top_bars_h, win_w, win_h, status_bar_h, sf) {
                         let zoom = self.zoom_level;
@@ -7216,6 +7225,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                         } else if matches!(
                             new_hover,
                             Some(UiHit::Quran(QuranHit::DragSplitter(QuranSplitter::ArabicVertical)))
+                                | Some(UiHit::Home(HomeHit::ResizeCard(_)))
                         ) {
                             CursorIcon::RowResize
                         } else if pointer {
@@ -7369,6 +7379,12 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                 }
                 if state == ElementState::Released && self.quran_drag_splitter.is_some() {
                     self.quran_drag_splitter = None;
+                    self.request_redraw();
+                    return;
+                }
+                if state == ElementState::Released && self.home_drag_resize.is_some() {
+                    self.home_drag_resize = None;
+                    self.save_vault();
                     self.request_redraw();
                     return;
                 }
