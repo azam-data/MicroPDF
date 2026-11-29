@@ -7207,7 +7207,15 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                 }
                 if hover_changed || menu_switched {
                     if let Some(w) = self.window.as_ref() {
-                        let pointer = new_hover.is_some()
+                        let passive_home = matches!(
+                            new_hover,
+                            Some(UiHit::Home(
+                                HomeHit::PageScrollArea
+                                    | HomeHit::BooksScrollArea
+                                    | HomeHit::TodoScrollArea
+                            ))
+                        );
+                        let pointer = (new_hover.is_some() && !passive_home)
                             || self.hovered_link.is_some()
                             || self.hovered_form_field.is_some();
                         let grab = !pointer

@@ -204,7 +204,7 @@ impl Default for VaultData {
             quran_bookmarks: Vec::new(),
             pomodoro_day: String::new(),
             pomodoro_mins: 0,
-            card_heights: [340.0, 340.0, 260.0, 420.0],
+            card_heights: [310.0, 310.0, 240.0, 335.0],
         }
     }
 }
