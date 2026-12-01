@@ -16,9 +16,9 @@ use super::state::{
 };
 use super::theme::DashboardPalette;
 use super::ui_draw::{
-    draw_icon, draw_text, draw_text_clipped, draw_text_styled_clipped, draw_text_vcenter,
-    fill_rounded_rect, fill_rounded_rect_alpha, measure_text, measure_text_styled,
-    stroke_rounded_rect, truncate_ellipsis, FontFamily, TextStyle, UiIcon,
+    draw_icon, draw_star_icon, draw_text, draw_text_clipped, draw_text_styled_clipped,
+    draw_text_vcenter, fill_rounded_rect, fill_rounded_rect_alpha, measure_text,
+    measure_text_styled, stroke_rounded_rect, truncate_ellipsis, FontFamily, TextStyle, UiIcon,
 };
 
 #[inline]
@@ -1674,7 +1674,17 @@ impl<'a> PdfViewerApp<'a> {
                                 // 5 Gold Star Rating + Finish Date (& Time) on right
                                 for si in 0..5u8 {
                                     let sx = bx + pad + rw as i32 - 78 + (si as i32 * 14);
-                                    draw_icon(buffer, buf_w, buf_h, UiIcon::Star, sx, ry + 8, 11, if si < bk.rating { pal.bookmark } else { pal.border });
+                                    let filled = si < bk.rating;
+                                    draw_star_icon(
+                                        buffer,
+                                        buf_w,
+                                        buf_h,
+                                        sx,
+                                        ry + 8,
+                                        11,
+                                        if filled { Some(pal.bookmark) } else { None },
+                                        if filled { 0x00D9_7706 } else { pal.border },
+                                    );
                                 }
                                 let dt = if bk.finish_time.trim().is_empty() {
                                     format_pretty_date(&bk.finish_date)
@@ -2351,7 +2361,17 @@ impl<'a> PdfViewerApp<'a> {
         let sy = my + (132.0 * s).round() as i32;
         draw_text(buffer, buf_w, buf_h, mx + pad, sy, "Rating (1-5 keys):", sub_sz, theme.text_muted, false);
         for si in 0..5u8 {
-            draw_icon(buffer, buf_w, buf_h, UiIcon::Star, mx + pad + (120.0 * s).round() as i32 + (si as i32 * 18), sy, 14, if si < mf.rating { 0x00F59E0B } else { theme.border_subtle });
+            let filled = si < mf.rating;
+            draw_star_icon(
+                buffer,
+                buf_w,
+                buf_h,
+                mx + pad + (120.0 * s).round() as i32 + (si as i32 * 18),
+                sy,
+                14,
+                if filled { Some(0x00F59E0B) } else { None },
+                if filled { 0x00D97706 } else { theme.border_subtle },
+            );
         }
     }
 

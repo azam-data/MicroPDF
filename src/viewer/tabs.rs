@@ -509,6 +509,24 @@ impl<'a> PdfViewerApp<'a> {
         self.md_doc_gen = self.md_doc_gen.wrapping_add(1);
         self.md_layout = None;
         self.md_active_hits.clear();
+        self.epub_finish_saved_key = None;
+        self.epub_finish_rating = self
+            .markdown_doc
+            .as_ref()
+            .and_then(|d| d.book_meta.as_ref().map(|m| m.title.trim()))
+            .filter(|t| !t.is_empty())
+            .and_then(|title| {
+                if self.vault_unlocked {
+                    self.vault_data
+                        .finished_epubs
+                        .iter()
+                        .find(|b| b.title.eq_ignore_ascii_case(title))
+                        .map(|b| b.rating.clamp(1, 5))
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(5);
 
         self.record_recent_file(&path);
 

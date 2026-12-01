@@ -4359,10 +4359,40 @@ By probing image headers during layout and decoding visible figures into a bound
         let mut buf = vec![0u32; 1280 * 900];
         app.render_frame_into_buffer(&mut buf, 1280, 900, 1.0);
         let cache = app.md_layout.as_ref().expect("md_layout built");
-        assert!(cache.book_pages.last().is_some_and(|p| p.is_finish_page), "Last EPUB page must be the Finish page");
+        let last_sy = cache.book_pages.last().map(|p| p.start_y).unwrap();
+        app.scroll_y = last_sy;
+        app.render_frame_into_buffer(&mut buf, 1280, 900, 1.0);
+        let star3_rect = app
+            .md_active_hits
+            .iter()
+            .find(|h| h.hit == MarkdownHit::EpubFinishStar(3))
+            .expect("EpubFinishStar(3) hitbox")
+            .clone();
+        let star5_rect = app
+            .md_active_hits
+            .iter()
+            .find(|h| h.hit == MarkdownHit::EpubFinishStar(5))
+            .expect("EpubFinishStar(5) hitbox")
+            .clone();
+        assert_eq!(
+            app.hit_test_markdown_view(
+                star3_rect.x as f64 + star3_rect.w as f64 * 0.5,
+                star3_rect.y as f64 + star3_rect.h as f64 * 0.5,
+            ),
+            Some(MarkdownHit::EpubFinishStar(3))
+        );
 
-        app.handle_markdown_click(MarkdownHit::EpubFinishStar(4));
-        assert_eq!(app.epub_finish_rating, 4);
+        app.handle_markdown_click(MarkdownHit::EpubFinishStar(3));
+        assert_eq!(app.epub_finish_rating, 3);
+        app.render_frame_into_buffer(&mut buf, 1280, 900, 1.0);
+        let star_center_gold = |rect: &super::markdown_view::MdHitRect| {
+            let cx = rect.x + rect.w as i32 / 2;
+            let cy = rect.y + rect.h as i32 / 2;
+            buf[(cy as usize) * 1280 + (cx as usize)] == 0x00F5_9E0B
+        };
+        assert!(star_center_gold(&star3_rect), "Selected star #3 center must be solid gold");
+        assert!(!star_center_gold(&star5_rect), "Unselected star #5 center must be hollow");
+
         app.vault_unlocked = true;
         app.handle_markdown_click(MarkdownHit::EpubMarkFinished);
         assert_eq!(app.vault_data.finished_epubs.len(), 1);
@@ -4370,8 +4400,12 @@ By probing image headers during layout and decoding visible figures into a bound
         assert_eq!(logged.title, "Test EPUB Book");
         assert_eq!(logged.author, "Ada Lovelace");
         assert_eq!(logged.genre, "History & Philosophy");
-        assert_eq!(logged.rating, 4);
+        assert_eq!(logged.rating, 3);
         assert!(!logged.finish_time.is_empty());
+
+        // Clicking a star after marking finished updates the saved logbook rating immediately
+        app.handle_markdown_click(MarkdownHit::EpubFinishStar(2));
+        assert_eq!(app.vault_data.finished_epubs[0].rating, 2);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

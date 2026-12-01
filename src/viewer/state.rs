@@ -1237,10 +1237,19 @@ pub(super) enum HomeHit {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum QuranScrollTarget {
+    Arabic,
+    Translation,
+    Tafsir,
+    Library,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum QuranSplitter {
     Sidebar,
     ArabicVertical,
     PanesHorizontal,
+    Scrollbar(QuranScrollTarget),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -1260,6 +1269,7 @@ pub(super) enum QuranHit {
     ToggleTafsir,
     RefreshRecent,
     DragSplitter(QuranSplitter),
+    DragScrollbar(QuranScrollTarget),
     SelectAyah(usize),
     OpenBookmark(usize),
     RemoveBookmark(usize),

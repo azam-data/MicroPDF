@@ -25,11 +25,11 @@ pub(super) enum MarkdownHit {
 
 #[derive(Clone)]
 pub(super) struct MdHitRect {
-    x: i32,
-    y: i32,
-    w: u32,
-    h: u32,
-    hit: MarkdownHit,
+    pub(super) x: i32,
+    pub(super) y: i32,
+    pub(super) w: u32,
+    pub(super) h: u32,
+    pub(super) hit: MarkdownHit,
 }
 
 impl MdHitRect {
@@ -2617,7 +2617,39 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             MarkdownHit::EpubFinishStar(star) => {
-                self.epub_finish_rating = star.clamp(1, 5);
+                let r = star.clamp(1, 5);
+                self.epub_finish_rating = r;
+                let title = self
+                    .markdown_doc
+                    .as_ref()
+                    .and_then(|d| d.book_meta.as_ref().map(|m| m.title.trim().to_string()))
+                    .filter(|t| !t.is_empty())
+                    .or_else(|| {
+                        self.markdown_doc
+                            .as_ref()
+                            .map(|d| d.title.trim().to_string())
+                            .filter(|t| !t.is_empty())
+                    })
+                    .unwrap_or_else(|| self.filename_display());
+                if let Some(ref mut pending) = self.pending_finished_epub {
+                    pending.rating = r;
+                }
+                if self.vault_unlocked {
+                    if let Some(existing) = self
+                        .vault_data
+                        .finished_epubs
+                        .iter_mut()
+                        .find(|b| b.title.eq_ignore_ascii_case(&title))
+                    {
+                        existing.rating = r;
+                        self.save_vault();
+                        self.status_notice = Some(format!("Updated rating for '{title}' to {r}/5 ★"));
+                    } else {
+                        self.status_notice = Some(format!("Selected {r}/5 ★ — click 'Mark as Finished' to save"));
+                    }
+                } else {
+                    self.status_notice = Some(format!("Selected {r}/5 ★ — click 'Mark as Finished' to save"));
+                }
                 self.request_redraw();
             }
             MarkdownHit::EpubMarkFinished => {
@@ -3581,24 +3613,39 @@ fn draw_distinct_epub_finish_card(
     }
     y += (22.0 * s).round() as i32;
 
-    // 5 clickable gold rating stars
+    // 5 clickable gold rating stars (filled up to active rating / hover preview)
     let star_sz = (20.0 * s).round() as u32;
     let star_step = (30.0 * s).round() as i32;
     let total_stars_w = star_step * 4 + star_sz as i32;
     let stars_x0 = bx + ((box_w as i32 - total_stars_w) / 2);
+    let hovered_star = match hovered {
+        Some(UiHit::MarkdownView(MarkdownHit::EpubFinishStar(h))) => Some(*h),
+        _ => None,
+    };
+    let active_rating = hovered_star.unwrap_or(rating).clamp(1, 5);
     if y >= clip_top && y + star_sz as i32 <= clip_bot {
         for idx in 1..=5u8 {
             let sx = stars_x0 + ((idx as i32 - 1) * star_step);
             let hit = MarkdownHit::EpubFinishStar(idx);
-            let is_hov = *hovered == Some(UiHit::MarkdownView(hit));
-            let col = if idx <= rating.clamp(1, 5) {
-                gold_col
+            let is_hov = hovered_star == Some(idx);
+            let filled = idx <= active_rating;
+            let stroke_col = if filled {
+                0x00D9_7706
             } else if is_hov {
                 theme.accent
             } else {
-                theme.border_subtle
+                theme.text_muted
             };
-            draw_icon(buffer, buf_w, buf_h, UiIcon::Star, sx, y, star_sz, col);
+            draw_star_icon(
+                buffer,
+                buf_w,
+                buf_h,
+                sx,
+                y,
+                star_sz,
+                if filled { Some(gold_col) } else { None },
+                stroke_col,
+            );
             hits.push(MdHitRect {
                 x: sx - 4,
                 y: y - 4,

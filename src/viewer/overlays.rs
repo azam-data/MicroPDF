@@ -56,7 +56,8 @@ impl<'a> PdfViewerApp<'a> {
         let s = sf as f32;
         let has_restore = matches!(self.input_mode, InputMode::RestoreSessionPrompt { .. });
         let recent_count = self.recent_files.len().min(5);
-        let cw = ((460.0 * s).round() as u32).min(buf_w.saturating_sub(32));
+        let rail_w = self.format_rail_width_px(sf);
+        let cw = ((460.0 * s).round() as u32).min(buf_w.saturating_sub(rail_w + 32));
         let mut ch = (210.0 * s).round() as u32;
         if has_restore {
             ch += (54.0 * s).round() as u32;
@@ -66,7 +67,7 @@ impl<'a> PdfViewerApp<'a> {
         }
         let avail_h = buf_h.saturating_sub(top_bars_h + status_bar_h);
         ch = ch.min(avail_h.saturating_sub(24).max(120));
-        let cx = (buf_w.saturating_sub(cw) / 2) as i32;
+        let cx = rail_w as i32 + (buf_w.saturating_sub(rail_w + cw) / 2) as i32;
         let cy = top_bars_h as i32 + ((avail_h.saturating_sub(ch)) / 2) as i32;
 
         let mut hits = Vec::new();

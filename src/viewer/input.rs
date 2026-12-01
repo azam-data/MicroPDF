@@ -8549,7 +8549,29 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                     return;
                 }
 
-                // 0d. Pinned Today Tab or Welcome / Quran Landing Screen clicks
+                // 0d. Leftmost Format Drawer Rail clicks (`All` or open-format drawer buttons)
+                let rail_w = self.format_rail_width_px(scale_factor);
+                let content_bot = win_h.saturating_sub(status_bar_h);
+                if rail_w > 0
+                    && (self.cursor_pos.0 as u32) < rail_w
+                    && (self.cursor_pos.1 as i32) >= top_bars_h as i32
+                    && (self.cursor_pos.1 as i32) < content_bot as i32
+                {
+                    if state == ElementState::Pressed && button == MouseButton::Left {
+                        if let Some(filter) = self.hit_test_format_drawer_rail(
+                            self.cursor_pos.0,
+                            self.cursor_pos.1,
+                            content_bot,
+                            top_bars_h,
+                            scale_factor,
+                        ) {
+                            self.set_tab_format_filter(filter);
+                        }
+                    }
+                    return;
+                }
+
+                // 0d0. Pinned Today Tab or Welcome / Quran Landing Screen clicks
                 if self.showing_today_tab && self.vault_unlocked {
                     if state == ElementState::Pressed && button == MouseButton::Left {
                         if let Some(hh) = self.hit_test_today_page(
@@ -8590,7 +8612,21 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                                 status_bar_h,
                                 scale_factor,
                             ) {
-                                Some(UiHit::Quran(qh)) => self.handle_quran_click(qh),
+                                Some(UiHit::Quran(qh)) => {
+                                    self.handle_quran_click(qh);
+                                    if let QuranHit::DragScrollbar(target) = qh {
+                                        self.handle_quran_splitter_drag(
+                                            QuranSplitter::Scrollbar(target),
+                                            self.cursor_pos.0,
+                                            self.cursor_pos.1,
+                                            win_w,
+                                            win_h,
+                                            top_bars_h,
+                                            status_bar_h,
+                                            scale_factor,
+                                        );
+                                    }
+                                }
                                 Some(UiHit::Overlay(oh)) => self.handle_overlay_click(oh),
                                 _ => {
                                     if self.quran_dropdown_open {
@@ -8614,7 +8650,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                     return;
                 }
 
-                // 0d0. Thin overlay Horizontal & Vertical Scrollbars (work in both Normal Window & Compare Window)
+                // 0d0b. Thin overlay Horizontal & Vertical Scrollbars (work in both Normal Window & Compare Window)
                 if state == ElementState::Pressed && button == MouseButton::Left {
                     let ix = self.cursor_pos.0.round() as i32;
                     let iy = self.cursor_pos.1.round() as i32;
@@ -8656,28 +8692,6 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                             return;
                         }
                     }
-                }
-
-                // 0d0. Leftmost Format Drawer Rail clicks (`All` or open-format drawer buttons)
-                let rail_w = self.format_rail_width_px(scale_factor);
-                let content_bot = win_h.saturating_sub(status_bar_h);
-                if rail_w > 0
-                    && (self.cursor_pos.0 as u32) < rail_w
-                    && (self.cursor_pos.1 as i32) >= top_bars_h as i32
-                    && (self.cursor_pos.1 as i32) < content_bot as i32
-                {
-                    if state == ElementState::Pressed && button == MouseButton::Left {
-                        if let Some(filter) = self.hit_test_format_drawer_rail(
-                            self.cursor_pos.0,
-                            self.cursor_pos.1,
-                            content_bot,
-                            top_bars_h,
-                            scale_factor,
-                        ) {
-                            self.set_tab_format_filter(filter);
-                        }
-                    }
-                    return;
                 }
 
                 // 0d1. Side-by-Side Compare Mode top control bar + synced drag-to-pan
