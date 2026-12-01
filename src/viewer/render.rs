@@ -1486,26 +1486,15 @@ impl<'a> PdfViewerApp<'a> {
             let sy2 = (draw_y + by1.max(by2) + 1).clamp(min_y_bound, max_y_bound) as u32;
 
             if sx2 > sx1 && sy2 > sy1 {
-                blend_rect_rgba(
-                    buffer,
-                    buf_w,
-                    buf_h,
-                    sx1,
-                    sy1,
-                    sx2 - sx1,
-                    sy2 - sy1,
-                    (33, 150, 243, 95),
-                );
-                draw_rect_border(
-                    buffer,
-                    buf_w,
-                    buf_h,
-                    sx1,
-                    sy1,
-                    sx2 - sx1,
-                    sy2 - sy1,
-                    0x001E88E5,
-                );
+                let (ar, ag, ab) = self.annotation_color.rgb();
+                let ann_col = self.annotation_color.u32_rgb();
+                let (fill_rgba, border_col) = match self.mouse_mode {
+                    MouseMode::Highlight => ((ar as u32, ag as u32, ab as u32, 105), ann_col),
+                    MouseMode::Underline | MouseMode::Strikethrough => ((ar as u32, ag as u32, ab as u32, 65), ann_col),
+                    _ => ((33, 150, 243, 95), 0x001E88E5),
+                };
+                blend_rect_rgba(buffer, buf_w, buf_h, sx1, sy1, sx2 - sx1, sy2 - sy1, fill_rgba);
+                draw_rect_border(buffer, buf_w, buf_h, sx1, sy1, sx2 - sx1, sy2 - sy1, border_col);
             }
         }
     }
@@ -2130,7 +2119,15 @@ impl<'a> PdfViewerApp<'a> {
                             super::ui_draw::draw_line_aa(buffer, width, height, sx2 as f32, sy2 as f32, bx + px * hw, by + py * hw, thick, col);
                             super::ui_draw::draw_line_aa(buffer, width, height, sx2 as f32, sy2 as f32, bx - px * hw, by - py * hw, thick, col);
                         }
-                    } else {
+                    } else if !(matches!(
+                        self.mouse_mode,
+                        MouseMode::Select
+                            | MouseMode::Highlight
+                            | MouseMode::Underline
+                            | MouseMode::Strikethrough
+                    ) && self.selected_text_page.is_some()
+                        && !self.selected_text_rects.is_empty())
+                    {
                         let (_, target_rect) = self.resolve_target_page_and_draw_rect(sx1, sy1);
                         let (px, py, pw, ph) = target_rect;
                         let page_left = px.max(sidebar_w as i32);

@@ -10,7 +10,9 @@ use crate::quran_data::{
 
 use super::bidi_shaper::{draw_shaped_text_clipped, measure_shaped_text};
 use super::overlays::OverlayHit;
-use super::state::{LandingPageMode, PdfViewerApp, QuranHit, QuranLang, QuranSplitter, UiHit};
+use super::state::{
+    LandingPageMode, PdfViewerApp, QuranHit, QuranLang, QuranPaneKind, QuranSplitter, UiHit,
+};
 use super::theme::DashboardPalette;
 use super::ui_draw::{
     draw_icon, draw_text, draw_text_clipped, fill_rounded_rect, measure_text,
@@ -257,23 +259,25 @@ fn draw_pane_scrollbar(
 }
 
 /// Wraps plain or shaped text into lines fitting `max_w`.
+/// Wraps plain or shaped text into lines fitting `max_w` using exact shaped line width measurement.
 fn wrap_text_lines(text: &str, max_w: f32, size_px: f32) -> Vec<String> {
     let mut lines = Vec::new();
     let mut cur = String::new();
-    let mut cur_w = 0.0f32;
-    let space_w = measure_shaped_text(" ", size_px).max(3.0);
     for word in text.split_whitespace() {
-        let w = measure_shaped_text(word, size_px);
-        if !cur.is_empty() && cur_w + space_w + w > max_w {
+        if cur.is_empty() {
+            cur.push_str(word);
+            continue;
+        }
+        let mut cand = String::with_capacity(cur.len() + 1 + word.len());
+        cand.push_str(&cur);
+        cand.push(' ');
+        cand.push_str(word);
+        if measure_shaped_text(&cand, size_px) > max_w {
             lines.push(std::mem::take(&mut cur));
-            cur_w = 0.0;
+            cur.push_str(word);
+        } else {
+            cur = cand;
         }
-        if !cur.is_empty() {
-            cur.push(' ');
-            cur_w += space_w;
-        }
-        cur.push_str(word);
-        cur_w += w;
     }
     if !cur.is_empty() {
         lines.push(cur);
@@ -282,6 +286,13 @@ fn wrap_text_lines(text: &str, max_w: f32, size_px: f32) -> Vec<String> {
         lines.push(String::new());
     }
     lines
+}
+
+/// Unified vertical metrics for Arabic Mushaf layout/hit-test/scroll calculations.
+fn arabic_metrics(ar_sz: f32) -> (i32, i32) {
+    let bismillah_h = (ar_sz * 1.55).round() as i32;
+    let line_h = (ar_sz * 1.85).round() as i32;
+    (bismillah_h, line_h)
 }
 
 /// Wraps Arabic `(ayah_idx, text)` items into **centered** RTL visual lines inside the Mushaf card.
@@ -352,7 +363,7 @@ struct QuranLayout {
     sidebar_splitter_rect: (i32, i32, u32, u32),
     topbar_rect: (i32, i32, u32, u32),
     arabic_rect: Option<(i32, i32, u32, u32)>,
-    arabic_collapsed_bar: Option<(i32, i32, u32, u32)>,
+    top_collapsed_bar: Option<(QuranPaneKind, (i32, i32, u32, u32))>,
     arabic_v_splitter_rect: Option<(i32, i32, u32, u32)>,
     trans_rect: Option<(i32, i32, u32, u32)>,
     tafsir_rect: Option<(i32, i32, u32, u32)>,
@@ -364,7 +375,7 @@ struct QuranLayout {
 
 impl<'a> PdfViewerApp<'a> {
     pub(super) fn should_show_quran_landing(&self) -> bool {
-        self.landing_page_mode == LandingPageMode::QuranAmpara && !self.vault_stealth_hidden
+        self.landing_page_mode == LandingPageMode::QuranAmpara
     }
 
     pub(super) fn ensure_quran_loaded(&mut self) {
@@ -411,6 +422,22 @@ impl<'a> PdfViewerApp<'a> {
         self.vault_data.quran_bookmarks.contains(&(surah, ayah_1based))
     }
 
+    fn is_quran_pane_visible(&self, kind: QuranPaneKind) -> bool {
+        match kind {
+            QuranPaneKind::Arabic => self.quran_show_arabic,
+            QuranPaneKind::Translation => self.quran_show_trans,
+            QuranPaneKind::Tafsir => self.quran_show_tafsir,
+        }
+    }
+
+    fn quran_pane_toggle_hit(kind: QuranPaneKind) -> QuranHit {
+        match kind {
+            QuranPaneKind::Arabic => QuranHit::ToggleArabic,
+            QuranPaneKind::Translation => QuranHit::ToggleTrans,
+            QuranPaneKind::Tafsir => QuranHit::ToggleTafsir,
+        }
+    }
+
     fn build_translation_cards(
         &self,
         surah: &QuranSurah,
@@ -423,7 +450,7 @@ impl<'a> PdfViewerApp<'a> {
         let hdr_h = (20.0 * s).round() as i32;
         let pad_v = (9.0 * s).round() as i32;
         let card_gap = (8.0 * s).round() as i32;
-        let text_max_w = (area_w as f32 - (58.0 * s)).max(80.0);
+        let text_max_w = (area_w as f32 - (64.0 * s)).max(80.0);
 
         let mut cards = Vec::with_capacity(surah.ayahs.len());
         let mut y = start_y;
@@ -451,7 +478,12 @@ impl<'a> PdfViewerApp<'a> {
             });
             y += h + card_gap;
         }
-        (cards, (y - start_y).max(0))
+        let total_h = if cards.is_empty() {
+            0
+        } else {
+            (y - card_gap - start_y).max(0)
+        };
+        (cards, total_h)
     }
 
     fn build_tafsir_cards(
@@ -470,8 +502,8 @@ impl<'a> PdfViewerApp<'a> {
         let para_gap = (7.0 * s).round() as i32;
         let callout_pad = (8.0 * s).round() as i32;
         let card_gap = (10.0 * s).round() as i32;
-        let text_max_w = (area_w as f32 - (58.0 * s)).max(80.0);
-        let callout_max_w = (text_max_w - 22.0 * s).max(60.0);
+        let text_max_w = (area_w as f32 - (64.0 * s)).max(80.0);
+        let callout_max_w = (text_max_w - 24.0 * s).max(60.0);
 
         let mut cards = Vec::new();
         let mut y = start_y;
@@ -492,10 +524,25 @@ impl<'a> PdfViewerApp<'a> {
                     format!("Context & Tafsir of Ayahs {a_st}–{a_en} • Ibn Kathir")
                 };
                 let raw_blocks = split_tafsir_raw_blocks(txt);
-                let mut blocks = Vec::with_capacity(raw_blocks.len());
+                let has_ar = raw_blocks.iter().any(|(is_ar, _)| *is_ar);
+                let mut blocks = Vec::with_capacity(raw_blocks.len() + 1);
                 let mut h = pad_v + hdr_h;
-                for (bi, (is_ar, btxt)) in raw_blocks.into_iter().enumerate() {
-                    if bi > 0 {
+                // Bangla Ibn Kathir dataset stores prose without inline Arabic verse callouts;
+                // prepend the Arabic Ayah group callout so Bangla matches English formatting.
+                if is_bn && !has_ar {
+                    let ar_group: String = (st..=en)
+                        .filter_map(|i| surah.ayahs.get(i))
+                        .map(|a| format!("{} ﴿{}﴾", a.ar, to_arabic_digits(a.num as usize)))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    if !ar_group.is_empty() {
+                        let lines = wrap_text_lines(&ar_group, callout_max_w, ar_callout_sz);
+                        h += callout_pad * 2 + (lines.len() as i32 * ar_callout_lh);
+                        blocks.push(TafsirBlock::ArabicCallout(lines));
+                    }
+                }
+                for (is_ar, btxt) in raw_blocks {
+                    if !blocks.is_empty() {
                         h += para_gap;
                     }
                     if is_ar {
@@ -528,7 +575,58 @@ impl<'a> PdfViewerApp<'a> {
                 push_groups(true);
             }
         }
-        (cards, (y - start_y).max(0))
+        let total_h = if cards.is_empty() {
+            0
+        } else {
+            (y - card_gap - start_y).max(0)
+        };
+        (cards, total_h)
+    }
+
+    fn quran_pane_body_and_max_scroll(
+        &self,
+        kind: QuranPaneKind,
+        rect: (i32, i32, u32, u32),
+        surah: &QuranSurah,
+        s: f32,
+    ) -> (i32, i32, f32) {
+        let hdr_h = (32.0 * s).round() as i32;
+        let foot_h = (24.0 * s).round() as i32;
+        match kind {
+            QuranPaneKind::Arabic => {
+                let (ax, ay, aw, ah) = rect;
+                let body_y = ay + hdr_h + (4.0 * s).round() as i32;
+                let body_h = ah.saturating_sub((hdr_h + foot_h + (8.0 * s).round() as i32) as u32) as i32;
+                let ar_sz = self.quran_arabic_px(s);
+                let (bis_h, line_h) = arabic_metrics(ar_sz);
+                let items: Vec<(usize, String)> = surah
+                    .ayahs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| (i, format!("{} ﴿{}﴾", a.ar, to_arabic_digits(a.num as usize))))
+                    .collect();
+                let (_, probe_end_y) = build_centered_arabic_segments(&items, ax, aw, 0, line_h, ar_sz, (16.0 * s).round() as i32);
+                let content_h = (bis_h + probe_end_y).max(0) as f32;
+                let max_scroll = (content_h - body_h.max(1) as f32).max(0.0);
+                (body_y, body_h, max_scroll)
+            }
+            QuranPaneKind::Translation => {
+                let (_, ty, tw, th) = rect;
+                let body_y = ty + hdr_h + (8.0 * s).round() as i32;
+                let body_h = th.saturating_sub((hdr_h + foot_h + (12.0 * s).round() as i32) as u32) as i32;
+                let (_, total_h) = self.build_translation_cards(surah, tw, body_y, s);
+                let max_scroll = (total_h.max(0) as f32 - body_h.max(1) as f32).max(0.0);
+                (body_y, body_h, max_scroll)
+            }
+            QuranPaneKind::Tafsir => {
+                let (_, jy, jw, jh) = rect;
+                let body_y = jy + hdr_h + (8.0 * s).round() as i32;
+                let body_h = jh.saturating_sub((hdr_h + foot_h + (12.0 * s).round() as i32) as u32) as i32;
+                let (_, total_h) = self.build_tafsir_cards(surah, jw, body_y, s);
+                let max_scroll = (total_h.max(0) as f32 - body_h.max(1) as f32).max(0.0);
+                (body_y, body_h, max_scroll)
+            }
+        }
     }
 
     /// Auto-scrolls Arabic, Translation, and Tafsir panes so `quran_selected_ayah` is visible.
@@ -550,56 +648,53 @@ impl<'a> PdfViewerApp<'a> {
         let s = sf as f32;
         let sel_idx = self.quran_selected_ayah.min(surah.ayahs.len().saturating_sub(1));
         let lay = self.layout_quran_landing(buf_w, buf_h, top_bars_h, status_bar_h, sf);
-        let hdr_h = (32.0 * s).round() as i32;
-        let foot_h = (24.0 * s).round() as i32;
 
         // 1. Arabic pane
         if let Some((ax, ay, aw, ah)) = lay.arabic_rect {
-            let body_y = ay + hdr_h + (4.0 * s).round() as i32;
-            let body_h = ah.saturating_sub((hdr_h + foot_h + (8.0 * s).round() as i32) as u32) as i32;
+            let (body_y, body_h, max_scroll) = self.quran_pane_body_and_max_scroll(QuranPaneKind::Arabic, (ax, ay, aw, ah), &surah, s);
             let ar_sz = self.quran_arabic_px(s);
-            let bismillah_h = (ar_sz * 1.45).round() as i32;
+            let (bismillah_h, line_h) = arabic_metrics(ar_sz);
             let items: Vec<(usize, String)> = surah
                 .ayahs
                 .iter()
                 .enumerate()
                 .map(|(i, a)| (i, format!("{} ﴿{}﴾", a.ar, to_arabic_digits(a.num as usize))))
                 .collect();
-            let line_h = (ar_sz * 1.75).round() as i32;
             let (segs, _) = build_centered_arabic_segments(&items, ax, aw, body_y + bismillah_h, line_h, ar_sz, (16.0 * s).round() as i32);
             if let Some(first) = segs.iter().find(|sg| sg.ayah_idx == sel_idx) {
                 let rel_y = (first.y - body_y).max(0) as f32;
                 if rel_y < self.quran_ar_scroll || rel_y + first.h as f32 > self.quran_ar_scroll + body_h as f32 {
-                    self.quran_ar_scroll = (rel_y - 14.0 * s).max(0.0);
+                    self.quran_ar_scroll = (rel_y - 14.0 * s).clamp(0.0, max_scroll);
                 }
             }
+            self.quran_ar_scroll = self.quran_ar_scroll.clamp(0.0, max_scroll);
         }
 
         // 2. Translation pane
-        if let Some((_, ty, tw, th)) = lay.trans_rect {
-            let body_y = ty + hdr_h + (8.0 * s).round() as i32;
-            let body_h = th.saturating_sub((hdr_h + foot_h + (12.0 * s).round() as i32) as u32) as i32;
+        if let Some((tx, ty, tw, th)) = lay.trans_rect {
+            let (body_y, body_h, max_scroll) = self.quran_pane_body_and_max_scroll(QuranPaneKind::Translation, (tx, ty, tw, th), &surah, s);
             let (cards, _) = self.build_translation_cards(&surah, tw, body_y, s);
             if let Some(card) = cards.iter().find(|c| c.ayah_idx == sel_idx) {
                 let rel_y = (card.y - body_y).max(0) as f32;
                 if rel_y < self.quran_tr_scroll || rel_y + card.h as f32 > self.quran_tr_scroll + body_h as f32 {
-                    self.quran_tr_scroll = (rel_y - 8.0 * s).max(0.0);
+                    self.quran_tr_scroll = (rel_y - 8.0 * s).clamp(0.0, max_scroll);
                 }
             }
+            self.quran_tr_scroll = self.quran_tr_scroll.clamp(0.0, max_scroll);
         }
 
         // 3. Tafsir pane
-        if let Some((_, jy, jw, jh)) = lay.tafsir_rect {
-            let body_y = jy + hdr_h + (8.0 * s).round() as i32;
-            let body_h = jh.saturating_sub((hdr_h + foot_h + (12.0 * s).round() as i32) as u32) as i32;
+        if let Some((jx, jy, jw, jh)) = lay.tafsir_rect {
+            let (body_y, body_h, max_scroll) = self.quran_pane_body_and_max_scroll(QuranPaneKind::Tafsir, (jx, jy, jw, jh), &surah, s);
             let (cards, _) = self.build_tafsir_cards(&surah, jw, body_y, s);
             let target_idx = surah.tafsir_group_start(sel_idx, self.quran_lang == QuranLang::Bn);
             if let Some(card) = cards.iter().find(|c| c.ayah_idx == target_idx) {
                 let rel_y = (card.y - body_y).max(0) as f32;
                 if rel_y < self.quran_tj_scroll || rel_y + card.h as f32 > self.quran_tj_scroll + body_h as f32 {
-                    self.quran_tj_scroll = (rel_y - 8.0 * s).max(0.0);
+                    self.quran_tj_scroll = (rel_y - 8.0 * s).clamp(0.0, max_scroll);
                 }
             }
+            self.quran_tj_scroll = self.quran_tj_scroll.clamp(0.0, max_scroll);
         }
     }
 
@@ -791,7 +886,7 @@ impl<'a> PdfViewerApp<'a> {
         let body_rem_h = avail_h.saturating_sub(bar_h + gap as u32);
 
         let mut arabic_rect = None;
-        let mut arabic_collapsed_bar = None;
+        let mut top_collapsed_bar = None;
         let mut arabic_v_splitter_rect = None;
         let mut trans_rect = None;
         let mut tafsir_rect = None;
@@ -815,28 +910,63 @@ impl<'a> PdfViewerApp<'a> {
                 hit: UiHit::Quran(QuranHit::LibraryScroll),
             });
         } else {
-            let any_bottom = self.quran_show_trans || self.quran_show_tafsir;
+            let slot0 = self.quran_pane_slots[0];
+            let slot1 = self.quran_pane_slots[1];
+            let slot2 = self.quran_pane_slots[2];
+            let vis0 = self.is_quran_pane_visible(slot0);
+            let vis1 = self.is_quran_pane_visible(slot1);
+            let vis2 = self.is_quran_pane_visible(slot2);
+            let any_bottom = vis1 || vis2;
             let bottom_y;
             let bottom_h;
 
-            if self.quran_show_arabic {
-                let ar_h = if any_bottom {
+            let push_pane_rect = |kind: QuranPaneKind,
+                                  rect: (i32, i32, u32, u32),
+                                  arabic_rect: &mut Option<(i32, i32, u32, u32)>,
+                                  trans_rect: &mut Option<(i32, i32, u32, u32)>,
+                                  tafsir_rect: &mut Option<(i32, i32, u32, u32)>,
+                                  hits: &mut Vec<QuranHitBox>| {
+                let scroll_hit = match kind {
+                    QuranPaneKind::Arabic => {
+                        *arabic_rect = Some(rect);
+                        QuranHit::ArabicScroll
+                    }
+                    QuranPaneKind::Translation => {
+                        *trans_rect = Some(rect);
+                        QuranHit::TransScroll
+                    }
+                    QuranPaneKind::Tafsir => {
+                        *tafsir_rect = Some(rect);
+                        QuranHit::TafsirScroll
+                    }
+                };
+                hits.push(QuranHitBox {
+                    x: rect.0,
+                    y: rect.1,
+                    w: rect.2,
+                    h: rect.3,
+                    hit: UiHit::Quran(scroll_hit),
+                });
+            };
+
+            if vis0 {
+                let top_h = if any_bottom {
                     ((body_rem_h as f32 * self.quran_arabic_frac)
                         .clamp(130.0 * s, (body_rem_h as f32 - 140.0 * s).max(130.0 * s)))
                     .round() as u32
                 } else {
                     body_rem_h
                 };
-                arabic_rect = Some((rx, body_top, rw, ar_h));
-                hits.push(QuranHitBox {
-                    x: rx,
-                    y: body_top,
-                    w: rw,
-                    h: ar_h,
-                    hit: UiHit::Quran(QuranHit::ArabicScroll),
-                });
+                push_pane_rect(
+                    slot0,
+                    (rx, body_top, rw, top_h),
+                    &mut arabic_rect,
+                    &mut trans_rect,
+                    &mut tafsir_rect,
+                    &mut hits,
+                );
 
-                // Header right buttons on Arabic card: [Panes: Translation | Tafsir] [Hide]
+                // Top Wide header buttons (from right edge): [L] [R] [Hide] + [Panes: slot1 | slot2]
                 let hdr_btn_h = (20.0 * s).round() as u32;
                 let hdr_btn_y = body_top + (6.0 * s).round() as i32;
                 let hide_w = (44.0 * s).round() as u32;
@@ -846,21 +976,39 @@ impl<'a> PdfViewerApp<'a> {
                     y: hdr_btn_y,
                     w: hide_w,
                     h: hdr_btn_h,
-                    hit: UiHit::Quran(QuranHit::ToggleArabic),
+                    hit: UiHit::Quran(Self::quran_pane_toggle_hit(slot0)),
                 });
-                let meta_w = (118.0 * s).round() as i32;
-                let taf_btn_w = (54.0 * s).round() as u32;
-                let tr_btn_w = (76.0 * s).round() as u32;
-                let taf_btn_x = hide_x - meta_w - taf_btn_w as i32 - (6.0 * s).round() as i32;
-                let tr_btn_x = taf_btn_x - tr_btn_w as i32 - (4.0 * s).round() as i32;
-                if tr_btn_x > rx + (220.0 * s).round() as i32 {
-                    hits.push(QuranHitBox { x: tr_btn_x, y: hdr_btn_y, w: tr_btn_w, h: hdr_btn_h, hit: UiHit::Quran(QuranHit::ToggleTrans) });
-                    hits.push(QuranHitBox { x: taf_btn_x, y: hdr_btn_y, w: taf_btn_w, h: hdr_btn_h, hit: UiHit::Quran(QuranHit::ToggleTafsir) });
+                let swap_w = (22.0 * s).round() as u32;
+                let swap_r_x = hide_x - swap_w as i32 - (4.0 * s).round() as i32;
+                let swap_l_x = swap_r_x - swap_w as i32 - (3.0 * s).round() as i32;
+                hits.push(QuranHitBox {
+                    x: swap_l_x,
+                    y: hdr_btn_y,
+                    w: swap_w,
+                    h: hdr_btn_h,
+                    hit: UiHit::Quran(QuranHit::SwapPaneSlot(slot0, 1)),
+                });
+                hits.push(QuranHitBox {
+                    x: swap_r_x,
+                    y: hdr_btn_y,
+                    w: swap_w,
+                    h: hdr_btn_h,
+                    hit: UiHit::Quran(QuranHit::SwapPaneSlot(slot0, 2)),
+                });
+
+                let meta_w = if slot0 == QuranPaneKind::Arabic { (118.0 * s).round() as i32 } else { (6.0 * s).round() as i32 };
+                let btn2_w = if slot2 == QuranPaneKind::Translation { (76.0 * s).round() as u32 } else { (58.0 * s).round() as u32 };
+                let btn1_w = if slot1 == QuranPaneKind::Translation { (76.0 * s).round() as u32 } else { (58.0 * s).round() as u32 };
+                let btn2_x = swap_l_x - meta_w - btn2_w as i32 - (6.0 * s).round() as i32;
+                let btn1_x = btn2_x - btn1_w as i32 - (4.0 * s).round() as i32;
+                if btn1_x > rx + (210.0 * s).round() as i32 {
+                    hits.push(QuranHitBox { x: btn1_x, y: hdr_btn_y, w: btn1_w, h: hdr_btn_h, hit: UiHit::Quran(Self::quran_pane_toggle_hit(slot1)) });
+                    hits.push(QuranHitBox { x: btn2_x, y: hdr_btn_y, w: btn2_w, h: hdr_btn_h, hit: UiHit::Quran(Self::quran_pane_toggle_hit(slot2)) });
                 }
 
                 if any_bottom {
                     let h_split_h = (10.0 * s).round() as u32;
-                    let hs_y = body_top + ar_h as i32;
+                    let hs_y = body_top + top_h as i32;
                     arabic_v_splitter_rect = Some((rx, hs_y, rw, h_split_h));
                     hits.push(QuranHitBox {
                         x: rx,
@@ -870,64 +1018,72 @@ impl<'a> PdfViewerApp<'a> {
                         hit: UiHit::Quran(QuranHit::DragSplitter(QuranSplitter::ArabicVertical)),
                     });
                     bottom_y = hs_y + h_split_h as i32;
-                    bottom_h = body_rem_h.saturating_sub(ar_h + h_split_h);
+                    bottom_h = body_rem_h.saturating_sub(top_h + h_split_h);
                 } else {
-                    bottom_y = body_top + ar_h as i32;
+                    bottom_y = body_top + top_h as i32;
                     bottom_h = 0;
                 }
             } else {
-                // Collapsed Arabic compact restore bar
+                // Collapsed top slot compact restore bar
                 let col_h = (32.0 * s).round() as u32;
-                arabic_collapsed_bar = Some((rx, body_top, rw, col_h));
+                top_collapsed_bar = Some((slot0, (rx, body_top, rw, col_h)));
                 let btn_y = body_top + (5.0 * s).round() as i32;
                 let btn_h = (22.0 * s).round() as u32;
                 hits.push(QuranHitBox {
                     x: rx + (10.0 * s).round() as i32,
                     y: btn_y,
-                    w: (132.0 * s).round() as u32,
+                    w: (146.0 * s).round() as u32,
                     h: btn_h,
-                    hit: UiHit::Quran(QuranHit::ToggleArabic),
+                    hit: UiHit::Quran(Self::quran_pane_toggle_hit(slot0)),
                 });
-                let taf_btn_w = (56.0 * s).round() as u32;
-                let tr_btn_w = (78.0 * s).round() as u32;
-                let taf_btn_x = rx + rw as i32 - (10.0 * s).round() as i32 - taf_btn_w as i32;
-                let tr_btn_x = taf_btn_x - tr_btn_w as i32 - (6.0 * s).round() as i32;
-                hits.push(QuranHitBox { x: tr_btn_x, y: btn_y, w: tr_btn_w, h: btn_h, hit: UiHit::Quran(QuranHit::ToggleTrans) });
-                hits.push(QuranHitBox { x: taf_btn_x, y: btn_y, w: taf_btn_w, h: btn_h, hit: UiHit::Quran(QuranHit::ToggleTafsir) });
+                let btn2_w = if slot2 == QuranPaneKind::Translation { (78.0 * s).round() as u32 } else { (62.0 * s).round() as u32 };
+                let btn1_w = if slot1 == QuranPaneKind::Translation { (78.0 * s).round() as u32 } else { (62.0 * s).round() as u32 };
+                let btn2_x = rx + rw as i32 - (10.0 * s).round() as i32 - btn2_w as i32;
+                let btn1_x = btn2_x - btn1_w as i32 - (6.0 * s).round() as i32;
+                hits.push(QuranHitBox { x: btn1_x, y: btn_y, w: btn1_w, h: btn_h, hit: UiHit::Quran(Self::quran_pane_toggle_hit(slot1)) });
+                hits.push(QuranHitBox { x: btn2_x, y: btn_y, w: btn2_w, h: btn_h, hit: UiHit::Quran(Self::quran_pane_toggle_hit(slot2)) });
                 bottom_y = body_top + col_h as i32 + gap;
                 bottom_h = body_rem_h.saturating_sub(col_h + gap as u32);
             }
 
-            // Bottom Side-by-Side Translation & Tafsir Panes
+            // Bottom Side-by-Side Slot 1 (Left) & Slot 2 (Right) Panes
             if bottom_h >= 60 {
+                let hdr_btn_h = (20.0 * s).round() as u32;
+                let hdr_btn_y = bottom_y + (6.0 * s).round() as i32;
                 let close_sz = (20.0 * s).round() as u32;
-                match (self.quran_show_trans, self.quran_show_tafsir) {
+                let swap_w = (22.0 * s).round() as u32;
+                let push_bottom_hdr_btns = |kind: QuranPaneKind, other_slot: usize, x: i32, w: u32, hits: &mut Vec<QuranHitBox>| {
+                    let close_x = x + w as i32 - close_sz as i32 - (8.0 * s).round() as i32;
+                    let swap_other_x = close_x - swap_w as i32 - (4.0 * s).round() as i32;
+                    let swap_top_x = swap_other_x - swap_w as i32 - (3.0 * s).round() as i32;
+                    hits.push(QuranHitBox { x: close_x, y: hdr_btn_y, w: close_sz, h: hdr_btn_h, hit: UiHit::Quran(Self::quran_pane_toggle_hit(kind)) });
+                    hits.push(QuranHitBox { x: swap_other_x, y: hdr_btn_y, w: swap_w, h: hdr_btn_h, hit: UiHit::Quran(QuranHit::SwapPaneSlot(kind, other_slot)) });
+                    hits.push(QuranHitBox { x: swap_top_x, y: hdr_btn_y, w: swap_w, h: hdr_btn_h, hit: UiHit::Quran(QuranHit::SwapPaneSlot(kind, 0)) });
+                };
+
+                match (vis1, vis2) {
                     (true, true) => {
                         let v_split_w = (10.0 * s).round() as u32;
-                        let tr_w = ((rw.saturating_sub(v_split_w) as f32 * self.quran_split_ratio)
+                        let left_w = ((rw.saturating_sub(v_split_w) as f32 * self.quran_split_ratio)
                             .clamp(160.0 * s, (rw.saturating_sub(v_split_w) as f32 - 160.0 * s).max(160.0 * s)))
                         .round() as u32;
-                        let sp_x = rx + tr_w as i32;
-                        let tj_x = sp_x + v_split_w as i32;
-                        let tj_w = rw.saturating_sub(tr_w + v_split_w);
-                        trans_rect = Some((rx, bottom_y, tr_w, bottom_h));
+                        let sp_x = rx + left_w as i32;
+                        let right_x = sp_x + v_split_w as i32;
+                        let right_w = rw.saturating_sub(left_w + v_split_w);
+                        push_pane_rect(slot1, (rx, bottom_y, left_w, bottom_h), &mut arabic_rect, &mut trans_rect, &mut tafsir_rect, &mut hits);
                         panes_h_splitter_rect = Some((sp_x, bottom_y, v_split_w, bottom_h));
-                        tafsir_rect = Some((tj_x, bottom_y, tj_w, bottom_h));
-                        hits.push(QuranHitBox { x: rx, y: bottom_y, w: tr_w, h: bottom_h, hit: UiHit::Quran(QuranHit::TransScroll) });
                         hits.push(QuranHitBox { x: sp_x, y: bottom_y, w: v_split_w, h: bottom_h, hit: UiHit::Quran(QuranHit::DragSplitter(QuranSplitter::PanesHorizontal)) });
-                        hits.push(QuranHitBox { x: tj_x, y: bottom_y, w: tj_w, h: bottom_h, hit: UiHit::Quran(QuranHit::TafsirScroll) });
-                        hits.push(QuranHitBox { x: rx + tr_w as i32 - close_sz as i32 - (8.0 * s).round() as i32, y: bottom_y + (6.0 * s).round() as i32, w: close_sz, h: close_sz, hit: UiHit::Quran(QuranHit::ToggleTrans) });
-                        hits.push(QuranHitBox { x: tj_x + tj_w as i32 - close_sz as i32 - (8.0 * s).round() as i32, y: bottom_y + (6.0 * s).round() as i32, w: close_sz, h: close_sz, hit: UiHit::Quran(QuranHit::ToggleTafsir) });
+                        push_pane_rect(slot2, (right_x, bottom_y, right_w, bottom_h), &mut arabic_rect, &mut trans_rect, &mut tafsir_rect, &mut hits);
+                        push_bottom_hdr_btns(slot1, 2, rx, left_w, &mut hits);
+                        push_bottom_hdr_btns(slot2, 1, right_x, right_w, &mut hits);
                     }
                     (true, false) => {
-                        trans_rect = Some((rx, bottom_y, rw, bottom_h));
-                        hits.push(QuranHitBox { x: rx, y: bottom_y, w: rw, h: bottom_h, hit: UiHit::Quran(QuranHit::TransScroll) });
-                        hits.push(QuranHitBox { x: rx + rw as i32 - close_sz as i32 - (8.0 * s).round() as i32, y: bottom_y + (6.0 * s).round() as i32, w: close_sz, h: close_sz, hit: UiHit::Quran(QuranHit::ToggleTrans) });
+                        push_pane_rect(slot1, (rx, bottom_y, rw, bottom_h), &mut arabic_rect, &mut trans_rect, &mut tafsir_rect, &mut hits);
+                        push_bottom_hdr_btns(slot1, 2, rx, rw, &mut hits);
                     }
                     (false, true) => {
-                        tafsir_rect = Some((rx, bottom_y, rw, bottom_h));
-                        hits.push(QuranHitBox { x: rx, y: bottom_y, w: rw, h: bottom_h, hit: UiHit::Quran(QuranHit::TafsirScroll) });
-                        hits.push(QuranHitBox { x: rx + rw as i32 - close_sz as i32 - (8.0 * s).round() as i32, y: bottom_y + (6.0 * s).round() as i32, w: close_sz, h: close_sz, hit: UiHit::Quran(QuranHit::ToggleTafsir) });
+                        push_pane_rect(slot2, (rx, bottom_y, rw, bottom_h), &mut arabic_rect, &mut trans_rect, &mut tafsir_rect, &mut hits);
+                        push_bottom_hdr_btns(slot2, 1, rx, rw, &mut hits);
                     }
                     (false, false) => {}
                 }
@@ -962,7 +1118,7 @@ impl<'a> PdfViewerApp<'a> {
             sidebar_splitter_rect,
             topbar_rect,
             arabic_rect,
-            arabic_collapsed_bar,
+            top_collapsed_bar,
             arabic_v_splitter_rect,
             trans_rect,
             tafsir_rect,
@@ -1047,17 +1203,24 @@ impl<'a> PdfViewerApp<'a> {
                     let body_h = ah.saturating_sub((hdr_h + foot_h + (8.0 * s).round() as i32) as u32);
                     if pt_in(px, py, ax, body_y, aw, body_h) {
                         let ar_sz = self.quran_arabic_px(s);
-                        let bismillah_h = (ar_sz * 1.45).round() as i32;
-                        let line_h = (ar_sz * 1.75).round() as i32;
+                        let (bismillah_h, line_h) = arabic_metrics(ar_sz);
                         let items: Vec<(usize, String)> = surah
                             .ayahs
                             .iter()
                             .enumerate()
                             .map(|(i, a)| (i, format!("{} ﴿{}﴾", a.ar, to_arabic_digits(a.num as usize))))
                             .collect();
-                        let start_y = body_y + bismillah_h - self.quran_ar_scroll.max(0.0) as i32;
-                        let (segs, _) = build_centered_arabic_segments(&items, ax, aw, start_y, line_h, ar_sz, (16.0 * s).round() as i32);
-                        for seg in segs {
+                        let (probe_segs, probe_end_y) = build_centered_arabic_segments(&items, ax, aw, 0, line_h, ar_sz, (16.0 * s).round() as i32);
+                        let content_h = bismillah_h + probe_end_y;
+                        let v_off = if (content_h as u32) < body_h {
+                            ((body_h as i32 - content_h) / 2).max(0)
+                        } else {
+                            0
+                        };
+                        let max_scroll = (content_h as f32 - body_h.max(1) as f32).max(0.0);
+                        let shift_y = body_y + v_off + bismillah_h - self.quran_ar_scroll.clamp(0.0, max_scroll) as i32;
+                        for mut seg in probe_segs {
+                            seg.y += shift_y;
                             if pt_in(px, py, seg.x - 4, seg.y, seg.w + 8, seg.h) {
                                 return Some(UiHit::Quran(QuranHit::SelectAyah(seg.ayah_idx)));
                             }
@@ -1069,9 +1232,11 @@ impl<'a> PdfViewerApp<'a> {
                     let body_y = ty + hdr_h + (8.0 * s).round() as i32;
                     let body_h = th.saturating_sub((hdr_h + foot_h + (12.0 * s).round() as i32) as u32);
                     if pt_in(px, py, tx, body_y, tw, body_h) {
-                        let start_y = body_y - self.quran_tr_scroll.max(0.0) as i32;
-                        let (cards, _) = self.build_translation_cards(surah, tw, start_y, s);
-                        for c in cards {
+                        let (cards, total_h) = self.build_translation_cards(surah, tw, body_y, s);
+                        let max_s = (total_h.max(0) as f32 - body_h.max(1) as f32).max(0.0);
+                        let scroll_off = self.quran_tr_scroll.clamp(0.0, max_s) as i32;
+                        for mut c in cards {
+                            c.y -= scroll_off;
                             if pt_in(px, py, tx + (10.0 * s).round() as i32, c.y, tw.saturating_sub((24.0 * s).round() as u32), c.h) {
                                 return Some(UiHit::Quran(QuranHit::SelectAyah(c.ayah_idx)));
                             }
@@ -1083,9 +1248,11 @@ impl<'a> PdfViewerApp<'a> {
                     let body_y = jy + hdr_h + (8.0 * s).round() as i32;
                     let body_h = jh.saturating_sub((hdr_h + foot_h + (12.0 * s).round() as i32) as u32);
                     if pt_in(px, py, jx, body_y, jw, body_h) {
-                        let start_y = body_y - self.quran_tj_scroll.max(0.0) as i32;
-                        let (cards, _) = self.build_tafsir_cards(surah, jw, start_y, s);
-                        for c in cards {
+                        let (cards, total_h) = self.build_tafsir_cards(surah, jw, body_y, s);
+                        let max_s = (total_h.max(0) as f32 - body_h.max(1) as f32).max(0.0);
+                        let scroll_off = self.quran_tj_scroll.clamp(0.0, max_s) as i32;
+                        for mut c in cards {
+                            c.y -= scroll_off;
                             if pt_in(px, py, jx + (10.0 * s).round() as i32, c.y, jw.saturating_sub((24.0 * s).round() as u32), c.h) {
                                 return Some(UiHit::Quran(QuranHit::SelectAyah(c.ayah_idx)));
                             }
@@ -1233,11 +1400,66 @@ impl<'a> PdfViewerApp<'a> {
                     self.save_vault();
                 }
             }
-            QuranHit::ArabicScroll | QuranHit::TransScroll | QuranHit::TafsirScroll | QuranHit::LibraryScroll => {
+            QuranHit::ArabicScroll => {
+                self.quran_active_pane = QuranPaneKind::Arabic;
                 self.quran_dropdown_open = false;
+            }
+            QuranHit::TransScroll => {
+                self.quran_active_pane = QuranPaneKind::Translation;
+                self.quran_dropdown_open = false;
+            }
+            QuranHit::TafsirScroll => {
+                self.quran_active_pane = QuranPaneKind::Tafsir;
+                self.quran_dropdown_open = false;
+            }
+            QuranHit::LibraryScroll => {
+                self.quran_dropdown_open = false;
+            }
+            QuranHit::SwapPaneSlot(kind, target_slot) => {
+                if target_slot < 3 {
+                    if let Some(cur_slot) = self.quran_pane_slots.iter().position(|&k| k == kind) {
+                        if cur_slot != target_slot {
+                            self.quran_pane_slots.swap(cur_slot, target_slot);
+                            self.save_session_to_ini();
+                        }
+                    }
+                }
             }
         }
         self.request_redraw();
+    }
+
+    pub(super) fn update_quran_active_pane_hover(
+        &mut self,
+        px: f64,
+        py: f64,
+        win_w: u32,
+        win_h: u32,
+        top_bars_h: u32,
+        status_bar_h: u32,
+        sf: f64,
+    ) {
+        if self.quran_show_library {
+            return;
+        }
+        let lay = self.layout_quran_landing(win_w, win_h, top_bars_h, status_bar_h, sf);
+        if let Some((ax, ay, aw, ah)) = lay.arabic_rect {
+            if pt_in(px, py, ax, ay, aw, ah) {
+                self.quran_active_pane = QuranPaneKind::Arabic;
+                return;
+            }
+        }
+        if let Some((tx, ty, tw, th)) = lay.trans_rect {
+            if pt_in(px, py, tx, ty, tw, th) {
+                self.quran_active_pane = QuranPaneKind::Translation;
+                return;
+            }
+        }
+        if let Some((jx, jy, jw, jh)) = lay.tafsir_rect {
+            if pt_in(px, py, jx, jy, jw, jh) {
+                self.quran_active_pane = QuranPaneKind::Tafsir;
+            }
+        }
     }
 
     pub(super) fn handle_quran_wheel(
@@ -1252,6 +1474,7 @@ impl<'a> PdfViewerApp<'a> {
         sf: f64,
     ) -> bool {
         let lay = self.layout_quran_landing(win_w, win_h, top_bars_h, status_bar_h, sf);
+        let s = sf as f32;
         if self.quran_dropdown_open {
             for h in &lay.hits {
                 if matches!(h.hit, UiHit::Quran(QuranHit::SurahOption(_))) && pt_in(px, py, h.x, h.y, h.w, h.h) {
@@ -1266,36 +1489,247 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
         }
-        let step = -delta_y * 36.0;
+        // `delta_y` from `input.rs` is already in pixels (`LineDelta * 36.0` or `PixelDelta`).
+        let step = -delta_y;
+        let surah_opt = self.active_surah().cloned();
         if let Some((ax, ay, aw, ah)) = lay.arabic_rect {
             if pt_in(px, py, ax, ay, aw, ah) {
-                self.quran_ar_scroll = (self.quran_ar_scroll + step).max(0.0);
+                self.quran_active_pane = QuranPaneKind::Arabic;
+                let max_s = surah_opt
+                    .as_ref()
+                    .map(|su| self.quran_pane_body_and_max_scroll(QuranPaneKind::Arabic, (ax, ay, aw, ah), su, s).2)
+                    .unwrap_or(0.0);
+                self.quran_ar_scroll = (self.quran_ar_scroll + step).clamp(0.0, max_s);
                 self.request_redraw();
                 return true;
             }
         }
         if let Some((tx, ty, tw, th)) = lay.trans_rect {
             if pt_in(px, py, tx, ty, tw, th) {
-                self.quran_tr_scroll = (self.quran_tr_scroll + step).max(0.0);
+                self.quran_active_pane = QuranPaneKind::Translation;
+                let max_s = surah_opt
+                    .as_ref()
+                    .map(|su| self.quran_pane_body_and_max_scroll(QuranPaneKind::Translation, (tx, ty, tw, th), su, s).2)
+                    .unwrap_or(0.0);
+                self.quran_tr_scroll = (self.quran_tr_scroll + step).clamp(0.0, max_s);
                 self.request_redraw();
                 return true;
             }
         }
         if let Some((jx, jy, jw, jh)) = lay.tafsir_rect {
             if pt_in(px, py, jx, jy, jw, jh) {
-                self.quran_tj_scroll = (self.quran_tj_scroll + step).max(0.0);
+                self.quran_active_pane = QuranPaneKind::Tafsir;
+                let max_s = surah_opt
+                    .as_ref()
+                    .map(|su| self.quran_pane_body_and_max_scroll(QuranPaneKind::Tafsir, (jx, jy, jw, jh), su, s).2)
+                    .unwrap_or(0.0);
+                self.quran_tj_scroll = (self.quran_tj_scroll + step).clamp(0.0, max_s);
                 self.request_redraw();
                 return true;
             }
         }
         if let Some((lx, ly, lw, lh)) = lay.library_rect {
             if pt_in(px, py, lx, ly, lw, lh) {
-                self.quran_lib_scroll = (self.quran_lib_scroll + step).max(0.0);
+                let area_h = lh.saturating_sub((56.0 * s).round() as u32) as f32;
+                let card_h = (104.0 * s).round() as i32;
+                let card_gap = (8.0 * s).round() as i32;
+                let total_h = (self.vault_data.quran_bookmarks.len() as f32) * ((card_h + card_gap) as f32);
+                let max_s = (total_h - area_h).max(0.0);
+                self.quran_lib_scroll = (self.quran_lib_scroll + step).clamp(0.0, max_s);
                 self.request_redraw();
                 return true;
             }
         }
         false
+    }
+
+    pub(super) fn handle_quran_key(
+        &mut self,
+        event: &winit::event::KeyEvent,
+        win_w: u32,
+        win_h: u32,
+        top_bars_h: u32,
+        status_bar_h: u32,
+        sf: f64,
+    ) -> bool {
+        if event.state != winit::event::ElementState::Pressed {
+            return false;
+        }
+        self.handle_quran_logical_key(&event.logical_key, win_w, win_h, top_bars_h, status_bar_h, sf)
+    }
+
+    pub(super) fn handle_quran_logical_key(
+        &mut self,
+        logical_key: &winit::keyboard::Key,
+        win_w: u32,
+        win_h: u32,
+        top_bars_h: u32,
+        status_bar_h: u32,
+        sf: f64,
+    ) -> bool {
+        use winit::keyboard::{Key, NamedKey};
+        if self.cmd_or_ctrl_pressed || self.ctrl_pressed || self.alt_pressed {
+            return false;
+        }
+        let s = sf as f32;
+        if self.quran_dropdown_open {
+            match logical_key {
+                Key::Named(NamedKey::Escape) => {
+                    self.quran_dropdown_open = false;
+                    self.request_redraw();
+                    return true;
+                }
+                Key::Named(NamedKey::ArrowDown) => {
+                    let max_start = self.quran_surahs.len().saturating_sub(12);
+                    self.quran_dropdown_scroll = (self.quran_dropdown_scroll + 1).min(max_start);
+                    self.request_redraw();
+                    return true;
+                }
+                Key::Named(NamedKey::ArrowUp) => {
+                    self.quran_dropdown_scroll = self.quran_dropdown_scroll.saturating_sub(1);
+                    self.request_redraw();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
+        if let Key::Named(NamedKey::Escape) = logical_key {
+            if self.quran_show_library {
+                self.quran_show_library = false;
+                self.request_redraw();
+                return true;
+            }
+            return false;
+        }
+
+        let lay = self.layout_quran_landing(win_w, win_h, top_bars_h, status_bar_h, sf);
+        if self.quran_show_library {
+            if let Some((_, _, _, lh)) = lay.library_rect {
+                let area_h = lh.saturating_sub((56.0 * s).round() as u32) as f32;
+                let card_h = (104.0 * s).round() as i32;
+                let card_gap = (8.0 * s).round() as i32;
+                let total_h = (self.vault_data.quran_bookmarks.len() as f32) * ((card_h + card_gap) as f32);
+                let max_s = (total_h - area_h).max(0.0);
+                let line_step = 48.0 * s;
+                let page_step = (area_h - 48.0 * s).max(line_step);
+                let delta = match logical_key {
+                    Key::Named(NamedKey::ArrowDown) => Some(line_step),
+                    Key::Named(NamedKey::ArrowUp) => Some(-line_step),
+                    Key::Named(NamedKey::PageDown | NamedKey::Space) => Some(page_step),
+                    Key::Named(NamedKey::PageUp) => Some(-page_step),
+                    Key::Named(NamedKey::Home) => {
+                        self.quran_lib_scroll = 0.0;
+                        self.request_redraw();
+                        return true;
+                    }
+                    Key::Named(NamedKey::End) => {
+                        self.quran_lib_scroll = max_s;
+                        self.request_redraw();
+                        return true;
+                    }
+                    _ => None,
+                };
+                if let Some(d) = delta {
+                    self.quran_lib_scroll = (self.quran_lib_scroll + d).clamp(0.0, max_s);
+                    self.request_redraw();
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // Previous / Next Ayah with Left / Right arrow keys
+        match logical_key {
+            Key::Named(NamedKey::ArrowLeft) => {
+                if self.quran_selected_ayah > 0 {
+                    self.quran_selected_ayah -= 1;
+                    self.quran_pending_sync_scroll = true;
+                    self.request_redraw();
+                }
+                return true;
+            }
+            Key::Named(NamedKey::ArrowRight) => {
+                let max_idx = self.active_surah().map(|su| su.ayahs.len().saturating_sub(1)).unwrap_or(0);
+                if self.quran_selected_ayah < max_idx {
+                    self.quran_selected_ayah += 1;
+                    self.quran_pending_sync_scroll = true;
+                    self.request_redraw();
+                }
+                return true;
+            }
+            _ => {}
+        }
+
+        let Some(surah) = self.active_surah().cloned() else {
+            return false;
+        };
+        let target_pane = [
+            self.quran_active_pane,
+            self.quran_pane_slots[0],
+            self.quran_pane_slots[1],
+            self.quran_pane_slots[2],
+        ]
+        .into_iter()
+        .find(|&p| match p {
+            QuranPaneKind::Arabic => lay.arabic_rect.is_some(),
+            QuranPaneKind::Translation => lay.trans_rect.is_some(),
+            QuranPaneKind::Tafsir => lay.tafsir_rect.is_some(),
+        });
+        let Some(pane) = target_pane else {
+            return false;
+        };
+        let rect = match pane {
+            QuranPaneKind::Arabic => lay.arabic_rect.unwrap(),
+            QuranPaneKind::Translation => lay.trans_rect.unwrap(),
+            QuranPaneKind::Tafsir => lay.tafsir_rect.unwrap(),
+        };
+        let (_, body_h, max_s) = self.quran_pane_body_and_max_scroll(pane, rect, &surah, s);
+        let line_step = if pane == QuranPaneKind::Arabic {
+            self.quran_arabic_px(s) * 1.85
+        } else {
+            (self.quran_body_px(s) * 1.52).max(16.0) * 1.5
+        };
+        // Keep ~1.5 lines overlapping so boundary sentences remain visible across PageDown/PageUp
+        let page_step = (body_h as f32 - line_step * 1.5).max(line_step);
+        let scroll_ref = match pane {
+            QuranPaneKind::Arabic => &mut self.quran_ar_scroll,
+            QuranPaneKind::Translation => &mut self.quran_tr_scroll,
+            QuranPaneKind::Tafsir => &mut self.quran_tj_scroll,
+        };
+        match logical_key {
+            Key::Named(NamedKey::ArrowDown) => {
+                *scroll_ref = (*scroll_ref + line_step).clamp(0.0, max_s);
+                self.request_redraw();
+                true
+            }
+            Key::Named(NamedKey::ArrowUp) => {
+                *scroll_ref = (*scroll_ref - line_step).clamp(0.0, max_s);
+                self.request_redraw();
+                true
+            }
+            Key::Named(NamedKey::PageDown | NamedKey::Space) => {
+                *scroll_ref = (*scroll_ref + page_step).clamp(0.0, max_s);
+                self.request_redraw();
+                true
+            }
+            Key::Named(NamedKey::PageUp) => {
+                *scroll_ref = (*scroll_ref - page_step).clamp(0.0, max_s);
+                self.request_redraw();
+                true
+            }
+            Key::Named(NamedKey::Home) => {
+                *scroll_ref = 0.0;
+                self.request_redraw();
+                true
+            }
+            Key::Named(NamedKey::End) => {
+                *scroll_ref = max_s;
+                self.request_redraw();
+                true
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn draw_quran_landing(
@@ -1587,72 +2021,189 @@ impl<'a> PdfViewerApp<'a> {
         if !self.quran_show_library {
             if let Some(surah) = active_surah {
                 let sel_idx = self.quran_selected_ayah.min(surah.ayahs.len().saturating_sub(1));
+                let slot0 = self.quran_pane_slots[0];
+                let slot1 = self.quran_pane_slots[1];
+                let slot2 = self.quran_pane_slots[2];
 
-                // 3A. Arabic Mushaf Hero Card
-                if let Some((ax, ay, aw, ah)) = lay.arabic_rect {
-                    fill_rounded_rect(buffer, buf_w, buf_h, ax, ay, aw, ah, 8.0, pal.card);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, ax, ay, aw, ah, 8.0, pal.border);
-                    fill_rect(buffer, buf_w, buf_h, ax + 1, ay + hdr_h, aw.saturating_sub(2), 1, pal.border);
+                let draw_pane_chrome = |buffer: &mut [u32], kind: QuranPaneKind, px: i32, py: i32, pw: u32, ph: u32| {
+                    let is_top_wide = kind == slot0;
+                    fill_rounded_rect(buffer, buf_w, buf_h, px, py, pw, ph, 8.0, pal.card);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, px, py, pw, ph, 8.0, pal.border);
+                    if !is_top_wide {
+                        fill_rounded_rect(buffer, buf_w, buf_h, px + 1, py + 1, pw.saturating_sub(2), hdr_h as u32, 7.0, pal.card_inner);
+                    }
+                    fill_rect(buffer, buf_w, buf_h, px + 1, py + hdr_h, pw.saturating_sub(2), 1, pal.border);
 
-                    // Gold vertical accent pill + SURAH NAME • Arabic
-                    fill_rounded_rect(buffer, buf_w, buf_h, ax + (12.0 * s).round() as i32, ay + (9.0 * s).round() as i32, (4.0 * s).round().max(3.0) as u32, (14.0 * s).round() as u32, 2.0, gold_marker_col);
-                    let surah_up = format!("SURAH {} • ", surah.name_en.to_uppercase());
-                    let tx_end = draw_text(buffer, buf_w, buf_h, ax + (22.0 * s).round() as i32, ay + (9.0 * s).round() as i32, &surah_up, small_sz, pal.muted, true);
-                    draw_shaped_text_clipped(buffer, buf_w, buf_h, tx_end, ay + (5.0 * s).round() as i32, ax + aw as i32 - (280.0 * s).round() as i32, ay, ay + hdr_h, &surah.name_ar, (15.0 * s).clamp(12.0, 22.0), pal.muted, true);
-
-                    // Right header: Tactile recessed Panes: [● Translation] [● Tafsir] + Makkiyah badge + Hide button
-                    if let (Some(tr_b), Some(tf_b)) = (
-                        lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::ToggleTrans)),
-                        lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::ToggleTafsir)),
-                    ) {
-                        let lbl_x = tr_b.x - (44.0 * s).round() as i32;
-                        let grp_x = lbl_x - (6.0 * s).round() as i32;
-                        let grp_w = (tf_b.x + tf_b.w as i32 - grp_x) as u32 + (4.0 * s).round() as u32;
-                        fill_rounded_rect(buffer, buf_w, buf_h, grp_x, tr_b.y - 2, grp_w, tr_b.h + 4, 5.0, pal.card_inner);
-                        stroke_rounded_rect(buffer, buf_w, buf_h, grp_x, tr_b.y - 2, grp_w, tr_b.h + 4, 5.0, pal.border);
-                        draw_text(buffer, buf_w, buf_h, lbl_x, tr_b.y + (4.0 * s).round() as i32, "Panes:", tiny_sz, pal.muted, true);
-
-                        for (b, on, lbl) in [(tr_b, self.quran_show_trans, "Translation"), (tf_b, self.quran_show_tafsir, "Tafsir")] {
-                            fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 4.0, if on { pal.accent } else { pal.card });
-                            if !on {
-                                stroke_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 4.0, pal.border);
+                    let title_end = match kind {
+                        QuranPaneKind::Arabic => {
+                            fill_rounded_rect(buffer, buf_w, buf_h, px + (12.0 * s).round() as i32, py + (9.0 * s).round() as i32, (4.0 * s).round().max(3.0) as u32, (14.0 * s).round() as u32, 2.0, gold_marker_col);
+                            let surah_up = format!("SURAH {} • ", surah.name_en.to_uppercase());
+                            let tx_end = draw_text(buffer, buf_w, buf_h, px + (22.0 * s).round() as i32, py + (9.0 * s).round() as i32, &surah_up, small_sz, pal.muted, true);
+                            let max_ar_x = if is_top_wide { px + pw as i32 - (310.0 * s).round() as i32 } else { px + pw as i32 - (100.0 * s).round() as i32 };
+                            draw_shaped_text_clipped(buffer, buf_w, buf_h, tx_end, py + (5.0 * s).round() as i32, max_ar_x, py, py + hdr_h, &surah.name_ar, (15.0 * s).clamp(12.0, 22.0), pal.muted, true)
+                        }
+                        QuranPaneKind::Translation => {
+                            fill_rounded_rect(buffer, buf_w, buf_h, px + (12.0 * s).round() as i32, py + (11.0 * s).round() as i32, (8.0 * s).round() as u32, (8.0 * s).round() as u32, 4.0, pal.accent);
+                            let hdr_end = draw_text(buffer, buf_w, buf_h, px + (25.0 * s).round() as i32, py + (9.0 * s).round() as i32, "TRANSLATION", small_sz, pal.fg, true);
+                            let ed_badge = match self.quran_lang {
+                                QuranLang::En => "Saheeh International",
+                                QuranLang::Bn => "Taisirul Quran",
+                                QuranLang::Both => "Saheeh + Taisirul",
+                            };
+                            let eb_w = (measure_text(ed_badge, tiny_sz, false) + 12.0 * s).round() as u32;
+                            let eb_x = hdr_end + (8.0 * s).round() as i32;
+                            let reserve_r = if is_top_wide { (320.0 * s).round() as i32 } else { (130.0 * s).round() as i32 };
+                            if eb_x + eb_w as i32 + reserve_r < (px + pw as i32) {
+                                fill_rounded_rect(buffer, buf_w, buf_h, eb_x, py + (7.0 * s).round() as i32, eb_w, (18.0 * s).round() as u32, 4.0, pal.card);
+                                stroke_rounded_rect(buffer, buf_w, buf_h, eb_x, py + (7.0 * s).round() as i32, eb_w, (18.0 * s).round() as u32, 4.0, pal.border);
+                                draw_text(buffer, buf_w, buf_h, eb_x + (6.0 * s).round() as i32, py + (10.0 * s).round() as i32, ed_badge, tiny_sz, pal.muted, false);
+                                eb_x + eb_w as i32
+                            } else {
+                                hdr_end
                             }
-                            let dot_sz = (5.0 * s).round().max(4.0) as u32;
-                            let lw = measure_text(lbl, tiny_sz, true);
-                            let total_w = dot_sz as f32 + 4.0 * s + lw;
-                            let sx_p = b.x + ((b.w as f32 - total_w) * 0.5).round() as i32;
-                            fill_rounded_rect(buffer, buf_w, buf_h, sx_p, b.y + ((b.h.saturating_sub(dot_sz)) / 2) as i32, dot_sz, dot_sz, (dot_sz as f32) * 0.5, if on { 0x00FFFFFF } else { pal.muted });
-                            draw_text(buffer, buf_w, buf_h, sx_p + dot_sz as i32 + (4.0 * s).round() as i32, b.y + (4.0 * s).round() as i32, lbl, tiny_sz, if on { 0x00FFFFFF } else { pal.muted }, true);
+                        }
+                        QuranPaneKind::Tafsir => {
+                            fill_rounded_rect(buffer, buf_w, buf_h, px + (12.0 * s).round() as i32, py + (11.0 * s).round() as i32, (8.0 * s).round() as u32, (8.0 * s).round() as u32, 4.0, pal.success);
+                            let hdr_end = draw_text(buffer, buf_w, buf_h, px + (25.0 * s).round() as i32, py + (9.0 * s).round() as i32, "TAFSIR", small_sz, pal.fg, true);
+                            let ed_badge = "Tafsir Ibn Kathir (Abridged)";
+                            let eb_w = (measure_text(ed_badge, tiny_sz, false) + 12.0 * s).round() as u32;
+                            let eb_x = hdr_end + (8.0 * s).round() as i32;
+                            let reserve_r = if is_top_wide { (320.0 * s).round() as i32 } else { (130.0 * s).round() as i32 };
+                            if eb_x + eb_w as i32 + reserve_r < (px + pw as i32) {
+                                fill_rounded_rect(buffer, buf_w, buf_h, eb_x, py + (7.0 * s).round() as i32, eb_w, (18.0 * s).round() as u32, 4.0, pal.card);
+                                stroke_rounded_rect(buffer, buf_w, buf_h, eb_x, py + (7.0 * s).round() as i32, eb_w, (18.0 * s).round() as u32, 4.0, pal.border);
+                                draw_text(buffer, buf_w, buf_h, eb_x + (6.0 * s).round() as i32, py + (10.0 * s).round() as i32, ed_badge, tiny_sz, pal.muted, false);
+                                eb_x + eb_w as i32
+                            } else {
+                                hdr_end
+                            }
+                        }
+                    };
+
+                    // Draw swap pills [T] / [L] / [R] for this pane
+                    let mut left_most_swap_x = px + pw as i32 - (36.0 * s).round() as i32;
+                    for h in &lay.hits {
+                        if let UiHit::Quran(QuranHit::SwapPaneSlot(hk, target)) = h.hit {
+                            if hk == kind {
+                                left_most_swap_x = left_most_swap_x.min(h.x);
+                                let hovered = self.hovered_widget == Some(h.hit);
+                                let lbl = match target {
+                                    0 => "T",
+                                    1 => "L",
+                                    _ => "R",
+                                };
+                                fill_rounded_rect(buffer, buf_w, buf_h, h.x, h.y, h.w, h.h, 4.0, if hovered { pal.accent_soft } else { pal.card });
+                                stroke_rounded_rect(buffer, buf_w, buf_h, h.x, h.y, h.w, h.h, 4.0, if hovered { pal.accent } else { pal.border });
+                                let lw = measure_text(lbl, tiny_sz, true);
+                                draw_text(buffer, buf_w, buf_h, h.x + ((h.w as f32 - lw) * 0.5).round() as i32, h.y + (4.0 * s).round() as i32, lbl, tiny_sz, if hovered { pal.accent } else { pal.muted }, true);
+                            }
                         }
                     }
-                    if let Some(hide_b) = lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::ToggleArabic)) {
-                        let rev = if surah.revelation.eq_ignore_ascii_case("makkah") { "Makkiyah" } else { "Madaniyah" };
-                        let meta = format!("{rev} • {} Verses", surah.ayahs.len());
-                        let mw = (measure_text(&meta, tiny_sz, false) + 14.0 * s).round() as u32;
-                        let mx = hide_b.x - mw as i32 - (6.0 * s).round() as i32;
-                        fill_rounded_rect(buffer, buf_w, buf_h, mx, hide_b.y, mw, hide_b.h, 4.0, pal.card_inner);
-                        stroke_rounded_rect(buffer, buf_w, buf_h, mx, hide_b.y, mw, hide_b.h, 4.0, pal.border);
-                        draw_text(buffer, buf_w, buf_h, mx + (7.0 * s).round() as i32, hide_b.y + (4.0 * s).round() as i32, &meta, tiny_sz, pal.muted, false);
 
-                        fill_rounded_rect(buffer, buf_w, buf_h, hide_b.x, hide_b.y, hide_b.w, hide_b.h, 4.0, pal.card_inner);
-                        stroke_rounded_rect(buffer, buf_w, buf_h, hide_b.x, hide_b.y, hide_b.w, hide_b.h, 4.0, pal.border);
-                        let lw = measure_text("Hide", tiny_sz, false);
-                        draw_text(buffer, buf_w, buf_h, hide_b.x + ((hide_b.w as f32 - lw) * 0.5).round() as i32, hide_b.y + (4.0 * s).round() as i32, "Hide", tiny_sz, pal.muted, false);
+                    if is_top_wide {
+                        let th1 = Self::quran_pane_toggle_hit(slot1);
+                        let th2 = Self::quran_pane_toggle_hit(slot2);
+                        if let (Some(b1), Some(b2)) = (
+                            lay.hits.iter().find(|h| h.hit == UiHit::Quran(th1)),
+                            lay.hits.iter().find(|h| h.hit == UiHit::Quran(th2)),
+                        ) {
+                            let lbl_x = b1.x - (44.0 * s).round() as i32;
+                            let grp_x = lbl_x - (6.0 * s).round() as i32;
+                            let grp_w = (b2.x + b2.w as i32 - grp_x) as u32 + (4.0 * s).round() as u32;
+                            fill_rounded_rect(buffer, buf_w, buf_h, grp_x, b1.y - 2, grp_w, b1.h + 4, 5.0, pal.card_inner);
+                            stroke_rounded_rect(buffer, buf_w, buf_h, grp_x, b1.y - 2, grp_w, b1.h + 4, 5.0, pal.border);
+                            draw_text(buffer, buf_w, buf_h, lbl_x, b1.y + (4.0 * s).round() as i32, "Panes:", tiny_sz, pal.muted, true);
+
+                            for (b, on, lbl) in [
+                                (b1, self.is_quran_pane_visible(slot1), slot1.label()),
+                                (b2, self.is_quran_pane_visible(slot2), slot2.label()),
+                            ] {
+                                fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 4.0, if on { pal.accent } else { pal.card });
+                                if !on {
+                                    stroke_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 4.0, pal.border);
+                                }
+                                let dot_sz = (5.0 * s).round().max(4.0) as u32;
+                                let lw = measure_text(lbl, tiny_sz, true);
+                                let total_w = dot_sz as f32 + 4.0 * s + lw;
+                                let sx_p = b.x + ((b.w as f32 - total_w) * 0.5).round() as i32;
+                                fill_rounded_rect(buffer, buf_w, buf_h, sx_p, b.y + ((b.h.saturating_sub(dot_sz)) / 2) as i32, dot_sz, dot_sz, (dot_sz as f32) * 0.5, if on { 0x00FFFFFF } else { pal.muted });
+                                draw_text(buffer, buf_w, buf_h, sx_p + dot_sz as i32 + (4.0 * s).round() as i32, b.y + (4.0 * s).round() as i32, lbl, tiny_sz, if on { 0x00FFFFFF } else { pal.muted }, true);
+                            }
+                        }
+                        if kind == QuranPaneKind::Arabic {
+                            let rev = if surah.revelation.eq_ignore_ascii_case("makkah") { "Makkiyah" } else { "Madaniyah" };
+                            let meta = format!("{rev} • {} Verses", surah.ayahs.len());
+                            let mw = (measure_text(&meta, tiny_sz, false) + 14.0 * s).round() as u32;
+                            let mx = left_most_swap_x - mw as i32 - (6.0 * s).round() as i32;
+                            fill_rounded_rect(buffer, buf_w, buf_h, mx, py + (6.0 * s).round() as i32, mw, (20.0 * s).round() as u32, 4.0, pal.card_inner);
+                            stroke_rounded_rect(buffer, buf_w, buf_h, mx, py + (6.0 * s).round() as i32, mw, (20.0 * s).round() as u32, 4.0, pal.border);
+                            draw_text(buffer, buf_w, buf_h, mx + (7.0 * s).round() as i32, py + (10.0 * s).round() as i32, &meta, tiny_sz, pal.muted, false);
+                        }
+                        if let Some(hide_b) = lay.hits.iter().find(|h| h.hit == UiHit::Quran(Self::quran_pane_toggle_hit(slot0))) {
+                            fill_rounded_rect(buffer, buf_w, buf_h, hide_b.x, hide_b.y, hide_b.w, hide_b.h, 4.0, pal.card_inner);
+                            stroke_rounded_rect(buffer, buf_w, buf_h, hide_b.x, hide_b.y, hide_b.w, hide_b.h, 4.0, pal.border);
+                            let lw = measure_text("Hide", tiny_sz, false);
+                            draw_text(buffer, buf_w, buf_h, hide_b.x + ((hide_b.w as f32 - lw) * 0.5).round() as i32, hide_b.y + (4.0 * s).round() as i32, "Hide", tiny_sz, pal.muted, false);
+                        }
+                    } else {
+                        let close_sz = (20.0 * s).round() as u32;
+                        let close_x = px + pw as i32 - close_sz as i32 - (8.0 * s).round() as i32;
+                        let close_y = py + (6.0 * s).round() as i32;
+                        draw_text(buffer, buf_w, buf_h, close_x + (6.0 * s).round() as i32, close_y + (3.0 * s).round() as i32, "x", small_sz, pal.muted, true);
+
+                        if matches!(kind, QuranPaneKind::Translation | QuranPaneKind::Tafsir) {
+                            let lang_r = match self.quran_lang {
+                                QuranLang::En => "English",
+                                QuranLang::Bn => "বাংলা",
+                                QuranLang::Both => "EN + বাংলা",
+                            };
+                            let lr_w = measure_shaped_text(lang_r, small_sz);
+                            let lx = left_most_swap_x - (8.0 * s).round() as i32 - lr_w.round() as i32;
+                            if lx > title_end + (6.0 * s).round() as i32 {
+                                let col = if kind == QuranPaneKind::Translation { pal.accent } else { pal.success };
+                                draw_shaped_text_clipped(buffer, buf_w, buf_h, lx, py + (9.0 * s).round() as i32, left_most_swap_x - 3, py, py + hdr_h, lang_r, small_sz, col, false);
+                            }
+                        }
                     }
+                };
 
-                    // Body: Centered Golden Bismillah + Centered Arabic Verses with Golden Ayah Medallions
+                // Collapsed Top Slot Compact Restore Bar
+                if let Some((col_kind, (cx_b, cy_b, cw_b, ch_b))) = lay.top_collapsed_bar {
+                    fill_rounded_rect(buffer, buf_w, buf_h, cx_b, cy_b, cw_b, ch_b, 8.0, pal.card);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, cx_b, cy_b, cw_b, ch_b, 8.0, pal.border);
+                    if let Some(b) = lay.hits.iter().find(|h| h.hit == UiHit::Quran(Self::quran_pane_toggle_hit(col_kind))) {
+                        let lbl = format!("Show {} Panel", col_kind.label());
+                        fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 5.0, pal.accent_soft);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 5.0, pal.accent);
+                        let lw = measure_text(&lbl, tiny_sz, true);
+                        draw_text(buffer, buf_w, buf_h, b.x + ((b.w as f32 - lw) * 0.5).round() as i32, b.y + (5.0 * s).round() as i32, &lbl, tiny_sz, pal.accent, true);
+                    }
+                    for &other in &[slot1, slot2] {
+                        if let Some(b) = lay.hits.iter().find(|h| h.hit == UiHit::Quran(Self::quran_pane_toggle_hit(other))) {
+                            let on = self.is_quran_pane_visible(other);
+                            let lbl = other.label();
+                            fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 5.0, if on { pal.accent } else { pal.card_inner });
+                            let lw = measure_text(lbl, tiny_sz, true);
+                            draw_text(buffer, buf_w, buf_h, b.x + ((b.w as f32 - lw) * 0.5).round() as i32, b.y + (5.0 * s).round() as i32, lbl, tiny_sz, if on { 0x00FFFFFF } else { pal.muted }, true);
+                        }
+                    }
+                }
+
+                // 3A. Arabic Mushaf Card
+                if let Some((ax, ay, aw, ah)) = lay.arabic_rect {
+                    draw_pane_chrome(buffer, QuranPaneKind::Arabic, ax, ay, aw, ah);
+
                     let body_y = ay + hdr_h + (4.0 * s).round() as i32;
                     let body_h = ah.saturating_sub((hdr_h + foot_h + (8.0 * s).round() as i32) as u32);
                     let bismillah = "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ";
                     let bis_sz = (ar_sz * 0.84).clamp(14.0, 32.0);
-                    let bis_h = (ar_sz * 1.55).round() as i32;
+                    let (bis_h, line_h) = arabic_metrics(ar_sz);
                     let items: Vec<(usize, String)> = surah
                         .ayahs
                         .iter()
                         .enumerate()
                         .map(|(i, a)| (i, format!("{} ﴿{}﴾", a.ar, to_arabic_digits(a.num as usize))))
                         .collect();
-                    let line_h = (ar_sz * 1.85).round() as i32;
                     let (probe_segs, probe_end_y) = build_centered_arabic_segments(&items, ax, aw, 0, line_h, ar_sz, (16.0 * s).round() as i32);
                     let content_h = bis_h + probe_end_y;
                     let v_off = if (content_h as u32) < body_h {
@@ -1660,15 +2211,17 @@ impl<'a> PdfViewerApp<'a> {
                     } else {
                         0
                     };
-                    let bis_y = body_y + v_off - self.quran_ar_scroll.max(0.0) as i32;
+                    let total_h = content_h.max(0) as f32;
+                    let max_ar = (total_h - body_h.max(1) as f32).max(0.0);
+                    let clamped_ar = self.quran_ar_scroll.clamp(0.0, max_ar);
+                    let bis_y = body_y + v_off - clamped_ar as i32;
                     if bis_y + bis_h > body_y && bis_y < body_y + body_h as i32 {
                         let bw_txt = measure_shaped_text(bismillah, bis_sz);
                         let bx_c = ax + ((aw as f32 - bw_txt) * 0.5).round() as i32;
                         draw_shaped_text_clipped(buffer, buf_w, buf_h, bx_c, bis_y, ax + aw as i32 - 12, body_y, body_y + body_h as i32, bismillah, bis_sz, gold_marker_col, true);
                     }
 
-                    let shift_y = body_y + v_off + bis_h - self.quran_ar_scroll.max(0.0) as i32;
-                    let total_h = content_h.max(0) as f32;
+                    let shift_y = body_y + v_off + bis_h - clamped_ar as i32;
                     for mut seg in probe_segs {
                         seg.y += shift_y;
                         if seg.y + seg.h as i32 > body_y && seg.y < body_y + body_h as i32 {
@@ -1698,9 +2251,8 @@ impl<'a> PdfViewerApp<'a> {
                             );
                         }
                     }
-                    draw_pane_scrollbar(buffer, buf_w, buf_h, ax, body_y, aw, body_h, self.quran_ar_scroll, total_h, pal.border);
+                    draw_pane_scrollbar(buffer, buf_w, buf_h, ax, body_y, aw, body_h, clamped_ar, total_h, pal.border);
 
-                    // Footer bar with exact Revelation Order • Juz 30 • Page N
                     let fy = ay + ah as i32 - foot_h;
                     fill_rect(buffer, buf_w, buf_h, ax + 1, fy, aw.saturating_sub(2), 1, pal.border);
                     let (rev_ord, mushaf_page) = surah_revelation_and_page(surah.num);
@@ -1709,28 +2261,9 @@ impl<'a> PdfViewerApp<'a> {
                     let foot_r = "Rasm Uthmani";
                     let fr_w = measure_text(foot_r, tiny_sz, true);
                     draw_text(buffer, buf_w, buf_h, ax + aw as i32 - (12.0 * s).round() as i32 - fr_w.round() as i32, fy + (6.0 * s).round() as i32, foot_r, tiny_sz, pal.muted, true);
-                } else if let Some((cx_b, cy_b, cw_b, ch_b)) = lay.arabic_collapsed_bar {
-                    fill_rounded_rect(buffer, buf_w, buf_h, cx_b, cy_b, cw_b, ch_b, 8.0, pal.card);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, cx_b, cy_b, cw_b, ch_b, 8.0, pal.border);
-                    if let Some(b) = lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::ToggleArabic)) {
-                        fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 5.0, pal.accent_soft);
-                        stroke_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 5.0, pal.accent);
-                        let lw = measure_text("Show Arabic Panel", tiny_sz, true);
-                        draw_text(buffer, buf_w, buf_h, b.x + ((b.w as f32 - lw) * 0.5).round() as i32, b.y + (5.0 * s).round() as i32, "Show Arabic Panel", tiny_sz, pal.accent, true);
-                    }
-                    if let Some(b) = lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::ToggleTrans)) {
-                        fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 5.0, if self.quran_show_trans { pal.accent } else { pal.card_inner });
-                        let lw = measure_text("Translation", tiny_sz, true);
-                        draw_text(buffer, buf_w, buf_h, b.x + ((b.w as f32 - lw) * 0.5).round() as i32, b.y + (5.0 * s).round() as i32, "Translation", tiny_sz, if self.quran_show_trans { 0x00FFFFFF } else { pal.muted }, true);
-                    }
-                    if let Some(b) = lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::ToggleTafsir)) {
-                        fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 5.0, if self.quran_show_tafsir { pal.accent } else { pal.card_inner });
-                        let lw = measure_text("Tafsir", tiny_sz, true);
-                        draw_text(buffer, buf_w, buf_h, b.x + ((b.w as f32 - lw) * 0.5).round() as i32, b.y + (5.0 * s).round() as i32, "Tafsir", tiny_sz, if self.quran_show_tafsir { 0x00FFFFFF } else { pal.muted }, true);
-                    }
                 }
 
-                // 3B. Horizontal Drag Splitter (•••••) between Arabic Card & Bottom Panes
+                // 3B. Horizontal Drag Splitter (•••••) between Top Slot & Bottom Slots
                 if let Some((hx, hy, hw, hh)) = lay.arabic_v_splitter_rect {
                     let active = self.quran_drag_splitter == Some(QuranSplitter::ArabicVertical)
                         || self.hovered_widget == Some(UiHit::Quran(QuranHit::DragSplitter(QuranSplitter::ArabicVertical)));
@@ -1749,54 +2282,24 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
 
-                // 3C. Left Bottom Pane: TRANSLATION (Individual Clickable Ayah Cards)
+                // 3C. TRANSLATION Card
                 if let Some((tx, ty, tw, th)) = lay.trans_rect {
-                    fill_rounded_rect(buffer, buf_w, buf_h, tx, ty, tw, th, 8.0, pal.card);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, tx, ty, tw, th, 8.0, pal.border);
-                    fill_rounded_rect(buffer, buf_w, buf_h, tx + 1, ty + 1, tw.saturating_sub(2), hdr_h as u32, 7.0, pal.card_inner);
-                    fill_rect(buffer, buf_w, buf_h, tx + 1, ty + hdr_h, tw.saturating_sub(2), 1, pal.border);
+                    draw_pane_chrome(buffer, QuranPaneKind::Translation, tx, ty, tw, th);
 
-                    fill_rounded_rect(buffer, buf_w, buf_h, tx + (12.0 * s).round() as i32, ty + (11.0 * s).round() as i32, (8.0 * s).round() as u32, (8.0 * s).round() as u32, 4.0, pal.accent);
-                    let hdr_end = draw_text(buffer, buf_w, buf_h, tx + (25.0 * s).round() as i32, ty + (9.0 * s).round() as i32, "TRANSLATION", small_sz, pal.fg, true);
-                    let ed_badge = match self.quran_lang {
-                        QuranLang::En => "Saheeh International",
-                        QuranLang::Bn => "Taisirul Quran",
-                        QuranLang::Both => "Saheeh + Taisirul",
-                    };
-                    let eb_w = (measure_text(ed_badge, tiny_sz, false) + 12.0 * s).round() as u32;
-                    let eb_x = hdr_end + (8.0 * s).round() as i32;
-                    if eb_x + eb_w as i32 + ((80.0 * s).round() as i32) < (tx + tw as i32) {
-                        fill_rounded_rect(buffer, buf_w, buf_h, eb_x, ty + (7.0 * s).round() as i32, eb_w, (18.0 * s).round() as u32, 4.0, pal.card);
-                        stroke_rounded_rect(buffer, buf_w, buf_h, eb_x, ty + (7.0 * s).round() as i32, eb_w, (18.0 * s).round() as u32, 4.0, pal.border);
-                        draw_text(buffer, buf_w, buf_h, eb_x + (6.0 * s).round() as i32, ty + (10.0 * s).round() as i32, ed_badge, tiny_sz, pal.muted, false);
-                    }
-
-                    // Close × button
-                    let close_sz = (20.0 * s).round() as u32;
-                    let close_x = tx + tw as i32 - close_sz as i32 - (8.0 * s).round() as i32;
-                    let close_y = ty + (6.0 * s).round() as i32;
-                    draw_text(buffer, buf_w, buf_h, close_x + (6.0 * s).round() as i32, close_y + (3.0 * s).round() as i32, "x", small_sz, pal.muted, true);
-
-                    let lang_r = match self.quran_lang {
-                        QuranLang::En => "English",
-                        QuranLang::Bn => "বাংলা",
-                        QuranLang::Both => "EN + বাংলা",
-                    };
-                    let lr_w = measure_shaped_text(lang_r, small_sz);
-                    draw_shaped_text_clipped(buffer, buf_w, buf_h, close_x - (8.0 * s).round() as i32 - lr_w.round() as i32, ty + (9.0 * s).round() as i32, close_x - 2, ty, ty + hdr_h, lang_r, small_sz, pal.accent, false);
-
-                    // Body: Per-ayah cards
                     let body_y = ty + hdr_h + (8.0 * s).round() as i32;
                     let body_h = th.saturating_sub((hdr_h + foot_h + (12.0 * s).round() as i32) as u32);
                     let clip_bot = body_y + body_h as i32;
-                    let start_y = body_y - self.quran_tr_scroll.max(0.0) as i32;
-                    let (cards, total_h) = self.build_translation_cards(surah, tw, start_y, s);
+                    let (cards, total_h) = self.build_translation_cards(surah, tw, body_y, s);
+                    let max_tr = (total_h.max(0) as f32 - body_h.max(1) as f32).max(0.0);
+                    let clamped_tr = self.quran_tr_scroll.clamp(0.0, max_tr);
+                    let scroll_off = clamped_tr as i32;
                     let card_x = tx + (10.0 * s).round() as i32;
                     let card_w = tw.saturating_sub((24.0 * s).round() as u32);
                     let pad_v = (9.0 * s).round() as i32;
                     let card_hdr_h = (20.0 * s).round() as i32;
 
-                    for c in cards {
+                    for mut c in cards {
+                        c.y -= scroll_off;
                         if c.y + c.h as i32 <= body_y || c.y >= clip_bot {
                             continue;
                         }
@@ -1808,18 +2311,17 @@ impl<'a> PdfViewerApp<'a> {
                             let fill_c = if is_sel { pal.accent_soft } else { pal.card_inner };
                             fill_rounded_rect(buffer, buf_w, buf_h, card_x, vy0, card_w, vh, 6.0, fill_c);
                             stroke_rounded_rect(buffer, buf_w, buf_h, card_x, vy0, card_w, vh, 6.0, if is_sel { pal.accent } else { pal.border });
-                            // 4px left accent bar
                             fill_rect(buffer, buf_w, buf_h, card_x, vy0 + 2, 4, vh.saturating_sub(4), if is_sel { pal.accent } else { pal.border });
                         }
                         let text_x = card_x + (13.0 * s).round() as i32;
                         let max_tx = card_x + card_w as i32 - (10.0 * s).round() as i32;
                         let hy = c.y + pad_v;
-                        if hy >= body_y && hy + (14.0 * s).round() as i32 <= clip_bot {
+                        if hy >= body_y - 3 && hy + (14.0 * s).round() as i32 <= clip_bot + 3 {
                             draw_text(buffer, buf_w, buf_h, text_x, hy, &c.header, small_sz, if is_sel { pal.accent } else { pal.muted }, true);
                         }
                         let mut ly = c.y + pad_v + card_hdr_h;
                         for line in &c.lines {
-                            if ly >= body_y && ly + q_body_lh <= clip_bot {
+                            if ly >= body_y - 4 && ly + q_body_lh <= clip_bot + 4 {
                                 draw_shaped_text_clipped(buffer, buf_w, buf_h, text_x, ly, max_tx, body_y, clip_bot, line, q_body_sz, pal.fg, false);
                             }
                             ly += q_body_lh;
@@ -1831,23 +2333,22 @@ impl<'a> PdfViewerApp<'a> {
                             }
                             ly += (10.0 * s).round() as i32;
                             for line in &c.bn_lines {
-                                if ly >= body_y && ly + q_body_lh <= clip_bot {
+                                if ly + q_body_lh > body_y && ly < clip_bot {
                                     draw_shaped_text_clipped(buffer, buf_w, buf_h, text_x, ly, max_tx, body_y, clip_bot, line, q_body_sz, pal.fg, false);
                                 }
                                 ly += q_body_lh;
                             }
                         }
                     }
-                    draw_pane_scrollbar(buffer, buf_w, buf_h, tx, body_y, tw, body_h, self.quran_tr_scroll, total_h as f32, pal.border);
+                    draw_pane_scrollbar(buffer, buf_w, buf_h, tx, body_y, tw, body_h, clamped_tr, total_h as f32, pal.border);
 
-                    // Footer
                     let fy = ty + th as i32 - foot_h;
                     fill_rect(buffer, buf_w, buf_h, tx + 1, fy, tw.saturating_sub(2), 1, pal.border);
                     let fl = format!("{} Verses Translated", surah.ayahs.len());
                     draw_text(buffer, buf_w, buf_h, tx + (12.0 * s).round() as i32, fy + (6.0 * s).round() as i32, &fl, tiny_sz, pal.muted, false);
                 }
 
-                // 3D. Vertical Drag Splitter (⋮) between Translation & Tafsir
+                // 3D. Vertical Drag Splitter (⋮) between Bottom Slot 1 & Bottom Slot 2
                 if let Some((vx, vy, vw, vh)) = lay.panes_h_splitter_rect {
                     let active = self.quran_drag_splitter == Some(QuranSplitter::PanesHorizontal)
                         || self.hovered_widget == Some(UiHit::Quran(QuranHit::DragSplitter(QuranSplitter::PanesHorizontal)));
@@ -1866,43 +2367,17 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
 
-                // 3E. Right Bottom Pane: TAFSIR (Structured Ibn Kathir Reading & Callout Cards)
+                // 3E. TAFSIR Card (Structured Ibn Kathir Reading & Callout Cards)
                 if let Some((jx, jy, jw, jh)) = lay.tafsir_rect {
-                    fill_rounded_rect(buffer, buf_w, buf_h, jx, jy, jw, jh, 8.0, pal.card);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, jx, jy, jw, jh, 8.0, pal.border);
-                    fill_rounded_rect(buffer, buf_w, buf_h, jx + 1, jy + 1, jw.saturating_sub(2), hdr_h as u32, 7.0, pal.card_inner);
-                    fill_rect(buffer, buf_w, buf_h, jx + 1, jy + hdr_h, jw.saturating_sub(2), 1, pal.border);
+                    draw_pane_chrome(buffer, QuranPaneKind::Tafsir, jx, jy, jw, jh);
 
-                    fill_rounded_rect(buffer, buf_w, buf_h, jx + (12.0 * s).round() as i32, jy + (11.0 * s).round() as i32, (8.0 * s).round() as u32, (8.0 * s).round() as u32, 4.0, pal.success);
-                    let hdr_end = draw_text(buffer, buf_w, buf_h, jx + (25.0 * s).round() as i32, jy + (9.0 * s).round() as i32, "TAFSIR", small_sz, pal.fg, true);
-                    let ed_badge = "Tafsir Ibn Kathir (Abridged)";
-                    let eb_w = (measure_text(ed_badge, tiny_sz, false) + 12.0 * s).round() as u32;
-                    let eb_x = hdr_end + (8.0 * s).round() as i32;
-                    if eb_x + eb_w as i32 + ((80.0 * s).round() as i32) < (jx + jw as i32) {
-                        fill_rounded_rect(buffer, buf_w, buf_h, eb_x, jy + (7.0 * s).round() as i32, eb_w, (18.0 * s).round() as u32, 4.0, pal.card);
-                        stroke_rounded_rect(buffer, buf_w, buf_h, eb_x, jy + (7.0 * s).round() as i32, eb_w, (18.0 * s).round() as u32, 4.0, pal.border);
-                        draw_text(buffer, buf_w, buf_h, eb_x + (6.0 * s).round() as i32, jy + (10.0 * s).round() as i32, ed_badge, tiny_sz, pal.muted, false);
-                    }
-
-                    let close_sz = (20.0 * s).round() as u32;
-                    let close_x = jx + jw as i32 - close_sz as i32 - (8.0 * s).round() as i32;
-                    let close_y = jy + (6.0 * s).round() as i32;
-                    draw_text(buffer, buf_w, buf_h, close_x + (6.0 * s).round() as i32, close_y + (3.0 * s).round() as i32, "x", small_sz, pal.muted, true);
-
-                    let lang_r = match self.quran_lang {
-                        QuranLang::En => "English",
-                        QuranLang::Bn => "বাংলা",
-                        QuranLang::Both => "EN + বাংলা",
-                    };
-                    let lr_w = measure_shaped_text(lang_r, small_sz);
-                    draw_shaped_text_clipped(buffer, buf_w, buf_h, close_x - (8.0 * s).round() as i32 - lr_w.round() as i32, jy + (9.0 * s).round() as i32, close_x - 2, jy, jy + hdr_h, lang_r, small_sz, pal.success, false);
-
-                    // Body: Structured Ibn Kathir group cards with paragraphs + Arabic quote callout boxes
                     let body_y = jy + hdr_h + (8.0 * s).round() as i32;
                     let body_h = jh.saturating_sub((hdr_h + foot_h + (12.0 * s).round() as i32) as u32);
                     let clip_bot = body_y + body_h as i32;
-                    let start_y = body_y - self.quran_tj_scroll.max(0.0) as i32;
-                    let (cards, total_h) = self.build_tafsir_cards(surah, jw, start_y, s);
+                    let (cards, total_h) = self.build_tafsir_cards(surah, jw, body_y, s);
+                    let max_tj = (total_h.max(0) as f32 - body_h.max(1) as f32).max(0.0);
+                    let clamped_tj = self.quran_tj_scroll.clamp(0.0, max_tj);
+                    let scroll_off = clamped_tj as i32;
                     let card_x = jx + (10.0 * s).round() as i32;
                     let card_w = jw.saturating_sub((24.0 * s).round() as u32);
                     let pad_v = (10.0 * s).round() as i32;
@@ -1916,7 +2391,8 @@ impl<'a> PdfViewerApp<'a> {
                     let sel_en = surah.tafsir_group_start(sel_idx, false);
                     let sel_bn = surah.tafsir_group_start(sel_idx, true);
 
-                    for (ci, c) in cards.iter().enumerate() {
+                    for (ci, mut c) in cards.into_iter().enumerate() {
+                        c.y -= scroll_off;
                         if c.y + c.h as i32 <= body_y || c.y >= clip_bot {
                             continue;
                         }
@@ -1943,8 +2419,7 @@ impl<'a> PdfViewerApp<'a> {
                         let text_x = card_x + (13.0 * s).round() as i32;
                         let max_tx = card_x + card_w as i32 - (10.0 * s).round() as i32;
                         let hy = c.y + pad_v;
-                        if hy >= body_y && hy + (16.0 * s).round() as i32 <= clip_bot {
-                            // Topic header accent dot + colored heading
+                        if hy >= body_y - 3 && hy + (16.0 * s).round() as i32 <= clip_bot + 3 {
                             fill_rounded_rect(buffer, buf_w, buf_h, text_x, hy + (3.0 * s).round() as i32, (6.0 * s).round().max(5.0) as u32, (6.0 * s).round().max(5.0) as u32, 3.0, hdr_col);
                             draw_shaped_text_clipped(buffer, buf_w, buf_h, text_x + (11.0 * s).round() as i32, hy, max_tx, body_y, clip_bot, &c.header, small_sz, hdr_col, false);
                         }
@@ -1956,7 +2431,7 @@ impl<'a> PdfViewerApp<'a> {
                             match blk {
                                 TafsirBlock::Paragraph(lines) => {
                                     for line in lines {
-                                        if ly >= body_y && ly + q_body_lh <= clip_bot {
+                                        if ly >= body_y - 4 && ly + q_body_lh <= clip_bot + 4 {
                                             draw_shaped_text_clipped(buffer, buf_w, buf_h, text_x, ly, max_tx, body_y, clip_bot, line, q_body_sz, pal.fg, false);
                                         }
                                         ly += q_body_lh;
@@ -1976,10 +2451,23 @@ impl<'a> PdfViewerApp<'a> {
                                     }
                                     let mut qy = ly + callout_pad;
                                     for line in lines {
-                                        if qy >= body_y && qy + ar_callout_lh <= clip_bot {
+                                        if qy + ar_callout_lh > body_y && qy < clip_bot {
                                             let lw = measure_shaped_text(line, ar_callout_sz);
                                             let cx_q = (bx0 + ((bw0 as f32 - lw) * 0.5).round() as i32).max(bx0 + (10.0 * s).round() as i32);
-                                            draw_shaped_text_clipped(buffer, buf_w, buf_h, cx_q, qy, bx0 + bw0 as i32 - (8.0 * s).round() as i32, body_y, clip_bot, line, ar_callout_sz, pal.fg, true);
+                                            draw_arabic_with_gold_markers(
+                                                buffer,
+                                                buf_w,
+                                                buf_h,
+                                                cx_q,
+                                                qy,
+                                                bx0 + bw0 as i32 - (8.0 * s).round() as i32,
+                                                body_y,
+                                                clip_bot,
+                                                line,
+                                                ar_callout_sz,
+                                                pal.fg,
+                                                gold_marker_col,
+                                            );
                                         }
                                         qy += ar_callout_lh;
                                     }
@@ -1988,9 +2476,8 @@ impl<'a> PdfViewerApp<'a> {
                             }
                         }
                     }
-                    draw_pane_scrollbar(buffer, buf_w, buf_h, jx, body_y, jw, body_h, self.quran_tj_scroll, total_h as f32, pal.border);
+                    draw_pane_scrollbar(buffer, buf_w, buf_h, jx, body_y, jw, body_h, clamped_tj, total_h as f32, pal.border);
 
-                    // Footer
                     let fy = jy + jh as i32 - foot_h;
                     fill_rect(buffer, buf_w, buf_h, jx + 1, fy, jw.saturating_sub(2), 1, pal.border);
                     draw_text(buffer, buf_w, buf_h, jx + (12.0 * s).round() as i32, fy + (6.0 * s).round() as i32, "Ibn Kathir Tafsir", tiny_sz, pal.muted, false);
@@ -2144,6 +2631,82 @@ mod tests {
         app.reading_filter = ReadingFilter::DarkInvert;
         app.render_frame_into_buffer(&mut buf, w, h, 1.0);
         save_argb_png(&buf, w, h, &PathBuf::from(&out_dir).join("quran_dark_actual.png"));
+    }
+
+    #[test]
+    fn test_quran_scroll_clamp_bangla_callout_and_swap() {
+        let Ok(engine) = PdfEngine::new() else {
+            return;
+        };
+        let tmp_ini = std::env::temp_dir().join(format!("micropdf_quran_test_{}.ini", std::process::id()));
+        let mut app = PdfViewerApp::new(&engine, None).expect("app");
+        app.custom_session_ini_path = Some(tmp_ini.clone());
+        app.quran_pane_slots = [QuranPaneKind::Arabic, QuranPaneKind::Translation, QuranPaneKind::Tafsir];
+        app.landing_page_mode = LandingPageMode::QuranAmpara;
+        assert!(app.should_show_quran_landing(), "Quran landing shows even with vault stealth hidden");
+
+        app.ensure_quran_loaded();
+        app.quran_active_surah = 78; // Long surah for scrolling tests
+        app.quran_lang = QuranLang::Bn;
+        let surah = app.active_surah().cloned().expect("surah 78");
+
+        // 1. Bangla Tafsir cards include Arabic ayah callouts & all lines wrap strictly inside max_w
+        let area_w = 340u32;
+        let max_allowed = (area_w as f32 - 64.0).max(80.0);
+        let body_px = app.quran_body_px(1.0);
+        let (bn_cards, _) = app.build_tafsir_cards(&surah, area_w, 0, 1.0);
+        assert!(!bn_cards.is_empty());
+        assert!(
+            bn_cards.iter().any(|c| c.blocks.iter().any(|b| matches!(b, TafsirBlock::ArabicCallout(_)))),
+            "Bangla Tafsir cards must prepend Arabic ayah callouts"
+        );
+        for c in &bn_cards {
+            for b in &c.blocks {
+                if let TafsirBlock::Paragraph(lines) = b {
+                    for ln in lines {
+                        assert!(
+                            measure_shaped_text(ln, body_px) <= max_allowed + 1.0,
+                            "Bangla line overflowed max_allowed={max_allowed}: {ln}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // 2. Swappable 3-pane slots
+        assert_eq!(
+            app.quran_pane_slots,
+            [QuranPaneKind::Arabic, QuranPaneKind::Translation, QuranPaneKind::Tafsir]
+        );
+        app.handle_quran_click(QuranHit::SwapPaneSlot(QuranPaneKind::Tafsir, 0));
+        assert_eq!(app.quran_pane_slots[0], QuranPaneKind::Tafsir);
+        assert_eq!(app.quran_pane_slots[2], QuranPaneKind::Arabic);
+
+        // 3. Wheel & keyboard scrolling clamps cleanly within [0.0, max_scroll]
+        let lay = app.layout_quran_landing(1280, 900, 56, 26, 1.0);
+        let (tx, ty, tw, th) = lay.trans_rect.expect("trans rect");
+        let (_, _, max_tr) = app.quran_pane_body_and_max_scroll(QuranPaneKind::Translation, (tx, ty, tw, th), &surah, 1.0);
+        assert!(max_tr > 50.0);
+        assert!(app.handle_quran_wheel(tx as f64 + 20.0, ty as f64 + 60.0, -50_000.0, 1280, 900, 56, 26, 1.0));
+        assert!(
+            (app.quran_tr_scroll - max_tr).abs() < 0.01,
+            "Wheel scroll must clamp to max_tr={max_tr}, got {}",
+            app.quran_tr_scroll
+        );
+        assert!(app.handle_quran_wheel(tx as f64 + 20.0, ty as f64 + 60.0, 50_000.0, 1280, 900, 56, 26, 1.0));
+        assert_eq!(app.quran_tr_scroll, 0.0);
+
+        app.quran_active_pane = QuranPaneKind::Translation;
+        assert!(app.handle_quran_logical_key(
+            &winit::keyboard::Key::Named(winit::keyboard::NamedKey::ArrowDown),
+            1280,
+            900,
+            56,
+            26,
+            1.0,
+        ));
+        assert!(app.quran_tr_scroll > 0.0);
+        let _ = std::fs::remove_file(&tmp_ini);
     }
 }
 

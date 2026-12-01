@@ -45,35 +45,17 @@ impl<'a> PdfViewerApp<'a> {
         None
     }
 
-    pub(super) fn init_vault_on_startup(&mut self, no_cli_doc: bool) {
-        if cfg!(test) || self.custom_session_ini_path.is_some() {
+    pub(super) fn init_vault_on_startup(&mut self, _no_cli_doc: bool) {
+        if self.custom_session_ini_path.is_some() {
             return;
         }
-        if self.resolve_existing_vault_path().is_some() {
-            if no_cli_doc {
-                self.vault_modal = Some(VaultModalState {
-                    mode: VaultModalMode::Unlock,
-                    field1: String::new(),
-                    field2: String::new(),
-                    active_field: 0,
-                    show_chars: false,
-                    status_msg: None,
-                });
-            } else {
-                // CLI doc opened directly: keep Today tab hidden until unlocked via Help
-                self.vault_unlocked = false;
-                self.vault_stealth_hidden = true;
-            }
-        } else if !self.vault_setup_dismissed && no_cli_doc {
-            self.vault_modal = Some(VaultModalState {
-                mode: VaultModalMode::Setup,
-                field1: String::new(),
-                field2: String::new(),
-                active_field: 0,
-                show_chars: false,
-                status_msg: None,
-            });
-        }
+        // Always start cleanly on the Classic Landing Page with Today hidden.
+        // The user opens Today (via Help -> Open Today View / Password...) or switches
+        // Landing Page (via Help -> Landing Page: Classic / Quran) explicitly when desired.
+        self.vault_unlocked = false;
+        self.vault_stealth_hidden = true;
+        self.showing_today_tab = false;
+        self.landing_page_mode = LandingPageMode::Classic;
     }
 
     pub(super) fn save_vault(&self) {
@@ -137,6 +119,15 @@ impl<'a> PdfViewerApp<'a> {
         self.request_redraw();
     }
 
+    fn apply_pending_finished_epub(&mut self) {
+        if let Some(bk) = self.pending_finished_epub.take() {
+            let title = bk.title.clone();
+            self.vault_data.finished_epubs.insert(0, bk);
+            self.save_vault();
+            self.status_notice = Some(format!("Marked '{title}' as Finished in Today's logbook"));
+        }
+    }
+
     fn submit_vault_modal(&mut self) {
         let Some(modal) = self.vault_modal.clone() else {
             return;
@@ -162,11 +153,17 @@ impl<'a> PdfViewerApp<'a> {
                     self.vault_unlocked = true;
                     self.vault_stealth_hidden = false;
                     self.vault_setup_dismissed = false;
-                    self.showing_today_tab = !self.has_any_document();
+                    let stay_in_book = self.pending_finished_epub.is_some();
+                    if stay_in_book {
+                        self.apply_pending_finished_epub();
+                    } else {
+                        self.showing_today_tab = true;
+                        self.showing_landing_tab = false;
+                        self.status_notice = Some("Encrypted Today vault created".to_string());
+                    }
                     self.save_vault();
                     self.save_session_to_ini();
                     self.vault_modal = None;
-                    self.status_notice = Some("Encrypted Today vault created".to_string());
                 }
             }
             VaultModalMode::Unlock => {
@@ -177,18 +174,25 @@ impl<'a> PdfViewerApp<'a> {
                         self.vault_key = Some(key);
                         self.vault_unlocked = true;
                         self.vault_stealth_hidden = false;
-                        self.showing_today_tab = !self.has_any_document();
+                        let stay_in_book = self.pending_finished_epub.is_some();
+                        if stay_in_book {
+                            self.apply_pending_finished_epub();
+                        } else {
+                            self.showing_today_tab = true;
+                            self.showing_landing_tab = false;
+                        }
                         self.vault_modal = None;
                         self.request_redraw();
                         return;
                     }
                 }
-                // STEALTH BEHAVIOR: Wrong password -> no error message, hide Today tab, show Classic Landing Page
+                // STEALTH BEHAVIOR: Wrong password -> no error message, keep Today hidden
                 self.vault_key = None;
                 self.vault_data = VaultData::default();
                 self.vault_unlocked = false;
                 self.vault_stealth_hidden = true;
                 self.showing_today_tab = false;
+                self.pending_finished_epub = None;
                 self.vault_modal = None;
             }
             VaultModalMode::Manage => {

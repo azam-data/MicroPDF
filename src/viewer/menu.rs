@@ -727,9 +727,7 @@ impl<'a> PdfViewerApp<'a> {
                 return;
             }
             (MenuCategory::View, 23) => {
-                self.ui_theme_mode = self.ui_theme_mode.toggle();
-                self.save_session_to_ini();
-                self.status_notice = Some(format!("UI Theme: {}", self.ui_theme_mode.label()));
+                self.toggle_ui_theme_mode();
             }
 
             // Edit menu
@@ -1000,7 +998,7 @@ impl<'a> PdfViewerApp<'a> {
                 self.landing_page_mode = self.landing_page_mode.toggle();
                 self.showing_today_tab = false;
                 self.showing_landing_tab = true;
-                if self.landing_page_mode == LandingPageMode::QuranAmpara && !self.vault_stealth_hidden {
+                if self.landing_page_mode == LandingPageMode::QuranAmpara {
                     self.ensure_quran_loaded();
                 } else {
                     self.drop_quran_if_unused();

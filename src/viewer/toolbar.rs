@@ -1097,9 +1097,7 @@ impl<'a> PdfViewerApp<'a> {
                 return;
             }
             ToolbarAction::ToggleTheme => {
-                self.ui_theme_mode = self.ui_theme_mode.toggle();
-                self.status_notice = Some(format!("UI theme: {}", self.ui_theme_mode.label()));
-                self.save_session_to_ini();
+                self.toggle_ui_theme_mode();
             }
         }
         self.update_title_bar();

@@ -1153,6 +1153,7 @@ pub fn parse_docx_bytes(data: &[u8], fallback_title: &str) -> Result<MarkdownDoc
             publisher: None,
             language: None,
             description: core_desc,
+            genre: None,
             cover_image_key: None,
             toc,
         }),

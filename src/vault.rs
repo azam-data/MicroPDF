@@ -163,6 +163,7 @@ pub struct FinishedEpub {
     pub author: String,
     pub genre: String,
     pub finish_date: String,
+    pub finish_time: String,
     pub pages: u32,
     pub rating: u8,
 }
@@ -467,13 +468,14 @@ fn serialize_vault(data: &VaultData) -> String {
     }
     for b in &data.finished_epubs {
         out.push_str(&format!(
-            "finished_book_v2={}|{}|{}|{}|{}|{}\n",
+            "finished_book_v3={}|{}|{}|{}|{}|{}|{}\n",
             esc(&b.title),
             esc(&b.author),
             esc(&b.genre),
             esc(&b.finish_date),
             b.pages,
-            b.rating.clamp(1, 5)
+            b.rating.clamp(1, 5),
+            esc(&b.finish_time),
         ));
     }
     for &(surah, ayah) in &data.quran_bookmarks {
@@ -608,6 +610,7 @@ fn parse_vault(raw: &str) -> VaultData {
                         author: unesc(parts[1]),
                         genre: unesc(parts[2]),
                         finish_date: unesc(parts[3]),
+                        finish_time: String::new(),
                         pages,
                         rating: 5,
                     });
@@ -623,6 +626,23 @@ fn parse_vault(raw: &str) -> VaultData {
                         author: unesc(parts[1]),
                         genre: unesc(parts[2]),
                         finish_date: unesc(parts[3]),
+                        finish_time: String::new(),
+                        pages,
+                        rating,
+                    });
+                }
+            }
+            "finished_book_v3" => {
+                let parts: Vec<&str> = val.splitn(7, '|').collect();
+                if parts.len() == 7 {
+                    let pages = parts[4].parse::<u32>().unwrap_or(0);
+                    let rating = parts[5].parse::<u8>().unwrap_or(5).clamp(1, 5);
+                    data.finished_epubs.push(FinishedEpub {
+                        title: unesc(parts[0]),
+                        author: unesc(parts[1]),
+                        genre: unesc(parts[2]),
+                        finish_date: unesc(parts[3]),
+                        finish_time: unesc(parts[6]),
                         pages,
                         rating,
                     });
@@ -674,6 +694,7 @@ mod tests {
             author: "A. Rahman".to_string(),
             genre: "Engineering".to_string(),
             finish_date: "2026-11-11".to_string(),
+            finish_time: "21:30".to_string(),
             pages: 310,
             rating: 5,
         });

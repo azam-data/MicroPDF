@@ -333,6 +333,7 @@ impl<'a> PdfViewerApp<'a> {
         if !self.vault_unlocked {
             return;
         }
+        let active_meta = self.markdown_doc.as_ref().and_then(|d| d.book_meta.as_ref());
         let epub_path = if self.active_doc_kind() == super::theme::DocKind::Epub {
             Some((self.file_path.clone(), self.total_pages().max(1) as u32))
         } else {
@@ -347,18 +348,31 @@ impl<'a> PdfViewerApp<'a> {
         };
         let (title, pages) = match epub_path {
             Some((p, pg)) => (
-                p.file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("Untitled EPUB")
-                    .replace('_', " "),
+                active_meta
+                    .map(|m| m.title.clone())
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        p.file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("Untitled EPUB")
+                            .replace('_', " ")
+                    }),
                 pg,
             ),
             None => ("Finished Book".to_string(), 250),
         };
+        let author = active_meta
+            .and_then(|m| m.author.clone())
+            .filter(|a| !a.trim().is_empty())
+            .unwrap_or_else(|| "Unknown Author".to_string());
+        let genre = active_meta
+            .and_then(|m| m.genre.clone())
+            .filter(|g| !g.trim().is_empty())
+            .unwrap_or_else(|| "General".to_string());
         self.mark_finished_modal = Some(MarkFinishedModal {
             title,
-            author: "Unknown Author".to_string(),
-            genre: "Non-Fiction".to_string(),
+            author,
+            genre,
             pages,
             rating: 5,
         });
@@ -1654,15 +1668,19 @@ impl<'a> PdfViewerApp<'a> {
                                 let tr_t = truncate_ellipsis(&bk.title, (rw as f32 - 102.0 * s).max(60.0), small_sz, true);
                                 draw_shaped_text_clipped(buffer, buf_w, buf_h, bx + pad + 10, ry + 7, bx + pad + rw as i32 - 86, list_y, list_y + list_h as i32, &tr_t, small_sz, pal.fg, false);
                                 let meta = format!("{} • {}", bk.author, bk.genre);
-                                let tr_m = truncate_ellipsis(&meta, (rw as f32 - 102.0 * s).max(60.0), tiny_sz, false);
-                                draw_shaped_text_clipped(buffer, buf_w, buf_h, bx + pad + 10, ry + 27, bx + pad + rw as i32 - 86, list_y, list_y + list_h as i32, &tr_m, tiny_sz, pal.muted, false);
+                                let tr_m = truncate_ellipsis(&meta, (rw as f32 - 134.0 * s).max(60.0), tiny_sz, false);
+                                draw_shaped_text_clipped(buffer, buf_w, buf_h, bx + pad + 10, ry + 27, bx + pad + rw as i32 - (118.0 * s).round() as i32, list_y, list_y + list_h as i32, &tr_m, tiny_sz, pal.muted, false);
 
-                                // 5 Gold Star Rating + Finish Date on right
+                                // 5 Gold Star Rating + Finish Date (& Time) on right
                                 for si in 0..5u8 {
                                     let sx = bx + pad + rw as i32 - 78 + (si as i32 * 14);
                                     draw_icon(buffer, buf_w, buf_h, UiIcon::Star, sx, ry + 8, 11, if si < bk.rating { pal.bookmark } else { pal.border });
                                 }
-                                let dt = format_pretty_date(&bk.finish_date);
+                                let dt = if bk.finish_time.trim().is_empty() {
+                                    format_pretty_date(&bk.finish_date)
+                                } else {
+                                    format!("{} • {}", format_pretty_date(&bk.finish_date), bk.finish_time)
+                                };
                                 let dtw = measure_text(&dt, tiny_sz, false);
                                 draw_text(buffer, buf_w, buf_h, bx + pad + rw as i32 - 10 - dtw.round() as i32, ry + 27, &dt, tiny_sz, pal.muted, false);
                             }
@@ -2355,7 +2373,7 @@ impl<'a> PdfViewerApp<'a> {
             }
             MarkFinishedHit::Save => {
                 if let Some(mf) = self.mark_finished_modal.take() {
-                    let (y, m, d, _, _) = now_civil(self.vault_data.prayer.tz_offset_min);
+                    let (y, m, d, hr, mn) = now_civil(self.vault_data.prayer.tz_offset_min);
                     self.vault_data.finished_epubs.insert(
                         0,
                         FinishedEpub {
@@ -2363,6 +2381,7 @@ impl<'a> PdfViewerApp<'a> {
                             author: mf.author,
                             genre: if mf.genre.trim().is_empty() { "General".to_string() } else { mf.genre.trim().to_string() },
                             finish_date: format_ymd(y, m, d),
+                            finish_time: format!("{hr:02}:{mn:02}"),
                             pages: mf.pages,
                             rating: mf.rating.clamp(1, 5),
                         },
@@ -2475,9 +2494,9 @@ mod tests {
         app.pomodoro_cycles_done = 3;
         app.vault_data.epub_daily_pages.insert(today.clone(), 35);
         app.vault_data.finished_epubs = vec![
-            FinishedEpub { title: "Designing Data-Intensive Applications".into(), author: "Martin Kleppmann".into(), genre: "Engineering".into(), finish_date: format!("{y:04}-{m:02}-18"), pages: 616, rating: 5 },
-            FinishedEpub { title: "Clean Architecture".into(), author: "Robert C. Martin".into(), genre: "Software Design".into(), finish_date: format!("{y:04}-{m:02}-04"), pages: 432, rating: 5 },
-            FinishedEpub { title: "A Philosophy of Software Design".into(), author: "John Ousterhout".into(), genre: "Computer Science".into(), finish_date: format!("{y:04}-10-22"), pages: 190, rating: 5 },
+            FinishedEpub { title: "Designing Data-Intensive Applications".into(), author: "Martin Kleppmann".into(), genre: "Engineering".into(), finish_date: format!("{y:04}-{m:02}-18"), finish_time: "21:15".into(), pages: 616, rating: 5 },
+            FinishedEpub { title: "Clean Architecture".into(), author: "Robert C. Martin".into(), genre: "Software Design".into(), finish_date: format!("{y:04}-{m:02}-04"), finish_time: "18:40".into(), pages: 432, rating: 5 },
+            FinishedEpub { title: "A Philosophy of Software Design".into(), author: "John Ousterhout".into(), genre: "Computer Science".into(), finish_date: format!("{y:04}-10-22"), finish_time: "22:05".into(), pages: 190, rating: 5 },
         ];
 
         let (w, h) = (1280u32, 1100u32);

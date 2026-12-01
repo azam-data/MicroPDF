@@ -3922,6 +3922,7 @@ By probing image headers during layout and decoding visible figures into a bound
                 publisher: None,
                 language: None,
                 description: None,
+                genre: None,
                 cover_image_key: None,
                 toc: many_toc,
             }),
@@ -4219,6 +4220,158 @@ By probing image headers during layout and decoding visible figures into a bound
         let anim = app.page_turn_anim.as_ref().expect("CBZ single-page step must trigger spread curl");
         assert!(anim.prev_spread.is_some());
         assert_eq!(anim.direction, -1, "RTL Manga next-page visual curl sweeps left-to-right (-1)");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_tier3_v18_fixes_comprehensive() {
+        use super::markdown_view::MarkdownHit;
+        use super::overlays::OverlayHit;
+        use super::state::{
+            LandingPageMode, MenuCategory, PdfViewerApp, QuranPaneKind, ReadingFilter, SessionConfig,
+        };
+        use super::theme::{DocKind, UiThemeMode};
+
+        // 1. #8 Config encryption defaults to ON & slot preferences roundtrip in INI
+        let def_cfg = SessionConfig::default();
+        assert!(def_cfg.encrypt_config, "encrypt_config must default to true");
+        assert_eq!(
+            def_cfg.quran_pane_slots,
+            [QuranPaneKind::Arabic, QuranPaneKind::Translation, QuranPaneKind::Tafsir]
+        );
+
+        let Ok(engine) = crate::engine::PdfEngine::new() else {
+            return;
+        };
+        let mut app = PdfViewerApp::new(&engine, None).expect("init empty app");
+        assert!(app.encrypt_config, "App encrypt_config must default to true");
+
+        // 2. #5 Clean startup: Classic landing page, Today hidden, NO password modal opened on startup
+        assert_eq!(app.landing_page_mode, LandingPageMode::Classic);
+        assert!(app.vault_stealth_hidden);
+        assert!(!app.showing_today_tab);
+        assert!(app.vault_modal.is_none());
+        assert!(app.menu_item_enabled(MenuCategory::Help, 4), "Landing Page menu item must always be enabled");
+
+        let tmp = std::env::temp_dir().join(format!("micropdf_v18_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        app.custom_session_ini_path = Some(tmp.join("test_session.ini"));
+
+        // 3. #2 Dark/Light UI toggle automatically pairs NightAmber / PaperEInk reading mode
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.reading_filter = ReadingFilter::Normal;
+        app.toggle_ui_theme_mode();
+        assert_eq!(app.ui_theme_mode, UiThemeMode::Dark);
+        assert_eq!(app.reading_filter, ReadingFilter::NightAmber);
+        app.toggle_ui_theme_mode();
+        assert_eq!(app.ui_theme_mode, UiThemeMode::Light);
+        assert_eq!(app.reading_filter, ReadingFilter::PaperEInk);
+
+        // 4. #3 Classic Welcome buttons work when landing page is shown (Open, Favorites, Recent)
+        app.landing_page_mode = LandingPageMode::Classic;
+        app.showing_landing_tab = true;
+        let rec_pdf = tmp.join("recent.pdf");
+        engine.create_sample_pdf(&rec_pdf, 1).expect("sample pdf");
+        app.recent_files = vec![rec_pdf.clone()];
+        let (_, hits) = app.layout_welcome(1280, 900, 56, 26, 1.0);
+        let open_btn = hits.iter().find(|h| h.hit == OverlayHit::WelcomeOpen).expect("WelcomeOpen hit");
+        let fav_btn = hits.iter().find(|h| h.hit == OverlayHit::WelcomeFavorites).expect("WelcomeFavorites hit");
+        let rec_btn = hits.iter().find(|h| h.hit == OverlayHit::WelcomeRecent(0)).expect("WelcomeRecent hit");
+        assert_eq!(
+            app.hit_test_welcome(open_btn.x as f64 + 8.0, open_btn.y as f64 + 8.0, 1280, 900, 56, 26, 1.0),
+            Some(OverlayHit::WelcomeOpen)
+        );
+        assert_eq!(
+            app.hit_test_welcome(fav_btn.x as f64 + 8.0, fav_btn.y as f64 + 8.0, 1280, 900, 56, 26, 1.0),
+            Some(OverlayHit::WelcomeFavorites)
+        );
+        assert_eq!(
+            app.hit_test_welcome(rec_btn.x as f64 + 8.0, rec_btn.y as f64 + 8.0, 1280, 900, 56, 26, 1.0),
+            Some(OverlayHit::WelcomeRecent(0))
+        );
+
+        // 5. #1 PDF multi-line reading-order selection from middle of line 1 onto line 2
+        let md_text = "First line alpha beta gamma delta\n\nSecond line epsilon zeta eta theta";
+        let md_parsed = crate::markdown::parse_markdown(md_text, "MultiLine");
+        let multi_pdf = tmp.join("multiline.pdf");
+        crate::markdown_pdf::export_markdown_to_pdf(
+            &engine.pdfium,
+            &md_parsed,
+            &multi_pdf,
+            crate::markdown_pdf::MdPdfPageSize::A4,
+        )
+        .expect("export pdf");
+        let loaded = engine.load_pdf_from_bytes_safe(std::fs::read(&multi_pdf).unwrap()).expect("load pdf");
+        let (sx, sy, ex, ey) = {
+            let pg = loaded.pages().get(0).expect("page 0");
+            let txt = pg.text().expect("text");
+            let txt_chars = txt.chars();
+            let chars: Vec<_> = txt_chars.iter().collect();
+            let c1 = &chars[chars.len() / 4];
+            let c2 = &chars[chars.len() * 3 / 4];
+            let b1 = c1.tight_bounds().unwrap_or_else(|_| c1.loose_bounds().unwrap());
+            let b2 = c2.tight_bounds().unwrap_or_else(|_| c2.loose_bounds().unwrap());
+            (
+                b1.left().value,
+                (b1.top().value + b1.bottom().value) * 0.5,
+                b2.right().value,
+                (b2.top().value + b2.bottom().value) * 0.5,
+            )
+        };
+        let rects = crate::engine::PdfEngine::collect_line_rects_between_points(&loaded, 0, sx, sy, ex, ey)
+            .expect("collect line rects");
+        assert!(!rects.is_empty());
+
+        // 6. #6 EPUB <dc:subject> genre parsing + Finish Page after last page + Vault Finish Logbook
+        let epub_path = tmp.join("book.epub");
+        let mut zw = crate::zip_mini::ZipWriter::new();
+        zw.add_stored("mimetype", b"application/epub+zip");
+        zw.add_deflated(
+            "META-INF/container.xml",
+            br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+        );
+        zw.add_deflated(
+            "OEBPS/content.opf",
+            br#"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>Test EPUB Book</dc:title>
+    <dc:creator>Ada Lovelace</dc:creator>
+    <dc:subject>History &amp; Philosophy</dc:subject>
+  </metadata>
+  <manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>"#,
+        );
+        zw.add_deflated(
+            "OEBPS/ch1.xhtml",
+            br#"<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Chapter 1</h1><p>Short readable text.</p></body></html>"#,
+        );
+        std::fs::write(&epub_path, zw.finish()).unwrap();
+
+        let parsed_epub = crate::epub::parse_epub_bytes(&std::fs::read(&epub_path).unwrap(), "book").expect("parse epub");
+        let bmeta = parsed_epub.book_meta.as_ref().expect("book_meta");
+        assert_eq!(bmeta.genre.as_deref(), Some("History & Philosophy"));
+
+        app.open_document_in_new_tab(epub_path.clone()).expect("open epub");
+        assert_eq!(app.active_doc_kind(), DocKind::Epub);
+        let mut buf = vec![0u32; 1280 * 900];
+        app.render_frame_into_buffer(&mut buf, 1280, 900, 1.0);
+        let cache = app.md_layout.as_ref().expect("md_layout built");
+        assert!(cache.book_pages.last().is_some_and(|p| p.is_finish_page), "Last EPUB page must be the Finish page");
+
+        app.handle_markdown_click(MarkdownHit::EpubFinishStar(4));
+        assert_eq!(app.epub_finish_rating, 4);
+        app.vault_unlocked = true;
+        app.handle_markdown_click(MarkdownHit::EpubMarkFinished);
+        assert_eq!(app.vault_data.finished_epubs.len(), 1);
+        let logged = &app.vault_data.finished_epubs[0];
+        assert_eq!(logged.title, "Test EPUB Book");
+        assert_eq!(logged.author, "Ada Lovelace");
+        assert_eq!(logged.genre, "History & Philosophy");
+        assert_eq!(logged.rating, 4);
+        assert!(!logged.finish_time.is_empty());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

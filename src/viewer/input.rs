@@ -254,6 +254,48 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    /// Converts screen drag endpoints `(sx1, sy1) -> (sx2, sy2)` into ordered PDF coordinates
+    /// `(page_idx, (pt1_x, pt1_y), (pt2_x, pt2_y))` without collapsing into a rectangle.
+    pub(super) fn screen_drag_to_pdf_endpoints(
+        &self,
+        sx1: f64,
+        sy1: f64,
+        sx2: f64,
+        sy2: f64,
+    ) -> Option<(u16, (f32, f32), (f32, f32))> {
+        let doc = self.doc.as_ref()?;
+        let (page_idx, (px, py, pw, ph)) = self.resolve_target_page_and_draw_rect(sx1, sy1);
+        let page = doc.pages().get(page_idx).ok()?;
+        if pw == 0 || ph == 0 {
+            return None;
+        }
+        let bx1 = (sx1 - px as f64).clamp(0.0, pw as f64) as i32;
+        let by1 = (sy1 - py as f64).clamp(0.0, ph as f64) as i32;
+        let bx2 = (sx2 - px as f64).clamp(0.0, pw as f64) as i32;
+        let by2 = (sy2 - py as f64).clamp(0.0, ph as f64) as i32;
+        if (bx2 - bx1).abs() < 3 && (by2 - by1).abs() < 3 {
+            return None;
+        }
+        let config = PdfRenderConfig::new()
+            .set_fixed_width(pw as i32)
+            .set_fixed_height(ph as i32);
+        let pts = match (
+            page.pixels_to_points(bx1, by1, &config),
+            page.pixels_to_points(bx2, by2, &config),
+        ) {
+            (Ok((x1, y1)), Ok((x2, y2))) => ((x1.value, y1.value), (x2.value, y2.value)),
+            _ => {
+                let page_w = page.width().value;
+                let page_h = page.height().value;
+                (
+                    ((bx1 as f32 / pw as f32) * page_w, (1.0 - by1 as f32 / ph as f32) * page_h),
+                    ((bx2 as f32 / pw as f32) * page_w, (1.0 - by2 as f32 / ph as f32) * page_h),
+                )
+            }
+        };
+        Some((page_idx, pts.0, pts.1))
+    }
+
     /// Resolves any internal destination or external URI link at screen coordinates `(sx, sy)`.
     pub(super) fn resolve_link_at_screen_pos(&self, sx: f64, sy: f64) -> Option<ResolvedLinkTarget> {
         let (page_idx, pt_x, pt_y) = self.screen_point_to_pdf_point(sx, sy)?;
@@ -566,6 +608,149 @@ impl<'a> PdfViewerApp<'a> {
             return 0;
         }
 
+        let char_count = trimmed.chars().count();
+        self.selected_text = trimmed;
+        self.selected_text_page = Some(page_idx);
+        self.selected_text_rects = line_rects;
+        char_count
+    }
+
+    /// Selects text flowing in reading order between two PDF points `(start_x, start_y)` and
+    /// `(end_x, end_y)`. Falls back to rectangular selection if the page has no text layer.
+    pub(super) fn select_text_between_points(
+        &mut self,
+        page_idx: u16,
+        start_x: f32,
+        start_y: f32,
+        end_x: f32,
+        end_y: f32,
+    ) -> usize {
+        self.ensure_page_char_boxes(page_idx);
+        let Some((cached_p, ref chars)) = self.cached_char_boxes else {
+            self.clear_text_selection();
+            return 0;
+        };
+        if cached_p != page_idx || chars.is_empty() {
+            self.clear_text_selection();
+            return 0;
+        }
+
+        let nearest_idx = |px: f32, py: f32| -> Option<usize> {
+            let mut best: Option<(usize, f32)> = None;
+            for (idx, item) in chars.iter().enumerate() {
+                let Some(b) = item.rect else {
+                    continue;
+                };
+                let l = b.left().value.min(b.right().value);
+                let r = b.left().value.max(b.right().value);
+                let bot = b.bottom().value.min(b.top().value);
+                let top = b.bottom().value.max(b.top().value);
+                let dx = if px < l {
+                    l - px
+                } else if px > r {
+                    px - r
+                } else {
+                    0.0
+                };
+                let dy = if py < bot {
+                    bot - py
+                } else if py > top {
+                    py - top
+                } else {
+                    0.0
+                };
+                let score = dx * dx + (dy * 3.5) * (dy * 3.5);
+                if best.map_or(true, |(_, d)| score < d) {
+                    best = Some((idx, score));
+                    if score == 0.0 {
+                        break;
+                    }
+                }
+            }
+            best.map(|(i, _)| i)
+        };
+
+        let (Some(i1), Some(i2)) = (nearest_idx(start_x, start_y), nearest_idx(end_x, end_y)) else {
+            return self.select_text_in_pdf_rect(
+                page_idx,
+                PdfRect::new_from_values(
+                    start_y.min(end_y),
+                    start_x.min(end_x),
+                    start_y.max(end_y),
+                    start_x.max(end_x),
+                ),
+            );
+        };
+        let (lo, hi) = if i1 <= i2 { (i1, i2) } else { (i2, i1) };
+
+        let mut text_out = String::new();
+        let mut line_rects: Vec<PdfRect> = Vec::new();
+        let mut prev_rect: Option<PdfRect> = None;
+
+        for item in &chars[lo..=hi] {
+            if item.ch == '\r' {
+                continue;
+            }
+            let Some(cb) = item.rect else {
+                if item.ch == '\n' && !text_out.ends_with('\n') && !text_out.is_empty() {
+                    text_out.push('\n');
+                }
+                continue;
+            };
+            if let Some(pr) = prev_rect {
+                let pr_mid_y = (pr.bottom().value + pr.top().value) * 0.5;
+                let cb_mid_y = (cb.bottom().value + cb.top().value) * 0.5;
+                let lh = (pr.top().value - pr.bottom().value).max(4.0);
+                if (pr_mid_y - cb_mid_y).abs() >= lh * 0.65 {
+                    if !text_out.ends_with('\n') && !text_out.is_empty() {
+                        text_out.push('\n');
+                    }
+                } else {
+                    let gap_x = cb.left().value - pr.right().value;
+                    let cw = (pr.right().value - pr.left().value).max(2.0);
+                    if gap_x > cw * 0.45
+                        && !text_out.ends_with(' ')
+                        && !text_out.ends_with('\n')
+                        && !item.ch.is_whitespace()
+                    {
+                        text_out.push(' ');
+                    }
+                }
+            }
+
+            text_out.push(item.ch);
+            if !item.ch.is_whitespace() {
+                prev_rect = Some(cb);
+            } else if line_rects.is_empty() {
+                continue;
+            }
+
+            if let Some(last) = line_rects.last_mut() {
+                let last_mid_y = (last.bottom().value + last.top().value) * 0.5;
+                let cb_mid_y = (cb.bottom().value + cb.top().value) * 0.5;
+                let lh = (last.top().value - last.bottom().value).max(4.0);
+                let gap_h = (cb.left().value - last.right().value)
+                    .max(last.left().value - cb.right().value);
+                if (last_mid_y - cb_mid_y).abs() < lh * 0.65 && gap_h < lh * 3.5 {
+                    *last = PdfRect::new_from_values(
+                        last.bottom().value.min(cb.bottom().value),
+                        last.left().value.min(cb.left().value),
+                        last.top().value.max(cb.top().value),
+                        last.right().value.max(cb.right().value),
+                    );
+                    continue;
+                }
+            }
+            if !item.ch.is_whitespace() {
+                line_rects.push(cb);
+            }
+        }
+
+        let trimmed = text_out.trim().to_string();
+        if trimmed.is_empty() || line_rects.is_empty() {
+            self.clear_text_selection();
+            return 0;
+        }
         let char_count = trimmed.chars().count();
         self.selected_text = trimmed;
         self.selected_text_page = Some(page_idx);
@@ -7144,6 +7329,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                         }
                     } else if new_hover.is_none() && self.is_showing_landing_page() {
                         if self.should_show_quran_landing() {
+                            self.update_quran_active_pane_hover(position.x, position.y, win_w, win_h, top_bars_h, status_bar_h, sf);
                             new_hover = self.hit_test_quran_landing(position.x, position.y, win_w, win_h, top_bars_h, status_bar_h, sf);
                         } else if let Some(oh) = self.hit_test_welcome(position.x, position.y, win_w, win_h, top_bars_h, status_bar_h, sf) {
                             new_hover = Some(UiHit::Overlay(oh));
@@ -7272,15 +7458,18 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                             if should_push {
                                 self.ink_stroke_screen_pts.push((px, py));
                             }
-                        } else if self.mouse_mode == MouseMode::Select && self.view_mode.is_page_view() {
-                            if let Some((page_idx, pdf_rect)) = self.screen_drag_to_pdf_rect(
-                                sx1,
-                                sy1,
-                                position.x,
-                                position.y,
-                                false,
-                            ) {
-                                self.select_text_in_pdf_rect(page_idx, pdf_rect);
+                        } else if matches!(
+                            self.mouse_mode,
+                            MouseMode::Select
+                                | MouseMode::Highlight
+                                | MouseMode::Underline
+                                | MouseMode::Strikethrough
+                        ) && self.view_mode.is_page_view()
+                        {
+                            if let Some((page_idx, (x1, y1), (x2, y2))) = self
+                                .screen_drag_to_pdf_endpoints(sx1, sy1, position.x, position.y)
+                            {
+                                self.select_text_between_points(page_idx, x1, y1, x2, y2);
                             }
                         }
                     }
@@ -8383,6 +8572,15 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                 if self.is_showing_landing_page() {
                     if state == ElementState::Pressed && button == MouseButton::Left {
                         if self.should_show_quran_landing() {
+                            self.update_quran_active_pane_hover(
+                                self.cursor_pos.0,
+                                self.cursor_pos.1,
+                                win_w,
+                                win_h,
+                                top_bars_h,
+                                status_bar_h,
+                                scale_factor,
+                            );
                             match self.hit_test_quran_landing(
                                 self.cursor_pos.0,
                                 self.cursor_pos.1,
@@ -9638,7 +9836,123 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                                     }
                                 }
                                 let allow_click = self.mouse_mode == MouseMode::StampImage;
-                                if let Some((page_idx, pdf_rect)) = self.screen_drag_to_pdf_rect(
+                                if matches!(
+                                    self.mouse_mode,
+                                    MouseMode::Select
+                                        | MouseMode::Highlight
+                                        | MouseMode::Underline
+                                        | MouseMode::Strikethrough
+                                ) {
+                                    if let Some((page_idx, (x1, y1), (x2, y2))) =
+                                        self.screen_drag_to_pdf_endpoints(sx1, sy1, sx2, sy2)
+                                    {
+                                        match self.mouse_mode {
+                                            MouseMode::Select => {
+                                                let count = self.select_text_between_points(
+                                                    page_idx, x1, y1, x2, y2,
+                                                );
+                                                if count > 0 {
+                                                    self.status_notice = Some(format!(
+                                                        "Selected {count} character(s) on Page {} — Ctrl/Cmd+C to copy",
+                                                        page_idx + 1
+                                                    ));
+                                                } else {
+                                                    self.clear_text_selection();
+                                                }
+                                            }
+                                            MouseMode::Highlight => {
+                                                self.clear_text_selection();
+                                                let color = self.annotation_color;
+                                                self.push_undo_snapshot();
+                                                if let Some(doc) = self.doc.as_mut() {
+                                                    match PdfEngine::highlight_text_between_points_with_color(
+                                                        doc, page_idx, x1, y1, x2, y2, color,
+                                                    ) {
+                                                        Ok(count) if count > 0 => {
+                                                            self.has_unsaved_edits = true;
+                                                            self.invalidate_page_caches();
+                                                            self.thumbnail_cache.remove(&page_idx);
+                                                            self.status_notice = Some(format!(
+                                                                "Highlighted {count} line(s) ({}) on Page {}",
+                                                                color.label(),
+                                                                page_idx + 1
+                                                            ));
+                                                        }
+                                                        Ok(_) => {
+                                                            let _ = self.undo_stack.pop_back();
+                                                        }
+                                                        Err(e) => {
+                                                            let _ = self.undo_stack.pop_back();
+                                                            self.status_notice =
+                                                                Some(format!("Highlight error: {e}"));
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            MouseMode::Underline => {
+                                                self.clear_text_selection();
+                                                let color = self.annotation_color;
+                                                self.push_undo_snapshot();
+                                                if let Some(doc) = self.doc.as_mut() {
+                                                    match PdfEngine::underline_text_between_points(
+                                                        doc, page_idx, x1, y1, x2, y2, color,
+                                                    ) {
+                                                        Ok(count) if count > 0 => {
+                                                            self.has_unsaved_edits = true;
+                                                            self.invalidate_page_caches();
+                                                            self.thumbnail_cache.remove(&page_idx);
+                                                            self.status_notice = Some(format!(
+                                                                "Underlined {count} line(s) ({}) on Page {}",
+                                                                color.label(),
+                                                                page_idx + 1
+                                                            ));
+                                                        }
+                                                        Ok(_) => {
+                                                            let _ = self.undo_stack.pop_back();
+                                                        }
+                                                        Err(e) => {
+                                                            let _ = self.undo_stack.pop_back();
+                                                            self.status_notice =
+                                                                Some(format!("Underline error: {e}"));
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            MouseMode::Strikethrough => {
+                                                self.clear_text_selection();
+                                                let color = self.annotation_color;
+                                                self.push_undo_snapshot();
+                                                if let Some(doc) = self.doc.as_mut() {
+                                                    match PdfEngine::strikeout_text_between_points(
+                                                        doc, page_idx, x1, y1, x2, y2, color,
+                                                    ) {
+                                                        Ok(count) if count > 0 => {
+                                                            self.has_unsaved_edits = true;
+                                                            self.invalidate_page_caches();
+                                                            self.thumbnail_cache.remove(&page_idx);
+                                                            self.status_notice = Some(format!(
+                                                                "Strikethrough {count} line(s) ({}) on Page {}",
+                                                                color.label(),
+                                                                page_idx + 1
+                                                            ));
+                                                        }
+                                                        Ok(_) => {
+                                                            let _ = self.undo_stack.pop_back();
+                                                        }
+                                                        Err(e) => {
+                                                            let _ = self.undo_stack.pop_back();
+                                                            self.status_notice =
+                                                                Some(format!("Strikethrough error: {e}"));
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    } else {
+                                        self.clear_text_selection();
+                                    }
+                                } else if let Some((page_idx, pdf_rect)) = self.screen_drag_to_pdf_rect(
                                     sx1,
                                     sy1,
                                     sx2,
@@ -9646,103 +9960,11 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                                     allow_click,
                                 ) {
                                     match self.mouse_mode {
-                                        MouseMode::Hand => {}
-                                        MouseMode::Select => {
-                                            let count =
-                                                self.select_text_in_pdf_rect(page_idx, pdf_rect);
-                                            if count > 0 {
-                                                self.status_notice = Some(format!(
-                                                    "Selected {count} character(s) on Page {} — Ctrl/Cmd+C to copy",
-                                                    page_idx + 1
-                                                ));
-                                            } else {
-                                                self.clear_text_selection();
-                                            }
-                                        }
-                                        MouseMode::Highlight => {
-                                            let color = self.annotation_color;
-                                            self.push_undo_snapshot();
-                                            if let Some(doc) = self.doc.as_mut() {
-                                                match PdfEngine::highlight_text_in_rect_with_color(
-                                                    doc, page_idx, pdf_rect, color,
-                                                ) {
-                                                    Ok(count) if count > 0 => {
-                                                        self.has_unsaved_edits = true;
-                                                        self.invalidate_page_caches();
-                                                        self.thumbnail_cache.remove(&page_idx);
-                                                        self.status_notice = Some(format!(
-                                                            "Highlighted {count} region(s) ({}) on Page {}",
-                                                            color.label(),
-                                                            page_idx + 1
-                                                        ));
-                                                    }
-                                                    Ok(_) => {
-                                                        let _ = self.undo_stack.pop_back();
-                                                    }
-                                                    Err(e) => {
-                                                        let _ = self.undo_stack.pop_back();
-                                                        self.status_notice =
-                                                            Some(format!("Highlight error: {e}"));
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        MouseMode::Underline => {
-                                            let color = self.annotation_color;
-                                            self.push_undo_snapshot();
-                                            if let Some(doc) = self.doc.as_mut() {
-                                                match PdfEngine::underline_text_in_rect(
-                                                    doc, page_idx, pdf_rect, color,
-                                                ) {
-                                                    Ok(count) if count > 0 => {
-                                                        self.has_unsaved_edits = true;
-                                                        self.invalidate_page_caches();
-                                                        self.thumbnail_cache.remove(&page_idx);
-                                                        self.status_notice = Some(format!(
-                                                            "Underlined {count} region(s) ({}) on Page {}",
-                                                            color.label(),
-                                                            page_idx + 1
-                                                        ));
-                                                    }
-                                                    Ok(_) => {
-                                                        let _ = self.undo_stack.pop_back();
-                                                    }
-                                                    Err(e) => {
-                                                        let _ = self.undo_stack.pop_back();
-                                                        self.status_notice =
-                                                            Some(format!("Underline error: {e}"));
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        MouseMode::Strikethrough => {
-                                            let color = self.annotation_color;
-                                            self.push_undo_snapshot();
-                                            if let Some(doc) = self.doc.as_mut() {
-                                                match PdfEngine::strikeout_text_in_rect(
-                                                    doc, page_idx, pdf_rect, color,
-                                                ) {
-                                                    Ok(count) if count > 0 => {
-                                                        self.has_unsaved_edits = true;
-                                                        self.invalidate_page_caches();
-                                                        self.thumbnail_cache.remove(&page_idx);
-                                                        self.status_notice = Some(format!(
-                                                            "Strikethrough {count} region(s) ({}) on Page {}",
-                                                            color.label(),
-                                                            page_idx + 1
-                                                        ));
-                                                    }
-                                                    Ok(_) => {
-                                                        let _ = self.undo_stack.pop_back();
-                                                    }
-                                                    Err(e) => {
-                                                        let _ = self.undo_stack.pop_back();
-                                                        self.status_notice =
-                                                            Some(format!("Strikethrough error: {e}"));
-                                                    }
-                                                }
-                                            }
-                                        }
+                                        MouseMode::Hand
+                                        | MouseMode::Select
+                                        | MouseMode::Highlight
+                                        | MouseMode::Underline
+                                        | MouseMode::Strikethrough => {}
                                         MouseMode::RectShape => {
                                             let color = self.annotation_color;
                                             self.push_undo_snapshot();
@@ -9918,6 +10140,19 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                 }
                 if self.showing_today_tab && self.vault_unlocked && self.handle_today_key(&event) {
                     return;
+                }
+                if self.is_showing_landing_page() && self.should_show_quran_landing() && !self.has_blocking_modal() {
+                    if let Some(w) = self.window.as_ref() {
+                        let sz = w.inner_size();
+                        let win_w = sz.width.max(1);
+                        let win_h = sz.height.max(1);
+                        let sf = self.effective_scale_factor(w.scale_factor());
+                        let top_bars_h = self.top_bars_height_px(sf).min(win_h.saturating_sub(32));
+                        let status_bar_h = self.status_bar_height_px(sf).min(win_h.saturating_sub(top_bars_h));
+                        if self.handle_quran_key(&event, win_w, win_h, top_bars_h, status_bar_h, sf) {
+                            return;
+                        }
+                    }
                 }
                 if event.state == ElementState::Pressed {
                     let text_ref = event.text.as_deref();

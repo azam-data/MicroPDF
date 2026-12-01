@@ -214,7 +214,7 @@ impl MenuCategory {
                 "Bookmark Import Format (.txt)",
                 "UI Skin: Classic / Distinct",
                 "Landing Page: Classic / Quran (Ampara)",
-                "Today Tab Password...",
+                "Open Today View / Password...",
                 "About MicroPDF",
             ],
         }
@@ -766,6 +766,7 @@ pub(super) struct SessionConfig {
     pub(super) favorites: crate::favorites::FavoritesTree,
     pub(super) landing_page_mode: LandingPageMode,
     pub(super) vault_setup_dismissed: bool,
+    pub(super) quran_pane_slots: [QuranPaneKind; 3],
 }
 
 impl Default for SessionConfig {
@@ -791,10 +792,15 @@ impl Default for SessionConfig {
             show_toolbar: true,
             toolbar_config: ToolbarConfig::default(),
             hf_profiles: Vec::new(),
-            encrypt_config: false,
+            encrypt_config: true,
             favorites: crate::favorites::FavoritesTree::default(),
             landing_page_mode: LandingPageMode::Classic,
             vault_setup_dismissed: false,
+            quran_pane_slots: [
+                QuranPaneKind::Arabic,
+                QuranPaneKind::Translation,
+                QuranPaneKind::Tafsir,
+            ],
         }
     }
 }
@@ -1118,6 +1124,40 @@ pub(super) enum QuranLang {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum QuranPaneKind {
+    Arabic,
+    Translation,
+    Tafsir,
+}
+
+impl QuranPaneKind {
+    pub(super) fn to_code(self) -> &'static str {
+        match self {
+            Self::Arabic => "ar",
+            Self::Translation => "tr",
+            Self::Tafsir => "tf",
+        }
+    }
+
+    pub(super) fn from_code(s: &str) -> Option<Self> {
+        match s.trim() {
+            "ar" => Some(Self::Arabic),
+            "tr" => Some(Self::Translation),
+            "tf" => Some(Self::Tafsir),
+            _ => None,
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Arabic => "Arabic",
+            Self::Translation => "Translation",
+            Self::Tafsir => "Tafsir",
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum HomeFocusField {
     None,
     TodoInput,
@@ -1228,6 +1268,7 @@ pub(super) enum QuranHit {
     TransScroll,
     TafsirScroll,
     LibraryScroll,
+    SwapPaneSlot(QuranPaneKind, usize),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -1994,6 +2035,11 @@ pub struct PdfViewerApp<'a> {
     pub(super) quran_arabic_frac: f32,
     pub(super) quran_split_ratio: f32,
     pub(super) quran_drag_splitter: Option<QuranSplitter>,
+    pub(super) quran_pane_slots: [QuranPaneKind; 3],
+    pub(super) quran_active_pane: QuranPaneKind,
+    pub(super) pending_finished_epub: Option<crate::vault::FinishedEpub>,
+    pub(super) epub_finish_rating: u8,
+    pub(super) epub_finish_saved_key: Option<PathBuf>,
     /// Declared in strict drop order: `surface` drops first, then `context`, then `window`.
     pub(super) surface: Option<Surface<Rc<Window>, Rc<Window>>>,
     pub(super) context: Option<SoftContext<Rc<Window>>>,
@@ -2005,6 +2051,21 @@ impl<'a> PdfViewerApp<'a> {
     pub(super) fn ui_theme(&self) -> UiTheme {
         self.ui_theme_mode
             .theme_for(self.ui_skin, self.active_doc_kind())
+    }
+
+    pub(super) fn toggle_ui_theme_mode(&mut self) {
+        self.ui_theme_mode = self.ui_theme_mode.toggle();
+        self.reading_filter = match self.ui_theme_mode {
+            UiThemeMode::Dark => ReadingFilter::NightAmber,
+            UiThemeMode::Light => ReadingFilter::PaperEInk,
+        };
+        self.invalidate_page_caches();
+        self.save_session_to_ini();
+        self.status_notice = Some(format!(
+            "UI Theme: {} • Reading Mode: {}",
+            self.ui_theme_mode.label(),
+            self.reading_filter.label()
+        ));
     }
 
     pub(super) fn active_doc_kind(&self) -> DocKind {
@@ -2313,7 +2374,7 @@ impl<'a> PdfViewerApp<'a> {
             pending_restore_tabs: Vec::new(),
             pending_restore_active_tab: 0,
             custom_session_ini_path: None,
-            encrypt_config: false,
+            encrypt_config: true,
             favorites: crate::favorites::FavoritesTree::default(),
             favorites_modal: None,
             single_instance_listener: None,
@@ -2418,7 +2479,7 @@ impl<'a> PdfViewerApp<'a> {
             vault_data: crate::vault::VaultData::default(),
             vault_key: None,
             vault_unlocked: false,
-            vault_stealth_hidden: false,
+            vault_stealth_hidden: true,
             showing_today_tab: false,
             showing_landing_tab: false,
             vault_modal: None,
@@ -2468,6 +2529,15 @@ impl<'a> PdfViewerApp<'a> {
             quran_arabic_frac: 0.36,
             quran_split_ratio: 0.48,
             quran_drag_splitter: None,
+            quran_pane_slots: [
+                QuranPaneKind::Arabic,
+                QuranPaneKind::Translation,
+                QuranPaneKind::Tafsir,
+            ],
+            quran_active_pane: QuranPaneKind::Arabic,
+            pending_finished_epub: None,
+            epub_finish_rating: 5,
+            epub_finish_saved_key: None,
             surface: None,
             context: None,
             window: None,
@@ -2683,6 +2753,12 @@ impl<'a> PdfViewerApp<'a> {
         out.push_str(&format!("encrypt_config={}\n", if cfg.encrypt_config { 1 } else { 0 }));
         out.push_str(&format!("landing_page={}\n", cfg.landing_page_mode.to_ini_str()));
         out.push_str(&format!(
+            "quran_slots={},{},{}\n",
+            cfg.quran_pane_slots[0].to_code(),
+            cfg.quran_pane_slots[1].to_code(),
+            cfg.quran_pane_slots[2].to_code(),
+        ));
+        out.push_str(&format!(
             "vault_setup_dismissed={}\n",
             if cfg.vault_setup_dismissed { 1 } else { 0 }
         ));
@@ -2793,6 +2869,18 @@ impl<'a> PdfViewerApp<'a> {
                 cfg.encrypt_config = v == "1" || v.eq_ignore_ascii_case("true");
             } else if let Some(val) = line.strip_prefix("landing_page=") {
                 cfg.landing_page_mode = LandingPageMode::from_ini_str(val);
+            } else if let Some(val) = line.strip_prefix("quran_slots=") {
+                let parts: Vec<QuranPaneKind> = val
+                    .split(',')
+                    .filter_map(QuranPaneKind::from_code)
+                    .collect();
+                if parts.len() == 3
+                    && parts[0] != parts[1]
+                    && parts[1] != parts[2]
+                    && parts[0] != parts[2]
+                {
+                    cfg.quran_pane_slots = [parts[0], parts[1], parts[2]];
+                }
             } else if let Some(val) = line.strip_prefix("vault_setup_dismissed=") {
                 let v = val.trim();
                 cfg.vault_setup_dismissed = v == "1" || v.eq_ignore_ascii_case("true");
@@ -3130,6 +3218,7 @@ impl<'a> PdfViewerApp<'a> {
             favorites: self.favorites.clone(),
             landing_page_mode: self.landing_page_mode,
             vault_setup_dismissed: self.vault_setup_dismissed,
+            quran_pane_slots: self.quran_pane_slots,
             epub_prefs: self.epub_prefs.clone(),
             comic_prefs: self.comic_prefs.clone(),
             md_code_font_px: self.md_code_font_px,
@@ -3200,6 +3289,7 @@ impl<'a> PdfViewerApp<'a> {
         self.show_toolbar = cfg.show_toolbar;
         self.encrypt_config = was_encrypted || cfg.encrypt_config;
         self.landing_page_mode = cfg.landing_page_mode;
+        self.quran_pane_slots = cfg.quran_pane_slots;
         self.vault_setup_dismissed = cfg.vault_setup_dismissed;
         self.favorites = cfg.favorites;
         self.epub_prefs = cfg.epub_prefs;
