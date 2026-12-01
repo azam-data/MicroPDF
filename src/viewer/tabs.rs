@@ -182,6 +182,9 @@ impl<'a> PdfViewerApp<'a> {
     /// Loads `path` into the current tab (or creates the first tab on startup).
     /// If `path` is encrypted and requires a password, enters `InputMode::PasswordPrompt` (3 attempts) instead of failing.
     pub fn load_document(&mut self, path: PathBuf) -> Result<()> {
+        self.showing_today_tab = false;
+        self.showing_landing_tab = false;
+        self.drop_quran_if_unused();
         match self.load_document_with_password(path.clone(), None) {
             Ok(()) => Ok(()),
             Err(e) if PdfEngine::is_password_error(&e) => {
@@ -317,8 +320,11 @@ impl<'a> PdfViewerApp<'a> {
         self.request_redraw();
     }
 
-    pub(super) fn reload_active_markdown(&mut self) -> bool {
+    pub(super) fn reload_active_markdown(&mut self, force: bool) -> bool {
         if !self.is_markdown_tab() || self.file_path.as_os_str().is_empty() {
+            return false;
+        }
+        if !force && self.has_unsaved_edits {
             return false;
         }
         let fallback = self
@@ -506,6 +512,24 @@ impl<'a> PdfViewerApp<'a> {
         self.md_doc_gen = self.md_doc_gen.wrapping_add(1);
         self.md_layout = None;
         self.md_active_hits.clear();
+        self.epub_finish_saved_key = None;
+        self.epub_finish_rating = self
+            .markdown_doc
+            .as_ref()
+            .and_then(|d| d.book_meta.as_ref().map(|m| m.title.trim()))
+            .filter(|t| !t.is_empty())
+            .and_then(|title| {
+                if self.vault_unlocked {
+                    self.vault_data
+                        .finished_epubs
+                        .iter()
+                        .find(|b| b.title.eq_ignore_ascii_case(title))
+                        .map(|b| b.rating.clamp(1, 5))
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(5);
 
         self.record_recent_file(&path);
 
@@ -873,6 +897,9 @@ impl<'a> PdfViewerApp<'a> {
     /// Opens `path` in a brand-new tab and switches to it immediately, freeing the previous tab's bitmaps.
     /// If `path` is encrypted and requires a password, enters `InputMode::PasswordPrompt` (3 attempts).
     pub fn open_document_in_new_tab(&mut self, path: PathBuf) -> Result<()> {
+        self.showing_today_tab = false;
+        self.showing_landing_tab = false;
+        self.drop_quran_if_unused();
         if self.tabs.is_empty() {
             return self.load_document(path);
         }
@@ -1125,9 +1152,20 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn switch_to_tab(&mut self, target_idx: usize) {
-        if target_idx >= self.tabs.len() || target_idx == self.active_tab {
+        let was_special = self.showing_today_tab || self.showing_landing_tab;
+        self.showing_today_tab = false;
+        self.showing_landing_tab = false;
+        self.drop_quran_if_unused();
+        if target_idx >= self.tabs.len() || (target_idx == self.active_tab && !was_special) {
             self.show_tab_list_popover = false;
             self.tab_context_menu = None;
+            return;
+        }
+        if target_idx == self.active_tab && was_special {
+            self.show_tab_list_popover = false;
+            self.tab_context_menu = None;
+            self.update_title_bar();
+            self.request_redraw();
             return;
         }
         self.sync_active_tab_to_slot();
@@ -1370,9 +1408,10 @@ impl<'a> PdfViewerApp<'a> {
             self.visible_tab_indices().len()
         };
         let num_tabs = vis_count_total.max(1);
-        let pad_l = (8.0 * s).round() as i32;
-        let pad_r = (8.0 * s).round() as i32;
         let tab_gap = (3.0 * s).round() as i32;
+        let pinned_w = if self.vault_unlocked { (82.0 * s).round() as i32 + tab_gap } else { 0 };
+        let pad_l = (8.0 * s).round() as i32 + pinned_w;
+        let pad_r = (8.0 * s).round() as i32;
         let plus_w = (26.0 * s).round() as u32;
         let list_lbl = if self.tabs.len() > 1 {
             format!("{} ▾", self.tabs.len())
@@ -1554,6 +1593,25 @@ impl<'a> PdfViewerApp<'a> {
         let arr_ic = (11.0 * s).round() as u32;
 
         let vis_tabs = self.visible_tab_indices();
+        if self.vault_unlocked {
+            let pin_x = (8.0 * s).round() as i32;
+            let pin_w = (82.0 * s).round() as u32;
+            let pin_active = self.showing_today_tab;
+            let pin_hov = self.hovered_widget == Some(UiHit::TodayTab);
+            if pin_active {
+                super::ui_draw::fill_top_rounded_rect(buffer, buf_w, buf_h, pin_x, tab_y, pin_w, tab_h, rad, theme.tab_active_bg);
+                super::ui_draw::stroke_rounded_rect(buffer, buf_w, buf_h, pin_x, tab_y, pin_w, tab_h.saturating_sub(1), rad, theme.tab_active_border);
+                fill_rect_clipped(buffer, buf_w, buf_h, pin_x + 1, tab_y + tab_h as i32 - 2, pin_w.saturating_sub(2), 2, theme.tab_active_bg);
+                super::ui_draw::fill_rounded_rect(buffer, buf_w, buf_h, pin_x + 6, tab_y, pin_w.saturating_sub(12), 2, 1.0, theme.accent);
+            } else if pin_hov {
+                super::ui_draw::fill_top_rounded_rect(buffer, buf_w, buf_h, pin_x, tab_y + 1, pin_w, tab_h.saturating_sub(2), rad, theme.tab_hover_bg);
+            }
+            let pin_lbl = "Today";
+            let text_col = if pin_active { theme.text_primary } else { theme.text_secondary };
+            let dot_r = (3.5 * s).clamp(2.5, 4.5);
+            super::ui_draw::fill_circle_aa(buffer, buf_w, buf_h, pin_x as f32 + 12.0, tab_y as f32 + (tab_h as f32) * 0.5, dot_r, theme.accent);
+            super::ui_draw::draw_text_vcenter(buffer, buf_w, buf_h, pin_x + 21, tab_y, tab_h, pin_x + pin_w as i32 - 6, pin_lbl, font_sz, text_col, pin_active);
+        }
         // Scroll arrows `<` and `>` only when tabs overflow the window width
         if overflowing {
             let can_left = vis_start > 0;
@@ -1586,7 +1644,7 @@ impl<'a> PdfViewerApp<'a> {
         let mut cur_x = strip_x;
         for vis_pos in vis_start..vis_end {
             let idx = if vis_tabs.is_empty() { 0 } else { vis_tabs[vis_pos] };
-            let is_active = idx == self.active_tab;
+            let is_active = !self.showing_today_tab && !self.showing_landing_tab && idx == self.active_tab;
             let is_tab_hov = matches!(
                 self.hovered_widget,
                 Some(UiHit::Tab(i)) | Some(UiHit::TabFavorite(i)) | Some(UiHit::TabClose(i)) if i == idx
@@ -1794,6 +1852,13 @@ impl<'a> PdfViewerApp<'a> {
             return None;
         }
         let s = scale_factor as f32;
+        if self.vault_unlocked {
+            let pin_x = (8.0 * s).round() as i32;
+            let pin_w = (82.0 * s).round() as i32;
+            if ix >= pin_x && ix < pin_x + pin_w {
+                return Some(TabBarHit::TodayTab);
+            }
+        }
         let (
             overflowing,
             vis_start,

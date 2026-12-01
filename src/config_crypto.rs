@@ -1,24 +1,23 @@
-//! Pure-Rust authenticated encryption (ChaCha20 + HMAC-SHA256) for `micropdf.ini`.
+//! Pure-Rust portable obfuscation (ChaCha20 + HMAC-SHA256) for `micropdf.ini`.
 //!
 //! Zero external Cargo dependencies: implements RFC 7539 ChaCha20, FIPS 180-4 SHA-256,
 //! RFC 2104 HMAC-SHA256, and RFC 4648 Base64 directly in ~220 lines of Rust.
+//! Uses a built-in portable key so settings open across USB drives/PCs without a prompt
+//! (casual Notepad scrambling, not password-backed secrecy; use `micropdf_vault.enc` for
+//! Argon2id password protection).
 //!
-//! Encrypted payloads use the prefix `MPDFCFG1:` followed by Base64 of:
+//! Obfuscated payloads use the prefix `MPDFCFG1:` followed by Base64 of:
 //! `12-byte random nonce || 32-byte HMAC-SHA256(mac_key, nonce || ciphertext) || ciphertext`.
 
 use anyhow::{Result, bail};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const ENCRYPTED_PREFIX: &str = "MPDFCFG1:";
 const NONCE_LEN: usize = 12;
 const TAG_LEN: usize = 32;
 
-/// Application-derived master secret so MicroPDF opens encrypted configs seamlessly
-/// across any USB drive or PC without prompting the user for a password.
+/// Built-in portable key so MicroPDF opens obfuscated configs seamlessly across any USB
+/// drive or PC without prompting for a password.
 const APP_MASTER_SEED: &[u8] = b"MicroPDF-Portable-Config-v1.7.0-ChaCha20-HMAC-SHA256-Key";
-
-static NONCE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn is_encrypted_config(raw: &str) -> bool {
     raw.trim_start().starts_with(ENCRYPTED_PREFIX)
@@ -80,24 +79,60 @@ fn compute_tag(mac_key: &[u8; 32], nonce: &[u8; NONCE_LEN], ciphertext: &[u8]) -
     hmac_sha256(mac_key, &msg)
 }
 
-fn generate_nonce() -> [u8; NONCE_LEN] {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let seq = NONCE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let mut seed = Vec::with_capacity(28);
-    seed.extend_from_slice(&nanos.to_le_bytes());
-    seed.extend_from_slice(&seq.to_le_bytes());
-    seed.extend_from_slice(&pid.to_le_bytes());
-    let digest = sha256(&seed);
+fn fill_os_random(out: &mut [u8]) -> bool {
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            if f.read_exact(out).is_ok() {
+                return true;
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+        #[link(name = "bcrypt")]
+        unsafe extern "system" {
+            fn BCryptGenRandom(
+                h_algorithm: *mut std::ffi::c_void,
+                pb_buffer: *mut u8,
+                cb_buffer: u32,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        let status = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                out.as_mut_ptr(),
+                out.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status == 0 {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn generate_nonce() -> [u8; NONCE_LEN] {
     let mut nonce = [0u8; NONCE_LEN];
-    nonce.copy_from_slice(&digest[..NONCE_LEN]);
+    if !fill_os_random(&mut nonce) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let mut seed = Vec::with_capacity(20);
+        seed.extend_from_slice(&nanos.to_le_bytes());
+        seed.extend_from_slice(&std::process::id().to_le_bytes());
+        let digest = sha256(&seed);
+        nonce.copy_from_slice(&digest[..NONCE_LEN]);
+    }
     nonce
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -158,7 +193,7 @@ fn chacha20_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64] {
     out
 }
 
-fn chacha20_xor_in_place(key: &[u8; 32], nonce: &[u8; 12], mut counter: u32, data: &mut [u8]) {
+pub(crate) fn chacha20_xor_in_place(key: &[u8; 32], nonce: &[u8; 12], mut counter: u32, data: &mut [u8]) {
     for chunk in data.chunks_mut(64) {
         let block = chacha20_block(key, counter, nonce);
         for (b, k) in chunk.iter_mut().zip(block.iter()) {
@@ -183,7 +218,7 @@ const SHA256_K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-fn sha256(data: &[u8]) -> [u8; 32] {
+pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     let mut h: [u32; 8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
@@ -249,7 +284,7 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     out
 }
 
-fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
+pub(crate) fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     let mut k_block = [0u8; 64];
     if key.len() > 64 {
         let hk = sha256(key);

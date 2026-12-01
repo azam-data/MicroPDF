@@ -19,5 +19,11 @@ MicroPDF depends on the following components. Each keeps its own license.
 | Liberation Mono (Latin subset) | SIL Open Font License 1.1 | Embedded monospace code font (`assets/code_mono_regular.ttf.z`) |
 | roxmltree | MIT OR Apache-2.0 | Namespace-aware XML/XHTML DOM parser for EPUB |
 | hypher | MIT OR Apache-2.0 | Syllable hyphenation for justified book typography |
+| argon2 | MIT OR Apache-2.0 | Pure-Rust Argon2id key derivation for portable Today vault |
+| rustybuzz | MIT | Pure-Rust OpenType complex-script text shaping (Arabic & Bangla) |
+| unicode-bidi | MIT OR Apache-2.0 | Unicode Bidirectional Algorithm for RTL Arabic text |
+| Amiri (`assets/arabic_regular.ttf.z`) | SIL Open Font License 1.1 | Embedded classical Naskh Arabic font for Quran & RTL text |
+| Kalpurush (`assets/bangla_regular.ttf.z`) | GNU GPL v2+ with Font Exception (OmicronLab) | Embedded Unicode Bangla font for Quran translations, tafsir, and UI text |
+| Ampara (Juz 30) Dataset (`assets/ampara_juz30.bin.z`) | Quran.com API v4 | Uthmani Arabic, Saheeh International (EN), Taisirul Quran (BN), Tafsir Ibn Kathir (EN & BN; Ma'arif al-Qur'an fallback for Surah 105) |
 
 Run `cargo tree` for the full dependency list. Tools such as `cargo-about` can generate a complete notice file for release builds.

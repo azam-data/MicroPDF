@@ -16,7 +16,10 @@ mod markdown_docx;
 mod markdown_pdf;
 mod math_render;
 mod optimize;
+mod prayer_times;
 mod print;
+mod quran_data;
+mod vault;
 mod viewer;
 mod zip_mini;
 
@@ -118,29 +121,43 @@ fn verify_external_pdfs_with_load_pdf_safe(engine: &PdfEngine) {
 }
 
 fn main() -> Result<()> {
-    // Single-instance check: if a PDF path is passed on the CLI and MicroPDF is already running,
-    // forward the path over the local socket and exit within 200 ms before loading PDFium.
-    let mut cli_pdf_for_ipc: Option<PathBuf> = None;
+    // Single-instance check: if a supported document path is passed on the CLI and MicroPDF is
+    // already running, forward the path over the local socket and exit within 200 ms before loading PDFium.
+    let mut cli_doc_for_ipc: Option<PathBuf> = None;
     let mut is_self_test = false;
     for arg in std::env::args_os().skip(1) {
         if arg == "--self-test" {
             is_self_test = true;
-        } else if cli_pdf_for_ipc.is_none() {
+        } else if cli_doc_for_ipc.is_none() {
             let candidate = PathBuf::from(&arg);
-            if candidate.is_file() {
-                cli_pdf_for_ipc = Some(candidate);
+            if viewer::is_acceptable_forwarded_document(&candidate) {
+                cli_doc_for_ipc = Some(candidate);
             }
         }
     }
     if !is_self_test {
-        if let Some(ref pdf_path) = cli_pdf_for_ipc {
-            if viewer::try_forward_to_running_instance(pdf_path, None) {
+        if let Some(ref doc_path) = cli_doc_for_ipc {
+            if viewer::try_forward_to_running_instance(doc_path, None) {
                 return Ok(());
             }
         }
     }
 
-    let engine = PdfEngine::new()?;
+    let engine = match PdfEngine::new() {
+        Ok(e) => e,
+        Err(e) => {
+            #[cfg(not(test))]
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("MicroPDF — Missing PDF Engine")
+                .set_description(format!(
+                    "MicroPDF could not load the PDFium library.\n\n\
+                     Make sure pdfium.dll (Windows) or libpdfium.dylib/.so is placed next to the MicroPDF executable.\n\n{e}"
+                ))
+                .show();
+            return Err(e);
+        }
+    };
     let (startup_pdf, run_self_test) = resolve_startup_pdf(&engine)?;
 
     if run_self_test {

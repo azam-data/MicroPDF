@@ -19,15 +19,17 @@ pub(super) enum MarkdownHit {
     CodeScrollLeft(usize),
     CodeScrollRight(usize),
     Link(usize),
+    EpubFinishStar(u8),
+    EpubMarkFinished,
 }
 
 #[derive(Clone)]
 pub(super) struct MdHitRect {
-    x: i32,
-    y: i32,
-    w: u32,
-    h: u32,
-    hit: MarkdownHit,
+    pub(super) x: i32,
+    pub(super) y: i32,
+    pub(super) w: u32,
+    pub(super) h: u32,
+    pub(super) hit: MarkdownHit,
 }
 
 impl MdHitRect {
@@ -166,6 +168,7 @@ pub(super) struct BookPageSlice {
 #[derive(Clone, Debug)]
 pub(super) struct BookPage {
     pub(super) is_cover: bool,
+    pub(super) is_finish_page: bool,
     pub(super) slices: Vec<BookPageSlice>,
     pub(super) start_y: f32,
     pub(super) first_ast_block: usize,
@@ -1081,6 +1084,7 @@ pub(super) fn paginate_book_pages(
     if include_cover {
         pages.push(BookPage {
             is_cover: true,
+            is_finish_page: false,
             slices: Vec::new(),
             start_y: 0.0,
             first_ast_block: 0,
@@ -1107,6 +1111,7 @@ pub(super) fn paginate_book_pages(
             };
             pages.push(BookPage {
                 is_cover: false,
+                is_finish_page: false,
                 slices: std::mem::take(cur_slices),
                 start_y: sy,
                 first_ast_block: *page_first_ast,
@@ -1258,6 +1263,7 @@ pub(super) fn paginate_book_pages(
     if pages.is_empty() {
         pages.push(BookPage {
             is_cover: include_cover,
+            is_finish_page: false,
             slices: Vec::new(),
             start_y: 0.0,
             first_ast_block: 0,
@@ -1414,6 +1420,7 @@ impl<'a> PdfViewerApp<'a> {
         let code_h_scroll = vec![0.0f32; code_blocks.len()];
         let (word_count, cum_words_by_block) =
             cached_words.unwrap_or_else(|| build_cum_words_by_block(&doc.blocks));
+        let finish_extra_h = if book_mode && is_epub { 340.0 * s } else { 0.0 };
         self.md_layout = Some(MdLayoutCache {
             col_w,
             zoom_bits,
@@ -1422,7 +1429,7 @@ impl<'a> PdfViewerApp<'a> {
             epub_sig,
             book_mode,
             book_font_family: font_family,
-            total_h: end_y + 48.0 * s,
+            total_h: end_y + 48.0 * s + finish_extra_h,
             blocks,
             block_y_by_ast_idx,
             book_pages: Vec::new(),
@@ -1438,6 +1445,7 @@ impl<'a> PdfViewerApp<'a> {
 
     fn ensure_book_pages(&mut self, page_inner_h: f32, include_cover: bool) {
         let h_bits = page_inner_h.to_bits();
+        let is_epub_doc = self.active_doc_kind() == super::theme::DocKind::Epub;
         let Some(ref mut cache) = self.md_layout else {
             return;
         };
@@ -1448,6 +1456,17 @@ impl<'a> PdfViewerApp<'a> {
             return;
         }
         cache.book_pages = paginate_book_pages(&cache.blocks, page_inner_h, include_cover);
+        if is_epub_doc && !cache.book_pages.is_empty() {
+            let finish_sy = cache.book_pages.last().map(|p| p.start_y + 1.0).unwrap_or(1.0);
+            let last_ast = cache.book_pages.last().map(|p| p.first_ast_block).unwrap_or(0);
+            cache.book_pages.push(BookPage {
+                is_cover: false,
+                is_finish_page: true,
+                slices: Vec::new(),
+                start_y: finish_sy,
+                first_ast_block: last_ast,
+            });
+        }
         cache.book_pages_h_bits = h_bits;
         cache.book_pages_spread_flag = include_cover;
     }
@@ -1988,6 +2007,19 @@ impl<'a> PdfViewerApp<'a> {
                     .markdown_doc
                     .as_ref()
                     .and_then(|d| d.book_meta.as_ref().and_then(|m| m.publisher.clone()));
+                let book_meta_genre = self
+                    .markdown_doc
+                    .as_ref()
+                    .and_then(|d| d.book_meta.as_ref().and_then(|m| m.genre.clone()));
+                let epub_already_finished = (self.vault_unlocked
+                    && self
+                        .vault_data
+                        .finished_epubs
+                        .iter()
+                        .any(|b| b.title.eq_ignore_ascii_case(&book_meta_title)))
+                    || (!self.file_path.as_os_str().is_empty()
+                        && self.epub_finish_saved_key.as_ref() == Some(&self.file_path));
+                let epub_finish_rating = self.epub_finish_rating.clamp(1, 5);
 
                 if self.epub_prefs.two_page_spread {
                     let avail_h = (content_bottom - content_top).max(160) as u32;
@@ -2065,6 +2097,9 @@ impl<'a> PdfViewerApp<'a> {
                             &book_meta_title,
                             book_meta_author.as_deref(),
                             book_meta_pub.as_deref(),
+                            book_meta_genre.as_deref(),
+                            epub_finish_rating,
+                            epub_already_finished,
                             &bookmarks,
                             theme.canvas_bg,
                             page_bg,
@@ -2120,6 +2155,9 @@ impl<'a> PdfViewerApp<'a> {
                                         &book_meta_title,
                                         book_meta_author.as_deref(),
                                         book_meta_pub.as_deref(),
+                                        book_meta_genre.as_deref(),
+                                        epub_finish_rating,
+                                        epub_already_finished,
                                         &bookmarks,
                                         theme.canvas_bg,
                                         page_bg,
@@ -2213,6 +2251,45 @@ impl<'a> PdfViewerApp<'a> {
                             Some(&mut self.epub_word_rects),
                             rctx,
                         );
+                    }
+                    if self.active_doc_kind() == super::theme::DocKind::Epub {
+                        let last_doc_y = cache
+                            .blocks
+                            .last()
+                            .map(|b| {
+                                let (by, bh) = md_block_y_h(b);
+                                by + bh + 24.0 * s
+                            })
+                            .unwrap_or(24.0 * s);
+                        let card_h = (280.0 * s).round() as u32;
+                        let clip_top = content_top + (12.0 * s).round() as i32;
+                        let clip_bot = content_bottom - (12.0 * s).round() as i32;
+                        let screen_top = clip_top + (last_doc_y - scroll_y).round() as i32;
+                        if screen_top < clip_bot && screen_top + card_h as i32 > clip_top {
+                            let est_pages = (cache.word_count / 250).max(1) as u32;
+                            draw_distinct_epub_finish_card(
+                                buffer,
+                                buf_w,
+                                buf_h,
+                                col_x,
+                                screen_top,
+                                cache.col_w,
+                                card_h,
+                                clip_top,
+                                clip_bot,
+                                &book_meta_title,
+                                book_meta_author.as_deref(),
+                                book_meta_genre.as_deref(),
+                                est_pages as usize,
+                                epub_finish_rating,
+                                epub_already_finished,
+                                cache.book_font_family,
+                                &content_theme,
+                                &self.hovered_widget,
+                                s,
+                                &mut self.md_active_hits,
+                            );
+                        }
                     }
                 }
             } else {
@@ -2539,6 +2616,127 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
             }
+            MarkdownHit::EpubFinishStar(star) => {
+                let r = star.clamp(1, 5);
+                self.epub_finish_rating = r;
+                let title = self
+                    .markdown_doc
+                    .as_ref()
+                    .and_then(|d| d.book_meta.as_ref().map(|m| m.title.trim().to_string()))
+                    .filter(|t| !t.is_empty())
+                    .or_else(|| {
+                        self.markdown_doc
+                            .as_ref()
+                            .map(|d| d.title.trim().to_string())
+                            .filter(|t| !t.is_empty())
+                    })
+                    .unwrap_or_else(|| self.filename_display());
+                if let Some(ref mut pending) = self.pending_finished_epub {
+                    pending.rating = r;
+                }
+                if self.vault_unlocked {
+                    if let Some(existing) = self
+                        .vault_data
+                        .finished_epubs
+                        .iter_mut()
+                        .find(|b| b.title.eq_ignore_ascii_case(&title))
+                    {
+                        existing.rating = r;
+                        self.save_vault();
+                        self.status_notice = Some(format!("Updated rating for '{title}' to {r}/5 ★"));
+                    } else {
+                        self.status_notice = Some(format!("Selected {r}/5 ★ — click 'Mark as Finished' to save"));
+                    }
+                } else {
+                    self.status_notice = Some(format!("Selected {r}/5 ★ — click 'Mark as Finished' to save"));
+                }
+                self.request_redraw();
+            }
+            MarkdownHit::EpubMarkFinished => {
+                self.trigger_epub_finish_from_reader();
+            }
+        }
+    }
+
+    fn trigger_epub_finish_from_reader(&mut self) {
+        let meta = self.markdown_doc.as_ref().and_then(|d| d.book_meta.as_ref());
+        let title = meta
+            .map(|m| m.title.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .or_else(|| {
+                self.markdown_doc
+                    .as_ref()
+                    .map(|d| d.title.trim().to_string())
+                    .filter(|t| !t.is_empty())
+            })
+            .unwrap_or_else(|| {
+                self.file_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Untitled EPUB")
+                    .replace('_', " ")
+            });
+        let author = meta
+            .and_then(|m| m.author.as_deref())
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .unwrap_or("Unknown Author")
+            .to_string();
+        let genre = meta
+            .and_then(|m| m.genre.as_deref())
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+            .unwrap_or("General")
+            .to_string();
+        let pages = self
+            .md_layout
+            .as_ref()
+            .map(|c| {
+                let bp = c
+                    .book_pages
+                    .iter()
+                    .filter(|p| !p.is_cover && !p.is_finish_page)
+                    .count();
+                if bp > 0 {
+                    bp as u32
+                } else {
+                    (c.word_count / 250).max(1) as u32
+                }
+            })
+            .unwrap_or(1);
+        let (y, m, d, hr, mn) =
+            crate::prayer_times::now_civil(self.vault_data.prayer.tz_offset_min);
+        let finish_date = crate::prayer_times::format_ymd(y, m, d);
+        let finish_time = format!("{hr:02}:{mn:02}");
+        let entry = crate::vault::FinishedEpub {
+            title: title.clone(),
+            author,
+            genre,
+            finish_date,
+            finish_time,
+            pages,
+            rating: self.epub_finish_rating.clamp(1, 5),
+        };
+        if self.vault_unlocked {
+            self.vault_data
+                .finished_epubs
+                .retain(|b| !(b.title.eq_ignore_ascii_case(&entry.title) && b.finish_date == entry.finish_date));
+            self.vault_data.finished_epubs.insert(0, entry);
+            self.save_vault();
+            if !self.file_path.as_os_str().is_empty() {
+                self.epub_finish_saved_key = Some(self.file_path.clone());
+            }
+            self.status_notice = Some(format!(
+                "Marked '{title}' as Finished ({}★) in Today's logbook",
+                self.epub_finish_rating.clamp(1, 5)
+            ));
+            self.request_redraw();
+        } else {
+            self.pending_finished_epub = Some(entry);
+            if !self.file_path.as_os_str().is_empty() {
+                self.epub_finish_saved_key = Some(self.file_path.clone());
+            }
+            self.open_vault_password_modal();
         }
     }
 }
@@ -2593,6 +2791,9 @@ fn render_distinct_epub_spread_surface(
     book_meta_title: &str,
     book_meta_author: Option<&str>,
     book_meta_pub: Option<&str>,
+    book_meta_genre: Option<&str>,
+    epub_finish_rating: u8,
+    epub_already_finished: bool,
     bookmarks: &[super::book_ui::EpubBookmark],
     desk_bg: u32,
     page_bg: u32,
@@ -2620,7 +2821,12 @@ fn render_distinct_epub_spread_surface(
     let page_bot = (spread_y + spread_h as i32 - bot_pad - (22.0 * s).round() as i32).max(page_top + 40);
     let num_sz = (10.5 * s).clamp(9.0, 17.0);
     let num_y = spread_y + spread_h as i32 - (22.0 * s).round() as i32;
-    let total_content = total_pages.saturating_sub(1).max(1);
+    let total_content = cache
+        .book_pages
+        .iter()
+        .filter(|p| !p.is_cover && !p.is_finish_page)
+        .count()
+        .max(1);
 
     if spread_idx == 0 && cache.book_pages.get(left_idx).is_some_and(|p| p.is_cover) {
         if !draw_outer_shadow {
@@ -2799,31 +3005,60 @@ fn render_distinct_epub_spread_surface(
         let mut scratch_words = Vec::new();
 
         if let Some(left_pg) = cache.book_pages.get(left_idx) {
-            draw_book_page_slices(
-                buffer,
-                buf_w,
-                buf_h,
-                left_pg,
-                &cache.blocks,
-                left_col_x,
-                cache.col_w as f32,
-                page_top,
-                page_bot,
-                &cache.code_h_scroll,
-                embedded_images,
-                image_cache,
-                content_theme,
-                hovered_widget,
-                s,
-                hits.as_deref_mut().unwrap_or(&mut scratch_hits),
-                word_hits.as_deref_mut().unwrap_or(&mut scratch_words),
-                rctx_base,
-            );
-            let l_bookmarked = bookmarks.iter().any(|b| b.page_num == left_idx);
+            if left_pg.is_finish_page {
+                draw_distinct_epub_finish_card(
+                    buffer,
+                    buf_w,
+                    buf_h,
+                    left_col_x,
+                    page_top,
+                    cache.col_w,
+                    (page_bot - page_top).max(60) as u32,
+                    page_top,
+                    page_bot,
+                    book_meta_title,
+                    book_meta_author,
+                    book_meta_genre,
+                    total_content,
+                    epub_finish_rating,
+                    epub_already_finished,
+                    cache.book_font_family,
+                    content_theme,
+                    hovered_widget,
+                    s,
+                    hits.as_deref_mut().unwrap_or(&mut scratch_hits),
+                );
+            } else {
+                draw_book_page_slices(
+                    buffer,
+                    buf_w,
+                    buf_h,
+                    left_pg,
+                    &cache.blocks,
+                    left_col_x,
+                    cache.col_w as f32,
+                    page_top,
+                    page_bot,
+                    &cache.code_h_scroll,
+                    embedded_images,
+                    image_cache,
+                    content_theme,
+                    hovered_widget,
+                    s,
+                    hits.as_deref_mut().unwrap_or(&mut scratch_hits),
+                    word_hits.as_deref_mut().unwrap_or(&mut scratch_words),
+                    rctx_base,
+                );
+            }
+            let l_bookmarked = !left_pg.is_finish_page && bookmarks.iter().any(|b| b.page_num == left_idx);
             if l_bookmarked {
                 draw_bookmark_corner_ribbon(buffer, buf_w, buf_h, spread_x + (14.0 * s).round() as i32, spread_y, s, content_theme.accent);
             }
-            let l_lbl = format!("Loc. {} of {}", left_idx, total_content);
+            let l_lbl = if left_pg.is_finish_page {
+                "End of Book".to_string()
+            } else {
+                format!("Loc. {} of {}", left_idx, total_content)
+            };
             draw_text_styled_clipped(
                 buffer,
                 buf_w,
@@ -2844,31 +3079,60 @@ fn render_distinct_epub_spread_surface(
 
         if let Some(right_idx) = right_idx_opt {
             if let Some(right_pg) = cache.book_pages.get(right_idx) {
-                draw_book_page_slices(
-                    buffer,
-                    buf_w,
-                    buf_h,
-                    right_pg,
-                    &cache.blocks,
-                    right_col_x,
-                    cache.col_w as f32,
-                    page_top,
-                    page_bot,
-                    &cache.code_h_scroll,
-                    embedded_images,
-                    image_cache,
-                    content_theme,
-                    hovered_widget,
-                    s,
-                    hits.as_deref_mut().unwrap_or(&mut scratch_hits),
-                    word_hits.as_deref_mut().unwrap_or(&mut scratch_words),
-                    rctx_base,
-                );
-                let r_bookmarked = bookmarks.iter().any(|b| b.page_num == right_idx);
+                if right_pg.is_finish_page {
+                    draw_distinct_epub_finish_card(
+                        buffer,
+                        buf_w,
+                        buf_h,
+                        right_col_x,
+                        page_top,
+                        cache.col_w,
+                        (page_bot - page_top).max(60) as u32,
+                        page_top,
+                        page_bot,
+                        book_meta_title,
+                        book_meta_author,
+                        book_meta_genre,
+                        total_content,
+                        epub_finish_rating,
+                        epub_already_finished,
+                        cache.book_font_family,
+                        content_theme,
+                        hovered_widget,
+                        s,
+                        hits.as_deref_mut().unwrap_or(&mut scratch_hits),
+                    );
+                } else {
+                    draw_book_page_slices(
+                        buffer,
+                        buf_w,
+                        buf_h,
+                        right_pg,
+                        &cache.blocks,
+                        right_col_x,
+                        cache.col_w as f32,
+                        page_top,
+                        page_bot,
+                        &cache.code_h_scroll,
+                        embedded_images,
+                        image_cache,
+                        content_theme,
+                        hovered_widget,
+                        s,
+                        hits.as_deref_mut().unwrap_or(&mut scratch_hits),
+                        word_hits.as_deref_mut().unwrap_or(&mut scratch_words),
+                        rctx_base,
+                    );
+                }
+                let r_bookmarked = !right_pg.is_finish_page && bookmarks.iter().any(|b| b.page_num == right_idx);
                 if r_bookmarked {
                     draw_bookmark_corner_ribbon(buffer, buf_w, buf_h, spread_x + spread_w as i32 - (26.0 * s).round() as i32, spread_y, s, content_theme.accent);
                 }
-                let r_lbl = format!("Loc. {} of {}", right_idx, total_content);
+                let r_lbl = if right_pg.is_finish_page {
+                    "End of Book".to_string()
+                } else {
+                    format!("Loc. {} of {}", right_idx, total_content)
+                };
                 let r_style = TextStyle {
                     family: cache.book_font_family,
                     size_px: num_sz,
@@ -3205,6 +3469,234 @@ fn draw_distinct_epub_cover_card(
         let pw = measure_text_styled(&p_clip, p_style);
         let px_x = card_x + ((card_w as f32 - pw) * 0.5).round() as i32;
         draw_text_styled_clipped(buffer, buf_w, buf_h, px_x, cur_y, card_x + card_w as i32 - 8, &p_clip, p_style, theme.text_muted);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_distinct_epub_finish_card(
+    buffer: &mut [u32],
+    buf_w: u32,
+    buf_h: u32,
+    card_x: i32,
+    top_y: i32,
+    card_w: u32,
+    avail_h: u32,
+    clip_top: i32,
+    clip_bot: i32,
+    title: &str,
+    author: Option<&str>,
+    genre: Option<&str>,
+    total_pages: usize,
+    rating: u8,
+    already_finished: bool,
+    font_family: FontFamily,
+    theme: &UiTheme,
+    hovered: &Option<UiHit>,
+    s: f32,
+    hits: &mut Vec<MdHitRect>,
+) {
+    let box_h = (252.0 * s).round() as u32;
+    let cy0 = if avail_h > box_h + (20.0 * s).round() as u32 {
+        top_y + ((avail_h - box_h) / 2) as i32
+    } else {
+        top_y + (12.0 * s).round() as i32
+    };
+    let box_w = card_w.min((440.0 * s).round() as u32).max(200);
+    let bx = card_x + ((card_w as i32 - box_w as i32) / 2);
+
+    let vis_y0 = cy0.max(clip_top);
+    let vis_y1 = (cy0 + box_h as i32).min(clip_bot);
+    if vis_y1 <= vis_y0 {
+        return;
+    }
+    stroke_rounded_rect(buffer, buf_w, buf_h, bx, vis_y0, box_w, (vis_y1 - vis_y0) as u32, 8.0 * s, theme.border_subtle);
+
+    let max_text_w = (box_w as f32 - 36.0 * s).max(80.0);
+    let mut y = cy0 + (22.0 * s).round() as i32;
+    let gold_col = 0x00F5_9E0B;
+
+    let eye_lbl = "END OF BOOK";
+    let eye_sz = (10.0 * s).clamp(9.0, 14.0);
+    let eye_style = TextStyle {
+        family: font_family,
+        size_px: eye_sz,
+        bold: true,
+        italic: false,
+    };
+    let ew = measure_text_styled(eye_lbl, eye_style);
+    if y >= clip_top && y + (16.0 * s).round() as i32 <= clip_bot {
+        draw_text_styled_clipped(
+            buffer,
+            buf_w,
+            buf_h,
+            bx + ((box_w as f32 - ew) * 0.5).round() as i32,
+            y,
+            bx + box_w as i32 - 8,
+            eye_lbl,
+            eye_style,
+            gold_col,
+        );
+    }
+    y += (22.0 * s).round() as i32;
+
+    let t_sz = (16.5 * s).clamp(13.0, 24.0);
+    let t_style = TextStyle {
+        family: font_family,
+        size_px: t_sz,
+        bold: true,
+        italic: false,
+    };
+    let t_clip = truncate_ellipsis_styled(title, max_text_w, t_style);
+    let tw = measure_text_styled(&t_clip, t_style);
+    if y >= clip_top && y + (24.0 * s).round() as i32 <= clip_bot {
+        draw_text_styled_clipped(
+            buffer,
+            buf_w,
+            buf_h,
+            bx + ((box_w as f32 - tw) * 0.5).round() as i32,
+            y,
+            bx + box_w as i32 - 8,
+            &t_clip,
+            t_style,
+            theme.text_primary,
+        );
+    }
+    y += (t_sz * 1.45).round() as i32;
+
+    let auth_str = author.map(str::trim).filter(|a| !a.is_empty()).unwrap_or("Unknown Author");
+    let genre_str = genre.map(str::trim).filter(|g| !g.is_empty()).unwrap_or("General");
+    let sub_lbl = format!("{auth_str} • {genre_str} • {} pp.", total_pages.max(1));
+    let sub_sz = (11.5 * s).clamp(9.5, 16.0);
+    let sub_style = TextStyle {
+        family: font_family,
+        size_px: sub_sz,
+        bold: false,
+        italic: false,
+    };
+    let s_clip = truncate_ellipsis_styled(&sub_lbl, max_text_w, sub_style);
+    let sw = measure_text_styled(&s_clip, sub_style);
+    if y >= clip_top && y + (18.0 * s).round() as i32 <= clip_bot {
+        draw_text_styled_clipped(
+            buffer,
+            buf_w,
+            buf_h,
+            bx + ((box_w as f32 - sw) * 0.5).round() as i32,
+            y,
+            bx + box_w as i32 - 8,
+            &s_clip,
+            sub_style,
+            theme.text_muted,
+        );
+    }
+    y += (28.0 * s).round() as i32;
+
+    let rate_lbl = format!("Your Rating: {}/5", rating.clamp(1, 5));
+    let rate_style = TextStyle {
+        family: font_family,
+        size_px: sub_sz,
+        bold: true,
+        italic: false,
+    };
+    let rw = measure_text_styled(&rate_lbl, rate_style);
+    if y >= clip_top && y + (16.0 * s).round() as i32 <= clip_bot {
+        draw_text_styled_clipped(
+            buffer,
+            buf_w,
+            buf_h,
+            bx + ((box_w as f32 - rw) * 0.5).round() as i32,
+            y,
+            bx + box_w as i32 - 8,
+            &rate_lbl,
+            rate_style,
+            theme.text_secondary,
+        );
+    }
+    y += (22.0 * s).round() as i32;
+
+    // 5 clickable gold rating stars (filled up to active rating / hover preview)
+    let star_sz = (20.0 * s).round() as u32;
+    let star_step = (30.0 * s).round() as i32;
+    let total_stars_w = star_step * 4 + star_sz as i32;
+    let stars_x0 = bx + ((box_w as i32 - total_stars_w) / 2);
+    let hovered_star = match hovered {
+        Some(UiHit::MarkdownView(MarkdownHit::EpubFinishStar(h))) => Some(*h),
+        _ => None,
+    };
+    let active_rating = hovered_star.unwrap_or(rating).clamp(1, 5);
+    if y >= clip_top && y + star_sz as i32 <= clip_bot {
+        for idx in 1..=5u8 {
+            let sx = stars_x0 + ((idx as i32 - 1) * star_step);
+            let hit = MarkdownHit::EpubFinishStar(idx);
+            let is_hov = hovered_star == Some(idx);
+            let filled = idx <= active_rating;
+            let stroke_col = if filled {
+                0x00D9_7706
+            } else if is_hov {
+                theme.accent
+            } else {
+                theme.text_muted
+            };
+            draw_star_icon(
+                buffer,
+                buf_w,
+                buf_h,
+                sx,
+                y,
+                star_sz,
+                if filled { Some(gold_col) } else { None },
+                stroke_col,
+            );
+            hits.push(MdHitRect {
+                x: sx - 4,
+                y: y - 4,
+                w: star_sz + 8,
+                h: star_sz + 8,
+                hit,
+            });
+        }
+    }
+    y += star_sz as i32 + (22.0 * s).round() as i32;
+
+    // Primary [Mark as Finished] button
+    let btn_lbl = if already_finished {
+        "Saved to Today • Update Rating"
+    } else {
+        "Mark as Finished"
+    };
+    let btn_w = box_w.min((220.0 * s).round() as u32).max(140);
+    let btn_h = (34.0 * s).round() as u32;
+    let btn_x = bx + ((box_w as i32 - btn_w as i32) / 2);
+    if y >= clip_top && y + btn_h as i32 <= clip_bot {
+        let hit = MarkdownHit::EpubMarkFinished;
+        let is_hov = *hovered == Some(UiHit::MarkdownView(hit));
+        let fill_col = if is_hov { gold_col } else { theme.accent };
+        fill_rounded_rect(buffer, buf_w, buf_h, btn_x, y, btn_w, btn_h, 6.0 * s, fill_col);
+        let b_sz = (12.5 * s).clamp(10.0, 17.0);
+        let b_style = TextStyle {
+            family: font_family,
+            size_px: b_sz,
+            bold: true,
+            italic: false,
+        };
+        let bw_txt = measure_text_styled(btn_lbl, b_style);
+        draw_text_styled_clipped(
+            buffer,
+            buf_w,
+            buf_h,
+            btn_x + ((btn_w as f32 - bw_txt) * 0.5).round() as i32,
+            y + ((btn_h as f32 - b_sz) * 0.46).round() as i32,
+            btn_x + btn_w as i32 - 8,
+            btn_lbl,
+            b_style,
+            0x00FF_FFFF,
+        );
+        hits.push(MdHitRect {
+            x: btn_x,
+            y,
+            w: btn_w,
+            h: btn_h,
+            hit,
+        });
     }
 }
 

@@ -356,6 +356,20 @@ impl ComicArchive {
         self.pages.len()
     }
 
+    fn decode_limited_image(raw: &[u8], entry: &str) -> Result<image::DynamicImage> {
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(raw))
+            .with_guessed_format()
+            .with_context(|| format!("Failed to detect format of comic image '{entry}'"))?;
+        let mut limits = image::Limits::default();
+        limits.max_alloc = Some(256 * 1024 * 1024);
+        limits.max_image_width = Some(32_768);
+        limits.max_image_height = Some(32_768);
+        reader.limits(limits);
+        reader
+            .decode()
+            .with_context(|| format!("Failed to decode comic image '{entry}'"))
+    }
+
     pub fn decode_page(&self, index: usize) -> Result<ComicPageBitmap> {
         let entry = self
             .pages
@@ -363,8 +377,7 @@ impl ComicArchive {
             .ok_or_else(|| anyhow::anyhow!("Comic page index {index} out of bounds"))?;
         let mut reader = ZipFileReader::open(&self.path)?;
         let raw = reader.read_entry(entry)?;
-        let dyn_img = image::load_from_memory(&raw)
-            .with_context(|| format!("Failed to decode comic page '{entry}'"))?;
+        let dyn_img = Self::decode_limited_image(&raw, entry)?;
         let rgba = dyn_img.to_rgba8();
         Ok(rgba_to_xrgb_white_bg(&rgba))
     }
@@ -376,8 +389,7 @@ impl ComicArchive {
             .ok_or_else(|| anyhow::anyhow!("Comic page index {index} out of bounds"))?;
         let mut reader = ZipFileReader::open(&self.path)?;
         let raw = reader.read_entry(entry)?;
-        let dyn_img = image::load_from_memory(&raw)
-            .with_context(|| format!("Failed to decode comic thumbnail '{entry}'"))?;
+        let dyn_img = Self::decode_limited_image(&raw, entry)?;
         let rgba = dyn_img.to_rgba8();
         let sw = rgba.width().max(1);
         let sh = rgba.height().max(1);

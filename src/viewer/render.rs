@@ -1486,26 +1486,15 @@ impl<'a> PdfViewerApp<'a> {
             let sy2 = (draw_y + by1.max(by2) + 1).clamp(min_y_bound, max_y_bound) as u32;
 
             if sx2 > sx1 && sy2 > sy1 {
-                blend_rect_rgba(
-                    buffer,
-                    buf_w,
-                    buf_h,
-                    sx1,
-                    sy1,
-                    sx2 - sx1,
-                    sy2 - sy1,
-                    (33, 150, 243, 95),
-                );
-                draw_rect_border(
-                    buffer,
-                    buf_w,
-                    buf_h,
-                    sx1,
-                    sy1,
-                    sx2 - sx1,
-                    sy2 - sy1,
-                    0x001E88E5,
-                );
+                let (ar, ag, ab) = self.annotation_color.rgb();
+                let ann_col = self.annotation_color.u32_rgb();
+                let (fill_rgba, border_col) = match self.mouse_mode {
+                    MouseMode::Highlight => ((ar as u32, ag as u32, ab as u32, 105), ann_col),
+                    MouseMode::Underline | MouseMode::Strikethrough => ((ar as u32, ag as u32, ab as u32, 65), ann_col),
+                    _ => ((33, 150, 243, 95), 0x001E88E5),
+                };
+                blend_rect_rgba(buffer, buf_w, buf_h, sx1, sy1, sx2 - sx1, sy2 - sy1, fill_rgba);
+                draw_rect_border(buffer, buf_w, buf_h, sx1, sy1, sx2 - sx1, sy2 - sy1, border_col);
             }
         }
     }
@@ -1889,6 +1878,14 @@ impl<'a> PdfViewerApp<'a> {
             self.ensure_watermark_preview_rendered(width, height, scale_factor);
         }
 
+        if self.is_showing_landing_page() && self.should_show_quran_landing() {
+            self.ensure_quran_loaded();
+            self.sync_quran_scroll_to_selected(width, height, top_bars_h, status_bar_h, scale_factor);
+        }
+        if !self.showing_today_tab && !self.showing_landing_tab && self.active_doc_kind() == super::theme::DocKind::Epub {
+            self.record_epub_page_visit();
+        }
+
         let theme = self.ui_theme();
         buffer.fill(if self.is_presentation {
             0x0000_0000
@@ -1896,7 +1893,17 @@ impl<'a> PdfViewerApp<'a> {
             theme.canvas_bg
         });
 
-        if self.is_markdown_tab() {
+        if self.showing_today_tab && self.vault_unlocked {
+            self.draw_today_page(
+                buffer, width, height, top_bars_h, status_bar_h, scale_factor,
+            );
+        } else if self.is_showing_landing_page() {
+            if self.should_show_quran_landing() {
+                self.draw_quran_landing(buffer, width, height, top_bars_h, status_bar_h, scale_factor);
+            } else {
+                self.draw_welcome_screen(buffer, width, height, top_bars_h, status_bar_h, scale_factor);
+            }
+        } else if self.is_markdown_tab() {
             self.draw_markdown_view(
                 buffer, width, height, sidebar_w, top_bars_h, status_bar_h, scale_factor,
             );
@@ -2112,7 +2119,15 @@ impl<'a> PdfViewerApp<'a> {
                             super::ui_draw::draw_line_aa(buffer, width, height, sx2 as f32, sy2 as f32, bx + px * hw, by + py * hw, thick, col);
                             super::ui_draw::draw_line_aa(buffer, width, height, sx2 as f32, sy2 as f32, bx - px * hw, by - py * hw, thick, col);
                         }
-                    } else {
+                    } else if !(matches!(
+                        self.mouse_mode,
+                        MouseMode::Select
+                            | MouseMode::Highlight
+                            | MouseMode::Underline
+                            | MouseMode::Strikethrough
+                    ) && self.selected_text_page.is_some()
+                        && !self.selected_text_rects.is_empty())
+                    {
                         let (_, target_rect) = self.resolve_target_page_and_draw_rect(sx1, sy1);
                         let (px, py, pw, ph) = target_rect;
                         let page_left = px.max(sidebar_w as i32);
@@ -2393,6 +2408,16 @@ impl<'a> PdfViewerApp<'a> {
         // About MicroPDF Modal (`Help -> About MicroPDF`)
         if self.show_about_overlay {
             self.draw_about_overlay(buffer, width, height, scale_factor);
+        }
+
+        if self.prayer_modal.is_some() {
+            self.draw_prayer_modal(buffer, width, height, scale_factor);
+        }
+        if self.mark_finished_modal.is_some() {
+            self.draw_mark_finished_modal(buffer, width, height, scale_factor);
+        }
+        if self.vault_modal.is_some() {
+            self.draw_vault_modal(buffer, width, height, scale_factor);
         }
 
         // Interactive Combine / Insert Multiple PDFs Modal (`Shift+M` / `Page -> Insert PDF(s)...`)

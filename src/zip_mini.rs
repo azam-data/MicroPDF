@@ -7,6 +7,7 @@ use anyhow::{Result, bail};
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -15,6 +16,14 @@ use std::path::Path;
 const LOCAL_FILE_HEADER_SIG: u32 = 0x0403_4b50;
 const CENTRAL_DIR_HEADER_SIG: u32 = 0x0201_4b50;
 const EOCD_SIG: u32 = 0x0605_4b50;
+/// Upper bound for any single decompressed ZIP entry (256 MiB).
+const MAX_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+/// Never pre-allocate more than 16 MiB from an untrusted header.
+const MAX_PREALLOC: usize = 16 * 1024 * 1024;
+/// Upper bound for total bytes decompressed across a single archive reader (1 GiB).
+const MAX_TOTAL_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024;
+/// Cap on central-directory entry count to avoid unbounded HashMap allocation.
+const MAX_CENTRAL_DIR_ENTRIES: usize = 100_000;
 
 pub(crate) fn crc32_ieee(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
@@ -77,6 +86,9 @@ fn parse_central_directory(cd_slice: &[u8]) -> Result<(HashMap<String, ZipEntryM
         if read_u32_le(cd_slice, pos)? != CENTRAL_DIR_HEADER_SIG {
             break;
         }
+        if order.len() >= MAX_CENTRAL_DIR_ENTRIES {
+            bail!("ZIP archive exceeds maximum entry count ({MAX_CENTRAL_DIR_ENTRIES})");
+        }
         let method = read_u16_le(cd_slice, pos + 10)?;
         let comp_size = read_u32_le(cd_slice, pos + 20)?;
         let uncomp_size = read_u32_le(cd_slice, pos + 24)?;
@@ -106,13 +118,40 @@ fn parse_central_directory(cd_slice: &[u8]) -> Result<(HashMap<String, ZipEntryM
     Ok((entries, order))
 }
 
-fn decode_entry_payload(method: u16, uncomp_size: u32, raw: &[u8], norm: &str) -> Result<Vec<u8>> {
+fn decode_entry_payload(
+    method: u16,
+    uncomp_size: u32,
+    raw: &[u8],
+    norm: &str,
+    max_entry_bytes: u64,
+    remaining_archive_budget: u64,
+) -> Result<Vec<u8>> {
+    let declared = u64::from(uncomp_size);
+    if declared > max_entry_bytes {
+        bail!("ZIP entry {norm} exceeds size limit ({declared} > {max_entry_bytes} bytes)");
+    }
+    if declared > remaining_archive_budget {
+        bail!("ZIP archive exceeds total decompression budget reading {norm}");
+    }
+    let hard_limit = declared.min(max_entry_bytes).min(remaining_archive_budget);
     match method {
-        0 => Ok(raw.to_vec()),
+        0 => {
+            let actual = raw.len() as u64;
+            if actual > max_entry_bytes || actual > remaining_archive_budget {
+                bail!("ZIP stored entry {norm} exceeds size limit");
+            }
+            if declared > 0 && actual != declared {
+                bail!("ZIP stored entry {norm} length mismatch ({actual} != {declared})");
+            }
+            Ok(raw.to_vec())
+        }
         8 => {
-            let mut dec = DeflateDecoder::new(raw);
-            let mut out = Vec::with_capacity(uncomp_size as usize);
+            let mut dec = DeflateDecoder::new(raw).take(hard_limit.saturating_add(1));
+            let mut out = Vec::with_capacity((uncomp_size as usize).min(MAX_PREALLOC));
             dec.read_to_end(&mut out)?;
+            if out.len() as u64 > hard_limit {
+                bail!("ZIP entry {norm} expands beyond limit ({hard_limit} bytes; possible zip bomb)");
+            }
             Ok(out)
         }
         other => bail!("Unsupported ZIP compression method {other} for {norm}"),
@@ -123,6 +162,7 @@ pub(crate) struct ZipReader<'a> {
     data: &'a [u8],
     entries: HashMap<String, ZipEntryMeta>,
     order: Vec<String>,
+    total_decompressed: Cell<u64>,
 }
 
 impl<'a> ZipReader<'a> {
@@ -142,10 +182,15 @@ impl<'a> ZipReader<'a> {
             data,
             entries,
             order,
+            total_decompressed: Cell::new(0),
         })
     }
 
     pub(crate) fn read_file(&self, name: &str) -> Result<Vec<u8>> {
+        self.read_file_with_limit(name, MAX_ENTRY_BYTES)
+    }
+
+    fn read_file_with_limit(&self, name: &str, max_entry_bytes: u64) -> Result<Vec<u8>> {
         let norm = name.trim_start_matches('/');
         let meta = self
             .entries
@@ -171,7 +216,18 @@ impl<'a> ZipReader<'a> {
         if data_end > self.data.len() {
             bail!("ZIP entry data truncated for {norm}");
         }
-        decode_entry_payload(meta.method, meta.uncomp_size, &self.data[data_start..data_end], norm)
+        let used = self.total_decompressed.get();
+        let remaining = MAX_TOTAL_ARCHIVE_BYTES.saturating_sub(used);
+        let out = decode_entry_payload(
+            meta.method,
+            meta.uncomp_size,
+            &self.data[data_start..data_end],
+            norm,
+            max_entry_bytes,
+            remaining,
+        )?;
+        self.total_decompressed.set(used.saturating_add(out.len() as u64));
+        Ok(out)
     }
 }
 
@@ -183,6 +239,7 @@ pub(crate) struct ZipFileReader {
     file_len: u64,
     entries: HashMap<String, ZipEntryMeta>,
     order: Vec<String>,
+    total_decompressed: u64,
 }
 
 #[allow(dead_code)]
@@ -218,6 +275,7 @@ impl ZipFileReader {
             file_len,
             entries,
             order,
+            total_decompressed: 0,
         })
     }
 
@@ -263,11 +321,24 @@ impl ZipFileReader {
         if data_end > self.file_len {
             bail!("ZIP entry data truncated for {norm}");
         }
+        if comp_len > MAX_ENTRY_BYTES {
+            bail!("ZIP compressed entry {norm} exceeds size limit");
+        }
 
         self.file.seek(SeekFrom::Start(data_start))?;
         let mut raw = vec![0u8; meta.comp_size as usize];
         self.file.read_exact(&mut raw)?;
-        decode_entry_payload(meta.method, meta.uncomp_size, &raw, norm)
+        let remaining = MAX_TOTAL_ARCHIVE_BYTES.saturating_sub(self.total_decompressed);
+        let out = decode_entry_payload(
+            meta.method,
+            meta.uncomp_size,
+            &raw,
+            norm,
+            MAX_ENTRY_BYTES,
+            remaining,
+        )?;
+        self.total_decompressed = self.total_decompressed.saturating_add(out.len() as u64);
+        Ok(out)
     }
 }
 
@@ -426,5 +497,35 @@ mod tests {
         assert!(ZipFileReader::open(&trunc_path).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_zip_mini_rejects_oversized_header_and_deflate_bomb() {
+        // 1. Bogus declared uncompressed size (0xFFFFFFFF) must fail without attempting 4 GB allocation.
+        let mut zw = ZipWriter::new();
+        zw.add_deflated("payload.txt", "A".repeat(4096).as_bytes());
+        let mut bytes = zw.finish();
+        // Patch uncomp_size in both EOCD/central dir: find CENTRAL_DIR_HEADER_SIG (`50 4B 01 02`)
+        if let Some(cd_pos) = bytes.windows(4).position(|w| w == [0x50, 0x4B, 0x01, 0x02]) {
+            bytes[cd_pos + 24..cd_pos + 28].copy_from_slice(&u32::MAX.to_le_bytes());
+        }
+        let zr = ZipReader::from_bytes(&bytes).expect("central directory parses");
+        let err = zr.read_file("payload.txt").unwrap_err().to_string();
+        assert!(
+            err.contains("exceeds size limit"),
+            "Expected size-limit error, got: {err}"
+        );
+
+        // 2. Real high-ratio deflate stream exceeding a tight entry limit is terminated early.
+        let mut zw2 = ZipWriter::new();
+        let big = vec![b'0'; 512 * 1024];
+        zw2.add_deflated("bomb.txt", &big);
+        let bytes2 = zw2.finish();
+        let zr2 = ZipReader::from_bytes(&bytes2).expect("parse bomb archive");
+        let err2 = zr2.read_file_with_limit("bomb.txt", 32 * 1024).unwrap_err().to_string();
+        assert!(
+            err2.contains("exceeds size limit") || err2.contains("possible zip bomb"),
+            "Expected zip-bomb limit error, got: {err2}"
+        );
     }
 }

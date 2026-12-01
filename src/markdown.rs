@@ -113,6 +113,7 @@ pub struct BookMetadata {
     pub publisher: Option<String>,
     pub language: Option<String>,
     pub description: Option<String>,
+    pub genre: Option<String>,
     pub cover_image_key: Option<String>,
     pub toc: Vec<TocEntry>,
 }

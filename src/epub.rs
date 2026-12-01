@@ -43,6 +43,7 @@ pub fn parse_epub_bytes(data: &[u8], fallback_title: &str) -> Result<MarkdownDoc
     let mut publisher: Option<String> = None;
     let mut language: Option<String> = None;
     let mut description: Option<String> = None;
+    let mut genre: Option<String> = None;
     let mut manifest: HashMap<String, (String, String, String)> = HashMap::new();
     let mut nav_path: Option<String> = None;
     let mut ncx_path: Option<String> = None;
@@ -60,6 +61,7 @@ pub fn parse_epub_bytes(data: &[u8], fallback_title: &str) -> Result<MarkdownDoc
         &mut publisher,
         &mut language,
         &mut description,
+        &mut genre,
         &mut manifest,
         &mut nav_path,
         &mut ncx_path,
@@ -86,6 +88,9 @@ pub fn parse_epub_bytes(data: &[u8], fallback_title: &str) -> Result<MarkdownDoc
         description = extract_tag_text(&opf_xml, "dc:description")
             .map(|d| collapse_ws(&decode_html_entities(&strip_all_tags(&d))).trim().to_string())
             .filter(|d| !d.is_empty());
+        genre = extract_tag_text(&opf_xml, "dc:subject")
+            .map(|g| collapse_ws(&decode_html_entities(&strip_all_tags(&g))).trim().to_string())
+            .filter(|g| !g.is_empty());
 
         let mut epub2_cover_id: Option<String> = None;
         for tag in iter_tags(&opf_xml) {
@@ -360,6 +365,7 @@ pub fn parse_epub_bytes(data: &[u8], fallback_title: &str) -> Result<MarkdownDoc
             publisher,
             language,
             description,
+            genre,
             cover_image_key,
             toc,
         }),
@@ -391,6 +397,7 @@ fn parse_opf_with_roxmltree(
     publisher: &mut Option<String>,
     language: &mut Option<String>,
     description: &mut Option<String>,
+    genre: &mut Option<String>,
     manifest: &mut HashMap<String, (String, String, String)>,
     nav_path: &mut Option<String>,
     ncx_path: &mut Option<String>,
@@ -449,6 +456,14 @@ fn parse_opf_with_roxmltree(
             let txt = collapse_ws(&strip_all_tags(&raw_desc)).trim().to_string();
             if !txt.is_empty() && description.is_none() {
                 *description = Some(txt);
+            }
+        } else if (is_dc || local.eq_ignore_ascii_case("subject"))
+            && local.eq_ignore_ascii_case("subject")
+        {
+            let raw_subj = collect_node_text(node);
+            let txt = collapse_ws(&strip_all_tags(&raw_subj)).trim().to_string();
+            if !txt.is_empty() && genre.is_none() {
+                *genre = Some(txt);
             }
         } else if local.eq_ignore_ascii_case("meta") {
             if node

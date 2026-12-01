@@ -149,27 +149,25 @@ fn decompress_font(compressed: &[u8]) -> Option<FontVec> {
 fn load_os_fallback_font() -> Option<FontVec> {
     let candidates: &[&str] = &[
         #[cfg(target_os = "windows")]
-        r"C:\Windows\Fonts\Nirmala.ttf",
-        #[cfg(target_os = "windows")]
         r"C:\Windows\Fonts\segoeui.ttf",
         #[cfg(target_os = "windows")]
         r"C:\Windows\Fonts\arial.ttf",
+        #[cfg(target_os = "windows")]
+        r"C:\Windows\Fonts\Nirmala.ttc",
         #[cfg(target_os = "macos")]
         "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
         #[cfg(target_os = "macos")]
-        "/System/Library/Fonts/KohinoorBangla.ttc",
-        #[cfg(target_os = "macos")]
         "/System/Library/Fonts/Helvetica.ttc",
         #[cfg(target_os = "linux")]
-        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
-        #[cfg(target_os = "linux")]
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        #[cfg(target_os = "linux")]
+        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
         #[cfg(target_os = "linux")]
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     ];
     for path in candidates {
         if let Ok(bytes) = std::fs::read(path) {
-            if let Ok(font) = FontVec::try_from_vec(bytes) {
+            if let Ok(font) = FontVec::try_from_vec_and_index(bytes, 0) {
                 return Some(font);
             }
         }
@@ -606,6 +604,14 @@ pub fn measure_text_styled(text: &str, style: TextStyle) -> f32 {
     if text.is_empty() {
         return 0.0;
     }
+    if !text.is_ascii() {
+        let script = super::bidi_shaper::detect_script(text);
+        if script != super::bidi_shaper::ScriptKind::Latin
+            && super::bidi_shaper::has_script_font(script)
+        {
+            return super::bidi_shaper::measure_shaped_text(text, style.size_px);
+        }
+    }
     let (_, snapped_px) = snap_size_q4(style.size_px);
     let scale = PxScale::from(snapped_px);
     if style.family == FontFamily::CustomOs {
@@ -706,6 +712,27 @@ pub fn draw_text_styled_clipped(
     style: TextStyle,
     color: u32,
 ) -> i32 {
+    if !text.is_ascii() {
+        let script = super::bidi_shaper::detect_script(text);
+        if script != super::bidi_shaper::ScriptKind::Latin
+            && super::bidi_shaper::has_script_font(script)
+        {
+            return super::bidi_shaper::draw_shaped_text_clipped(
+                buffer,
+                buf_w,
+                buf_h,
+                x,
+                y_top,
+                max_x,
+                0,
+                buf_h as i32,
+                text,
+                style.size_px,
+                color,
+                script == super::bidi_shaper::ScriptKind::Arabic,
+            );
+        }
+    }
     let sr = (color >> 16) & 0xFF;
     let sg = (color >> 8) & 0xFF;
     let sb = color & 0xFF;
@@ -1406,6 +1433,72 @@ pub enum UiIcon {
     DocComic,
 }
 
+const STAR_ICON_PTS: [(f32, f32); 10] = [
+    (0.50, 0.12),
+    (0.61, 0.37),
+    (0.88, 0.40),
+    (0.68, 0.59),
+    (0.73, 0.86),
+    (0.50, 0.72),
+    (0.27, 0.86),
+    (0.32, 0.59),
+    (0.12, 0.40),
+    (0.39, 0.37),
+];
+
+/// Draws a 5-point star icon inside `(x, y, size, size)`, optionally filled with `fill_color`.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_star_icon(
+    buffer: &mut [u32],
+    buf_w: u32,
+    buf_h: u32,
+    x: i32,
+    y: i32,
+    size: u32,
+    fill_color: Option<u32>,
+    stroke_color: u32,
+) {
+    if size < 4 {
+        return;
+    }
+    if let Some(fill) = fill_color {
+        let s = size as f32;
+        let fx = x as f32;
+        let fy = y as f32;
+        let poly: [(f32, f32); 10] = std::array::from_fn(|i| {
+            (fx + STAR_ICON_PTS[i].0 * s, fy + STAR_ICON_PTS[i].1 * s)
+        });
+        let y_min = y.max(0);
+        let y_max = (y + size as i32).min(buf_h as i32);
+        let mut xs = [0.0f32; 10];
+        for py in y_min..y_max {
+            let scan_y = py as f32 + 0.5;
+            let mut n = 0usize;
+            for i in 0..poly.len() {
+                let (x0, y0) = poly[i];
+                let (x1, y1) = poly[(i + 1) % poly.len()];
+                if (y0 <= scan_y && y1 > scan_y) || (y1 <= scan_y && y0 > scan_y) {
+                    let t = (scan_y - y0) / (y1 - y0);
+                    xs[n] = x0 + t * (x1 - x0);
+                    n += 1;
+                }
+            }
+            xs[..n].sort_by(|a, b| a.total_cmp(b));
+            let row_off = (py as usize) * (buf_w as usize);
+            let mut k = 0usize;
+            while k + 1 < n {
+                let x0 = (xs[k].floor() as i32).max(0);
+                let x1 = (xs[k + 1].ceil() as i32).min(buf_w as i32);
+                for px in x0..x1 {
+                    buffer[row_off + px as usize] = fill;
+                }
+                k += 2;
+            }
+        }
+    }
+    draw_icon(buffer, buf_w, buf_h, UiIcon::Star, x, y, size, stroke_color);
+}
+
 /// Draws `icon` inside the square `(x, y, size, size)` with stroke scaled proportionally.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_icon(
@@ -1649,21 +1742,9 @@ pub fn draw_icon(
             line(buffer, 0.34, 0.64, 0.66, 0.64);
         }
         UiIcon::Star => {
-            let pts = [
-                (0.50f32, 0.12f32),
-                (0.61, 0.37),
-                (0.88, 0.40),
-                (0.68, 0.59),
-                (0.73, 0.86),
-                (0.50, 0.72),
-                (0.27, 0.86),
-                (0.32, 0.59),
-                (0.12, 0.40),
-                (0.39, 0.37),
-            ];
-            for i in 0..pts.len() {
-                let (x0, y0) = pts[i];
-                let (x1, y1) = pts[(i + 1) % pts.len()];
+            for i in 0..STAR_ICON_PTS.len() {
+                let (x0, y0) = STAR_ICON_PTS[i];
+                let (x1, y1) = STAR_ICON_PTS[(i + 1) % STAR_ICON_PTS.len()];
                 line(buffer, x0, y0, x1, y1);
             }
         }

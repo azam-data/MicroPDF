@@ -687,6 +687,7 @@ impl PdfEngine {
     fn bind_pdfium() -> Result<Box<dyn PdfiumLibraryBindings>> {
         let mut tried: Vec<PathBuf> = Vec::new();
 
+        #[cfg(any(debug_assertions, test))]
         if let Some(dir) = std::env::var_os("MICROPDF_PDFIUM_DIR") {
             let lib = Pdfium::pdfium_platform_library_name_at_path(&PathBuf::from(dir));
             match Pdfium::bind_to_library(&lib) {
@@ -922,6 +923,12 @@ impl PdfEngine {
         if let Err(e) = std::fs::rename(&tmp, path) {
             let _ = std::fs::remove_file(&tmp);
             return Err(e).with_context(|| format!("Failed to replace {:?}", path));
+        }
+        #[cfg(unix)]
+        if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            if let Ok(d) = std::fs::File::open(dir) {
+                let _ = d.sync_all();
+            }
         }
         Ok(())
     }
@@ -2226,6 +2233,130 @@ impl PdfEngine {
         Ok(target_rects)
     }
 
+    /// Picks the nearest character index in `char_boxes` to PDF point `(px, py)`.
+    fn nearest_char_box_index(char_boxes: &[(PdfRect, char)], px: f32, py: f32) -> Option<usize> {
+        let mut best: Option<(usize, f32)> = None;
+        for (idx, (b, _)) in char_boxes.iter().enumerate() {
+            let l = b.left().value.min(b.right().value);
+            let r = b.left().value.max(b.right().value);
+            let bot = b.bottom().value.min(b.top().value);
+            let top = b.bottom().value.max(b.top().value);
+            let dx = if px < l {
+                l - px
+            } else if px > r {
+                px - r
+            } else {
+                0.0
+            };
+            let dy = if py < bot {
+                bot - py
+            } else if py > top {
+                py - top
+            } else {
+                0.0
+            };
+            // Strongly prefer staying on the same visual line when horizontal cursor is in margin
+            let score = dx * dx + (dy * 3.5) * (dy * 3.5);
+            if best.map_or(true, |(_, d)| score < d) {
+                best = Some((idx, score));
+                if score == 0.0 {
+                    break;
+                }
+            }
+        }
+        best.map(|(i, _)| i)
+    }
+
+    /// Collects per-line text bounding rectangles flowing in reading order between two PDF points
+    /// `(start_x, start_y)` and `(end_x, end_y)`. Falls back to rectangular overlap on pages
+    /// with no text layer.
+    pub fn collect_line_rects_between_points(
+        doc: &PdfDocument,
+        page_index: u16,
+        start_x: f32,
+        start_y: f32,
+        end_x: f32,
+        end_y: f32,
+    ) -> Result<Vec<PdfRect>> {
+        let page = doc
+            .pages()
+            .get(page_index)
+            .context("Page index out of bounds for text markup")?;
+
+        let mut all_chars: Vec<(PdfRect, char)> = Vec::new();
+        if let Ok(text_page) = page.text() {
+            for ch in text_page.chars().iter() {
+                let uc = ch.unicode_char().unwrap_or(' ');
+                if uc == '\r' || (uc.is_control() && uc != '\n' && uc != '\t') {
+                    continue;
+                }
+                let bounds = ch.loose_bounds().or_else(|_| ch.tight_bounds());
+                if let Ok(b) = bounds {
+                    let b_bottom = b.bottom().value.min(b.top().value);
+                    let b_top = b.bottom().value.max(b.top().value);
+                    let b_left = b.left().value.min(b.right().value);
+                    let b_right = b.left().value.max(b.right().value);
+                    if (b_right - b_left) < 0.1 || (b_top - b_bottom) < 0.1 {
+                        continue;
+                    }
+                    all_chars.push((
+                        PdfRect::new_from_values(b_bottom, b_left, b_top, b_right),
+                        uc,
+                    ));
+                }
+            }
+        }
+
+        if let (Some(i1), Some(i2)) = (
+            Self::nearest_char_box_index(&all_chars, start_x, start_y),
+            Self::nearest_char_box_index(&all_chars, end_x, end_y),
+        ) {
+            let (lo, hi) = if i1 <= i2 { (i1, i2) } else { (i2, i1) };
+            let mut target_rects: Vec<PdfRect> = Vec::new();
+            for &(cb, uc) in &all_chars[lo..=hi] {
+                if uc.is_whitespace() && target_rects.is_empty() {
+                    continue;
+                }
+                if let Some(last) = target_rects.last_mut() {
+                    let last_mid_y = (last.bottom().value + last.top().value) * 0.5;
+                    let cb_mid_y = (cb.bottom().value + cb.top().value) * 0.5;
+                    let line_height = (last.top().value - last.bottom().value).max(4.0);
+                    let gap_h = (cb.left().value - last.right().value)
+                        .max(last.left().value - cb.right().value);
+                    if (last_mid_y - cb_mid_y).abs() < line_height * 0.65
+                        && gap_h < line_height * 3.5
+                    {
+                        *last = PdfRect::new_from_values(
+                            last.bottom().value.min(cb.bottom().value),
+                            last.left().value.min(cb.left().value),
+                            last.top().value.max(cb.top().value),
+                            last.right().value.max(cb.right().value),
+                        );
+                        continue;
+                    }
+                }
+                if !uc.is_whitespace() {
+                    target_rects.push(cb);
+                }
+            }
+            if !target_rects.is_empty() {
+                return Ok(target_rects);
+            }
+        }
+
+        let sel_rect = PdfRect::new_from_values(
+            start_y.min(end_y),
+            start_x.min(end_x),
+            start_y.max(end_y),
+            start_x.max(end_x),
+        );
+        if let Some(norm) = Self::normalize_sel_rect(sel_rect) {
+            Self::collect_line_rects_in_selection(doc, page_index, norm)
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
     fn normalize_sel_rect(pdf_rect: PdfRect) -> Option<PdfRect> {
         let sel_bottom = pdf_rect.bottom().value.min(pdf_rect.top().value);
         let sel_top = pdf_rect.bottom().value.max(pdf_rect.top().value);
@@ -2247,29 +2378,22 @@ impl PdfEngine {
         Self::highlight_text_in_rect_with_color(doc, page_index, pdf_rect, AnnotationColor::Yellow)
     }
 
-    /// Highlights text in `pdf_rect` on `page_index` (0-based) of `doc` using `color`.
-    /// Stored inside a PDF annotation so `Print Without Annotations` cleanly hides it.
-    pub fn highlight_text_in_rect_with_color(
+    fn apply_highlight_rects(
         doc: &mut PdfDocument,
         page_index: u16,
-        pdf_rect: PdfRect,
+        target_rects: &[PdfRect],
         color: AnnotationColor,
     ) -> Result<usize> {
-        let Some(normalized_sel) = Self::normalize_sel_rect(pdf_rect) else {
-            return Ok(0);
-        };
-        let target_rects = Self::collect_line_rects_in_selection(doc, page_index, normalized_sel)?;
         if target_rects.is_empty() {
             return Ok(0);
         }
         let highlight_fill = color.highlight_pdf_color();
-
         let mut path_objects = Vec::with_capacity(target_rects.len());
         let mut min_x = f32::MAX;
         let mut min_y = f32::MAX;
         let mut max_x = f32::MIN;
         let mut max_y = f32::MIN;
-        for rect in &target_rects {
+        for rect in target_rects {
             let padded = PdfRect::new_from_values(
                 rect.bottom().value - 1.0,
                 rect.left().value - 1.0,
@@ -2303,8 +2427,9 @@ impl PdfEngine {
         Ok(target_rects.len())
     }
 
-    /// Underlines text in `pdf_rect` on `page_index` (0-based) using `color`.
-    pub fn underline_text_in_rect(
+    /// Highlights text in `pdf_rect` on `page_index` (0-based) of `doc` using `color`.
+    /// Stored inside a PDF annotation so `Print Without Annotations` cleanly hides it.
+    pub fn highlight_text_in_rect_with_color(
         doc: &mut PdfDocument,
         page_index: u16,
         pdf_rect: PdfRect,
@@ -2314,17 +2439,41 @@ impl PdfEngine {
             return Ok(0);
         };
         let target_rects = Self::collect_line_rects_in_selection(doc, page_index, normalized_sel)?;
+        Self::apply_highlight_rects(doc, page_index, &target_rects, color)
+    }
+
+    /// Highlights text flowing in reading order between `(start_x, start_y)` and `(end_x, end_y)`.
+    pub fn highlight_text_between_points_with_color(
+        doc: &mut PdfDocument,
+        page_index: u16,
+        start_x: f32,
+        start_y: f32,
+        end_x: f32,
+        end_y: f32,
+        color: AnnotationColor,
+    ) -> Result<usize> {
+        let target_rects = Self::collect_line_rects_between_points(
+            doc, page_index, start_x, start_y, end_x, end_y,
+        )?;
+        Self::apply_highlight_rects(doc, page_index, &target_rects, color)
+    }
+
+    fn apply_underline_rects(
+        doc: &mut PdfDocument,
+        page_index: u16,
+        target_rects: &[PdfRect],
+        color: AnnotationColor,
+    ) -> Result<usize> {
         if target_rects.is_empty() {
             return Ok(0);
         }
         let stroke = color.stroke_pdf_color();
-
         let mut path_objects = Vec::with_capacity(target_rects.len());
         let mut min_x = f32::MAX;
         let mut min_y = f32::MAX;
         let mut max_x = f32::MIN;
         let mut max_y = f32::MIN;
-        for rect in &target_rects {
+        for rect in target_rects {
             let y = (rect.bottom().value - 0.8).max(0.0);
             min_x = min_x.min(rect.left().value);
             max_x = max_x.max(rect.right().value);
@@ -2354,8 +2503,9 @@ impl PdfEngine {
         Ok(target_rects.len())
     }
 
-    /// Strikes through text in `pdf_rect` on `page_index` (0-based) using `color`.
-    pub fn strikeout_text_in_rect(
+    /// Underlines text in `pdf_rect` on `page_index` (0-based) using `color`.
+    #[allow(dead_code)]
+    pub fn underline_text_in_rect(
         doc: &mut PdfDocument,
         page_index: u16,
         pdf_rect: PdfRect,
@@ -2365,17 +2515,41 @@ impl PdfEngine {
             return Ok(0);
         };
         let target_rects = Self::collect_line_rects_in_selection(doc, page_index, normalized_sel)?;
+        Self::apply_underline_rects(doc, page_index, &target_rects, color)
+    }
+
+    /// Underlines text flowing in reading order between `(start_x, start_y)` and `(end_x, end_y)`.
+    pub fn underline_text_between_points(
+        doc: &mut PdfDocument,
+        page_index: u16,
+        start_x: f32,
+        start_y: f32,
+        end_x: f32,
+        end_y: f32,
+        color: AnnotationColor,
+    ) -> Result<usize> {
+        let target_rects = Self::collect_line_rects_between_points(
+            doc, page_index, start_x, start_y, end_x, end_y,
+        )?;
+        Self::apply_underline_rects(doc, page_index, &target_rects, color)
+    }
+
+    fn apply_strikeout_rects(
+        doc: &mut PdfDocument,
+        page_index: u16,
+        target_rects: &[PdfRect],
+        color: AnnotationColor,
+    ) -> Result<usize> {
         if target_rects.is_empty() {
             return Ok(0);
         }
         let stroke = color.stroke_pdf_color();
-
         let mut path_objects = Vec::with_capacity(target_rects.len());
         let mut min_x = f32::MAX;
         let mut min_y = f32::MAX;
         let mut max_x = f32::MIN;
         let mut max_y = f32::MIN;
-        for rect in &target_rects {
+        for rect in target_rects {
             let mid_y = (rect.bottom().value + rect.top().value) * 0.5;
             min_x = min_x.min(rect.left().value);
             max_x = max_x.max(rect.right().value);
@@ -2403,6 +2577,37 @@ impl PdfEngine {
             annot.objects_mut().add_path_object(obj)?;
         }
         Ok(target_rects.len())
+    }
+
+    /// Strikes through text in `pdf_rect` on `page_index` (0-based) using `color`.
+    #[allow(dead_code)]
+    pub fn strikeout_text_in_rect(
+        doc: &mut PdfDocument,
+        page_index: u16,
+        pdf_rect: PdfRect,
+        color: AnnotationColor,
+    ) -> Result<usize> {
+        let Some(normalized_sel) = Self::normalize_sel_rect(pdf_rect) else {
+            return Ok(0);
+        };
+        let target_rects = Self::collect_line_rects_in_selection(doc, page_index, normalized_sel)?;
+        Self::apply_strikeout_rects(doc, page_index, &target_rects, color)
+    }
+
+    /// Strikes through text flowing in reading order between `(start_x, start_y)` and `(end_x, end_y)`.
+    pub fn strikeout_text_between_points(
+        doc: &mut PdfDocument,
+        page_index: u16,
+        start_x: f32,
+        start_y: f32,
+        end_x: f32,
+        end_y: f32,
+        color: AnnotationColor,
+    ) -> Result<usize> {
+        let target_rects = Self::collect_line_rects_between_points(
+            doc, page_index, start_x, start_y, end_x, end_y,
+        )?;
+        Self::apply_strikeout_rects(doc, page_index, &target_rects, color)
     }
 
     /// Adds a draggable PDF Sticky Note annotation with visible note icon badge at `(pdf_x, pdf_y)`.

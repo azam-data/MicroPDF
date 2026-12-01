@@ -127,7 +127,7 @@ impl MenuCategory {
                 "Close Tab (Ctrl+W)",
                 "Close Other Tabs",
                 "Close All Tabs",
-                "Encrypt Portable Config (micropdf.ini)",
+                "Obfuscate Portable Config (micropdf.ini)",
             ],
             MenuCategory::View => &[
                 "Fit Full Page (1)",
@@ -213,6 +213,8 @@ impl MenuCategory {
                 "Keyboard & Mouse Shortcuts (? / F1)",
                 "Bookmark Import Format (.txt)",
                 "UI Skin: Classic / Distinct",
+                "Landing Page: Classic / Quran (Ampara)",
+                "Open Today View / Password...",
                 "About MicroPDF",
             ],
         }
@@ -762,6 +764,9 @@ pub(super) struct SessionConfig {
     pub(super) hf_profiles: Vec<HeaderFooterProfile>,
     pub(super) encrypt_config: bool,
     pub(super) favorites: crate::favorites::FavoritesTree,
+    pub(super) landing_page_mode: LandingPageMode,
+    pub(super) vault_setup_dismissed: bool,
+    pub(super) quran_pane_slots: [QuranPaneKind; 3],
 }
 
 impl Default for SessionConfig {
@@ -787,8 +792,15 @@ impl Default for SessionConfig {
             show_toolbar: true,
             toolbar_config: ToolbarConfig::default(),
             hf_profiles: Vec::new(),
-            encrypt_config: false,
+            encrypt_config: true,
             favorites: crate::favorites::FavoritesTree::default(),
+            landing_page_mode: LandingPageMode::Classic,
+            vault_setup_dismissed: false,
+            quran_pane_slots: [
+                QuranPaneKind::Arabic,
+                QuranPaneKind::Translation,
+                QuranPaneKind::Tafsir,
+            ],
         }
     }
 }
@@ -912,6 +924,7 @@ pub(super) struct DocumentTab<'a> {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum TabBarHit {
+    TodayTab,
     ScrollLeft,
     ScrollRight,
     SwitchTab(usize),
@@ -1060,6 +1073,280 @@ pub(super) enum UiHit {
     BookmarkFormatSaveSample,
     BookmarkFormatClose,
     NotificationClear,
+    TodayTab,
+    Home(HomeHit),
+    Quran(QuranHit),
+    VaultModal(VaultModalHit),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum LandingPageMode {
+    Classic,
+    QuranAmpara,
+}
+
+impl LandingPageMode {
+    pub(super) fn to_ini_str(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::QuranAmpara => "quran",
+        }
+    }
+
+    pub(super) fn from_ini_str(s: &str) -> Self {
+        if s.trim().eq_ignore_ascii_case("quran") {
+            Self::QuranAmpara
+        } else {
+            Self::Classic
+        }
+    }
+
+    pub(super) fn toggle(self) -> Self {
+        match self {
+            Self::Classic => Self::QuranAmpara,
+            Self::QuranAmpara => Self::Classic,
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic (Clean)",
+            Self::QuranAmpara => "Quran (Ampara)",
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum QuranLang {
+    En,
+    Bn,
+    Both,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum QuranPaneKind {
+    Arabic,
+    Translation,
+    Tafsir,
+}
+
+impl QuranPaneKind {
+    pub(super) fn to_code(self) -> &'static str {
+        match self {
+            Self::Arabic => "ar",
+            Self::Translation => "tr",
+            Self::Tafsir => "tf",
+        }
+    }
+
+    pub(super) fn from_code(s: &str) -> Option<Self> {
+        match s.trim() {
+            "ar" => Some(Self::Arabic),
+            "tr" => Some(Self::Translation),
+            "tf" => Some(Self::Tafsir),
+            _ => None,
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Arabic => "Arabic",
+            Self::Translation => "Translation",
+            Self::Tafsir => "Tafsir",
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum HomeFocusField {
+    None,
+    TodoInput,
+    Scratchpad,
+    DiaryInput,
+    Finder(u8),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum PomodoroMode {
+    Focus,
+    ShortBreak,
+    LongBreak,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum CardDrillMode {
+    Default,
+    CalendarMonths(i32),
+    CalendarDays(i32, u8),
+    DayEntries(String),
+    Finder,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum BooksDrillMode {
+    Default,
+    CalendarMonths(i32),
+    MonthFiltered(i32, u8),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum HomeHit {
+    PrayerSettings,
+    WaterDelta(i8),
+    WaterReset,
+    TodoInput,
+    TodoAdd,
+    TodoToggle(usize),
+    TodoClearDone,
+    Scratchpad,
+    ScratchpadClear,
+    DiaryInput,
+    DiaryTag(u8),
+    DiarySave,
+    DiaryClear,
+    TargetDelta(i8),
+    MarkCurrentEpubFinished,
+    BooksCalendarToggle,
+    BooksYearDelta(i8),
+    BooksSelectMonth(u8),
+    BooksBackDefault,
+    TodoScrollArea,
+    ScratchScrollArea,
+    DiaryScrollArea,
+    BooksScrollArea,
+    PageScrollArea,
+    // Pomodoro Timer
+    TimerMode(PomodoroMode),
+    TimerStartPause,
+    TimerReset,
+    TimerSkip,
+    TimerMuteToggle,
+    // Card collapse toggles (0=Prayer, 1=Focus, 2=Scratch, 3=Diary, 4=Timer, 5=Hydration, 6=Momentum, 7=Books)
+    ToggleCollapse(u8),
+    // Bottom resize drag handles (0=Focus, 1=Scratch, 2=Diary, 3=Books)
+    ResizeCard(u8),
+    // Left 3 cards Calendar & Finder drill-downs (card 0=Focus, 1=Scratch, 2=Diary)
+    CardCalendarBtn(u8),
+    CardFinderBtn(u8),
+    CardBackBtn(u8),
+    CardYearDelta(u8, i8),
+    CardSelectMonth(u8, u8),
+    CardSelectDay(u8, u8),
+    CardFinderInput(u8),
+    CardFinderPickDate(u8, usize),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum QuranScrollTarget {
+    Arabic,
+    Translation,
+    Tafsir,
+    Library,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum QuranSplitter {
+    Sidebar,
+    ArabicVertical,
+    PanesHorizontal,
+    Scrollbar(QuranScrollTarget),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum QuranHit {
+    SurahDropdown,
+    SurahOption(usize),
+    Lang(QuranLang),
+    Random,
+    ToggleLibrary,
+    ArabicSize(i8),
+    PrevAyah,
+    NextAyah,
+    ToggleBookmarkSelected,
+    ReturnToday,
+    ToggleArabic,
+    ToggleTrans,
+    ToggleTafsir,
+    RefreshRecent,
+    DragSplitter(QuranSplitter),
+    DragScrollbar(QuranScrollTarget),
+    SelectAyah(usize),
+    OpenBookmark(usize),
+    RemoveBookmark(usize),
+    BackToReader,
+    ArabicScroll,
+    TransScroll,
+    TafsirScroll,
+    LibraryScroll,
+    SwapPaneSlot(QuranPaneKind, usize),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum VaultModalMode {
+    Setup,
+    Unlock,
+    Manage,
+    ConfirmReset,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum VaultModalHit {
+    Field(u8),
+    ToggleMask,
+    Submit,
+    CancelOrSkip,
+    LockNow,
+    RequestReset,
+    ConfirmResetYes,
+    Close,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct VaultModalState {
+    pub(super) mode: VaultModalMode,
+    pub(super) field1: String,
+    pub(super) field2: String,
+    pub(super) active_field: u8,
+    pub(super) show_chars: bool,
+    pub(super) status_msg: Option<String>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum PrayerModalHit {
+    CountryPrev,
+    CountryNext,
+    CityPrev,
+    CityNext,
+    MazhabShafi,
+    MazhabHanafi,
+    MethodPrev,
+    MethodNext,
+    Save,
+    Close,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct PrayerSettingsModal {
+    pub(super) country_idx: usize,
+    pub(super) city_idx: usize,
+    pub(super) mazhab: crate::vault::Mazhab,
+    pub(super) method: crate::vault::CalcMethod,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum MarkFinishedHit {
+    GenreField,
+    Save,
+    Cancel,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct MarkFinishedModal {
+    pub(super) title: String,
+    pub(super) author: String,
+    pub(super) genre: String,
+    pub(super) pages: u32,
+    pub(super) rating: u8,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -1297,12 +1584,38 @@ pub(super) fn tokens_match(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// A forwarded path is opened only if it is an existing file ending in `.pdf` (any case).
-pub(super) fn is_acceptable_forwarded_pdf(path: &std::path::Path) -> bool {
+/// Returns true if `path` is an existing file whose extension matches any format MicroPDF supports.
+pub fn is_acceptable_forwarded_document(path: &std::path::Path) -> bool {
+    const SUPPORTED: &[&str] = &["pdf", "epub", "docx", "cbz", "md", "markdown", "tex"];
     path.extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+        .is_some_and(|e| SUPPORTED.iter().any(|ext| e.eq_ignore_ascii_case(ext)))
         && path.is_file()
+}
+
+#[cfg(unix)]
+pub(super) fn unix_effective_uid() -> u32 {
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    unsafe { geteuid() }
+}
+
+/// Returns a per-user directory (`0o700`) for lock/fallback files on shared-`/tmp` Unix systems.
+#[cfg(unix)]
+pub(super) fn secure_unix_temp_dir() -> PathBuf {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let uid = unix_effective_uid();
+    if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+        let p = PathBuf::from(runtime);
+        if p.is_dir() && std::fs::metadata(&p).is_ok_and(|m| m.uid() == uid) {
+            return p;
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("micropdf-{uid}"));
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    dir
 }
 
 /// A print job in progress, with the name shown in status messages.
@@ -1706,6 +2019,67 @@ pub struct PdfViewerApp<'a> {
     pub(super) show_notifications: bool,
     /// Reusable pixel buffer so page turns never reallocate when `cached_page` is invalidated.
     pub(super) spare_pixel_buf: Vec<u32>,
+    // --- Pinned Today Tab, Encrypted Vault & Dual Landing Page (v1.9) ---
+    pub(super) landing_page_mode: LandingPageMode,
+    pub(super) vault_setup_dismissed: bool,
+    pub(super) vault_data: crate::vault::VaultData,
+    pub(super) vault_key: Option<crate::vault::VaultKey>,
+    pub(super) vault_unlocked: bool,
+    pub(super) vault_stealth_hidden: bool,
+    pub(super) showing_today_tab: bool,
+    pub(super) showing_landing_tab: bool,
+    pub(super) vault_modal: Option<VaultModalState>,
+    pub(super) prayer_modal: Option<PrayerSettingsModal>,
+    pub(super) mark_finished_modal: Option<MarkFinishedModal>,
+    pub(super) home_todo_input: String,
+    pub(super) home_diary_input: String,
+    pub(super) home_focus: HomeFocusField,
+    pub(super) home_todo_scroll: f32,
+    pub(super) home_scratch_scroll: f32,
+    pub(super) home_diary_scroll: f32,
+    pub(super) home_books_scroll: f32,
+    pub(super) home_page_scroll: f32,
+    pub(super) home_collapsed: [bool; 8],
+    pub(super) home_card_modes: [CardDrillMode; 3],
+    pub(super) home_books_mode: BooksDrillMode,
+    pub(super) home_finder_queries: [String; 3],
+    pub(super) home_drag_resize: Option<u8>,
+    pub(super) home_clock_last_sec: u8,
+    pub(super) pomodoro_mode: PomodoroMode,
+    pub(super) pomodoro_running: bool,
+    pub(super) pomodoro_remaining_secs: u32,
+    pub(super) pomodoro_last_tick: std::time::Instant,
+    pub(super) pomodoro_cycles_done: u8,
+    pub(super) pomodoro_muted: bool,
+    pub(super) quran_surahs: Vec<crate::quran_data::QuranSurah>,
+    pub(super) quran_active_surah: u8,
+    pub(super) quran_selected_ayah: usize,
+    pub(super) quran_lang: QuranLang,
+    pub(super) quran_arabic_size: f32,
+    pub(super) quran_show_library: bool,
+    pub(super) quran_dropdown_open: bool,
+    pub(super) quran_dropdown_scroll: usize,
+    pub(super) quran_pending_sync_scroll: bool,
+    pub(super) quran_ar_scroll: f32,
+    pub(super) quran_tr_scroll: f32,
+    pub(super) quran_tj_scroll: f32,
+    pub(super) quran_lib_scroll: f32,
+    pub(super) quran_show_arabic: bool,
+    pub(super) quran_show_trans: bool,
+    pub(super) quran_show_tafsir: bool,
+    pub(super) quran_sidebar_w: f32,
+    pub(super) quran_arabic_frac: f32,
+    pub(super) quran_split_ratio: f32,
+    pub(super) quran_drag_splitter: Option<QuranSplitter>,
+    pub(super) quran_pane_slots: [QuranPaneKind; 3],
+    pub(super) quran_active_pane: QuranPaneKind,
+    pub(super) pending_finished_epub: Option<crate::vault::FinishedEpub>,
+    pub(super) epub_finish_rating: u8,
+    pub(super) epub_finish_saved_key: Option<PathBuf>,
+    pub(super) ipc_wake_rx: Option<std::sync::mpsc::Receiver<PathBuf>>,
+    pub(super) ipc_lock_cleanup: Option<(u16, String, PathBuf)>,
+    pub(super) session_dirty_at: Option<Instant>,
+    pub(super) config_fallback_notice_shown: bool,
     /// Declared in strict drop order: `surface` drops first, then `context`, then `window`.
     pub(super) surface: Option<Surface<Rc<Window>, Rc<Window>>>,
     pub(super) context: Option<SoftContext<Rc<Window>>>,
@@ -1717,6 +2091,21 @@ impl<'a> PdfViewerApp<'a> {
     pub(super) fn ui_theme(&self) -> UiTheme {
         self.ui_theme_mode
             .theme_for(self.ui_skin, self.active_doc_kind())
+    }
+
+    pub(super) fn toggle_ui_theme_mode(&mut self) {
+        self.ui_theme_mode = self.ui_theme_mode.toggle();
+        self.reading_filter = match self.ui_theme_mode {
+            UiThemeMode::Dark => ReadingFilter::NightAmber,
+            UiThemeMode::Light => ReadingFilter::PaperEInk,
+        };
+        self.invalidate_page_caches();
+        self.save_session_to_ini();
+        self.status_notice = Some(format!(
+            "UI Theme: {} • Reading Mode: {}",
+            self.ui_theme_mode.label(),
+            self.reading_filter.label()
+        ));
     }
 
     pub(super) fn active_doc_kind(&self) -> DocKind {
@@ -2025,7 +2414,7 @@ impl<'a> PdfViewerApp<'a> {
             pending_restore_tabs: Vec::new(),
             pending_restore_active_tab: 0,
             custom_session_ini_path: None,
-            encrypt_config: false,
+            encrypt_config: true,
             favorites: crate::favorites::FavoritesTree::default(),
             favorites_modal: None,
             single_instance_listener: None,
@@ -2125,12 +2514,81 @@ impl<'a> PdfViewerApp<'a> {
             last_recorded_notice: None,
             show_notifications: false,
             spare_pixel_buf: Vec::new(),
+            landing_page_mode: LandingPageMode::Classic,
+            vault_setup_dismissed: false,
+            vault_data: crate::vault::VaultData::default(),
+            vault_key: None,
+            vault_unlocked: false,
+            vault_stealth_hidden: true,
+            showing_today_tab: false,
+            showing_landing_tab: false,
+            vault_modal: None,
+            prayer_modal: None,
+            mark_finished_modal: None,
+            home_todo_input: String::new(),
+            home_diary_input: String::new(),
+            home_focus: HomeFocusField::None,
+            home_todo_scroll: 0.0,
+            home_scratch_scroll: 0.0,
+            home_diary_scroll: 0.0,
+            home_books_scroll: 0.0,
+            home_page_scroll: 0.0,
+            home_collapsed: [false; 8],
+            home_card_modes: [
+                CardDrillMode::Default,
+                CardDrillMode::Default,
+                CardDrillMode::Default,
+            ],
+            home_books_mode: BooksDrillMode::Default,
+            home_finder_queries: [String::new(), String::new(), String::new()],
+            home_drag_resize: None,
+            home_clock_last_sec: 255,
+            pomodoro_mode: PomodoroMode::Focus,
+            pomodoro_running: false,
+            pomodoro_remaining_secs: 25 * 60,
+            pomodoro_last_tick: std::time::Instant::now(),
+            pomodoro_cycles_done: 0,
+            pomodoro_muted: false,
+            quran_surahs: Vec::new(),
+            quran_active_surah: 0,
+            quran_selected_ayah: 0,
+            quran_lang: QuranLang::En,
+            quran_arabic_size: 26.0,
+            quran_show_library: false,
+            quran_dropdown_open: false,
+            quran_dropdown_scroll: 0,
+            quran_pending_sync_scroll: false,
+            quran_ar_scroll: 0.0,
+            quran_tr_scroll: 0.0,
+            quran_tj_scroll: 0.0,
+            quran_lib_scroll: 0.0,
+            quran_show_arabic: true,
+            quran_show_trans: true,
+            quran_show_tafsir: true,
+            quran_sidebar_w: 272.0,
+            quran_arabic_frac: 0.36,
+            quran_split_ratio: 0.48,
+            quran_drag_splitter: None,
+            quran_pane_slots: [
+                QuranPaneKind::Arabic,
+                QuranPaneKind::Translation,
+                QuranPaneKind::Tafsir,
+            ],
+            quran_active_pane: QuranPaneKind::Arabic,
+            pending_finished_epub: None,
+            epub_finish_rating: 5,
+            epub_finish_saved_key: None,
+            ipc_wake_rx: None,
+            ipc_lock_cleanup: None,
+            session_dirty_at: None,
+            config_fallback_notice_shown: false,
             surface: None,
             context: None,
             window: None,
         };
         app.record_status_notice_if_new();
         app.load_session_from_ini(initial_path.is_none());
+        app.init_vault_on_startup(initial_path.is_none());
         if let Some(path) = initial_path {
             app.load_document(path)?;
         }
@@ -2155,6 +2613,9 @@ impl<'a> PdfViewerApp<'a> {
             || self.doc_props_modal.is_some()
             || self.user_guide_modal.is_some()
             || self.favorites_modal.is_some()
+            || self.vault_modal.is_some()
+            || self.prayer_modal.is_some()
+            || self.mark_finished_modal.is_some()
             || self.show_customize_toolbar
             || self.show_help_overlay
             || self.show_bookmark_format_overlay
@@ -2321,7 +2782,14 @@ impl<'a> PdfViewerApp<'a> {
                     .join("micropdf.ini");
             }
         }
-        std::env::temp_dir().join("micropdf.ini")
+        #[cfg(unix)]
+        {
+            secure_unix_temp_dir().join("micropdf.ini")
+        }
+        #[cfg(not(unix))]
+        {
+            std::env::temp_dir().join("micropdf.ini")
+        }
     }
 
     pub(super) fn serialize_session_ini(cfg: &SessionConfig) -> String {
@@ -2334,6 +2802,17 @@ impl<'a> PdfViewerApp<'a> {
         out.push_str(&format!("reading_filter={}\n", cfg.reading_filter.to_ini_str()));
         out.push_str(&format!("show_toolbar={}\n", if cfg.show_toolbar { 1 } else { 0 }));
         out.push_str(&format!("encrypt_config={}\n", if cfg.encrypt_config { 1 } else { 0 }));
+        out.push_str(&format!("landing_page={}\n", cfg.landing_page_mode.to_ini_str()));
+        out.push_str(&format!(
+            "quran_slots={},{},{}\n",
+            cfg.quran_pane_slots[0].to_code(),
+            cfg.quran_pane_slots[1].to_code(),
+            cfg.quran_pane_slots[2].to_code(),
+        ));
+        out.push_str(&format!(
+            "vault_setup_dismissed={}\n",
+            if cfg.vault_setup_dismissed { 1 } else { 0 }
+        ));
         out.push_str(&format!("epub_font={}\n", cfg.epub_prefs.font_choice.to_ini_str()));
         out.push_str(&format!("epub_font_size={:.1}\n", cfg.epub_prefs.font_size_px.clamp(11.0, 32.0)));
         out.push_str(&format!("epub_line_spacing={}\n", cfg.epub_prefs.line_spacing.to_ini_str()));
@@ -2439,6 +2918,23 @@ impl<'a> PdfViewerApp<'a> {
             } else if let Some(val) = line.strip_prefix("encrypt_config=") {
                 let v = val.trim();
                 cfg.encrypt_config = v == "1" || v.eq_ignore_ascii_case("true");
+            } else if let Some(val) = line.strip_prefix("landing_page=") {
+                cfg.landing_page_mode = LandingPageMode::from_ini_str(val);
+            } else if let Some(val) = line.strip_prefix("quran_slots=") {
+                let parts: Vec<QuranPaneKind> = val
+                    .split(',')
+                    .filter_map(QuranPaneKind::from_code)
+                    .collect();
+                if parts.len() == 3
+                    && parts[0] != parts[1]
+                    && parts[1] != parts[2]
+                    && parts[0] != parts[2]
+                {
+                    cfg.quran_pane_slots = [parts[0], parts[1], parts[2]];
+                }
+            } else if let Some(val) = line.strip_prefix("vault_setup_dismissed=") {
+                let v = val.trim();
+                cfg.vault_setup_dismissed = v == "1" || v.eq_ignore_ascii_case("true");
             } else if let Some(val) = line.strip_prefix("epub_font=") {
                 cfg.epub_prefs.font_choice = EpubFontChoice::from_ini_str(val);
             } else if let Some(val) = line.strip_prefix("epub_font_size=") {
@@ -2771,6 +3267,9 @@ impl<'a> PdfViewerApp<'a> {
             hf_profiles: self.hf_profiles.clone(),
             encrypt_config: self.encrypt_config,
             favorites: self.favorites.clone(),
+            landing_page_mode: self.landing_page_mode,
+            vault_setup_dismissed: self.vault_setup_dismissed,
+            quran_pane_slots: self.quran_pane_slots,
             epub_prefs: self.epub_prefs.clone(),
             comic_prefs: self.comic_prefs.clone(),
             md_code_font_px: self.md_code_font_px,
@@ -2786,6 +3285,7 @@ impl<'a> PdfViewerApp<'a> {
             ini_text
         };
         let primary_path = self.portable_session_ini_path();
+        self.session_dirty_at = None;
 
         if std::fs::write(&primary_path, payload.as_bytes()).is_ok() {
             return;
@@ -2795,12 +3295,45 @@ impl<'a> PdfViewerApp<'a> {
         let fallback_path = Self::fallback_os_config_ini_path();
         if let Some(parent) = fallback_path.parent() {
             let _ = std::fs::create_dir_all(parent);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
         }
         if std::fs::write(&fallback_path, payload.as_bytes()).is_ok() {
-            self.status_notice = Some(format!(
-                "Exe folder not writable — saved micropdf.ini to OS config folder ({})",
-                fallback_path.display()
-            ));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&fallback_path, std::fs::Permissions::from_mode(0o600));
+            }
+            if !self.config_fallback_notice_shown {
+                self.config_fallback_notice_shown = true;
+                self.status_notice = Some(format!(
+                    "Exe folder not writable — saved micropdf.ini to OS config folder ({})",
+                    fallback_path.display()
+                ));
+            }
+        }
+    }
+
+    pub(super) fn mark_session_dirty(&mut self) {
+        self.session_dirty_at = Some(Instant::now());
+    }
+
+    pub(super) fn flush_dirty_session_ini(&mut self) {
+        if self.session_dirty_at.take().is_some() {
+            self.save_session_to_ini();
+        }
+    }
+
+    pub(super) fn flush_dirty_session_ini_if_due(&mut self) {
+        if self
+            .session_dirty_at
+            .is_some_and(|t| t.elapsed() >= Duration::from_millis(1500))
+        {
+            self.session_dirty_at = None;
+            self.save_session_to_ini();
         }
     }
 
@@ -2840,6 +3373,9 @@ impl<'a> PdfViewerApp<'a> {
         self.reading_filter = cfg.reading_filter;
         self.show_toolbar = cfg.show_toolbar;
         self.encrypt_config = was_encrypted || cfg.encrypt_config;
+        self.landing_page_mode = cfg.landing_page_mode;
+        self.quran_pane_slots = cfg.quran_pane_slots;
+        self.vault_setup_dismissed = cfg.vault_setup_dismissed;
         self.favorites = cfg.favorites;
         self.epub_prefs = cfg.epub_prefs;
         self.comic_prefs = cfg.comic_prefs;
@@ -2924,15 +3460,23 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub fn default_single_instance_lock_path() -> PathBuf {
-        std::env::temp_dir().join("micropdf_instance.lock")
+        #[cfg(unix)]
+        {
+            secure_unix_temp_dir().join("micropdf_instance.lock")
+        }
+        #[cfg(not(unix))]
+        {
+            std::env::temp_dir().join("micropdf_instance.lock")
+        }
     }
 
     /// Starts the local loopback single-instance listener (`127.0.0.1:0`) and writes `port|token`
-    /// to the lock file so a second process can forward a PDF path and exit within 200 ms.
+    /// to the lock file so a second process can forward a supported document path and exit within 200 ms.
     pub(super) fn start_single_instance_listener(
         &mut self,
         custom_lock_path: Option<PathBuf>,
     ) -> Result<()> {
+        use std::io::Write;
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
@@ -2940,18 +3484,92 @@ impl<'a> PdfViewerApp<'a> {
         let token = random_token_hex()?;
         let lock_path =
             custom_lock_path.unwrap_or_else(Self::default_single_instance_lock_path);
-        std::fs::write(&lock_path, format!("{port}|{token}\n").as_bytes())?;
+        if let Some(parent) = lock_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let _ = std::fs::create_dir_all(parent);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        let _ = std::fs::remove_file(&lock_path);
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o600))?;
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
+        f.write_all(format!("{port}|{token}\n").as_bytes())?;
         self.single_instance_listener = Some((listener, token, lock_path));
         Ok(())
     }
 
+    /// Moves the single-instance listener onto a dedicated blocking accept thread that pushes
+    /// validated paths and wakes the winit event loop immediately via `EventLoopProxy` (M3).
+    pub(super) fn attach_ipc_event_wake(&mut self, proxy: winit::event_loop::EventLoopProxy<()>) {
+        use std::io::Read;
+        let Some((listener, token, lock_path)) = self.single_instance_listener.take() else {
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            self.single_instance_listener = Some((listener, token, lock_path));
+            return;
+        };
+        if listener.set_nonblocking(false).is_err() {
+            self.single_instance_listener = Some((listener, token, lock_path));
+            return;
+        }
+        self.ipc_lock_cleanup = Some((addr.port(), token.clone(), lock_path));
+        let (tx, rx) = std::sync::mpsc::channel::<PathBuf>();
+        self.ipc_wake_rx = Some(rx);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else {
+                    break;
+                };
+                let _ = stream.set_read_timeout(Some(IPC_FRAME * 4));
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while buf.len() <= IPC_MAX_LINE_BYTES {
+                    match stream.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&chunk[..n]);
+                            if buf.contains(&b'\n') {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if let Some(end) = buf.iter().position(|&b| b == b'\n') {
+                    if end <= IPC_MAX_LINE_BYTES {
+                        let line = String::from_utf8_lossy(&buf[..end]);
+                        let line = line.trim_end_matches('\r');
+                        if let Some((tok, path_str)) = line.split_once('|') {
+                            if tokens_match(tok.as_bytes(), token.as_bytes())
+                                && !path_str.is_empty()
+                            {
+                                let path = PathBuf::from(path_str);
+                                if is_acceptable_forwarded_document(&path) && tx.send(path).is_ok()
+                                {
+                                    let _ = proxy.send_event(());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     pub(super) fn stop_single_instance_listener(&mut self) {
+        self.flush_dirty_session_ini();
         self.pending_ipc.clear();
+        self.ipc_wake_rx = None;
         if let Some((listener, token, lock_path)) = self.single_instance_listener.take() {
             if let Ok(addr) = listener.local_addr() {
                 let expected = format!("{}|{}", addr.port(), token);
@@ -2962,17 +3580,27 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
         }
+        if let Some((port, token, lock_path)) = self.ipc_lock_cleanup.take() {
+            let expected = format!("{port}|{token}");
+            if let Ok(existing) = std::fs::read_to_string(&lock_path) {
+                if existing.trim() == expected {
+                    let _ = std::fs::remove_file(&lock_path);
+                }
+            }
+        }
     }
 
-    /// Polls the single-instance listener and opens forwarded PDF paths as new tabs. Never
-    /// blocks: connections are accepted and read without blocking, a request line is at most
-    /// `IPC_MAX_LINE_BYTES`, at most `IPC_MAX_PENDING` connections wait at once, and one that has
-    /// not sent its whole line within one frame (`IPC_FRAME`, and at least one later poll) is
-    /// dropped. Only lines with the right token naming an existing `.pdf` file are opened.
+    /// Polls the single-instance listener (or event-driven wake channel) and opens forwarded
+    /// supported document paths as new tabs.
     pub(super) fn poll_single_instance_listener(&mut self) -> usize {
         use std::io::Read;
 
         let mut received_paths: Vec<PathBuf> = Vec::new();
+        if let Some(ref rx) = self.ipc_wake_rx {
+            while let Ok(path) = rx.try_recv() {
+                received_paths.push(path);
+            }
+        }
         if let Some((ref listener, ref expected_token, _)) = self.single_instance_listener {
             while let Ok((stream, _peer)) = listener.accept() {
                 if self.pending_ipc.len() >= IPC_MAX_PENDING || stream.set_nonblocking(true).is_err() {
@@ -3032,7 +3660,7 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         for path in received_paths {
-            if is_acceptable_forwarded_pdf(&path) {
+            if is_acceptable_forwarded_document(&path) {
                 self.queued_ipc_paths.push_back(path);
             }
         }
@@ -3041,14 +3669,14 @@ impl<'a> PdfViewerApp<'a> {
         }
         let mut opened = 0usize;
         while let Some(path) = self.queued_ipc_paths.pop_front() {
-            if !is_acceptable_forwarded_pdf(&path) {
+            if !is_acceptable_forwarded_document(&path) {
                 continue;
             }
             self.close_all_popovers();
             let fname = path
                 .file_name()
                 .and_then(|s| s.to_str())
-                .unwrap_or("document.pdf")
+                .unwrap_or("document")
                 .to_string();
             let res = if !self.has_any_document() {
                 self.load_document(path)
@@ -3087,9 +3715,13 @@ impl<'a> PdfViewerApp<'a> {
         self.doc.is_some() || self.is_markdown_tab() || self.is_comic_tab()
     }
 
+    pub(super) fn is_showing_landing_page(&self) -> bool {
+        !self.showing_today_tab && (self.showing_landing_tab || !self.has_any_document())
+    }
+
     /// Checks if the active tab's file changed on disk (`mtime > self.last_file_mtime`).
-    /// - If `self.has_unsaved_edits` is false, reloads the file from disk keeping `current_page_index` and `scroll_y`.
-    /// - If `self.has_unsaved_edits` is true, shows a status-bar notice instead of reloading.
+    /// - If `self.has_unsaved_edits` is true (for ANY document format), preserves edits and notifies the user.
+    /// - Otherwise reloads cleanly from disk.
     pub(super) fn check_and_auto_reload_active_file(&mut self) -> bool {
         if !self.has_any_document() || self.file_path.as_os_str().is_empty() {
             return false;
@@ -3105,25 +3737,25 @@ impl<'a> PdfViewerApp<'a> {
             return false;
         }
 
-        if self.markdown_doc.is_some() {
-            return self.reload_active_markdown();
-        }
-        if self.comic_doc.is_some() {
-            return self.reload_active_comic();
-        }
-
         if self.has_unsaved_edits {
             self.last_file_mtime = Some(disk_mtime);
             if self.active_tab < self.tabs.len() {
                 self.tabs[self.active_tab].last_file_mtime = Some(disk_mtime);
             }
             self.status_notice = Some(
-                "File changed on disk — Not auto-reloaded because you have unsaved edits (Save 'S' first)"
+                "File changed on disk — Not auto-reloaded because you have unsaved edits (Save 'S' / Ctrl+S first)"
                     .to_string(),
             );
             self.update_title_bar();
             self.request_redraw();
             return false;
+        }
+
+        if self.markdown_doc.is_some() {
+            return self.reload_active_markdown(false);
+        }
+        if self.comic_doc.is_some() {
+            return self.reload_active_comic();
         }
 
         let saved_page = self.current_page_index;

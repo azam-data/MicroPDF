@@ -29,12 +29,12 @@ pub(super) enum OverlayHit {
 }
 
 #[derive(Clone, Copy)]
-struct BoxHit {
-    x: i32,
-    y: i32,
-    w: u32,
-    h: u32,
-    hit: OverlayHit,
+pub(super) struct BoxHit {
+    pub(super) x: i32,
+    pub(super) y: i32,
+    pub(super) w: u32,
+    pub(super) h: u32,
+    pub(super) hit: OverlayHit,
 }
 
 impl BoxHit {
@@ -45,11 +45,19 @@ impl BoxHit {
 
 impl<'a> PdfViewerApp<'a> {
     /// Computes Welcome card geometry and clickable regions when `!self.has_any_document()`.
-    fn layout_welcome(&self, buf_w: u32, buf_h: u32, top_bars_h: u32, status_bar_h: u32, sf: f64) -> ((i32, i32, u32, u32), Vec<BoxHit>) {
+    pub(super) fn layout_welcome(
+        &self,
+        buf_w: u32,
+        buf_h: u32,
+        top_bars_h: u32,
+        status_bar_h: u32,
+        sf: f64,
+    ) -> ((i32, i32, u32, u32), Vec<BoxHit>) {
         let s = sf as f32;
         let has_restore = matches!(self.input_mode, InputMode::RestoreSessionPrompt { .. });
         let recent_count = self.recent_files.len().min(5);
-        let cw = ((460.0 * s).round() as u32).min(buf_w.saturating_sub(32));
+        let rail_w = self.format_rail_width_px(sf);
+        let cw = ((460.0 * s).round() as u32).min(buf_w.saturating_sub(rail_w + 32));
         let mut ch = (210.0 * s).round() as u32;
         if has_restore {
             ch += (54.0 * s).round() as u32;
@@ -59,7 +67,7 @@ impl<'a> PdfViewerApp<'a> {
         }
         let avail_h = buf_h.saturating_sub(top_bars_h + status_bar_h);
         ch = ch.min(avail_h.saturating_sub(24).max(120));
-        let cx = (buf_w.saturating_sub(cw) / 2) as i32;
+        let cx = rail_w as i32 + (buf_w.saturating_sub(rail_w + cw) / 2) as i32;
         let cy = top_bars_h as i32 + ((avail_h.saturating_sub(ch)) / 2) as i32;
 
         let mut hits = Vec::new();
@@ -228,7 +236,7 @@ impl<'a> PdfViewerApp<'a> {
         status_bar_h: u32,
         sf: f64,
     ) -> Option<OverlayHit> {
-        if self.has_any_document() {
+        if !self.is_showing_landing_page() || self.should_show_quran_landing() {
             return None;
         }
         let (_, hits) = self.layout_welcome(buf_w, buf_h, top_bars_h, status_bar_h, sf);
@@ -776,7 +784,7 @@ impl<'a> PdfViewerApp<'a> {
         let body_sz = (11.5 * s).clamp(10.0, 24.0);
         let key_sz = (10.5 * s).clamp(9.0, 22.0);
 
-        draw_text(buffer, buf_w, buf_h, cx + pad, cy + (14.0 * s).round() as i32, "Keyboard & Mouse Shortcuts — MicroPDF v1.7", title_sz, theme.text_primary, true);
+        draw_text(buffer, buf_w, buf_h, cx + pad, cy + (14.0 * s).round() as i32, "Keyboard & Mouse Shortcuts — MicroPDF v1.8", title_sz, theme.text_primary, true);
         let close_hint = "Esc or Click to close";
         let chw = measure_text(close_hint, key_sz, false);
         draw_text(buffer, buf_w, buf_h, cx + cw as i32 - pad - chw.ceil() as i32, cy + (17.0 * s).round() as i32, close_hint, key_sz, theme.text_muted, false);
@@ -803,12 +811,12 @@ impl<'a> PdfViewerApp<'a> {
             ("Ctrl+Z / Y", "Undo (Ctrl+Z) / Redo (Ctrl+Y or Ctrl+Shift+Z)"),
             ("Ctrl+B/I/D", "Editor: Bold / Italic / Dup (Shift+D) / Comment (/)"),
             ("Pop Out ↗", "Detach .md/.tex Editor Window (Dock Back restores Split)"),
-            ("Drag / 2×Div", "EPUB Highlight/Note pill; Drag Split Divider (2×=50/50)"),
-            ("Scrub / Click", "Comic (.cbz): Drag Scrubber, Wheel, or Click Left/Right Half"),
+            ("Drag Text", "PDF Highlight/Underline/Select (multi-line); EPUB Highlight"),
+            ("Arrows/Pg", "Quran Landing: Scroll Active Card, L/R Ayah, [T/L/R] Swap"),
             ("Shift+M / X", "Combine PDFs / Split & Extract Pages"),
             ("N / H / P / Z", "Page Numbers / Header & Footer / Stamps / Optimize"),
             ("I / R / D / K", "PDF: Insert Blank / Rotate 90° / Delete / Page B&W"),
-            ("Help Menu", "11-Ch User Guide, UI Skin (Classic/Distinct), Compare & Ruler"),
+            ("Help Menu", "12-Ch User Guide, Today Vault, Landing Page & UI Skin"),
         ];
 
         let col_w = (cw.saturating_sub((pad * 3) as u32)) / 2;
@@ -884,9 +892,11 @@ impl<'a> PdfViewerApp<'a> {
         match hit {
             OverlayHit::WelcomeOpen => {
                 self.pending_dialog = Some(PendingDialog::Open);
+                self.request_redraw();
             }
             OverlayHit::WelcomeFavorites => {
                 self.open_favorites_modal();
+                self.request_redraw();
             }
             OverlayHit::WelcomeRecent(idx) => {
                 if let Some(path) = self.recent_files.get(idx).cloned() {
@@ -895,6 +905,7 @@ impl<'a> PdfViewerApp<'a> {
                         self.status_notice = Some(format!("Failed to open '{fname}': {e}"));
                     }
                 }
+                self.request_redraw();
             }
             OverlayHit::WelcomeRestoreSession => {
                 self.input_mode = InputMode::Normal;

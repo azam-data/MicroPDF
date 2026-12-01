@@ -12,10 +12,8 @@ fn main() {
     {
         let mut res = winresource::WindowsResource::new();
         let pkg_version = env!("CARGO_PKG_VERSION");
-        let pkg_desc = env!("CARGO_PKG_DESCRIPTION");
-
         res.set("ProductName", "MicroPDF");
-        res.set("FileDescription", pkg_desc);
+        res.set("FileDescription", "MicroPDF");
         res.set("CompanyName", "azam-data");
         res.set("LegalCopyright", "Copyright (c) azam-data");
         res.set("FileVersion", pkg_version);

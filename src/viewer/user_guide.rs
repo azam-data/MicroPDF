@@ -63,7 +63,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 3,
-                text: "Optional Privacy: click File -> Encrypt Portable Config (micropdf.ini) so your saved tabs, recent files, and favorites cannot be read in Notepad by anyone else (MicroPDF opens it automatically).",
+                text: "Optional Privacy: click File -> Obfuscate Portable Config (micropdf.ini) to scramble saved tabs, recent files, and favorites so they cannot be read casually in Notepad (note: this uses a built-in portable key for zero-prompt USB portability; use Today Vault for password protection).",
             },
             GuideBlock::Heading("How to Create a New PDF from Photos or Scanned Images"),
             GuideBlock::Step {
@@ -140,7 +140,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
                 "• Paper E-Ink (Best for day): Soft matte gray paper that cuts white screen glare.\n• Night Amber (Best for night): Deep dark background with warm amber text to minimize blue light.\n• Also available: Normal, Warm Sepia, Sage Eye-Care, and Dark Invert.",
             ),
             GuideBlock::Tip(
-                "MicroPDF automatically remembers your favorite Reading Mode and the last page & zoom for up to 50 files you have read! You can also make all menus and buttons bigger anytime via View -> UI Scale: Larger (+10%) or switch between Light and Dark mode via View -> Dark Mode.",
+                "MicroPDF automatically remembers your favorite Reading Mode and the last page & zoom for up to 50 files you have read! Toggling View -> Dark Mode automatically pairs Dark UI with Night Amber mode and Light UI with Paper (E-Ink) mode, and you can also adjust scale anytime via View -> UI Scale: Larger (+10%).",
             ),
             GuideBlock::Heading("Switching Between Classic and Distinct UI Skin"),
             GuideBlock::Step {
@@ -167,6 +167,10 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Step {
                 number: 4,
                 text: "Drag across words on any EPUB page to select text, then pick a color dot to Highlight, click Add Note to write a study note, or click Copy. All highlights, notes, and bookmarks save automatically in portable micropdf_books.ini without touching the original .epub file.",
+            },
+            GuideBlock::Step {
+                number: 5,
+                text: "When you reach the end of an EPUB book, the End-of-Book page lets you pick a 1-to-5 Gold Star rating and click Mark as Finished to log its Title, Author, Genre, Page Count, Date & Time, and Star Rating straight into your Today Finished Books logbook.",
             },
             GuideBlock::Heading("Distraction-Free Reading & Presentations"),
             GuideBlock::Paragraph(
@@ -231,7 +235,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Drag across any words (or double-click a single word) to select text, then press Ctrl+C (Cmd+C on Mac) to copy it.",
+                text: "Drag from any starting word to any ending word — even starting mid-line and continuing onto subsequent lines — to select text in natural reading order, then press Ctrl+C (Cmd+C on Mac) to copy it.",
             },
             GuideBlock::Heading("Highlighting, Sticky Notes, Pen & Shapes"),
             GuideBlock::Step {
@@ -244,7 +248,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 3,
-                text: "Drag across text to highlight/underline, click a spot to attach a Sticky Note or Text Box, or drag on the page to draw freehand ink, rectangles, or arrows. Press Esc when finished to return to Select mode.",
+                text: "Drag from your start word across lines to your end word to highlight, underline, or strikethrough text cleanly in reading order (scanned pages without embedded text fall back to a smooth rectangle), click a spot to attach a Sticky Note or Text Box, or drag on the page to draw freehand ink, rectangles, or arrows. Press Esc when finished to return to Select mode.",
             },
             GuideBlock::Heading("Reading, Moving, Editing & Deleting Existing Annotations"),
             GuideBlock::Step {
@@ -660,6 +664,42 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Tip(
                 "Both Word (.docx) and Comic (.cbz) tabs open read-only, so your original files are never altered. MicroPDF remembers the exact comic page you stopped on!",
+            ),
+        ],
+    },
+    GuideChapter {
+        number: 12,
+        short_title: "Today & Ampara",
+        title: "Pinned Today Tab & Ampara Quran",
+        summary: "Your password-encrypted daily workspace (Today tab) and offline Ampara (Juz 30) Quran reader.",
+        blocks: &[
+            GuideBlock::Heading("1. Encrypted Pinned Today Tab"),
+            GuideBlock::Paragraph(
+                "MicroPDF opens cleanly in the Classic landing page by default with the Today tab hidden and zero startup password prompts. Your private workspace stays encrypted inside micropdf_vault.enc next to micropdf.ini (which uses portable scrambling by default).",
+            ),
+            GuideBlock::Step {
+                number: 1,
+                text: "Whenever you want to open Today, choose Help -> Open Today View / Password... (create a password on first use, or enter your password later). If a wrong password is entered or cancelled, MicroPDF silently keeps the Today tab hidden.",
+            },
+            GuideBlock::Step {
+                number: 2,
+                text: "Inside Today, track Today's Focus tasks, Scratchpad notes, and Work Diary entries (each with Calendar drill-down, Finder search, scrollbar, and bottom resize handle), run the Pomodoro Focus Timer (Focus 25m / Short 5m / Long 15m), log daily water glasses in the Hydration Log, and view Reading Momentum plus your Finished Books list (with Title, Author, Genre, Date & Time, and 1-to-5 Star Ratings) & 12-month calendar filter.",
+            },
+            GuideBlock::Step {
+                number: 3,
+                text: "Click the gear button on the Prayer & Sun strip to choose your Country, City, Calculation Method, and Mazhab (Shafi / Standard or Hanafi) for offline 5-time Salah and Sunrise/Sunset times.",
+            },
+            GuideBlock::Heading("2. Dual Landing Page & Ampara Reader"),
+            GuideBlock::Step {
+                number: 4,
+                text: "Use Help -> Landing Page: Classic / Quran (Ampara) anytime to switch between the Drop-a-Document screen and the offline Ampara (Juz 30) Quran widget (independent of whether the Today vault is unlocked).",
+            },
+            GuideBlock::Step {
+                number: 5,
+                text: "A deterministic daily Surah is selected each morning, or pick any Surah (78-114) from the dropdown or Random button. Switch between EN, বাংলা, or Both (Bangla Tafsir includes Arabic ayah callout cards), use the [T], [L], and [R] buttons in any pane header to swap Arabic, Translation, and Tafsir across top-wide and bottom-left/right slots, scroll smoothly with the mouse wheel or Up/Down/PageUp/PageDown/Home/End keys, press Left/Right arrows or click any ayah card to synchronize all panes, and press Bookmark to save it.",
+            },
+            GuideBlock::Tip(
+                "Both the Today tab and the Ampara Quran widget automatically adapt to all 6 Reading Modes (Normal, E-Ink, Sepia, Sage, Dark, and Night) via the V key, Dark Mode toggle, or bottom bar picker.",
             ),
         ],
     },

@@ -1,0 +1,539 @@
+//! Encrypted Vault UI & Stealth Password Flow (`src/viewer/vault_ui.rs`).
+//!
+//! - Stores `micropdf_vault.enc` right next to `micropdf.ini` (portable-first).
+//! - On startup when a vault exists, prompts for password.
+//! - **Stealth behavior**: if the password is wrong or cancelled, NEVER displays
+//!   "wrong password"; instead silently hides the pinned `Today` tab and opens
+//!   the clean Classic Landing Page (without the Quran widget).
+
+use super::render::blend_rect_rgba;
+use super::state::*;
+use super::ui_draw::*;
+use crate::vault::{
+    VaultData, derive_vault_key_new, load_vault_from_path, save_vault_to_path,
+};
+use std::path::PathBuf;
+
+impl<'a> PdfViewerApp<'a> {
+    pub(super) fn portable_vault_path(&self) -> PathBuf {
+        let ini = self.portable_session_ini_path();
+        if let Some(parent) = ini.parent() {
+            if !parent.as_os_str().is_empty() {
+                return parent.join("micropdf_vault.enc");
+            }
+        }
+        PathBuf::from("micropdf_vault.enc")
+    }
+
+    pub(super) fn fallback_vault_path() -> PathBuf {
+        let ini = Self::fallback_os_config_ini_path();
+        if let Some(parent) = ini.parent() {
+            return parent.join("micropdf_vault.enc");
+        }
+        PathBuf::from("micropdf_vault.enc")
+    }
+
+    pub(super) fn resolve_existing_vault_path(&self) -> Option<PathBuf> {
+        let p = self.portable_vault_path();
+        if p.is_file() {
+            return Some(p);
+        }
+        let fb = Self::fallback_vault_path();
+        if fb.is_file() {
+            return Some(fb);
+        }
+        None
+    }
+
+    pub(super) fn init_vault_on_startup(&mut self, _no_cli_doc: bool) {
+        if self.custom_session_ini_path.is_some() {
+            return;
+        }
+        // Always start cleanly on the Classic Landing Page with Today hidden.
+        // The user opens Today (via Help -> Open Today View / Password...) or switches
+        // Landing Page (via Help -> Landing Page: Classic / Quran) explicitly when desired.
+        self.vault_unlocked = false;
+        self.vault_stealth_hidden = true;
+        self.showing_today_tab = false;
+        self.landing_page_mode = LandingPageMode::Classic;
+    }
+
+    pub(super) fn save_vault(&self) {
+        let Some(ref key) = self.vault_key else {
+            return;
+        };
+        let primary = self.portable_vault_path();
+        if save_vault_to_path(&primary, &self.vault_data, key).is_ok() {
+            return;
+        }
+        let fallback = Self::fallback_vault_path();
+        let _ = save_vault_to_path(&fallback, &self.vault_data, key);
+    }
+
+    pub(super) fn lock_vault_now(&mut self) {
+        self.vault_key = None;
+        self.vault_data = VaultData::default();
+        self.vault_unlocked = false;
+        self.vault_stealth_hidden = true;
+        self.showing_today_tab = false;
+        self.showing_landing_tab = false;
+        self.home_todo_input.clear();
+        self.home_diary_input.clear();
+        self.home_focus = HomeFocusField::None;
+        self.prayer_modal = None;
+        self.mark_finished_modal = None;
+        self.quran_surahs.clear();
+        self.quran_surahs.shrink_to_fit();
+        self.request_redraw();
+    }
+
+    pub(super) fn open_vault_password_modal(&mut self) {
+        if self.vault_unlocked {
+            self.vault_modal = Some(VaultModalState {
+                mode: VaultModalMode::Manage,
+                field1: String::new(),
+                field2: String::new(),
+                active_field: 0,
+                show_chars: false,
+                status_msg: None,
+            });
+        } else if self.resolve_existing_vault_path().is_some() {
+            self.vault_modal = Some(VaultModalState {
+                mode: VaultModalMode::Unlock,
+                field1: String::new(),
+                field2: String::new(),
+                active_field: 0,
+                show_chars: false,
+                status_msg: None,
+            });
+        } else {
+            self.vault_modal = Some(VaultModalState {
+                mode: VaultModalMode::Setup,
+                field1: String::new(),
+                field2: String::new(),
+                active_field: 0,
+                show_chars: false,
+                status_msg: None,
+            });
+        }
+        self.request_redraw();
+    }
+
+    fn apply_pending_finished_epub(&mut self) {
+        if let Some(bk) = self.pending_finished_epub.take() {
+            let title = bk.title.clone();
+            self.vault_data.finished_epubs.insert(0, bk);
+            self.save_vault();
+            self.status_notice = Some(format!("Marked '{title}' as Finished in Today's logbook"));
+        }
+    }
+
+    fn submit_vault_modal(&mut self) {
+        let Some(modal) = self.vault_modal.clone() else {
+            return;
+        };
+        match modal.mode {
+            VaultModalMode::Setup => {
+                if modal.field1.len() < 4 {
+                    if let Some(ref mut m) = self.vault_modal {
+                        m.status_msg = Some("Use at least 4 characters.".to_string());
+                    }
+                    self.request_redraw();
+                    return;
+                }
+                if modal.field1 != modal.field2 {
+                    if let Some(ref mut m) = self.vault_modal {
+                        m.status_msg = Some("Passwords do not match.".to_string());
+                    }
+                    self.request_redraw();
+                    return;
+                }
+                if let Ok(key) = derive_vault_key_new(&modal.field1) {
+                    self.vault_key = Some(key);
+                    self.vault_unlocked = true;
+                    self.vault_stealth_hidden = false;
+                    self.vault_setup_dismissed = false;
+                    let stay_in_book = self.pending_finished_epub.is_some();
+                    if stay_in_book {
+                        self.apply_pending_finished_epub();
+                    } else {
+                        self.showing_today_tab = true;
+                        self.showing_landing_tab = false;
+                        self.status_notice = Some("Encrypted Today vault created".to_string());
+                    }
+                    self.save_vault();
+                    self.save_session_to_ini();
+                    self.vault_modal = None;
+                }
+            }
+            VaultModalMode::Unlock => {
+                let path = self.resolve_existing_vault_path();
+                if let Some(p) = path {
+                    if let Ok((data, key)) = load_vault_from_path(&p, &modal.field1) {
+                        self.vault_data = data;
+                        self.vault_key = Some(key);
+                        self.vault_unlocked = true;
+                        self.vault_stealth_hidden = false;
+                        let stay_in_book = self.pending_finished_epub.is_some();
+                        if stay_in_book {
+                            self.apply_pending_finished_epub();
+                        } else {
+                            self.showing_today_tab = true;
+                            self.showing_landing_tab = false;
+                        }
+                        self.vault_modal = None;
+                        self.request_redraw();
+                        return;
+                    }
+                }
+                // STEALTH BEHAVIOR: Wrong password -> no error message, keep Today hidden
+                self.vault_key = None;
+                self.vault_data = VaultData::default();
+                self.vault_unlocked = false;
+                self.vault_stealth_hidden = true;
+                self.showing_today_tab = false;
+                self.pending_finished_epub = None;
+                self.vault_modal = None;
+            }
+            VaultModalMode::Manage => {
+                if modal.field1.len() < 4 {
+                    if let Some(ref mut m) = self.vault_modal {
+                        m.status_msg = Some("New password must be at least 4 characters.".to_string());
+                    }
+                    self.request_redraw();
+                    return;
+                }
+                if modal.field1 != modal.field2 {
+                    if let Some(ref mut m) = self.vault_modal {
+                        m.status_msg = Some("New passwords do not match.".to_string());
+                    }
+                    self.request_redraw();
+                    return;
+                }
+                if let Ok(new_key) = derive_vault_key_new(&modal.field1) {
+                    self.vault_key = Some(new_key);
+                    self.save_vault();
+                    self.vault_modal = None;
+                    self.status_notice = Some("Today vault password updated".to_string());
+                }
+            }
+            VaultModalMode::ConfirmReset => {}
+        }
+        self.request_redraw();
+    }
+
+    fn layout_vault_modal(
+        &self,
+        buf_w: u32,
+        buf_h: u32,
+        sf: f64,
+    ) -> ((i32, i32, u32, u32), Vec<(i32, i32, u32, u32, VaultModalHit)>) {
+        let s = sf as f32;
+        let mw = ((420.0 * s).round() as u32).min(buf_w.saturating_sub(32));
+        let mode = self.vault_modal.as_ref().map(|m| m.mode).unwrap_or(VaultModalMode::Unlock);
+        let mh = match mode {
+            VaultModalMode::Setup => (265.0 * s).round() as u32,
+            VaultModalMode::Unlock => (205.0 * s).round() as u32,
+            VaultModalMode::Manage => (295.0 * s).round() as u32,
+            VaultModalMode::ConfirmReset => (195.0 * s).round() as u32,
+        }
+        .min(buf_h.saturating_sub(32));
+
+        let mx = ((buf_w.saturating_sub(mw)) / 2) as i32;
+        let my = ((buf_h.saturating_sub(mh)) / 2) as i32;
+        let pad = (20.0 * s).round() as i32;
+        let iw = mw.saturating_sub((pad * 2) as u32);
+        let fh = (30.0 * s).round() as u32;
+        let mut hits = Vec::new();
+
+        match mode {
+            VaultModalMode::Setup | VaultModalMode::Manage => {
+                let y1 = my + (74.0 * s).round() as i32;
+                let y2 = y1 + fh as i32 + (24.0 * s).round() as i32;
+                let mask_w = (48.0 * s).round() as u32;
+                hits.push((mx + pad, y1, iw.saturating_sub(mask_w + 6), fh, VaultModalHit::Field(0)));
+                hits.push((mx + pad + iw as i32 - mask_w as i32, y1, mask_w, fh, VaultModalHit::ToggleMask));
+                hits.push((mx + pad, y2, iw, fh, VaultModalHit::Field(1)));
+
+                let btn_h = (30.0 * s).round() as u32;
+                let by = my + mh as i32 - pad - btn_h as i32;
+                let bw = (112.0 * s).round() as u32;
+                hits.push((mx + pad + iw as i32 - bw as i32, by, bw, btn_h, VaultModalHit::Submit));
+                if mode == VaultModalMode::Setup {
+                    let sw = (106.0 * s).round() as u32;
+                    hits.push((mx + pad, by, sw, btn_h, VaultModalHit::CancelOrSkip));
+                } else {
+                    let lw = (88.0 * s).round() as u32;
+                    let rw = (88.0 * s).round() as u32;
+                    hits.push((mx + pad, by, lw, btn_h, VaultModalHit::LockNow));
+                    hits.push((mx + pad + lw as i32 + 8, by, rw, btn_h, VaultModalHit::RequestReset));
+                }
+            }
+            VaultModalMode::Unlock => {
+                let y1 = my + (76.0 * s).round() as i32;
+                let mask_w = (48.0 * s).round() as u32;
+                hits.push((mx + pad, y1, iw.saturating_sub(mask_w + 6), fh, VaultModalHit::Field(0)));
+                hits.push((mx + pad + iw as i32 - mask_w as i32, y1, mask_w, fh, VaultModalHit::ToggleMask));
+
+                let btn_h = (30.0 * s).round() as u32;
+                let by = my + mh as i32 - pad - btn_h as i32;
+                let bw = (100.0 * s).round() as u32;
+                hits.push((mx + pad + iw as i32 - bw as i32, by, bw, btn_h, VaultModalHit::Submit));
+                hits.push((mx + pad, by, (86.0 * s).round() as u32, btn_h, VaultModalHit::CancelOrSkip));
+            }
+            VaultModalMode::ConfirmReset => {
+                let btn_h = (30.0 * s).round() as u32;
+                let by = my + mh as i32 - pad - btn_h as i32;
+                let bw = (128.0 * s).round() as u32;
+                hits.push((mx + pad + iw as i32 - bw as i32, by, bw, btn_h, VaultModalHit::ConfirmResetYes));
+                hits.push((mx + pad, by, (90.0 * s).round() as u32, btn_h, VaultModalHit::Close));
+            }
+        }
+
+        ((mx, my, mw, mh), hits)
+    }
+
+    pub(super) fn draw_vault_modal(&self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sf: f64) {
+        let Some(ref modal) = self.vault_modal else {
+            return;
+        };
+        let theme = self.ui_theme();
+        let s = sf as f32;
+        blend_rect_rgba(buffer, buf_w, buf_h, 0, 0, buf_w, buf_h, theme.modal_scrim);
+
+        let ((mx, my, mw, mh), hits) = self.layout_vault_modal(buf_w, buf_h, sf);
+        let rad = (12.0 * s).clamp(8.0, 16.0);
+        draw_soft_shadow(buffer, buf_w, buf_h, mx, my, mw, mh, rad, (14.0 * s).round() as i32, (4.0 * s).round() as i32, theme.shadow_rgb, theme.shadow_max_alpha);
+        fill_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, rad, theme.surface_bg);
+        stroke_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, rad, theme.border_subtle);
+
+        let pad = (20.0 * s).round() as i32;
+        let title_sz = (15.0 * s).clamp(12.0, 26.0);
+        let sub_sz = (11.5 * s).clamp(10.0, 20.0);
+
+        let (title, subtitle) = match modal.mode {
+            VaultModalMode::Setup => (
+                "Set Password for Today Tab",
+                "Encrypts your diary, todos, habits & bookmarks with Argon2id.",
+            ),
+            VaultModalMode::Unlock => (
+                "Unlock Today Tab",
+                "Enter your password to open your encrypted personal workspace.",
+            ),
+            VaultModalMode::Manage => (
+                "Today Tab Password & Vault",
+                "Change your vault password, lock immediately, or reset.",
+            ),
+            VaultModalMode::ConfirmReset => (
+                "Reset Encrypted Vault?",
+                "This permanently deletes micropdf_vault.enc and cannot be undone.",
+            ),
+        };
+
+        draw_text(buffer, buf_w, buf_h, mx + pad, my + (18.0 * s).round() as i32, title, title_sz, theme.text_primary, true);
+        draw_text_clipped(buffer, buf_w, buf_h, mx + pad, my + (42.0 * s).round() as i32, mx + mw as i32 - pad, subtitle, sub_sz, theme.text_muted, false);
+
+        for &(rx, ry, rw, rh, hit) in &hits {
+            let hov = self.hovered_widget == Some(UiHit::VaultModal(hit));
+            match hit {
+                VaultModalHit::Field(idx) => {
+                    let active = modal.active_field == idx;
+                    let lbl = match (modal.mode, idx) {
+                        (VaultModalMode::Manage, 0) => "New Password",
+                        (VaultModalMode::Manage, 1) => "Confirm New Password",
+                        (_, 0) => "Password",
+                        _ => "Confirm Password",
+                    };
+                    draw_text(buffer, buf_w, buf_h, rx, ry - (16.0 * s).round() as i32, lbl, (10.5 * s).max(9.0), theme.text_muted, false);
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, (6.0 * s).max(4.0), theme.input_bg);
+                    stroke_rounded_rect(
+                        buffer, buf_w, buf_h, rx, ry, rw, rh, (6.0 * s).max(4.0),
+                        if active { theme.input_focus_border } else { theme.input_border },
+                    );
+                    let raw = if idx == 0 { &modal.field1 } else { &modal.field2 };
+                    let shown = if modal.show_chars {
+                        raw.clone()
+                    } else {
+                        "•".repeat(raw.chars().count())
+                    };
+                    let disp = if active { format!("{shown}|") } else { shown };
+                    draw_text_vcenter(buffer, buf_w, buf_h, rx + 8, ry, rh, rx + rw as i32 - 8, &disp, sub_sz, theme.text_primary, false);
+                }
+                VaultModalHit::ToggleMask => {
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, (6.0 * s).max(4.0), if hov { theme.hover_bg } else { theme.surface_elevated });
+                    stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, (6.0 * s).max(4.0), theme.border_subtle);
+                    let lbl = if modal.show_chars { "Hide" } else { "Show" };
+                    let lw = measure_text(lbl, sub_sz, false);
+                    draw_text_vcenter(buffer, buf_w, buf_h, rx + ((rw as f32 - lw) * 0.5).round() as i32, ry, rh, rx + rw as i32, lbl, sub_sz, theme.text_primary, false);
+                }
+                VaultModalHit::Submit => {
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, (6.0 * s).max(4.0), if hov { theme.accent_hover } else { theme.accent });
+                    let lbl = match modal.mode {
+                        VaultModalMode::Setup => "Set Password",
+                        VaultModalMode::Unlock => "Open",
+                        VaultModalMode::Manage => "Update",
+                        VaultModalMode::ConfirmReset => "Confirm",
+                    };
+                    let lw = measure_text(lbl, sub_sz, true);
+                    draw_text_vcenter(buffer, buf_w, buf_h, rx + ((rw as f32 - lw) * 0.5).round() as i32, ry, rh, rx + rw as i32, lbl, sub_sz, theme.text_on_accent, true);
+                }
+                VaultModalHit::CancelOrSkip | VaultModalHit::Close => {
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, (6.0 * s).max(4.0), if hov { theme.hover_bg } else { theme.surface_elevated });
+                    stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, (6.0 * s).max(4.0), theme.border_subtle);
+                    let lbl = if modal.mode == VaultModalMode::Setup { "Skip for Now" } else { "Cancel" };
+                    let lw = measure_text(lbl, sub_sz, false);
+                    draw_text_vcenter(buffer, buf_w, buf_h, rx + ((rw as f32 - lw) * 0.5).round() as i32, ry, rh, rx + rw as i32, lbl, sub_sz, theme.text_primary, false);
+                }
+                VaultModalHit::LockNow => {
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, (6.0 * s).max(4.0), if hov { theme.hover_bg } else { theme.surface_elevated });
+                    stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, (6.0 * s).max(4.0), theme.border_subtle);
+                    let lw = measure_text("Lock Now", sub_sz, false);
+                    draw_text_vcenter(buffer, buf_w, buf_h, rx + ((rw as f32 - lw) * 0.5).round() as i32, ry, rh, rx + rw as i32, "Lock Now", sub_sz, theme.text_primary, false);
+                }
+                VaultModalHit::RequestReset => {
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, (6.0 * s).max(4.0), theme.danger_soft_bg);
+                    let lw = measure_text("Reset Vault", sub_sz, false);
+                    draw_text_vcenter(buffer, buf_w, buf_h, rx + ((rw as f32 - lw) * 0.5).round() as i32, ry, rh, rx + rw as i32, "Reset Vault", sub_sz, theme.danger, false);
+                }
+                VaultModalHit::ConfirmResetYes => {
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, (6.0 * s).max(4.0), theme.danger);
+                    let lw = measure_text("Delete Vault", sub_sz, true);
+                    draw_text_vcenter(buffer, buf_w, buf_h, rx + ((rw as f32 - lw) * 0.5).round() as i32, ry, rh, rx + rw as i32, "Delete Vault", sub_sz, theme.text_on_accent, true);
+                }
+            }
+        }
+
+        if let Some(ref msg) = modal.status_msg {
+            draw_text_clipped(buffer, buf_w, buf_h, mx + pad, my + mh as i32 - (60.0 * s).round() as i32, mx + mw as i32 - pad, msg, (10.5 * s).max(9.5), theme.danger, false);
+        } else if modal.mode == VaultModalMode::Setup {
+            draw_text_clipped(buffer, buf_w, buf_h, mx + pad, my + mh as i32 - (60.0 * s).round() as i32, mx + mw as i32 - pad, "Note: Forgotten passwords cannot be recovered.", (10.5 * s).max(9.5), theme.text_muted, false);
+        }
+    }
+
+    pub(super) fn hit_test_vault_modal(&self, mx: f64, my: f64, buf_w: u32, buf_h: u32, sf: f64) -> Option<VaultModalHit> {
+        if self.vault_modal.is_none() {
+            return None;
+        }
+        let (_, hits) = self.layout_vault_modal(buf_w, buf_h, sf);
+        for (x, y, w, h, hit) in hits {
+            if mx >= x as f64 && mx < (x + w as i32) as f64 && my >= y as f64 && my < (y + h as i32) as f64 {
+                return Some(hit);
+            }
+        }
+        None
+    }
+
+    pub(super) fn handle_vault_modal_click(&mut self, hit: VaultModalHit) {
+        match hit {
+            VaultModalHit::Field(idx) => {
+                if let Some(ref mut m) = self.vault_modal {
+                    m.active_field = idx;
+                }
+            }
+            VaultModalHit::ToggleMask => {
+                if let Some(ref mut m) = self.vault_modal {
+                    m.show_chars = !m.show_chars;
+                }
+            }
+            VaultModalHit::Submit => {
+                self.submit_vault_modal();
+                return;
+            }
+            VaultModalHit::CancelOrSkip => {
+                if let Some(ref m) = self.vault_modal {
+                    match m.mode {
+                        VaultModalMode::Setup => {
+                            self.vault_setup_dismissed = true;
+                            self.save_session_to_ini();
+                        }
+                        VaultModalMode::Unlock => {
+                            // Stealth cancel: hide Today tab & show Classic Landing Page
+                            self.vault_unlocked = false;
+                            self.vault_stealth_hidden = true;
+                            self.showing_today_tab = false;
+                        }
+                        _ => {}
+                    }
+                }
+                self.vault_modal = None;
+            }
+            VaultModalHit::LockNow => {
+                self.vault_modal = None;
+                self.lock_vault_now();
+                return;
+            }
+            VaultModalHit::RequestReset => {
+                if let Some(ref mut m) = self.vault_modal {
+                    m.mode = VaultModalMode::ConfirmReset;
+                    m.status_msg = None;
+                }
+            }
+            VaultModalHit::ConfirmResetYes => {
+                let p = self.portable_vault_path();
+                let _ = std::fs::remove_file(&p);
+                let fb = Self::fallback_vault_path();
+                let _ = std::fs::remove_file(&fb);
+                self.vault_modal = None;
+                self.lock_vault_now();
+                self.vault_stealth_hidden = false;
+                self.status_notice = Some("Vault deleted. Set a new password in Help -> Today Tab Password...".to_string());
+                return;
+            }
+            VaultModalHit::Close => {
+                self.vault_modal = None;
+            }
+        }
+        self.request_redraw();
+    }
+
+    pub(super) fn handle_vault_modal_key(&mut self, event: &winit::event::KeyEvent) -> bool {
+        use winit::keyboard::{Key, NamedKey};
+        let Some(ref mut modal) = self.vault_modal else {
+            return false;
+        };
+        if event.state != winit::event::ElementState::Pressed {
+            return true;
+        }
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => {
+                self.handle_vault_modal_click(VaultModalHit::CancelOrSkip);
+                return true;
+            }
+            Key::Named(NamedKey::Enter) => {
+                self.submit_vault_modal();
+                return true;
+            }
+            Key::Named(NamedKey::Tab) => {
+                if matches!(modal.mode, VaultModalMode::Setup | VaultModalMode::Manage) {
+                    modal.active_field = if modal.active_field == 0 { 1 } else { 0 };
+                    self.request_redraw();
+                }
+                return true;
+            }
+            Key::Named(NamedKey::Backspace) => {
+                let target = if modal.active_field == 0 { &mut modal.field1 } else { &mut modal.field2 };
+                target.pop();
+                modal.status_msg = None;
+                self.request_redraw();
+                return true;
+            }
+            _ => {
+                if !self.cmd_or_ctrl_pressed && !self.ctrl_pressed && !self.alt_pressed {
+                    if let Some(txt) = &event.text {
+                        let clean: String = txt.chars().filter(|c| !c.is_control()).collect();
+                        if !clean.is_empty() {
+                            let target = if modal.active_field == 0 { &mut modal.field1 } else { &mut modal.field2 };
+                            if target.len() < 128 {
+                                target.push_str(&clean);
+                            }
+                            modal.status_msg = None;
+                            self.request_redraw();
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+}
