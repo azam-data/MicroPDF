@@ -687,6 +687,7 @@ impl PdfEngine {
     fn bind_pdfium() -> Result<Box<dyn PdfiumLibraryBindings>> {
         let mut tried: Vec<PathBuf> = Vec::new();
 
+        #[cfg(any(debug_assertions, test))]
         if let Some(dir) = std::env::var_os("MICROPDF_PDFIUM_DIR") {
             let lib = Pdfium::pdfium_platform_library_name_at_path(&PathBuf::from(dir));
             match Pdfium::bind_to_library(&lib) {
@@ -922,6 +923,12 @@ impl PdfEngine {
         if let Err(e) = std::fs::rename(&tmp, path) {
             let _ = std::fs::remove_file(&tmp);
             return Err(e).with_context(|| format!("Failed to replace {:?}", path));
+        }
+        #[cfg(unix)]
+        if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            if let Ok(d) = std::fs::File::open(dir) {
+                let _ = d.sync_all();
+            }
         }
         Ok(())
     }

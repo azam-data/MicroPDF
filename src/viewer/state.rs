@@ -127,7 +127,7 @@ impl MenuCategory {
                 "Close Tab (Ctrl+W)",
                 "Close Other Tabs",
                 "Close All Tabs",
-                "Encrypt Portable Config (micropdf.ini)",
+                "Obfuscate Portable Config (micropdf.ini)",
             ],
             MenuCategory::View => &[
                 "Fit Full Page (1)",
@@ -1584,12 +1584,38 @@ pub(super) fn tokens_match(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// A forwarded path is opened only if it is an existing file ending in `.pdf` (any case).
-pub(super) fn is_acceptable_forwarded_pdf(path: &std::path::Path) -> bool {
+/// Returns true if `path` is an existing file whose extension matches any format MicroPDF supports.
+pub fn is_acceptable_forwarded_document(path: &std::path::Path) -> bool {
+    const SUPPORTED: &[&str] = &["pdf", "epub", "docx", "cbz", "md", "markdown", "tex"];
     path.extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+        .is_some_and(|e| SUPPORTED.iter().any(|ext| e.eq_ignore_ascii_case(ext)))
         && path.is_file()
+}
+
+#[cfg(unix)]
+pub(super) fn unix_effective_uid() -> u32 {
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    unsafe { geteuid() }
+}
+
+/// Returns a per-user directory (`0o700`) for lock/fallback files on shared-`/tmp` Unix systems.
+#[cfg(unix)]
+pub(super) fn secure_unix_temp_dir() -> PathBuf {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let uid = unix_effective_uid();
+    if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+        let p = PathBuf::from(runtime);
+        if p.is_dir() && std::fs::metadata(&p).is_ok_and(|m| m.uid() == uid) {
+            return p;
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("micropdf-{uid}"));
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    dir
 }
 
 /// A print job in progress, with the name shown in status messages.
@@ -2050,6 +2076,10 @@ pub struct PdfViewerApp<'a> {
     pub(super) pending_finished_epub: Option<crate::vault::FinishedEpub>,
     pub(super) epub_finish_rating: u8,
     pub(super) epub_finish_saved_key: Option<PathBuf>,
+    pub(super) ipc_wake_rx: Option<std::sync::mpsc::Receiver<PathBuf>>,
+    pub(super) ipc_lock_cleanup: Option<(u16, String, PathBuf)>,
+    pub(super) session_dirty_at: Option<Instant>,
+    pub(super) config_fallback_notice_shown: bool,
     /// Declared in strict drop order: `surface` drops first, then `context`, then `window`.
     pub(super) surface: Option<Surface<Rc<Window>, Rc<Window>>>,
     pub(super) context: Option<SoftContext<Rc<Window>>>,
@@ -2548,6 +2578,10 @@ impl<'a> PdfViewerApp<'a> {
             pending_finished_epub: None,
             epub_finish_rating: 5,
             epub_finish_saved_key: None,
+            ipc_wake_rx: None,
+            ipc_lock_cleanup: None,
+            session_dirty_at: None,
+            config_fallback_notice_shown: false,
             surface: None,
             context: None,
             window: None,
@@ -2748,7 +2782,14 @@ impl<'a> PdfViewerApp<'a> {
                     .join("micropdf.ini");
             }
         }
-        std::env::temp_dir().join("micropdf.ini")
+        #[cfg(unix)]
+        {
+            secure_unix_temp_dir().join("micropdf.ini")
+        }
+        #[cfg(not(unix))]
+        {
+            std::env::temp_dir().join("micropdf.ini")
+        }
     }
 
     pub(super) fn serialize_session_ini(cfg: &SessionConfig) -> String {
@@ -3244,6 +3285,7 @@ impl<'a> PdfViewerApp<'a> {
             ini_text
         };
         let primary_path = self.portable_session_ini_path();
+        self.session_dirty_at = None;
 
         if std::fs::write(&primary_path, payload.as_bytes()).is_ok() {
             return;
@@ -3253,12 +3295,45 @@ impl<'a> PdfViewerApp<'a> {
         let fallback_path = Self::fallback_os_config_ini_path();
         if let Some(parent) = fallback_path.parent() {
             let _ = std::fs::create_dir_all(parent);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
         }
         if std::fs::write(&fallback_path, payload.as_bytes()).is_ok() {
-            self.status_notice = Some(format!(
-                "Exe folder not writable — saved micropdf.ini to OS config folder ({})",
-                fallback_path.display()
-            ));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&fallback_path, std::fs::Permissions::from_mode(0o600));
+            }
+            if !self.config_fallback_notice_shown {
+                self.config_fallback_notice_shown = true;
+                self.status_notice = Some(format!(
+                    "Exe folder not writable — saved micropdf.ini to OS config folder ({})",
+                    fallback_path.display()
+                ));
+            }
+        }
+    }
+
+    pub(super) fn mark_session_dirty(&mut self) {
+        self.session_dirty_at = Some(Instant::now());
+    }
+
+    pub(super) fn flush_dirty_session_ini(&mut self) {
+        if self.session_dirty_at.take().is_some() {
+            self.save_session_to_ini();
+        }
+    }
+
+    pub(super) fn flush_dirty_session_ini_if_due(&mut self) {
+        if self
+            .session_dirty_at
+            .is_some_and(|t| t.elapsed() >= Duration::from_millis(1500))
+        {
+            self.session_dirty_at = None;
+            self.save_session_to_ini();
         }
     }
 
@@ -3385,15 +3460,23 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub fn default_single_instance_lock_path() -> PathBuf {
-        std::env::temp_dir().join("micropdf_instance.lock")
+        #[cfg(unix)]
+        {
+            secure_unix_temp_dir().join("micropdf_instance.lock")
+        }
+        #[cfg(not(unix))]
+        {
+            std::env::temp_dir().join("micropdf_instance.lock")
+        }
     }
 
     /// Starts the local loopback single-instance listener (`127.0.0.1:0`) and writes `port|token`
-    /// to the lock file so a second process can forward a PDF path and exit within 200 ms.
+    /// to the lock file so a second process can forward a supported document path and exit within 200 ms.
     pub(super) fn start_single_instance_listener(
         &mut self,
         custom_lock_path: Option<PathBuf>,
     ) -> Result<()> {
+        use std::io::Write;
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
@@ -3401,18 +3484,92 @@ impl<'a> PdfViewerApp<'a> {
         let token = random_token_hex()?;
         let lock_path =
             custom_lock_path.unwrap_or_else(Self::default_single_instance_lock_path);
-        std::fs::write(&lock_path, format!("{port}|{token}\n").as_bytes())?;
+        if let Some(parent) = lock_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let _ = std::fs::create_dir_all(parent);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        let _ = std::fs::remove_file(&lock_path);
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o600))?;
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
+        f.write_all(format!("{port}|{token}\n").as_bytes())?;
         self.single_instance_listener = Some((listener, token, lock_path));
         Ok(())
     }
 
+    /// Moves the single-instance listener onto a dedicated blocking accept thread that pushes
+    /// validated paths and wakes the winit event loop immediately via `EventLoopProxy` (M3).
+    pub(super) fn attach_ipc_event_wake(&mut self, proxy: winit::event_loop::EventLoopProxy<()>) {
+        use std::io::Read;
+        let Some((listener, token, lock_path)) = self.single_instance_listener.take() else {
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            self.single_instance_listener = Some((listener, token, lock_path));
+            return;
+        };
+        if listener.set_nonblocking(false).is_err() {
+            self.single_instance_listener = Some((listener, token, lock_path));
+            return;
+        }
+        self.ipc_lock_cleanup = Some((addr.port(), token.clone(), lock_path));
+        let (tx, rx) = std::sync::mpsc::channel::<PathBuf>();
+        self.ipc_wake_rx = Some(rx);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else {
+                    break;
+                };
+                let _ = stream.set_read_timeout(Some(IPC_FRAME * 4));
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 1024];
+                while buf.len() <= IPC_MAX_LINE_BYTES {
+                    match stream.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&chunk[..n]);
+                            if buf.contains(&b'\n') {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if let Some(end) = buf.iter().position(|&b| b == b'\n') {
+                    if end <= IPC_MAX_LINE_BYTES {
+                        let line = String::from_utf8_lossy(&buf[..end]);
+                        let line = line.trim_end_matches('\r');
+                        if let Some((tok, path_str)) = line.split_once('|') {
+                            if tokens_match(tok.as_bytes(), token.as_bytes())
+                                && !path_str.is_empty()
+                            {
+                                let path = PathBuf::from(path_str);
+                                if is_acceptable_forwarded_document(&path) && tx.send(path).is_ok()
+                                {
+                                    let _ = proxy.send_event(());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     pub(super) fn stop_single_instance_listener(&mut self) {
+        self.flush_dirty_session_ini();
         self.pending_ipc.clear();
+        self.ipc_wake_rx = None;
         if let Some((listener, token, lock_path)) = self.single_instance_listener.take() {
             if let Ok(addr) = listener.local_addr() {
                 let expected = format!("{}|{}", addr.port(), token);
@@ -3423,17 +3580,27 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
         }
+        if let Some((port, token, lock_path)) = self.ipc_lock_cleanup.take() {
+            let expected = format!("{port}|{token}");
+            if let Ok(existing) = std::fs::read_to_string(&lock_path) {
+                if existing.trim() == expected {
+                    let _ = std::fs::remove_file(&lock_path);
+                }
+            }
+        }
     }
 
-    /// Polls the single-instance listener and opens forwarded PDF paths as new tabs. Never
-    /// blocks: connections are accepted and read without blocking, a request line is at most
-    /// `IPC_MAX_LINE_BYTES`, at most `IPC_MAX_PENDING` connections wait at once, and one that has
-    /// not sent its whole line within one frame (`IPC_FRAME`, and at least one later poll) is
-    /// dropped. Only lines with the right token naming an existing `.pdf` file are opened.
+    /// Polls the single-instance listener (or event-driven wake channel) and opens forwarded
+    /// supported document paths as new tabs.
     pub(super) fn poll_single_instance_listener(&mut self) -> usize {
         use std::io::Read;
 
         let mut received_paths: Vec<PathBuf> = Vec::new();
+        if let Some(ref rx) = self.ipc_wake_rx {
+            while let Ok(path) = rx.try_recv() {
+                received_paths.push(path);
+            }
+        }
         if let Some((ref listener, ref expected_token, _)) = self.single_instance_listener {
             while let Ok((stream, _peer)) = listener.accept() {
                 if self.pending_ipc.len() >= IPC_MAX_PENDING || stream.set_nonblocking(true).is_err() {
@@ -3493,7 +3660,7 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         for path in received_paths {
-            if is_acceptable_forwarded_pdf(&path) {
+            if is_acceptable_forwarded_document(&path) {
                 self.queued_ipc_paths.push_back(path);
             }
         }
@@ -3502,14 +3669,14 @@ impl<'a> PdfViewerApp<'a> {
         }
         let mut opened = 0usize;
         while let Some(path) = self.queued_ipc_paths.pop_front() {
-            if !is_acceptable_forwarded_pdf(&path) {
+            if !is_acceptable_forwarded_document(&path) {
                 continue;
             }
             self.close_all_popovers();
             let fname = path
                 .file_name()
                 .and_then(|s| s.to_str())
-                .unwrap_or("document.pdf")
+                .unwrap_or("document")
                 .to_string();
             let res = if !self.has_any_document() {
                 self.load_document(path)
@@ -3553,8 +3720,8 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     /// Checks if the active tab's file changed on disk (`mtime > self.last_file_mtime`).
-    /// - If `self.has_unsaved_edits` is false, reloads the file from disk keeping `current_page_index` and `scroll_y`.
-    /// - If `self.has_unsaved_edits` is true, shows a status-bar notice instead of reloading.
+    /// - If `self.has_unsaved_edits` is true (for ANY document format), preserves edits and notifies the user.
+    /// - Otherwise reloads cleanly from disk.
     pub(super) fn check_and_auto_reload_active_file(&mut self) -> bool {
         if !self.has_any_document() || self.file_path.as_os_str().is_empty() {
             return false;
@@ -3570,25 +3737,25 @@ impl<'a> PdfViewerApp<'a> {
             return false;
         }
 
-        if self.markdown_doc.is_some() {
-            return self.reload_active_markdown();
-        }
-        if self.comic_doc.is_some() {
-            return self.reload_active_comic();
-        }
-
         if self.has_unsaved_edits {
             self.last_file_mtime = Some(disk_mtime);
             if self.active_tab < self.tabs.len() {
                 self.tabs[self.active_tab].last_file_mtime = Some(disk_mtime);
             }
             self.status_notice = Some(
-                "File changed on disk — Not auto-reloaded because you have unsaved edits (Save 'S' first)"
+                "File changed on disk — Not auto-reloaded because you have unsaved edits (Save 'S' / Ctrl+S first)"
                     .to_string(),
             );
             self.update_title_bar();
             self.request_redraw();
             return false;
+        }
+
+        if self.markdown_doc.is_some() {
+            return self.reload_active_markdown(false);
+        }
+        if self.comic_doc.is_some() {
+            return self.reload_active_comic();
         }
 
         let saved_page = self.current_page_index;

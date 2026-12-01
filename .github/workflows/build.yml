@@ -55,7 +55,10 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path pdfium_tmp | Out-Null
-          Invoke-WebRequest -Uri "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz" -OutFile "pdfium_tmp/pdfium.tgz"
+          Invoke-WebRequest -Uri "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8193/pdfium-win-x64.tgz" -OutFile "pdfium_tmp/pdfium.tgz"
+          $expected = "7af887b8d1644395b5b2f536c67e58c8901e6cd5d3ae78b6d1aa94e6cb92017f"
+          $actual = (Get-FileHash "pdfium_tmp/pdfium.tgz" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "PDFium SHA-256 mismatch: expected $expected got $actual" }
           tar -xzf pdfium_tmp/pdfium.tgz -C pdfium_tmp
           $dll = Get-ChildItem -Path pdfium_tmp -Recurse -Filter "pdfium.dll" | Select-Object -First 1
           if (-not $dll) { throw "pdfium.dll not found in archive" }
@@ -113,7 +116,8 @@ jobs:
         if: github.event_name == 'pull_request' || inputs.include_pdfium || inputs.run_tests
         run: |
           mkdir -p pdfium_tmp pdfium_dir
-          curl -fsSL "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-mac-arm64.tgz" -o pdfium_tmp/pdfium.tgz
+          curl -fsSL "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8193/pdfium-mac-arm64.tgz" -o pdfium_tmp/pdfium.tgz
+          echo "c300f2e27aa33b08d68ca0170491a0d99197eea932f63b817d57745d0ab22ca0  pdfium_tmp/pdfium.tgz" | shasum -a 256 -c -
           tar -xzf pdfium_tmp/pdfium.tgz -C pdfium_tmp
           DYLIB=$(find pdfium_tmp -name "libpdfium.dylib" | head -n 1)
           test -n "$DYLIB"
@@ -168,7 +172,8 @@ jobs:
         if: inputs.include_pdfium
         run: |
           mkdir -p pdfium_tmp pdfium_dir
-          curl -fsSL "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-mac-x64.tgz" -o pdfium_tmp/pdfium.tgz
+          curl -fsSL "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8193/pdfium-mac-x64.tgz" -o pdfium_tmp/pdfium.tgz
+          echo "01d8ffa1fb48a26ce0a397a10f2e2190be2dafeac66342521e57c9752a4e7cf0  pdfium_tmp/pdfium.tgz" | shasum -a 256 -c -
           tar -xzf pdfium_tmp/pdfium.tgz -C pdfium_tmp
           DYLIB=$(find pdfium_tmp -name "libpdfium.dylib" | head -n 1)
           test -n "$DYLIB"

@@ -566,7 +566,7 @@ impl<'a> PdfViewerApp<'a> {
                 self.encrypt_config = !self.encrypt_config;
                 self.save_session_to_ini();
                 self.status_notice = Some(if self.encrypt_config {
-                    "Encrypted micropdf.ini enabled (MicroPDF opens it automatically)".to_string()
+                    "Obfuscated micropdf.ini enabled (portable scrambling; MicroPDF opens it automatically)".to_string()
                 } else {
                     "Plain-text micropdf.ini enabled".to_string()
                 });

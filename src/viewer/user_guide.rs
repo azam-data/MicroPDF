@@ -63,7 +63,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 3,
-                text: "Optional Privacy: click File -> Encrypt Portable Config (micropdf.ini) so your saved tabs, recent files, and favorites cannot be read in Notepad by anyone else (MicroPDF opens it automatically).",
+                text: "Optional Privacy: click File -> Obfuscate Portable Config (micropdf.ini) to scramble saved tabs, recent files, and favorites so they cannot be read casually in Notepad (note: this uses a built-in portable key for zero-prompt USB portability; use Today Vault for password protection).",
             },
             GuideBlock::Heading("How to Create a New PDF from Photos or Scanned Images"),
             GuideBlock::Step {
@@ -675,7 +675,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
         blocks: &[
             GuideBlock::Heading("1. Encrypted Pinned Today Tab"),
             GuideBlock::Paragraph(
-                "MicroPDF opens cleanly in the Classic landing page by default with the Today tab hidden and zero startup password prompts. Your private workspace stays encrypted inside micropdf_vault.enc next to micropdf.ini (which is also encrypted by default for privacy).",
+                "MicroPDF opens cleanly in the Classic landing page by default with the Today tab hidden and zero startup password prompts. Your private workspace stays encrypted inside micropdf_vault.enc next to micropdf.ini (which uses portable scrambling by default).",
             ),
             GuideBlock::Step {
                 number: 1,

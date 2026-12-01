@@ -320,8 +320,11 @@ impl<'a> PdfViewerApp<'a> {
         self.request_redraw();
     }
 
-    pub(super) fn reload_active_markdown(&mut self) -> bool {
+    pub(super) fn reload_active_markdown(&mut self, force: bool) -> bool {
         if !self.is_markdown_tab() || self.file_path.as_os_str().is_empty() {
+            return false;
+        }
+        if !force && self.has_unsaved_edits {
             return false;
         }
         let fallback = self

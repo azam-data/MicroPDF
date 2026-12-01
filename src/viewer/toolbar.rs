@@ -1024,7 +1024,7 @@ impl<'a> PdfViewerApp<'a> {
                 self.md_layout = None;
             }
             ToolbarAction::MdReload => {
-                self.reload_active_markdown();
+                self.reload_active_markdown(true);
                 return;
             }
             ToolbarAction::MdExportPrint => {

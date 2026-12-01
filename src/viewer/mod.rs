@@ -43,7 +43,10 @@ use std::path::Path;
 use winit::event_loop::EventLoop;
 
 #[allow(unused_imports)]
-pub use state::{MenuCategory, MouseMode, PdfViewerApp, ReadingFilter, ScrollMode, ViewMode};
+pub use state::{
+    is_acceptable_forwarded_document, MenuCategory, MouseMode, PdfViewerApp, ReadingFilter,
+    ScrollMode, ViewMode,
+};
 
 /// Returns the current resident memory (RSS) of the process in megabytes (MB).
 pub fn get_current_rss_mb() -> Option<f64> {
@@ -147,7 +150,7 @@ pub fn get_current_rss_mb() -> Option<f64> {
 
 /// Attempts to forward `pdf_path` to an already-running MicroPDF instance over the local loopback socket.
 /// Returns `true` if a running instance accepted the connection and payload (completes in < 10 ms, well under 200 ms).
-pub fn try_forward_to_running_instance(pdf_path: &Path, custom_lock_path: Option<&Path>) -> bool {
+pub fn try_forward_to_running_instance(doc_path: &Path, custom_lock_path: Option<&Path>) -> bool {
     use std::io::Write;
     use std::net::{Shutdown, SocketAddr, TcpStream};
     use std::time::Duration;
@@ -155,6 +158,16 @@ pub fn try_forward_to_running_instance(pdf_path: &Path, custom_lock_path: Option
     let lock_path = custom_lock_path
         .map(|p| p.to_path_buf())
         .unwrap_or_else(PdfViewerApp::default_single_instance_lock_path);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(meta) = std::fs::symlink_metadata(&lock_path) else {
+            return false;
+        };
+        if !meta.file_type().is_file() || meta.uid() != state::unix_effective_uid() {
+            return false;
+        }
+    }
     let Ok(lock_content) = std::fs::read_to_string(&lock_path) else {
         return false;
     };
@@ -171,7 +184,7 @@ pub fn try_forward_to_running_instance(pdf_path: &Path, custom_lock_path: Option
     };
     let _ = stream.set_write_timeout(Some(Duration::from_millis(80)));
 
-    let abs_path = std::fs::canonicalize(pdf_path).unwrap_or_else(|_| pdf_path.to_path_buf());
+    let abs_path = std::fs::canonicalize(doc_path).unwrap_or_else(|_| doc_path.to_path_buf());
     let payload = format!(
         "{}|{}\n",
         token.trim(),
@@ -188,6 +201,7 @@ pub fn run_viewer(engine: &PdfEngine, initial_pdf: Option<&Path>) -> Result<()> 
     let event_loop = EventLoop::new().context("Failed to create winit EventLoop")?;
     let mut app = PdfViewerApp::new(engine, initial_pdf.map(|p| p.to_path_buf()))?;
     let _ = app.start_single_instance_listener(None);
+    app.attach_ipc_event_wake(event_loop.create_proxy());
     event_loop
         .run_app(&mut app)
         .context("Error running winit application event loop")?;
@@ -4408,6 +4422,75 @@ By probing image headers during layout and decoding visible figures into a bound
         assert_eq!(app.vault_data.finished_epubs[0].rating, 2);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_markdown_unsaved_edits_survive_external_change() -> Result<()> {
+        let engine = PdfEngine::new()?;
+        let dir = std::env::temp_dir().join(format!("micropdf_h1_md_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let md_path = dir.join("draft.md");
+        std::fs::write(&md_path, "# Original\nHello")?;
+
+        let mut app = PdfViewerApp::new(&engine, None)?;
+        app.open_document_in_new_tab(md_path.clone())?;
+        let edited = "# Unsaved User Edit\nImportant notes";
+        app.md_source = Some(edited.to_string());
+        app.has_unsaved_edits = true;
+        app.last_file_mtime =
+            Some(std::time::SystemTime::now() - std::time::Duration::from_secs(5));
+
+        std::fs::write(&md_path, "# External Disk Change\nOverwritten")?;
+        let reloaded = app.check_and_auto_reload_active_file();
+        assert!(!reloaded, "Auto-reload must not overwrite dirty Markdown edits");
+        assert!(app.has_unsaved_edits, "has_unsaved_edits must remain true");
+        assert_eq!(app.md_source.as_deref(), Some(edited));
+        assert!(
+            app.status_notice
+                .as_deref()
+                .is_some_and(|s| s.contains("unsaved edits")),
+            "Unexpected notice: {:?}",
+            app.status_notice
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn test_single_instance_accepts_non_pdf_formats_and_rejects_exe() -> Result<()> {
+        let engine = PdfEngine::new()?;
+        let dir = std::env::temp_dir().join(format!("micropdf_h2_ipc_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let lock_path = dir.join("instance.lock");
+        let md_path = dir.join("readme.md");
+        let exe_path = dir.join("evil.exe");
+        std::fs::write(&md_path, "# Hello IPC Markdown")?;
+        std::fs::write(&exe_path, b"MZ")?;
+
+        assert!(is_acceptable_forwarded_document(&md_path));
+        assert!(!is_acceptable_forwarded_document(&exe_path));
+
+        let mut app = PdfViewerApp::new(&engine, None)?;
+        app.start_single_instance_listener(Some(lock_path.clone()))?;
+        assert!(try_forward_to_running_instance(&md_path, Some(&lock_path)));
+
+        let t0 = std::time::Instant::now();
+        let mut opened = 0;
+        while opened == 0 && t0.elapsed() < std::time::Duration::from_millis(250) {
+            opened += app.poll_single_instance_listener();
+            if opened == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+        assert_eq!(opened, 1, "Markdown file must open via single-instance IPC");
+        assert_eq!(app.file_path.file_name().and_then(|s| s.to_str()), Some("readme.md"));
+
+        app.stop_single_instance_listener();
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 }
 

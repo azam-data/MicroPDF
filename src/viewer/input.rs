@@ -442,20 +442,26 @@ impl<'a> PdfViewerApp<'a> {
             anyhow::bail!("Refused unsafe URL scheme (only http://, https://, and mailto: allowed)");
         }
 
-        #[cfg(target_os = "macos")]
-        {
-            std::process::Command::new("open").arg(trimmed).spawn()?;
-        }
-        #[cfg(target_os = "windows")]
-        {
-            std::process::Command::new("rundll32")
-                .args(["url.dll,FileProtocolHandler", trimmed])
-                .spawn()?;
-        }
-        #[cfg(target_os = "linux")]
-        {
-            std::process::Command::new("xdg-open").arg(trimmed).spawn()?;
-        }
+        let child = {
+            #[cfg(target_os = "macos")]
+            {
+                std::process::Command::new("open").arg(trimmed).spawn()?
+            }
+            #[cfg(target_os = "windows")]
+            {
+                std::process::Command::new("rundll32")
+                    .args(["url.dll,FileProtocolHandler", trimmed])
+                    .spawn()?
+            }
+            #[cfg(target_os = "linux")]
+            {
+                std::process::Command::new("xdg-open").arg(trimmed).spawn()?
+            }
+        };
+        std::thread::spawn(move || {
+            let mut c = child;
+            let _ = c.wait();
+        });
         Ok(())
     }
 
@@ -5702,7 +5708,7 @@ impl<'a> PdfViewerApp<'a> {
                         self.request_redraw();
                     } else if s.eq_ignore_ascii_case("r") {
                         self.comic_prefs.rtl_manga = !self.comic_prefs.rtl_manga;
-                        self.save_session_to_ini();
+                        self.mark_session_dirty();
                         self.status_notice = Some(if self.comic_prefs.rtl_manga {
                             "Comic Reading Direction: Right-to-Left (Manga)".to_string()
                         } else {
@@ -5718,7 +5724,7 @@ impl<'a> PdfViewerApp<'a> {
                         };
                         self.scroll_y = 0.0;
                         self.pan_x = 0.0;
-                        self.save_session_to_ini();
+                        self.mark_session_dirty();
                         self.status_notice = Some(format!("Comic Layout: {}", self.comic_prefs.layout_mode.label()));
                         self.update_title_bar();
                         self.request_redraw();
@@ -5727,7 +5733,7 @@ impl<'a> PdfViewerApp<'a> {
                         self.zoom_level = 1.0;
                         self.scroll_y = 0.0;
                         self.pan_x = 0.0;
-                        self.save_session_to_ini();
+                        self.mark_session_dirty();
                         self.status_notice = Some("Comic Fit: Fit Page".to_string());
                         self.update_title_bar();
                         self.request_redraw();
@@ -5736,7 +5742,7 @@ impl<'a> PdfViewerApp<'a> {
                         self.zoom_level = 1.0;
                         self.scroll_y = 0.0;
                         self.pan_x = 0.0;
-                        self.save_session_to_ini();
+                        self.mark_session_dirty();
                         self.status_notice = Some("Comic Fit: Fit Width".to_string());
                         self.update_title_bar();
                         self.request_redraw();
@@ -6157,8 +6163,15 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
         }
     }
 
+    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
+        self.poll_single_instance_listener();
+        self.request_redraw();
+    }
+
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
         if self.pending_app_exit {
+            self.flush_dirty_session_ini();
             self.close_editor_popout(false);
             self.invalidate_page_caches();
             self.thumbnail_cache.clear();
@@ -6172,6 +6185,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
         }
         self.poll_single_instance_listener();
         self.poll_auto_reload_if_due();
+        self.flush_dirty_session_ini_if_due();
         if self.optimize_job.is_some() {
             let still_running = self.step_optimize_job();
             if still_running {
@@ -6184,7 +6198,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
             event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
         }
         let sending_to_lp = self.lp_job.is_some() && self.poll_lp_job();
-        if self.showing_today_tab && self.vault_unlocked || self.pomodoro_running {
+        if (self.showing_today_tab && self.vault_unlocked) || self.pomodoro_running {
             self.tick_today_timers();
         }
         if self.incremental_search.is_some() {
@@ -6206,11 +6220,11 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
             && !printing
             && ((self.showing_today_tab && self.vault_unlocked)
                 || self.pomodoro_running
-                || self.single_instance_listener.is_some()
-                || (self.window_focused && self.doc.is_some()))
+                || self.session_dirty_at.is_some()
+                || (self.window_focused && self.has_any_document()))
         {
             event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
-                Instant::now() + Duration::from_millis(200),
+                Instant::now() + Duration::from_millis(1000),
             ));
         }
 
