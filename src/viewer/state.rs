@@ -68,7 +68,7 @@ pub(super) const MAX_UI_SCALE: f32 = 1.60;
 pub(super) const MAX_NAV_HISTORY: usize = 50;
 pub(super) const MAX_RECENT_FILES: usize = 10;
 pub(super) const MAX_LAST_POSITIONS: usize = 50;
-pub(super) const MAX_UNDO_STATES: usize = 8;
+pub(super) const MAX_UNDO_STATES: usize = 24;
 /// v1.1: total RAM allowed for undo snapshots per tab. The oldest snapshots are dropped first;
 /// the most recent one is always kept even if it alone exceeds the budget.
 pub(super) const UNDO_BYTES_BUDGET: usize = 64 * 1024 * 1024;
@@ -176,13 +176,13 @@ impl MenuCategory {
             ],
             MenuCategory::Page => &[
                 "Jump to Page... (G)",
-                "Rotate Current Page 90° (R)",
+                "Rotate Current Page 90° (Ctrl+R)",
                 "Deskew Page(s)...",
-                "Insert Blank Page After (I)",
+                "Insert Blank Page After (Ctrl+Shift+I)",
                 "Insert Blank Page Before",
                 "Insert PDF(s) Before / After Page...",
-                "Delete Current Page (D)",
-                "Convert Page to Black & White (K)",
+                "Delete Current Page (Shift+Delete)",
+                "Convert Page to Black & White (Ctrl+Shift+K)",
                 "Reset Page Crop",
             ],
             MenuCategory::Tools => &[
@@ -194,7 +194,7 @@ impl MenuCategory {
                 "Split to Single-Page PDFs...",
                 "Compare with Another PDF...",
                 "Flatten & Unlock PDF (U)",
-                "Optimize...",
+                "Optimize... (Ctrl+Shift+O)",
             ],
             MenuCategory::Export => &[
                 "Export as Word (.docx)...",
@@ -1641,6 +1641,16 @@ pub(super) struct ActiveOptimizeJob {
     pub(super) redacted: bool,
 }
 
+/// Result produced on a background worker thread and delivered via `EventLoopProxy` wake (M2).
+pub(super) enum BackgroundJobResult {
+    MarkdownExportDone {
+        kind_label: &'static str,
+        save_path: PathBuf,
+        default_name: String,
+        result: anyhow::Result<()>,
+    },
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct IncrementalSearchState {
     pub(super) query: String,
@@ -2078,6 +2088,9 @@ pub struct PdfViewerApp<'a> {
     pub(super) epub_finish_saved_key: Option<PathBuf>,
     pub(super) ipc_wake_rx: Option<std::sync::mpsc::Receiver<PathBuf>>,
     pub(super) ipc_lock_cleanup: Option<(u16, String, PathBuf)>,
+    pub(super) event_loop_proxy: Option<winit::event_loop::EventLoopProxy<()>>,
+    pub(super) bg_job_rx: Option<std::sync::mpsc::Receiver<BackgroundJobResult>>,
+    pub(super) bg_job_active: Option<String>,
     pub(super) session_dirty_at: Option<Instant>,
     pub(super) config_fallback_notice_shown: bool,
     /// Declared in strict drop order: `surface` drops first, then `context`, then `window`.
@@ -2580,6 +2593,9 @@ impl<'a> PdfViewerApp<'a> {
             epub_finish_saved_key: None,
             ipc_wake_rx: None,
             ipc_lock_cleanup: None,
+            event_loop_proxy: None,
+            bg_job_rx: None,
+            bg_job_active: None,
             session_dirty_at: None,
             config_fallback_notice_shown: false,
             surface: None,
@@ -3697,6 +3713,74 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
         opened
+    }
+
+    /// Spawns a pure-Rust background job on a worker thread and wakes the event loop upon
+    /// completion via `EventLoopProxy` (M2).
+    pub(super) fn spawn_background_job<F>(&mut self, label: impl Into<String>, f: F)
+    where
+        F: FnOnce() -> BackgroundJobResult + Send + 'static,
+    {
+        if let Some(ref active) = self.bg_job_active {
+            self.status_notice = Some(format!("Please wait: {active}..."));
+            self.request_redraw();
+            return;
+        }
+        let label_str = label.into();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.bg_job_rx = Some(rx);
+        self.bg_job_active = Some(label_str.clone());
+        self.status_notice = Some(format!("{label_str}..."));
+        let proxy = self.event_loop_proxy.clone();
+        std::thread::spawn(move || {
+            let result = f();
+            let _ = tx.send(result);
+            if let Some(p) = proxy {
+                let _ = p.send_event(());
+            }
+        });
+        self.request_redraw();
+    }
+
+    /// Polls any in-flight background worker job and applies its completed result to UI state.
+    pub(super) fn poll_background_jobs(&mut self) -> bool {
+        let outcome = match self.bg_job_rx.as_ref() {
+            Some(rx) => match rx.try_recv() {
+                Ok(res) => Some(Ok(res)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err(())),
+            },
+            None => return false,
+        };
+        self.bg_job_rx = None;
+        self.bg_job_active = None;
+        match outcome {
+            Some(Ok(BackgroundJobResult::MarkdownExportDone {
+                kind_label,
+                save_path,
+                default_name,
+                result,
+            })) => match result {
+                Ok(()) => {
+                    self.record_recent_file(&save_path);
+                    let display_name = save_path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&default_name);
+                    self.status_notice =
+                        Some(format!("Exported {kind_label} to {display_name}"));
+                }
+                Err(e) => {
+                    self.status_notice = Some(format!("{kind_label} export failed: {e}"));
+                }
+            },
+            Some(Err(())) => {
+                self.status_notice = Some("Background export worker exited unexpectedly".to_string());
+            }
+            None => {}
+        }
+        self.request_redraw();
+        true
     }
 
     pub(super) fn read_file_mtime(path: &std::path::Path) -> Option<std::time::SystemTime> {

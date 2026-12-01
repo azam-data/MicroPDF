@@ -2157,6 +2157,26 @@ impl<'a> PdfViewerApp<'a> {
                                 };
                                 blend_rect_rgba(buffer, width, height, min_x, min_y, max_x - min_x, max_y - min_y, fill_rgba);
                                 draw_rect_border(buffer, width, height, min_x, min_y, max_x - min_x, max_y - min_y, border_col);
+
+                                if self.mouse_mode == MouseMode::Redact {
+                                    if let (Some(doc), Some((p_idx, (x1, y1), (x2, y2)))) = (
+                                        self.doc.as_ref(),
+                                        self.screen_drag_to_pdf_endpoints(sx1, sy1, sx2, sy2),
+                                    ) {
+                                        let pdf_box = pdfium_render::prelude::PdfRect::new_from_values(
+                                            y1.min(y2),
+                                            x1.min(x2),
+                                            y1.max(y2),
+                                            x1.max(x2),
+                                        );
+                                        for rect in PdfEngine::find_overlapping_text_bounds_on_page(doc, p_idx, pdf_box) {
+                                            if let Some((rx, ry, rw, rh)) = self.pdf_rect_to_screen_rect(p_idx, rect) {
+                                                blend_rect_rgba(buffer, width, height, rx.max(0) as u32, ry.max(0) as u32, rw, rh, (245, 158, 11, 52));
+                                                draw_rect_border(buffer, width, height, rx.max(0) as u32, ry.max(0) as u32, rw, rh, 0x00F59E0B);
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

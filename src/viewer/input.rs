@@ -5359,6 +5359,36 @@ impl<'a> PdfViewerApp<'a> {
                         }
                     } else if s.eq_ignore_ascii_case("d") {
                         self.open_favorites_modal();
+                    } else if s.eq_ignore_ascii_case("o") {
+                        if self.shift_pressed || s == "O" {
+                            if self.doc.is_some() {
+                                self.compress_current_pdf();
+                            }
+                        } else {
+                            self.pending_dialog = Some(PendingDialog::Open);
+                        }
+                    } else if s.eq_ignore_ascii_case("r") {
+                        if self.doc.is_some() && !self.is_comic_tab() {
+                            let target_page = if self.view_mode == ViewMode::ThumbnailGrid {
+                                self.hovered_thumb.unwrap_or(self.current_page_index)
+                            } else {
+                                self.current_page_index
+                            };
+                            self.rotate_page_clockwise(target_page);
+                        }
+                    } else if s.eq_ignore_ascii_case("k") && (self.shift_pressed || s == "K") {
+                        if self.doc.is_some() && !self.is_comic_tab() {
+                            let target_page = if self.view_mode == ViewMode::ThumbnailGrid {
+                                self.hovered_thumb.unwrap_or(self.current_page_index)
+                            } else {
+                                self.current_page_index
+                            };
+                            self.convert_page_to_bw_in_place(target_page);
+                        }
+                    } else if s.eq_ignore_ascii_case("i") && (self.shift_pressed || s == "I") {
+                        if self.doc.is_some() && !self.is_comic_tab() {
+                            self.insert_blank_page_after_current();
+                        }
                     } else if s.eq_ignore_ascii_case("w") {
                         if !self.tabs.is_empty() {
                             let _ = self.request_close_action(
@@ -5561,8 +5591,10 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             Key::Named(NamedKey::Delete) => {
-                // If Bookmark Sidebar is open and a bookmark is selected, Delete removes it
-                if self.show_bookmarks {
+                if self.shift_pressed && self.doc.is_some() && !self.is_comic_tab() {
+                    self.delete_current_page();
+                } else if self.show_bookmarks {
+                    // If Bookmark Sidebar is open and a bookmark is selected, Delete removes it
                     if let Some(sel) = self.selected_bookmark {
                         if sel < self.bookmarks.len() {
                             let removed = self.bookmarks.remove(sel);
@@ -5884,30 +5916,10 @@ impl<'a> PdfViewerApp<'a> {
                     } else {
                         self.pending_dialog = Some(PendingDialog::Merge);
                     }
-                } else if s.eq_ignore_ascii_case("i") {
-                    self.insert_blank_page_after_current();
-                } else if s.eq_ignore_ascii_case("r") {
-                    let target_page = if self.view_mode == ViewMode::ThumbnailGrid {
-                        self.hovered_thumb.unwrap_or(self.current_page_index)
-                    } else {
-                        self.current_page_index
-                    };
-                    self.rotate_page_clockwise(target_page);
-                } else if s.eq_ignore_ascii_case("k") {
-                    let target_page = if self.view_mode == ViewMode::ThumbnailGrid {
-                        self.hovered_thumb.unwrap_or(self.current_page_index)
-                    } else {
-                        self.current_page_index
-                    };
-                    self.convert_page_to_bw_in_place(target_page);
-                } else if s.eq_ignore_ascii_case("d") {
-                    self.delete_current_page();
                 } else if s.eq_ignore_ascii_case("o") {
                     self.pending_dialog = Some(PendingDialog::Open);
                 } else if s.eq_ignore_ascii_case("s") {
                     self.pending_dialog = Some(PendingDialog::Save);
-                } else if s.eq_ignore_ascii_case("z") {
-                    self.compress_current_pdf();
                 }
             }
             _ => {}
@@ -6165,6 +6177,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
 
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
         self.poll_single_instance_listener();
+        self.poll_background_jobs();
         self.request_redraw();
     }
 
@@ -6184,6 +6197,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
             return;
         }
         self.poll_single_instance_listener();
+        self.poll_background_jobs();
         self.poll_auto_reload_if_due();
         self.flush_dirty_session_ini_if_due();
         if self.optimize_job.is_some() {

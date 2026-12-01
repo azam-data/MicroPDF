@@ -244,7 +244,13 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn run_markdown_epub_export(&mut self) {
+        if self.bg_job_active.is_some() {
+            self.status_notice = Some("Another background export is already running".to_string());
+            self.request_redraw();
+            return;
+        }
         let Some(ref md) = self.markdown_doc else { return };
+        let md_clone = md.clone();
         let stem = self.file_path.file_stem().and_then(|s| s.to_str()).unwrap_or("document");
         let default_name = format!("{stem}.epub");
         let mut dlg = rfd::FileDialog::new()
@@ -260,25 +266,29 @@ impl<'a> PdfViewerApp<'a> {
             return;
         };
 
-        match crate::epub_export::export_markdown_doc_to_epub(md, &save_path) {
-            Ok(()) => {
-                self.markdown_export_modal = None;
-                let fname = save_path.file_name().and_then(|s| s.to_str()).unwrap_or(&default_name).to_string();
-                self.status_notice = Some(format!("Exported EPUB '{fname}'"));
-                self.update_title_bar();
-                self.request_redraw();
+        self.markdown_export_modal = None;
+        self.status_notice = Some(format!("Exporting EPUB '{default_name}' in background..."));
+        self.update_title_bar();
+        self.request_redraw();
+        self.spawn_background_job(format!("Exporting EPUB '{default_name}'..."), move || {
+            let result = crate::epub_export::export_markdown_doc_to_epub(&md_clone, &save_path);
+            super::state::BackgroundJobResult::MarkdownExportDone {
+                kind_label: "EPUB",
+                save_path,
+                default_name,
+                result,
             }
-            Err(e) => {
-                if let Some(m) = self.markdown_export_modal.as_mut() {
-                    m.status_msg = Some((format!("EPUB export failed: {e}"), true));
-                }
-                self.request_redraw();
-            }
-        }
+        });
     }
 
     pub(super) fn run_markdown_docx_export(&mut self) {
+        if self.bg_job_active.is_some() {
+            self.status_notice = Some("Another background export is already running".to_string());
+            self.request_redraw();
+            return;
+        }
         let Some(ref md) = self.markdown_doc else { return };
+        let md_clone = md.clone();
         let stem = self.file_path.file_stem().and_then(|s| s.to_str()).unwrap_or("document");
         let default_name = format!("{stem}.docx");
         let mut dlg = rfd::FileDialog::new()
@@ -294,21 +304,19 @@ impl<'a> PdfViewerApp<'a> {
             return;
         };
 
-        match export_markdown_to_docx(md, &save_path) {
-            Ok(()) => {
-                self.markdown_export_modal = None;
-                let fname = save_path.file_name().and_then(|s| s.to_str()).unwrap_or(&default_name).to_string();
-                self.status_notice = Some(format!("Exported Word document '{fname}'"));
-                self.update_title_bar();
-                self.request_redraw();
+        self.markdown_export_modal = None;
+        self.status_notice = Some(format!("Exporting Word '{default_name}' in background..."));
+        self.update_title_bar();
+        self.request_redraw();
+        self.spawn_background_job(format!("Exporting Word '{default_name}'..."), move || {
+            let result = export_markdown_to_docx(&md_clone, &save_path);
+            super::state::BackgroundJobResult::MarkdownExportDone {
+                kind_label: "Word document",
+                save_path,
+                default_name,
+                result,
             }
-            Err(e) => {
-                if let Some(m) = self.markdown_export_modal.as_mut() {
-                    m.status_msg = Some((format!("Word export failed: {e}"), true));
-                }
-                self.request_redraw();
-            }
-        }
+        });
     }
 
     pub(super) fn run_markdown_pdf_export(&mut self) {

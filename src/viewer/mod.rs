@@ -201,6 +201,7 @@ pub fn run_viewer(engine: &PdfEngine, initial_pdf: Option<&Path>) -> Result<()> 
     let event_loop = EventLoop::new().context("Failed to create winit EventLoop")?;
     let mut app = PdfViewerApp::new(engine, initial_pdf.map(|p| p.to_path_buf()))?;
     let _ = app.start_single_instance_listener(None);
+    app.event_loop_proxy = Some(event_loop.create_proxy());
     app.attach_ipc_event_wake(event_loop.create_proxy());
     event_loop
         .run_app(&mut app)
@@ -1183,7 +1184,7 @@ mod tests {
         let opt_idx = state::MenuCategory::Tools
             .items()
             .iter()
-            .position(|&s| s == "Optimize...")
+            .position(|&s| s.starts_with("Optimize..."))
             .expect("Optimize... must exist in Tools menu");
         app.execute_menu_item(state::MenuCategory::Tools, opt_idx);
         assert_eq!(
@@ -4489,6 +4490,152 @@ By probing image headers during layout and decoding visible figures into a bound
         assert_eq!(app.file_path.file_name().and_then(|s| s.to_str()), Some("readme.md"));
 
         app.stop_single_instance_listener();
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn test_m1_modifier_shortcuts_and_undo_cap_24() -> Result<()> {
+        use winit::keyboard::{Key, NamedKey};
+
+        let engine = PdfEngine::new()?;
+        let dir = std::env::temp_dir().join(format!("micropdf_part2_m1_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let pdf_path = dir.join("sample.pdf");
+        engine.create_sample_pdf(&pdf_path, 3)?;
+
+        let mut app = PdfViewerApp::new(&engine, Some(pdf_path))?;
+        assert_eq!(super::state::MAX_UNDO_STATES, 24);
+        assert_eq!(app.total_pages(), 3);
+        assert!(app.undo_stack.is_empty());
+
+        // Bare single keys and unshifted Delete must NOT trigger destructive PDF mutations
+        for key_ch in ["d", "k", "r", "i"] {
+            app.handle_key_input(Key::Character(key_ch.into()), Some(key_ch));
+        }
+        app.handle_key_input(Key::Named(NamedKey::Delete), None);
+        assert_eq!(app.total_pages(), 3, "Bare keys must not delete PDF pages");
+        assert!(
+            app.undo_stack.is_empty(),
+            "Bare keys must not mutate PDF document"
+        );
+
+        // Ctrl+R rotates page 90 degrees and records undo state
+        app.cmd_or_ctrl_pressed = true;
+        app.ctrl_pressed = true;
+        app.handle_key_input(Key::Character("r".into()), Some("r"));
+        app.cmd_or_ctrl_pressed = false;
+        app.ctrl_pressed = false;
+        assert_eq!(app.undo_stack.len(), 1);
+        assert!(app.has_unsaved_edits);
+
+        // Shift+Delete deletes the active page and records undo state
+        app.shift_pressed = true;
+        app.handle_key_input(Key::Named(NamedKey::Delete), None);
+        app.shift_pressed = false;
+        assert_eq!(app.total_pages(), 2);
+        assert_eq!(app.undo_stack.len(), 2);
+
+        // Undo ring buffer holds up to MAX_UNDO_STATES (24), more than legacy 8
+        for _ in 0..26 {
+            app.push_undo_snapshot();
+        }
+        assert_eq!(app.undo_stack.len(), 24);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn test_tab_switch_preserves_dirty_flags_and_bookmarks() -> Result<()> {
+        let engine = PdfEngine::new()?;
+        let dir = std::env::temp_dir().join(format!("micropdf_part2_tabs_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let md_a = dir.join("tab_a.md");
+        let md_b = dir.join("tab_b.md");
+        std::fs::write(&md_a, "Tab A body.\n\nAlpha.")?;
+        std::fs::write(&md_b, "Tab B body.\n\nBeta.")?;
+
+        let mut app = PdfViewerApp::new(&engine, Some(md_a))?;
+        app.has_unsaved_edits = true;
+        app.bookmarks.push(crate::engine::Bookmark {
+            serial: "1".to_string(),
+            title: "Alpha Mark".to_string(),
+            logical_page: "1".to_string(),
+            page_index: 0,
+            level: 0,
+        });
+
+        app.open_document_in_new_tab(md_b)?;
+        assert_eq!(app.active_tab, 1);
+        assert!(!app.has_unsaved_edits, "New tab must start clean");
+        assert!(app.bookmarks.is_empty(), "New tab must have empty bookmarks");
+        app.has_unsaved_edits = true;
+        app.bookmarks.push(crate::engine::Bookmark {
+            serial: "1".to_string(),
+            title: "Beta Mark".to_string(),
+            logical_page: "2".to_string(),
+            page_index: 1,
+            level: 0,
+        });
+
+        app.switch_to_tab(0);
+        assert!(app.has_unsaved_edits, "Tab 0 dirty flag must persist");
+        assert_eq!(app.bookmarks.len(), 1);
+        assert_eq!(app.bookmarks[0].title, "Alpha Mark");
+
+        app.switch_to_tab(1);
+        assert!(app.has_unsaved_edits, "Tab 1 dirty flag must persist");
+        assert_eq!(app.bookmarks.len(), 1);
+        assert_eq!(app.bookmarks[0].title, "Beta Mark");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn test_background_job_runner_completes_export() -> Result<()> {
+        let engine = PdfEngine::new()?;
+        let dir = std::env::temp_dir().join(format!("micropdf_part2_bg_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let out_epub = dir.join("bg_export.epub");
+
+        let mut app = PdfViewerApp::new(&engine, None)?;
+        let doc = crate::markdown::parse_markdown("# Background Export\n\nHello EPUB.", "Bg Test");
+        let dest = out_epub.clone();
+        app.spawn_background_job("Exporting EPUB", move || {
+            let result = crate::epub_export::export_markdown_doc_to_epub(&doc, &dest);
+            super::state::BackgroundJobResult::MarkdownExportDone {
+                kind_label: "EPUB",
+                save_path: dest,
+                default_name: "bg_export.epub".to_string(),
+                result,
+            }
+        });
+        assert!(app.bg_job_active.is_some());
+
+        let t0 = std::time::Instant::now();
+        let mut completed = false;
+        while !completed && t0.elapsed() < std::time::Duration::from_secs(3) {
+            completed = app.poll_background_jobs();
+            if !completed {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        assert!(completed, "Background export job should complete within 3s");
+        assert!(app.bg_job_active.is_none());
+        assert!(out_epub.exists(), "Exported EPUB file must exist on disk");
+        assert!(
+            app.status_notice
+                .as_deref()
+                .is_some_and(|s| s.contains("Exported EPUB")),
+            "Unexpected status_notice: {:?}",
+            app.status_notice
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }

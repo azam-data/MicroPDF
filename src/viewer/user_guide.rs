@@ -339,7 +339,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
                 text: "Toggle 'Grid' for visual alignment lines, choose Current Page or Page Range (like '1-6'), and click Apply. Your page stays sharp (no re-scanning or blurring) and can be undone with Ctrl+Z.",
             },
             GuideBlock::Tip(
-                "Quick Page Shortcuts: Press R to rotate the current page 90°, I to insert a blank page after, D to delete the current page, K to convert a page to crisp Black & White, or G to jump straight to any page number (even Roman numerals like 'iii' or physical '#5').",
+                "Quick Page Shortcuts: Press Ctrl+R (Cmd+R on Mac) to rotate the current page 90°, Ctrl+Shift+I to insert a blank page after, Shift+Delete to delete the current page, Ctrl+Shift+K to convert a page to crisp Black & White, or G to jump straight to any page number (even Roman numerals like 'iii' or physical '#5').",
             ),
         ],
     },
@@ -544,7 +544,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Heading("Shrinking Huge PDFs for Email or Upload (Optimize)"),
             GuideBlock::Step {
                 number: 1,
-                text: "Click Tools -> Optimize... (or press Z) to open the Optimizer card.",
+                text: "Click Tools -> Optimize... (or press Ctrl+Shift+O) to open the Optimizer card.",
             },
             GuideBlock::Step {
                 number: 2,

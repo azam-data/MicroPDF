@@ -16,6 +16,9 @@ use std::path::Path;
 const LOCAL_FILE_HEADER_SIG: u32 = 0x0403_4b50;
 const CENTRAL_DIR_HEADER_SIG: u32 = 0x0201_4b50;
 const EOCD_SIG: u32 = 0x0605_4b50;
+const ZIP64_EOCD_RECORD_SIG: u32 = 0x0606_4b50;
+const ZIP64_EOCD_LOCATOR_SIG: u32 = 0x0706_4b50;
+const ZIP64_EXTRA_HEADER_ID: u16 = 0x0001;
 /// Upper bound for any single decompressed ZIP entry (256 MiB).
 const MAX_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
 /// Never pre-allocate more than 16 MiB from an untrusted header.
@@ -53,12 +56,22 @@ fn read_u32_le(data: &[u8], off: usize) -> Result<u32> {
     Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
+#[inline]
+fn read_u64_le(data: &[u8], off: usize) -> Result<u64> {
+    let slice = data
+        .get(off..off + 8)
+        .ok_or_else(|| anyhow::anyhow!("Unexpected EOF reading u64"))?;
+    Ok(u64::from_le_bytes([
+        slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
+    ]))
+}
+
 #[derive(Clone, Debug)]
 struct ZipEntryMeta {
     method: u16,
-    comp_size: u32,
-    uncomp_size: u32,
-    local_header_offset: u32,
+    comp_size: u64,
+    uncomp_size: u64,
+    local_header_offset: u64,
 }
 
 fn find_eocd_offset(tail: &[u8]) -> Result<usize> {
@@ -77,6 +90,47 @@ fn find_eocd_offset(tail: &[u8]) -> Result<usize> {
     bail!("Invalid ZIP archive: EOCD record not found")
 }
 
+fn parse_zip64_extra_field(
+    extra: &[u8],
+    comp_32: u32,
+    uncomp_32: u32,
+    lho_32: u32,
+) -> Result<(u64, u64, u64)> {
+    let mut comp = u64::from(comp_32);
+    let mut uncomp = u64::from(uncomp_32);
+    let mut lho = u64::from(lho_32);
+    let need_zip64 = comp_32 == u32::MAX || uncomp_32 == u32::MAX || lho_32 == u32::MAX;
+    if !need_zip64 {
+        return Ok((comp, uncomp, lho));
+    }
+    let mut pos = 0usize;
+    while pos + 4 <= extra.len() {
+        let header_id = read_u16_le(extra, pos)?;
+        let data_size = read_u16_le(extra, pos + 2)? as usize;
+        pos += 4;
+        let Some(field) = extra.get(pos..pos.saturating_add(data_size)) else {
+            bail!("Truncated ZIP extra field");
+        };
+        if header_id == ZIP64_EXTRA_HEADER_ID {
+            let mut fpos = 0usize;
+            if uncomp_32 == u32::MAX {
+                uncomp = read_u64_le(field, fpos)?;
+                fpos += 8;
+            }
+            if comp_32 == u32::MAX {
+                comp = read_u64_le(field, fpos)?;
+                fpos += 8;
+            }
+            if lho_32 == u32::MAX {
+                lho = read_u64_le(field, fpos)?;
+            }
+            return Ok((comp, uncomp, lho));
+        }
+        pos += data_size;
+    }
+    bail!("ZIP64 sentinel present without matching ZIP64 extra field")
+}
+
 fn parse_central_directory(cd_slice: &[u8]) -> Result<(HashMap<String, ZipEntryMeta>, Vec<String>)> {
     let mut entries = HashMap::new();
     let mut order = Vec::new();
@@ -90,19 +144,22 @@ fn parse_central_directory(cd_slice: &[u8]) -> Result<(HashMap<String, ZipEntryM
             bail!("ZIP archive exceeds maximum entry count ({MAX_CENTRAL_DIR_ENTRIES})");
         }
         let method = read_u16_le(cd_slice, pos + 10)?;
-        let comp_size = read_u32_le(cd_slice, pos + 20)?;
-        let uncomp_size = read_u32_le(cd_slice, pos + 24)?;
+        let comp_32 = read_u32_le(cd_slice, pos + 20)?;
+        let uncomp_32 = read_u32_le(cd_slice, pos + 24)?;
         let name_len = read_u16_le(cd_slice, pos + 28)? as usize;
         let extra_len = read_u16_le(cd_slice, pos + 30)? as usize;
         let comment_len = read_u16_le(cd_slice, pos + 32)? as usize;
-        let local_header_offset = read_u32_le(cd_slice, pos + 42)?;
+        let lho_32 = read_u32_le(cd_slice, pos + 42)?;
 
         let name_start = pos + 46;
         let name_end = name_start + name_len;
-        if name_end > cd_end {
-            bail!("ZIP entry name exceeds central directory");
+        let extra_end = name_end + extra_len;
+        if extra_end + comment_len > cd_end {
+            bail!("ZIP entry name/extra exceeds central directory");
         }
         let name = String::from_utf8_lossy(&cd_slice[name_start..name_end]).to_string();
+        let (comp_size, uncomp_size, local_header_offset) =
+            parse_zip64_extra_field(&cd_slice[name_end..extra_end], comp_32, uncomp_32, lho_32)?;
         entries.insert(
             name.clone(),
             ZipEntryMeta {
@@ -113,41 +170,41 @@ fn parse_central_directory(cd_slice: &[u8]) -> Result<(HashMap<String, ZipEntryM
             },
         );
         order.push(name);
-        pos = name_end + extra_len + comment_len;
+        pos = extra_end + comment_len;
     }
     Ok((entries, order))
 }
 
 fn decode_entry_payload(
     method: u16,
-    uncomp_size: u32,
+    uncomp_size: u64,
     raw: &[u8],
     norm: &str,
     max_entry_bytes: u64,
     remaining_archive_budget: u64,
 ) -> Result<Vec<u8>> {
-    let declared = u64::from(uncomp_size);
-    if declared > max_entry_bytes {
-        bail!("ZIP entry {norm} exceeds size limit ({declared} > {max_entry_bytes} bytes)");
+    if uncomp_size > max_entry_bytes {
+        bail!("ZIP entry {norm} exceeds size limit ({uncomp_size} > {max_entry_bytes} bytes)");
     }
-    if declared > remaining_archive_budget {
+    if uncomp_size > remaining_archive_budget {
         bail!("ZIP archive exceeds total decompression budget reading {norm}");
     }
-    let hard_limit = declared.min(max_entry_bytes).min(remaining_archive_budget);
+    let hard_limit = uncomp_size.min(max_entry_bytes).min(remaining_archive_budget);
     match method {
         0 => {
             let actual = raw.len() as u64;
             if actual > max_entry_bytes || actual > remaining_archive_budget {
                 bail!("ZIP stored entry {norm} exceeds size limit");
             }
-            if declared > 0 && actual != declared {
-                bail!("ZIP stored entry {norm} length mismatch ({actual} != {declared})");
+            if uncomp_size > 0 && actual != uncomp_size {
+                bail!("ZIP stored entry {norm} length mismatch ({actual} != {uncomp_size})");
             }
             Ok(raw.to_vec())
         }
         8 => {
             let mut dec = DeflateDecoder::new(raw).take(hard_limit.saturating_add(1));
-            let mut out = Vec::with_capacity((uncomp_size as usize).min(MAX_PREALLOC));
+            let cap = usize::try_from(uncomp_size).unwrap_or(MAX_PREALLOC).min(MAX_PREALLOC);
+            let mut out = Vec::with_capacity(cap);
             dec.read_to_end(&mut out)?;
             if out.len() as u64 > hard_limit {
                 bail!("ZIP entry {norm} expands beyond limit ({hard_limit} bytes; possible zip bomb)");
@@ -168,8 +225,26 @@ pub(crate) struct ZipReader<'a> {
 impl<'a> ZipReader<'a> {
     pub(crate) fn from_bytes(data: &'a [u8]) -> Result<Self> {
         let eocd = find_eocd_offset(data)?;
-        let cd_size = read_u32_le(data, eocd + 12)? as usize;
-        let cd_off = read_u32_le(data, eocd + 16)? as usize;
+        let cd_size_32 = read_u32_le(data, eocd + 12)?;
+        let cd_off_32 = read_u32_le(data, eocd + 16)?;
+        let (cd_size, cd_off) = if eocd >= 20
+            && read_u32_le(data, eocd - 20)? == ZIP64_EOCD_LOCATOR_SIG
+        {
+            let zip64_eocd_off = read_u64_le(data, eocd - 12)? as usize;
+            if zip64_eocd_off + 56 > data.len()
+                || read_u32_le(data, zip64_eocd_off)? != ZIP64_EOCD_RECORD_SIG
+            {
+                bail!("Invalid ZIP64 EOCD record");
+            }
+            (
+                read_u64_le(data, zip64_eocd_off + 40)? as usize,
+                read_u64_le(data, zip64_eocd_off + 48)? as usize,
+            )
+        } else if cd_size_32 == u32::MAX || cd_off_32 == u32::MAX {
+            bail!("ZIP64 sentinel without ZIP64 EOCD locator");
+        } else {
+            (cd_size_32 as usize, cd_off_32 as usize)
+        };
         let cd_end = cd_off
             .checked_add(cd_size)
             .ok_or_else(|| anyhow::anyhow!("Invalid ZIP central directory bounds"))?;
@@ -203,15 +278,18 @@ impl<'a> ZipReader<'a> {
             })
             .ok_or_else(|| anyhow::anyhow!("ZIP entry not found: {norm}"))?;
 
-        let lh = meta.local_header_offset as usize;
+        let lh = usize::try_from(meta.local_header_offset)
+            .map_err(|_| anyhow::anyhow!("ZIP offset out of address range for {norm}"))?;
         if lh + 30 > self.data.len() || read_u32_le(self.data, lh)? != LOCAL_FILE_HEADER_SIG {
             bail!("Invalid ZIP local file header for {norm}");
         }
         let name_len = read_u16_le(self.data, lh + 26)? as usize;
         let extra_len = read_u16_le(self.data, lh + 28)? as usize;
         let data_start = lh + 30 + name_len + extra_len;
+        let comp_sz = usize::try_from(meta.comp_size)
+            .map_err(|_| anyhow::anyhow!("ZIP entry compressed size too large for {norm}"))?;
         let data_end = data_start
-            .checked_add(meta.comp_size as usize)
+            .checked_add(comp_sz)
             .ok_or_else(|| anyhow::anyhow!("ZIP entry overflow for {norm}"))?;
         if data_end > self.data.len() {
             bail!("ZIP entry data truncated for {norm}");
@@ -257,17 +335,39 @@ impl ZipFileReader {
         file.read_exact(&mut tail)?;
 
         let eocd = find_eocd_offset(&tail)?;
-        let cd_size = read_u32_le(&tail, eocd + 12)? as usize;
-        let cd_off = read_u32_le(&tail, eocd + 16)? as u64;
+        let cd_size_32 = read_u32_le(&tail, eocd + 12)?;
+        let cd_off_32 = read_u32_le(&tail, eocd + 16)?;
+        let (cd_size, cd_off) = if eocd >= 20
+            && read_u32_le(&tail, eocd - 20)? == ZIP64_EOCD_LOCATOR_SIG
+        {
+            let zip64_eocd_off = read_u64_le(&tail, eocd - 12)?;
+            if zip64_eocd_off + 56 > file_len {
+                bail!("ZIP64 EOCD record extends past end of file");
+            }
+            file.seek(SeekFrom::Start(zip64_eocd_off))?;
+            let mut z64 = [0u8; 56];
+            file.read_exact(&mut z64)?;
+            if read_u32_le(&z64, 0)? != ZIP64_EOCD_RECORD_SIG {
+                bail!("Invalid ZIP64 EOCD record signature");
+            }
+            (read_u64_le(&z64, 40)?, read_u64_le(&z64, 48)?)
+        } else if cd_size_32 == u32::MAX || cd_off_32 == u32::MAX {
+            bail!("ZIP64 sentinel without ZIP64 EOCD locator");
+        } else {
+            (u64::from(cd_size_32), u64::from(cd_off_32))
+        };
+        if cd_size > MAX_ENTRY_BYTES {
+            bail!("ZIP central directory exceeds size limit");
+        }
         let cd_end = cd_off
-            .checked_add(cd_size as u64)
+            .checked_add(cd_size)
             .ok_or_else(|| anyhow::anyhow!("Invalid ZIP central directory bounds"))?;
         if cd_end > file_len {
             bail!("ZIP central directory extends past end of file");
         }
 
         file.seek(SeekFrom::Start(cd_off))?;
-        let mut cd_buf = vec![0u8; cd_size];
+        let mut cd_buf = vec![0u8; cd_size as usize];
         file.read_exact(&mut cd_buf)?;
         let (entries, order) = parse_central_directory(&cd_buf)?;
         Ok(Self {
@@ -297,7 +397,7 @@ impl ZipFileReader {
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("ZIP entry not found: {norm}"))?;
 
-        let lh = meta.local_header_offset as u64;
+        let lh = meta.local_header_offset;
         if lh + 30 > self.file_len {
             bail!("ZIP local file header truncated for {norm}");
         }
@@ -314,7 +414,7 @@ impl ZipFileReader {
             .and_then(|v| v.checked_add(name_len))
             .and_then(|v| v.checked_add(extra_len))
             .ok_or_else(|| anyhow::anyhow!("ZIP header offset overflow for {norm}"))?;
-        let comp_len = meta.comp_size as u64;
+        let comp_len = meta.comp_size;
         let data_end = data_start
             .checked_add(comp_len)
             .ok_or_else(|| anyhow::anyhow!("ZIP entry overflow for {norm}"))?;
@@ -326,7 +426,7 @@ impl ZipFileReader {
         }
 
         self.file.seek(SeekFrom::Start(data_start))?;
-        let mut raw = vec![0u8; meta.comp_size as usize];
+        let mut raw = vec![0u8; comp_len as usize];
         self.file.read_exact(&mut raw)?;
         let remaining = MAX_TOTAL_ARCHIVE_BYTES.saturating_sub(self.total_decompressed);
         let out = decode_entry_payload(
@@ -505,9 +605,9 @@ mod tests {
         let mut zw = ZipWriter::new();
         zw.add_deflated("payload.txt", "A".repeat(4096).as_bytes());
         let mut bytes = zw.finish();
-        // Patch uncomp_size in both EOCD/central dir: find CENTRAL_DIR_HEADER_SIG (`50 4B 01 02`)
+        // Patch uncomp_size to 300 MiB (> MAX_ENTRY_BYTES 256 MiB)
         if let Some(cd_pos) = bytes.windows(4).position(|w| w == [0x50, 0x4B, 0x01, 0x02]) {
-            bytes[cd_pos + 24..cd_pos + 28].copy_from_slice(&u32::MAX.to_le_bytes());
+            bytes[cd_pos + 24..cd_pos + 28].copy_from_slice(&(300 * 1024 * 1024u32).to_le_bytes());
         }
         let zr = ZipReader::from_bytes(&bytes).expect("central directory parses");
         let err = zr.read_file("payload.txt").unwrap_err().to_string();
@@ -527,5 +627,95 @@ mod tests {
             err2.contains("exceeds size limit") || err2.contains("possible zip bomb"),
             "Expected zip-bomb limit error, got: {err2}"
         );
+    }
+
+    #[test]
+    fn test_zip64_eocd_and_entry_roundtrip() {
+        let payload = b"ZIP64 ultra-large archive compatibility check!";
+        let comp_data: Vec<u8> = {
+            let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());
+            enc.write_all(payload).unwrap();
+            enc.finish().unwrap()
+        };
+        let crc = crc32_ieee(payload);
+        let name = b"OEBPS/zip64.txt";
+
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&LOCAL_FILE_HEADER_SIG.to_le_bytes());
+        buf.extend_from_slice(&45u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&8u16.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&crc.to_le_bytes());
+        buf.extend_from_slice(&(comp_data.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(name);
+        buf.extend_from_slice(&comp_data);
+
+        let cd_off = buf.len() as u64;
+        let mut z64_extra = Vec::new();
+        z64_extra.extend_from_slice(&ZIP64_EXTRA_HEADER_ID.to_le_bytes());
+        z64_extra.extend_from_slice(&24u16.to_le_bytes());
+        z64_extra.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        z64_extra.extend_from_slice(&(comp_data.len() as u64).to_le_bytes());
+        z64_extra.extend_from_slice(&0u64.to_le_bytes());
+
+        buf.extend_from_slice(&CENTRAL_DIR_HEADER_SIG.to_le_bytes());
+        buf.extend_from_slice(&45u16.to_le_bytes());
+        buf.extend_from_slice(&45u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&8u16.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&crc.to_le_bytes());
+        buf.extend_from_slice(&u32::MAX.to_le_bytes());
+        buf.extend_from_slice(&u32::MAX.to_le_bytes());
+        buf.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        buf.extend_from_slice(&(z64_extra.len() as u16).to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&u32::MAX.to_le_bytes());
+        buf.extend_from_slice(name);
+        buf.extend_from_slice(&z64_extra);
+        let cd_size = (buf.len() as u64) - cd_off;
+
+        let z64_eocd_off = buf.len() as u64;
+        buf.extend_from_slice(&ZIP64_EOCD_RECORD_SIG.to_le_bytes());
+        buf.extend_from_slice(&44u64.to_le_bytes());
+        buf.extend_from_slice(&45u16.to_le_bytes());
+        buf.extend_from_slice(&45u16.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&1u64.to_le_bytes());
+        buf.extend_from_slice(&1u64.to_le_bytes());
+        buf.extend_from_slice(&cd_size.to_le_bytes());
+        buf.extend_from_slice(&cd_off.to_le_bytes());
+
+        buf.extend_from_slice(&ZIP64_EOCD_LOCATOR_SIG.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&z64_eocd_off.to_le_bytes());
+        buf.extend_from_slice(&1u32.to_le_bytes());
+
+        buf.extend_from_slice(&EOCD_SIG.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&u16::MAX.to_le_bytes());
+        buf.extend_from_slice(&u16::MAX.to_le_bytes());
+        buf.extend_from_slice(&u32::MAX.to_le_bytes());
+        buf.extend_from_slice(&u32::MAX.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+
+        let zr = ZipReader::from_bytes(&buf).expect("parse ZIP64 in memory");
+        assert_eq!(zr.read_file("OEBPS/zip64.txt").unwrap(), payload);
+
+        let dir = std::env::temp_dir().join(format!("micropdf_zip64_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("z64.cbz");
+        std::fs::write(&p, &buf).unwrap();
+        let mut zfr = ZipFileReader::open(&p).expect("open ZIP64 via ZipFileReader");
+        assert_eq!(zfr.read_entry("OEBPS/zip64.txt").unwrap(), payload);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
