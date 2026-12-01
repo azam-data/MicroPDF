@@ -4302,6 +4302,50 @@ impl PdfEngine {
         matches
     }
 
+    /// Returns bounding rectangles of PDF text objects that overlap `pdf_rect` AND extend
+    /// meaningfully (> 2 pt) beyond it, so the viewer can highlight collateral text removal
+    /// during a live redaction drag (L4).
+    pub fn find_overlapping_text_bounds_on_page(
+        doc: &PdfDocument,
+        page_index: u16,
+        pdf_rect: PdfRect,
+    ) -> Vec<PdfRect> {
+        let sel_bottom = pdf_rect.bottom().value.min(pdf_rect.top().value);
+        let sel_top = pdf_rect.bottom().value.max(pdf_rect.top().value);
+        let sel_left = pdf_rect.left().value.min(pdf_rect.right().value);
+        let sel_right = pdf_rect.left().value.max(pdf_rect.right().value);
+        if (sel_right - sel_left) < 2.0 && (sel_top - sel_bottom) < 2.0 {
+            return Vec::new();
+        }
+        let Ok(page) = doc.pages().get(page_index) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for i in 0..page.objects().len() {
+            let Ok(obj) = page.objects().get(i) else {
+                continue;
+            };
+            if obj.object_type() != PdfPageObjectType::Text {
+                continue;
+            }
+            let Ok(q) = obj.bounds() else {
+                continue;
+            };
+            let (l, r) = (q.left().value.min(q.right().value), q.left().value.max(q.right().value));
+            let (b, t) = (q.bottom().value.min(q.top().value), q.bottom().value.max(q.top().value));
+            if l <= sel_right && r >= sel_left && b <= sel_top && t >= sel_bottom {
+                let collateral = (l < sel_left - 2.0)
+                    || (r > sel_right + 2.0)
+                    || (b < sel_bottom - 2.0)
+                    || (t > sel_top + 2.0);
+                if collateral {
+                    out.push(PdfRect::new_from_values(b, l, t, r));
+                }
+            }
+        }
+        out
+    }
+
     /// Black-box redaction (`Mouse Mode: Redact`), v1.1.
     ///
     /// Everything that overlaps the selection is dealt with, failing closed:

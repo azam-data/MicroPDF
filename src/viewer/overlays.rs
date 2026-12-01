@@ -769,8 +769,8 @@ impl<'a> PdfViewerApp<'a> {
         let s = sf as f32;
         blend_rect_rgba(buffer, buf_w, buf_h, 0, 0, buf_w, buf_h, theme.modal_scrim);
 
-        let cw = ((760.0 * s).round() as u32).min(buf_w.saturating_sub(28));
-        let ch = ((515.0 * s).round() as u32).min(buf_h.saturating_sub(28));
+        let cw = ((780.0 * s).round() as u32).min(buf_w.saturating_sub(28));
+        let ch = ((560.0 * s).round() as u32).min(buf_h.saturating_sub(28));
         let cx = (buf_w.saturating_sub(cw) / 2) as i32;
         let cy = (buf_h.saturating_sub(ch) / 2) as i32;
         let rad = (10.0 * s).clamp(6.0, 16.0);
@@ -814,8 +814,10 @@ impl<'a> PdfViewerApp<'a> {
             ("Drag Text", "PDF Highlight/Underline/Select (multi-line); EPUB Highlight"),
             ("Arrows/Pg", "Quran Landing: Scroll Active Card, L/R Ayah, [T/L/R] Swap"),
             ("Shift+M / X", "Combine PDFs / Split & Extract Pages"),
-            ("N / H / P / Z", "Page Numbers / Header & Footer / Stamps / Optimize"),
-            ("I / R / D / K", "PDF: Insert Blank / Rotate 90° / Delete / Page B&W"),
+            ("N / H / P", "Page Numbers / Header & Footer / Stamps & Signatures"),
+            ("Ctrl+Shift+O", "Optimize / Compress PDF (also Tools -> Optimize)"),
+            ("Ctrl+R / Del", "Rotate 90° (Ctrl+R) / Delete Page (Shift+Delete)"),
+            ("Ctrl+Shift+I/K", "Insert Blank Page (Ctrl+Shift+I) / Page B&W (Ctrl+Shift+K)"),
             ("Help Menu", "12-Ch User Guide, Today Vault, Landing Page & UI Skin"),
         ];
 

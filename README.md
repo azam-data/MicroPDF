@@ -120,7 +120,7 @@ Printing a 20-page 600-dpi scan adds ~25 MB at peak (one decoded scan image plus
 ### Export, Conversion, Printing & Optimize
 - **Offline Export Menu (`Export`):** Convert to **Word (`.docx`)**, **Excel (`.xlsx`)** (Hybrid Lattice + Stream engine via `rust_xlsxwriter`), **Markdown (`.md`)**, **LaTeX (`.tex`)**, or **PNG/JPEG Images** (150/200/300 DPI), plus **Create PDF from Images (`File -> Create PDF from Images...`)**.
 - **Live Print Preview (`Ctrl/Cmd+P`):** 10 Paper Sizes, `With Annots` / `No Annots`, Auto-Trim + `100%–200%` Print Zoom, automatic Duplex, guided **Manual 2-Sided** for any 1-sided printer, and foldable **Booklet** printing.
-- **Local PDF Optimizer (`Z` / `Tools -> Optimize...`):** Writes `<name>_optimized.pdf` without touching the original. Supports Smaller (150 dpi), Balanced (200 dpi), Print (300 dpi), grayscale/1-bit B&W, ink-preserving scan whitening, and live page preview (no Ghostscript or OCR required).
+- **Local PDF Optimizer (`Ctrl+Shift+O` / `Tools -> Optimize...`):** Writes `<name>_optimized.pdf` without touching the original. Supports Smaller (150 dpi), Balanced (200 dpi), Print (300 dpi), grayscale/1-bit B&W, ink-preserving scan whitening, and live page preview (no Ghostscript or OCR required).
 
 ---
 
@@ -146,10 +146,10 @@ Printing a 20-page 600-dpi scan adds ~25 MB at peak (one decoded scan image plus
 | `Ctrl/Cmd+F` & `Enter` / `F3` | Any | Persistent Find bar across PDF/Word/EPUB/MD/LaTeX (`Enter`=Next match, Blur=50% opacity, `×`=Close) |
 | `V` | Page View | Cycle 6 Eye-Care Reading Modes (`Paper E-Ink`, `Night Amber`, Sepia, Sage, Dark, Normal) |
 | `W` / `P` / `N` / `H` | Normal | Detailed Watermark (`W`), Stamps & Signatures (`P`), Page Numbers (`N`), Header/Footer (`H`) |
-| `Shift+M` / `X` / `Z` / `U` | Any | Combine PDFs (`Shift+M`), Split/Extract (`X`), Optimize (`Z`), Flatten & Unlock (`U`) |
+| `Shift+M` / `X` / `Ctrl+Shift+O` / `U` | Any | Combine PDFs (`Shift+M`), Split/Extract (`X`), Optimize (`Ctrl+Shift+O`), Flatten & Unlock (`U`) |
 | `B` / `A` / `L` / `G` | Any / Normal | Sidebar (Thumbnails / Word Nav / Outline / Bookmarks) (`B`), Add (`A`), Import `.txt` (`L`), Jump (`G`) |
-| `K` / `I` / `R` / `D` | Normal / Grid | Page B&W (`K`), Insert Blank (`I`), Rotate 90° (`R`), Delete Page (`D`) |
-| `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) | Normal | Undo / Redo up to 8 steps per tab |
+| `Ctrl+Shift+K` / `Ctrl+Shift+I` / `Ctrl+R` / `Shift+Delete` | Normal / Grid | Page B&W (`Ctrl+Shift+K`), Insert Blank (`Ctrl+Shift+I`), Rotate 90° (`Ctrl+R`), Delete Page (`Shift+Delete`) |
+| `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) | Normal | Undo / Redo up to 24 steps per tab |
 | `Ctrl/Cmd+P` / `O` / `S` / `Ctrl+Shift+S` | Any | Print Preview or Export (`Ctrl+P`), Open Documents (`O`), Save (`S`/`Ctrl+S`), Save As (`Ctrl+Shift+S`) |
 | `?` / `F1` / `Help -> User Guide` | Any | Shortcut Sheet (`?` / `F1`) or 12-chapter Step-by-Step User Guide |
 
