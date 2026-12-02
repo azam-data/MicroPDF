@@ -170,6 +170,7 @@ impl<'a> PdfViewerApp<'a> {
                 let path = self.resolve_existing_vault_path();
                 if let Some(p) = path {
                     if let Ok((data, key)) = load_vault_from_path(&p, &modal.field1) {
+                        self.home_scratch_last_saved = data.scratchpad.clone();
                         self.vault_data = data;
                         self.vault_key = Some(key);
                         self.vault_unlocked = true;

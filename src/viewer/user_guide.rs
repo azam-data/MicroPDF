@@ -683,7 +683,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Inside Today, track Today's Focus tasks, Scratchpad notes, and Work Diary entries (each with Calendar drill-down, Finder search, scrollbar, and bottom resize handle), run the Pomodoro Focus Timer (Focus 25m / Short 5m / Long 15m), log daily water glasses in the Hydration Log, and view Reading Momentum plus your Finished Books list (with Title, Author, Genre, Date & Time, and 1-to-5 Star Ratings) & 12-month calendar filter.",
+                text: "Inside Today, the top vital row shows your Live Clock & Greeting, 3x2 Prayer & Sun schedule (with Sunrise/Sunset and active Salah highlight), Hydration water glass with monthly goal count, and Focus Timer (Focus / Short / Long). Below it, manage Today's Focus tasks (with per-task High/Medium/Low priority dropdowns and Priority / Open First / Completed First sorting), Scratchpad notes (Save pad archives notes without clearing; Clear pad prompts to Save & Clear, Clear Without Saving, or Cancel if unsaved), and Work Diary reflections — each with Expand overlay, Search, 12-month Calendar drill-down, Collapse, and bottom resize handles — alongside Reading Momentum and Finished Books with a 12-month calendar grid.",
             },
             GuideBlock::Step {
                 number: 3,
