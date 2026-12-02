@@ -1190,6 +1190,31 @@ pub(super) enum BooksDrillMode {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum TodoSortMode {
+    Priority,
+    OpenFirst,
+    CompletedFirst,
+}
+
+impl TodoSortMode {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Priority => "Priority",
+            Self::OpenFirst => "Open First",
+            Self::CompletedFirst => "Completed First",
+        }
+    }
+
+    pub(super) fn next(self) -> Self {
+        match self {
+            Self::Priority => Self::OpenFirst,
+            Self::OpenFirst => Self::CompletedFirst,
+            Self::CompletedFirst => Self::Priority,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum HomeHit {
     PrayerSettings,
     WaterDelta(i8),
@@ -1198,10 +1223,16 @@ pub(super) enum HomeHit {
     TodoAdd,
     TodoToggle(usize),
     TodoClearDone,
+    TodoSortCycle,
+    TodoPriorityToggle(usize),
+    TodoSetPriority(usize, crate::vault::TodoPriority),
     Scratchpad,
+    ScratchpadSave,
     ScratchpadClear,
+    ScratchClearConfirmSave,
+    ScratchClearConfirmDiscard,
+    ScratchClearConfirmCancel,
     DiaryInput,
-    DiaryTag(u8),
     DiarySave,
     DiaryClear,
     TargetDelta(i8),
@@ -1220,14 +1251,17 @@ pub(super) enum HomeHit {
     TimerStartPause,
     TimerReset,
     TimerSkip,
-    TimerMuteToggle,
     // Card collapse toggles (0=Prayer, 1=Focus, 2=Scratch, 3=Diary, 4=Timer, 5=Hydration, 6=Momentum, 7=Books)
     ToggleCollapse(u8),
     // Bottom resize drag handles (0=Focus, 1=Scratch, 2=Diary, 3=Books)
     ResizeCard(u8),
-    // Left 3 cards Calendar & Finder drill-downs (card 0=Focus, 1=Scratch, 2=Diary)
+    // Left 3 cards Expand, Calendar & Finder drill-downs (card 0=Focus, 1=Scratch, 2=Diary)
+    CardExpandBtn(u8),
+    CardExpandClose,
     CardCalendarBtn(u8),
     CardFinderBtn(u8),
+    CardFinderClear(u8),
+    CardNewEntry(u8),
     CardBackBtn(u8),
     CardYearDelta(u8, i8),
     CardSelectMonth(u8, u8),
@@ -2053,6 +2087,11 @@ pub struct PdfViewerApp<'a> {
     pub(super) home_card_modes: [CardDrillMode; 3],
     pub(super) home_books_mode: BooksDrillMode,
     pub(super) home_finder_queries: [String; 3],
+    pub(super) home_todo_sort: TodoSortMode,
+    pub(super) home_todo_priority_dropdown: Option<usize>,
+    pub(super) home_expanded_card: Option<u8>,
+    pub(super) home_scratch_last_saved: String,
+    pub(super) home_scratch_clear_confirm: bool,
     pub(super) home_drag_resize: Option<u8>,
     pub(super) home_clock_last_sec: u8,
     pub(super) pomodoro_mode: PomodoroMode,
@@ -2554,6 +2593,11 @@ impl<'a> PdfViewerApp<'a> {
             ],
             home_books_mode: BooksDrillMode::Default,
             home_finder_queries: [String::new(), String::new(), String::new()],
+            home_todo_sort: TodoSortMode::Priority,
+            home_todo_priority_dropdown: None,
+            home_expanded_card: None,
+            home_scratch_last_saved: String::new(),
+            home_scratch_clear_confirm: false,
             home_drag_resize: None,
             home_clock_last_sec: 255,
             pomodoro_mode: PomodoroMode::Focus,

@@ -141,6 +141,41 @@ impl Default for PrayerConfig {
     }
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TodoPriority {
+    High,
+    Medium,
+    Low,
+}
+
+impl TodoPriority {
+    pub const ALL: [Self; 3] = [Self::High, Self::Medium, Self::Low];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::High => "High",
+            Self::Medium => "Medium",
+            Self::Low => "Low",
+        }
+    }
+
+    pub fn to_code(self) -> &'static str {
+        match self {
+            Self::High => "high",
+            Self::Medium => "med",
+            Self::Low => "low",
+        }
+    }
+
+    pub fn from_code(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "high" => Self::High,
+            "low" => Self::Low,
+            _ => Self::Medium,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TodoItem {
     pub id: u64,
@@ -148,6 +183,14 @@ pub struct TodoItem {
     pub done: bool,
     pub date: String,
     pub tag: String,
+    pub priority: TodoPriority,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScratchNote {
+    pub date: String,
+    pub time: String,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,6 +216,7 @@ pub struct VaultData {
     pub todos: Vec<TodoItem>,
     pub scratchpad: String,
     pub scratchpad_history: BTreeMap<String, String>,
+    pub scratchpad_notes: Vec<ScratchNote>,
     pub diary: Vec<DiaryEntry>,
     pub water_cups: BTreeMap<String, u8>,
     pub water_goal: u8,
@@ -194,6 +238,7 @@ impl Default for VaultData {
             todos: Vec::new(),
             scratchpad: String::new(),
             scratchpad_history: BTreeMap::new(),
+            scratchpad_notes: Vec::new(),
             diary: Vec::new(),
             water_cups: BTreeMap::new(),
             water_goal: 8,
@@ -205,7 +250,7 @@ impl Default for VaultData {
             quran_bookmarks: Vec::new(),
             pomodoro_day: String::new(),
             pomodoro_mins: 0,
-            card_heights: [310.0, 310.0, 240.0, 335.0],
+            card_heights: [310.0, 310.0, 240.0, 355.0],
         }
     }
 }
@@ -444,13 +489,22 @@ fn serialize_vault(data: &VaultData) -> String {
     for (date, text) in &data.scratchpad_history {
         out.push_str(&format!("scratch_day={}|{}\n", esc(date), esc(text)));
     }
+    for n in &data.scratchpad_notes {
+        out.push_str(&format!(
+            "scratch_note={}|{}|{}\n",
+            esc(&n.date),
+            esc(&n.time),
+            esc(&n.text)
+        ));
+    }
     for t in &data.todos {
         out.push_str(&format!(
-            "todo_v2={}|{}|{}|{}|{}\n",
+            "todo_v3={}|{}|{}|{}|{}|{}\n",
             t.id,
             u8::from(t.done),
             esc(&t.date),
             esc(&t.tag),
+            t.priority.to_code(),
             esc(&t.text)
         ));
     }
@@ -527,6 +581,16 @@ fn parse_vault(raw: &str) -> VaultData {
                     data.scratchpad_history.insert(unesc(d), unesc(t));
                 }
             }
+            "scratch_note" => {
+                let parts: Vec<&str> = val.splitn(3, '|').collect();
+                if parts.len() == 3 {
+                    data.scratchpad_notes.push(ScratchNote {
+                        date: unesc(parts[0]),
+                        time: unesc(parts[1]),
+                        text: unesc(parts[2]),
+                    });
+                }
+            }
             "pomodoro" => {
                 if let Some((d, m)) = val.split_once('|') {
                     data.pomodoro_day = unesc(d);
@@ -557,6 +621,7 @@ fn parse_vault(raw: &str) -> VaultData {
                         done,
                         date: String::new(),
                         tag: String::new(),
+                        priority: TodoPriority::Medium,
                     });
                 }
             }
@@ -568,7 +633,26 @@ fn parse_vault(raw: &str) -> VaultData {
                     let date = unesc(parts[2]);
                     let tag = unesc(parts[3]);
                     let text = unesc(parts[4]);
-                    data.todos.push(TodoItem { id, text, done, date, tag });
+                    data.todos.push(TodoItem {
+                        id,
+                        text,
+                        done,
+                        date,
+                        tag,
+                        priority: TodoPriority::Medium,
+                    });
+                }
+            }
+            "todo_v3" => {
+                let parts: Vec<&str> = val.splitn(6, '|').collect();
+                if parts.len() == 6 {
+                    let id = parts[0].parse::<u64>().unwrap_or(0);
+                    let done = parts[1] == "1";
+                    let date = unesc(parts[2]);
+                    let tag = unesc(parts[3]);
+                    let priority = TodoPriority::from_code(parts[4]);
+                    let text = unesc(parts[5]);
+                    data.todos.push(TodoItem { id, text, done, date, tag, priority });
                 }
             }
             "diary" => {
@@ -672,6 +756,11 @@ mod tests {
         let mut data = VaultData::default();
         data.scratchpad = "Line 1\nLine 2 | pipe \\ slash".to_string();
         data.scratchpad_history.insert("2026-11-28".to_string(), data.scratchpad.clone());
+        data.scratchpad_notes.push(ScratchNote {
+            date: "2026-11-28".to_string(),
+            time: "14:22".to_string(),
+            text: "Archived scratch note".to_string(),
+        });
         data.pomodoro_day = "2026-11-28".to_string();
         data.pomodoro_mins = 50;
         data.card_heights = [360.0, 320.0, 280.0, 440.0];
@@ -681,6 +770,7 @@ mod tests {
             done: true,
             date: "2026-11-28".to_string(),
             tag: "09:30".to_string(),
+            priority: TodoPriority::High,
         });
         data.diary.push(DiaryEntry {
             date: "2026-11-28".to_string(),

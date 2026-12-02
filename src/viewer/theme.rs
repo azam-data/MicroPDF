@@ -654,7 +654,7 @@ impl DashboardPalette {
         use super::state::ReadingFilter;
         match filter {
             ReadingFilter::Normal => Self {
-                bg: 0x00F3_F6FA,
+                bg: 0x00ED_F3EF,
                 card: 0x00FF_FFFF,
                 card_inner: 0x00F8_FAFC,
                 border: 0x00E2_E8F0,
