@@ -766,6 +766,7 @@ pub(super) struct SessionConfig {
     pub(super) favorites: crate::favorites::FavoritesTree,
     pub(super) landing_page_mode: LandingPageMode,
     pub(super) vault_setup_dismissed: bool,
+    pub(super) vault_stealth_on_wrong_pw: bool,
     pub(super) quran_pane_slots: [QuranPaneKind; 3],
 }
 
@@ -796,6 +797,7 @@ impl Default for SessionConfig {
             favorites: crate::favorites::FavoritesTree::default(),
             landing_page_mode: LandingPageMode::Classic,
             vault_setup_dismissed: false,
+            vault_stealth_on_wrong_pw: false,
             quran_pane_slots: [
                 QuranPaneKind::Arabic,
                 QuranPaneKind::Translation,
@@ -1328,6 +1330,7 @@ pub(super) enum VaultModalMode {
 pub(super) enum VaultModalHit {
     Field(u8),
     ToggleMask,
+    ToggleStealth,
     Submit,
     CancelOrSkip,
     LockNow,
@@ -1356,6 +1359,7 @@ pub(super) enum PrayerModalHit {
     MazhabHanafi,
     MethodPrev,
     MethodNext,
+    ToggleDst,
     Save,
     Close,
 }
@@ -1366,6 +1370,7 @@ pub(super) struct PrayerSettingsModal {
     pub(super) city_idx: usize,
     pub(super) mazhab: crate::vault::Mazhab,
     pub(super) method: crate::vault::CalcMethod,
+    pub(super) dst_active: bool,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -1646,17 +1651,28 @@ pub(super) fn unix_effective_uid() -> u32 {
     unsafe { geteuid() }
 }
 
+/// Verifies that `dir` is a real directory (not a symlink) owned by the current effective UID
+/// and has no group/other access bits (`mode & 0o077 == 0`).
+#[cfg(unix)]
+pub(super) fn is_trusted_unix_dir(dir: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+        return false;
+    };
+    meta.file_type().is_dir() && meta.uid() == unix_effective_uid() && (meta.mode() & 0o077) == 0
+}
+
 /// Returns a per-user directory (`0o700`) for lock/fallback files on shared-`/tmp` Unix systems.
 #[cfg(unix)]
 pub(super) fn secure_unix_temp_dir() -> PathBuf {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let uid = unix_effective_uid();
+    use std::os::unix::fs::PermissionsExt;
     if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
         let p = PathBuf::from(runtime);
-        if p.is_dir() && std::fs::metadata(&p).is_ok_and(|m| m.uid() == uid) {
+        if is_trusted_unix_dir(&p) {
             return p;
         }
     }
+    let uid = unix_effective_uid();
     let dir = std::env::temp_dir().join(format!("micropdf-{uid}"));
     let _ = std::fs::create_dir_all(&dir);
     let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
@@ -1693,6 +1709,23 @@ pub(super) enum BackgroundJobResult {
         save_path: PathBuf,
         default_name: String,
         result: anyhow::Result<()>,
+    },
+    ExportWriteDone {
+        kind_label: &'static str,
+        save_path: PathBuf,
+        default_name: String,
+        byte_len: usize,
+        result: anyhow::Result<()>,
+    },
+    ParsedDocumentReady {
+        path: PathBuf,
+        new_tab: bool,
+        doc: crate::markdown::MarkdownDoc,
+        mtime: Option<std::time::SystemTime>,
+    },
+    ParsedDocumentFailed {
+        path: PathBuf,
+        error: String,
     },
 }
 
@@ -2077,6 +2110,8 @@ pub struct PdfViewerApp<'a> {
     // --- Pinned Today Tab, Encrypted Vault & Dual Landing Page (v1.9) ---
     pub(super) landing_page_mode: LandingPageMode,
     pub(super) vault_setup_dismissed: bool,
+    pub(super) vault_stealth_on_wrong_pw: bool,
+    pub(super) vault_save_error: Option<String>,
     pub(super) vault_data: crate::vault::VaultData,
     pub(super) vault_key: Option<crate::vault::VaultKey>,
     pub(super) vault_unlocked: bool,
@@ -2582,6 +2617,8 @@ impl<'a> PdfViewerApp<'a> {
             spare_pixel_buf: Vec::new(),
             landing_page_mode: LandingPageMode::Classic,
             vault_setup_dismissed: false,
+            vault_stealth_on_wrong_pw: false,
+            vault_save_error: None,
             vault_data: crate::vault::VaultData::default(),
             vault_key: None,
             vault_unlocked: false,
@@ -2890,6 +2927,10 @@ impl<'a> PdfViewerApp<'a> {
             "vault_setup_dismissed={}\n",
             if cfg.vault_setup_dismissed { 1 } else { 0 }
         ));
+        out.push_str(&format!(
+            "vault_stealth_on_wrong_pw={}\n",
+            if cfg.vault_stealth_on_wrong_pw { 1 } else { 0 }
+        ));
         out.push_str(&format!("epub_font={}\n", cfg.epub_prefs.font_choice.to_ini_str()));
         out.push_str(&format!("epub_font_size={:.1}\n", cfg.epub_prefs.font_size_px.clamp(11.0, 32.0)));
         out.push_str(&format!("epub_line_spacing={}\n", cfg.epub_prefs.line_spacing.to_ini_str()));
@@ -3012,6 +3053,9 @@ impl<'a> PdfViewerApp<'a> {
             } else if let Some(val) = line.strip_prefix("vault_setup_dismissed=") {
                 let v = val.trim();
                 cfg.vault_setup_dismissed = v == "1" || v.eq_ignore_ascii_case("true");
+            } else if let Some(val) = line.strip_prefix("vault_stealth_on_wrong_pw=") {
+                let v = val.trim();
+                cfg.vault_stealth_on_wrong_pw = v == "1" || v.eq_ignore_ascii_case("true");
             } else if let Some(val) = line.strip_prefix("epub_font=") {
                 cfg.epub_prefs.font_choice = EpubFontChoice::from_ini_str(val);
             } else if let Some(val) = line.strip_prefix("epub_font_size=") {
@@ -3346,6 +3390,7 @@ impl<'a> PdfViewerApp<'a> {
             favorites: self.favorites.clone(),
             landing_page_mode: self.landing_page_mode,
             vault_setup_dismissed: self.vault_setup_dismissed,
+            vault_stealth_on_wrong_pw: self.vault_stealth_on_wrong_pw,
             quran_pane_slots: self.quran_pane_slots,
             epub_prefs: self.epub_prefs.clone(),
             comic_prefs: self.comic_prefs.clone(),
@@ -3453,6 +3498,7 @@ impl<'a> PdfViewerApp<'a> {
         self.landing_page_mode = cfg.landing_page_mode;
         self.quran_pane_slots = cfg.quran_pane_slots;
         self.vault_setup_dismissed = cfg.vault_setup_dismissed;
+        self.vault_stealth_on_wrong_pw = cfg.vault_stealth_on_wrong_pw;
         self.favorites = cfg.favorites;
         self.epub_prefs = cfg.epub_prefs;
         self.comic_prefs = cfg.comic_prefs;
@@ -3559,6 +3605,7 @@ impl<'a> PdfViewerApp<'a> {
         let port = listener.local_addr()?.port();
         // Random, so another local program cannot guess it and push files into the viewer.
         let token = random_token_hex()?;
+        let use_default_dir = custom_lock_path.is_none();
         let lock_path =
             custom_lock_path.unwrap_or_else(Self::default_single_instance_lock_path);
         if let Some(parent) = lock_path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -3567,7 +3614,15 @@ impl<'a> PdfViewerApp<'a> {
             {
                 use std::os::unix::fs::PermissionsExt;
                 let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+                if use_default_dir && !is_trusted_unix_dir(parent) {
+                    anyhow::bail!(
+                        "Refusing to place single-instance lock in untrusted directory {:?}",
+                        parent
+                    );
+                }
             }
+            #[cfg(not(unix))]
+            let _ = use_default_dir;
         }
         let _ = std::fs::remove_file(&lock_path);
         let mut f = std::fs::OpenOptions::new()
@@ -3607,10 +3662,19 @@ impl<'a> PdfViewerApp<'a> {
                 let Ok(mut stream) = stream else {
                     break;
                 };
-                let _ = stream.set_read_timeout(Some(IPC_FRAME * 4));
+                let deadline =
+                    std::time::Instant::now() + std::time::Duration::from_millis(250);
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 1024];
                 while buf.len() <= IPC_MAX_LINE_BYTES {
+                    let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now())
+                    else {
+                        break;
+                    };
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    let _ = stream.set_read_timeout(Some(remaining.min(IPC_FRAME * 4)));
                     match stream.read(&mut chunk) {
                         Ok(0) => break,
                         Ok(n) => {
@@ -3835,8 +3899,49 @@ impl<'a> PdfViewerApp<'a> {
                     self.status_notice = Some(format!("{kind_label} export failed: {e}"));
                 }
             },
+            Some(Ok(BackgroundJobResult::ExportWriteDone {
+                kind_label,
+                save_path,
+                default_name,
+                byte_len,
+                result,
+            })) => match result {
+                Ok(()) => {
+                    let fname = save_path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&default_name);
+                    if byte_len > 0 {
+                        self.status_notice = Some(format!(
+                            "Exported {kind_label} to '{fname}' ({} KB)",
+                            (byte_len + 1023) / 1024
+                        ));
+                    } else {
+                        self.status_notice = Some(format!("Exported {kind_label} to '{fname}'"));
+                    }
+                    self.update_title_bar();
+                }
+                Err(e) => {
+                    self.status_notice = Some(format!("{kind_label} export failed: {e}"));
+                }
+            },
+            Some(Ok(BackgroundJobResult::ParsedDocumentReady {
+                path,
+                new_tab,
+                doc,
+                mtime,
+            })) => {
+                self.attach_parsed_markdown_document(path, new_tab, None, doc, mtime);
+            }
+            Some(Ok(BackgroundJobResult::ParsedDocumentFailed { path, error })) => {
+                let fname = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("document");
+                self.status_notice = Some(format!("Failed to open '{fname}': {error}"));
+            }
             Some(Err(())) => {
-                self.status_notice = Some("Background export worker exited unexpectedly".to_string());
+                self.status_notice = Some("Background worker exited unexpectedly".to_string());
             }
             None => {}
         }
@@ -3891,6 +3996,13 @@ impl<'a> PdfViewerApp<'a> {
                 "File changed on disk — Not auto-reloaded because you have unsaved edits (Save 'S' / Ctrl+S first)"
                     .to_string(),
             );
+            if self.is_markdown_tab() && self.unsaved_changes_modal.is_none() {
+                let _ = self.request_close_action(
+                    super::doc_props_modal::PendingCloseAction::ReloadActiveMarkdown {
+                        external_change: true,
+                    },
+                );
+            }
             self.update_title_bar();
             self.request_redraw();
             return false;

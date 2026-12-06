@@ -35,14 +35,23 @@ impl<'a> PdfViewerApp<'a> {
 
     pub(super) fn resolve_existing_vault_path(&self) -> Option<PathBuf> {
         let p = self.portable_vault_path();
-        if p.is_file() {
-            return Some(p);
-        }
         let fb = Self::fallback_vault_path();
-        if fb.is_file() {
-            return Some(fb);
+        let p_exists = p.is_file();
+        let fb_exists = fb != p && fb.is_file();
+        match (p_exists, fb_exists) {
+            (true, true) => {
+                let p_mt = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
+                let fb_mt = std::fs::metadata(&fb).and_then(|m| m.modified()).ok();
+                if fb_mt > p_mt {
+                    Some(fb)
+                } else {
+                    Some(p)
+                }
+            }
+            (true, false) => Some(p),
+            (false, true) => Some(fb),
+            (false, false) => None,
         }
-        None
     }
 
     pub(super) fn init_vault_on_startup(&mut self, _no_cli_doc: bool) {
@@ -58,16 +67,37 @@ impl<'a> PdfViewerApp<'a> {
         self.landing_page_mode = LandingPageMode::Classic;
     }
 
-    pub(super) fn save_vault(&self) {
+    pub(super) fn save_vault(&mut self) -> bool {
         let Some(ref key) = self.vault_key else {
-            return;
+            return false;
         };
+        self.vault_data.revision = self.vault_data.revision.saturating_add(1);
         let primary = self.portable_vault_path();
-        if save_vault_to_path(&primary, &self.vault_data, key).is_ok() {
-            return;
-        }
         let fallback = Self::fallback_vault_path();
-        let _ = save_vault_to_path(&fallback, &self.vault_data, key);
+        match save_vault_to_path(&primary, &self.vault_data, key) {
+            Ok(()) => {
+                self.vault_save_error = None;
+                if fallback != primary && fallback.is_file() {
+                    let _ = std::fs::remove_file(&fallback);
+                }
+                true
+            }
+            Err(primary_err) => match save_vault_to_path(&fallback, &self.vault_data, key) {
+                Ok(()) => {
+                    self.vault_save_error = None;
+                    true
+                }
+                Err(fallback_err) => {
+                    let msg = format!(
+                        "Today data could not be saved ({primary_err}; fallback: {fallback_err})"
+                    );
+                    self.vault_save_error = Some(msg.clone());
+                    self.status_notice = Some(msg);
+                    self.request_redraw();
+                    false
+                }
+            },
+        }
     }
 
     pub(super) fn lock_vault_now(&mut self) {
@@ -75,6 +105,7 @@ impl<'a> PdfViewerApp<'a> {
         self.vault_data = VaultData::default();
         self.vault_unlocked = false;
         self.vault_stealth_hidden = true;
+        self.vault_save_error = None;
         self.showing_today_tab = false;
         self.showing_landing_tab = false;
         self.home_todo_input.clear();
@@ -134,9 +165,9 @@ impl<'a> PdfViewerApp<'a> {
         };
         match modal.mode {
             VaultModalMode::Setup => {
-                if modal.field1.len() < 4 {
+                if modal.field1.chars().count() < 6 {
                     if let Some(ref mut m) = self.vault_modal {
-                        m.status_msg = Some("Use at least 4 characters.".to_string());
+                        m.status_msg = Some("Use at least 6 characters.".to_string());
                     }
                     self.request_redraw();
                     return;
@@ -167,39 +198,62 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             VaultModalMode::Unlock => {
-                let path = self.resolve_existing_vault_path();
-                if let Some(p) = path {
+                let primary = self.portable_vault_path();
+                let fallback = Self::fallback_vault_path();
+                let mut best: Option<(VaultData, crate::vault::VaultKey)> = None;
+                let mut candidates = Vec::new();
+                if primary.is_file() {
+                    candidates.push(primary);
+                }
+                if fallback.is_file() && !candidates.contains(&fallback) {
+                    candidates.push(fallback);
+                }
+                for p in candidates {
                     if let Ok((data, key)) = load_vault_from_path(&p, &modal.field1) {
-                        self.home_scratch_last_saved = data.scratchpad.clone();
-                        self.vault_data = data;
-                        self.vault_key = Some(key);
-                        self.vault_unlocked = true;
-                        self.vault_stealth_hidden = false;
-                        let stay_in_book = self.pending_finished_epub.is_some();
-                        if stay_in_book {
-                            self.apply_pending_finished_epub();
-                        } else {
-                            self.showing_today_tab = true;
-                            self.showing_landing_tab = false;
+                        let replace = best
+                            .as_ref()
+                            .is_none_or(|(prev, _)| data.revision >= prev.revision);
+                        if replace {
+                            best = Some((data, key));
                         }
-                        self.vault_modal = None;
-                        self.request_redraw();
-                        return;
                     }
                 }
-                // STEALTH BEHAVIOR: Wrong password -> no error message, keep Today hidden
+                if let Some((data, key)) = best {
+                    self.home_scratch_last_saved = data.scratchpad.clone();
+                    self.vault_data = data;
+                    self.vault_key = Some(key);
+                    self.vault_unlocked = true;
+                    self.vault_stealth_hidden = false;
+                    self.vault_save_error = None;
+                    let stay_in_book = self.pending_finished_epub.is_some();
+                    if stay_in_book {
+                        self.apply_pending_finished_epub();
+                    } else {
+                        self.showing_today_tab = true;
+                        self.showing_landing_tab = false;
+                    }
+                    self.vault_modal = None;
+                    self.request_redraw();
+                    return;
+                }
                 self.vault_key = None;
                 self.vault_data = VaultData::default();
                 self.vault_unlocked = false;
                 self.vault_stealth_hidden = true;
                 self.showing_today_tab = false;
-                self.pending_finished_epub = None;
-                self.vault_modal = None;
+                if self.vault_stealth_on_wrong_pw {
+                    // Opt-in Stealth Mode: silently close without error message.
+                    // Preserve `pending_finished_epub` so the user can retry later.
+                    self.vault_modal = None;
+                } else if let Some(ref mut m) = self.vault_modal {
+                    m.field1.clear();
+                    m.status_msg = Some("Incorrect password. Please try again.".to_string());
+                }
             }
             VaultModalMode::Manage => {
-                if modal.field1.len() < 4 {
+                if modal.field1.chars().count() < 6 {
                     if let Some(ref mut m) = self.vault_modal {
-                        m.status_msg = Some("New password must be at least 4 characters.".to_string());
+                        m.status_msg = Some("New password must be at least 6 characters.".to_string());
                     }
                     self.request_redraw();
                     return;
@@ -230,12 +284,12 @@ impl<'a> PdfViewerApp<'a> {
         sf: f64,
     ) -> ((i32, i32, u32, u32), Vec<(i32, i32, u32, u32, VaultModalHit)>) {
         let s = sf as f32;
-        let mw = ((420.0 * s).round() as u32).min(buf_w.saturating_sub(32));
+        let mw = ((440.0 * s).round() as u32).min(buf_w.saturating_sub(32));
         let mode = self.vault_modal.as_ref().map(|m| m.mode).unwrap_or(VaultModalMode::Unlock);
         let mh = match mode {
-            VaultModalMode::Setup => (265.0 * s).round() as u32,
-            VaultModalMode::Unlock => (205.0 * s).round() as u32,
-            VaultModalMode::Manage => (295.0 * s).round() as u32,
+            VaultModalMode::Setup => (316.0 * s).round() as u32,
+            VaultModalMode::Unlock => (212.0 * s).round() as u32,
+            VaultModalMode::Manage => (326.0 * s).round() as u32,
             VaultModalMode::ConfirmReset => (195.0 * s).round() as u32,
         }
         .min(buf_h.saturating_sub(32));
@@ -255,6 +309,10 @@ impl<'a> PdfViewerApp<'a> {
                 hits.push((mx + pad, y1, iw.saturating_sub(mask_w + 6), fh, VaultModalHit::Field(0)));
                 hits.push((mx + pad + iw as i32 - mask_w as i32, y1, mask_w, fh, VaultModalHit::ToggleMask));
                 hits.push((mx + pad, y2, iw, fh, VaultModalHit::Field(1)));
+
+                let stealth_y = y2 + fh as i32 + (12.0 * s).round() as i32;
+                let stealth_h = (22.0 * s).round() as u32;
+                hits.push((mx + pad, stealth_y, iw, stealth_h, VaultModalHit::ToggleStealth));
 
                 let btn_h = (30.0 * s).round() as u32;
                 let by = my + mh as i32 - pad - btn_h as i32;
@@ -315,7 +373,7 @@ impl<'a> PdfViewerApp<'a> {
         let (title, subtitle) = match modal.mode {
             VaultModalMode::Setup => (
                 "Set Password for Today Tab",
-                "Encrypts your diary, todos, habits & bookmarks with Argon2id.",
+                "Encrypts your diary, todos, habits & bookmarks with Argon2id (min 6 chars).",
             ),
             VaultModalMode::Unlock => (
                 "Unlock Today Tab",
@@ -323,7 +381,7 @@ impl<'a> PdfViewerApp<'a> {
             ),
             VaultModalMode::Manage => (
                 "Today Tab Password & Vault",
-                "Change your vault password, lock immediately, or reset.",
+                "Change your vault password (min 6 chars), lock immediately, or reset.",
             ),
             VaultModalMode::ConfirmReset => (
                 "Reset Encrypted Vault?",
@@ -367,6 +425,50 @@ impl<'a> PdfViewerApp<'a> {
                     let lw = measure_text(lbl, sub_sz, false);
                     draw_text_vcenter(buffer, buf_w, buf_h, rx + ((rw as f32 - lw) * 0.5).round() as i32, ry, rh, rx + rw as i32, lbl, sub_sz, theme.text_primary, false);
                 }
+                VaultModalHit::ToggleStealth => {
+                    let cb_sz = (14.0 * s).round() as u32;
+                    let cb_y = ry + ((rh.saturating_sub(cb_sz)) / 2) as i32;
+                    let on = self.vault_stealth_on_wrong_pw;
+                    fill_rounded_rect(
+                        buffer,
+                        buf_w,
+                        buf_h,
+                        rx,
+                        cb_y,
+                        cb_sz,
+                        cb_sz,
+                        (3.0 * s).max(2.0),
+                        if on { theme.accent } else if hov { theme.hover_bg } else { theme.input_bg },
+                    );
+                    stroke_rounded_rect(
+                        buffer,
+                        buf_w,
+                        buf_h,
+                        rx,
+                        cb_y,
+                        cb_sz,
+                        cb_sz,
+                        (3.0 * s).max(2.0),
+                        if on { theme.accent } else { theme.input_border },
+                    );
+                    if on {
+                        draw_icon(buffer, buf_w, buf_h, UiIcon::Check, rx + 2, cb_y + 2, cb_sz.saturating_sub(4), theme.text_on_accent);
+                    }
+                    let lbl = "Stealth mode: silently close & hide Today on wrong password";
+                    draw_text_vcenter(
+                        buffer,
+                        buf_w,
+                        buf_h,
+                        rx + cb_sz as i32 + (8.0 * s).round() as i32,
+                        ry,
+                        rh,
+                        rx + rw as i32,
+                        lbl,
+                        (10.5 * s).clamp(9.5, 16.0),
+                        theme.text_secondary,
+                        false,
+                    );
+                }
                 VaultModalHit::Submit => {
                     fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, (6.0 * s).max(4.0), if hov { theme.accent_hover } else { theme.accent });
                     let lbl = match modal.mode {
@@ -404,10 +506,22 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
 
+        if modal.mode == VaultModalMode::Setup {
+            draw_text_clipped(
+                buffer,
+                buf_w,
+                buf_h,
+                mx + pad,
+                my + mh as i32 - (82.0 * s).round() as i32,
+                mx + mw as i32 - pad,
+                "No password recovery — if forgotten, Today data cannot be opened.",
+                (10.0 * s).max(9.0),
+                theme.text_muted,
+                false,
+            );
+        }
         if let Some(ref msg) = modal.status_msg {
-            draw_text_clipped(buffer, buf_w, buf_h, mx + pad, my + mh as i32 - (60.0 * s).round() as i32, mx + mw as i32 - pad, msg, (10.5 * s).max(9.5), theme.danger, false);
-        } else if modal.mode == VaultModalMode::Setup {
-            draw_text_clipped(buffer, buf_w, buf_h, mx + pad, my + mh as i32 - (60.0 * s).round() as i32, mx + mw as i32 - pad, "Note: Forgotten passwords cannot be recovered.", (10.5 * s).max(9.5), theme.text_muted, false);
+            draw_text_clipped(buffer, buf_w, buf_h, mx + pad, my + mh as i32 - (62.0 * s).round() as i32, mx + mw as i32 - pad, msg, (10.5 * s).max(9.5), theme.danger, false);
         }
     }
 
@@ -436,6 +550,10 @@ impl<'a> PdfViewerApp<'a> {
                     m.show_chars = !m.show_chars;
                 }
             }
+            VaultModalHit::ToggleStealth => {
+                self.vault_stealth_on_wrong_pw = !self.vault_stealth_on_wrong_pw;
+                self.save_session_to_ini();
+            }
             VaultModalHit::Submit => {
                 self.submit_vault_modal();
                 return;
@@ -448,7 +566,6 @@ impl<'a> PdfViewerApp<'a> {
                             self.save_session_to_ini();
                         }
                         VaultModalMode::Unlock => {
-                            // Stealth cancel: hide Today tab & show Classic Landing Page
                             self.vault_unlocked = false;
                             self.vault_stealth_hidden = true;
                             self.showing_today_tab = false;

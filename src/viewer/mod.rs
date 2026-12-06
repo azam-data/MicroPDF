@@ -164,7 +164,10 @@ pub fn try_forward_to_running_instance(doc_path: &Path, custom_lock_path: Option
         let Ok(meta) = std::fs::symlink_metadata(&lock_path) else {
             return false;
         };
-        if !meta.file_type().is_file() || meta.uid() != state::unix_effective_uid() {
+        if !meta.file_type().is_file()
+            || meta.uid() != state::unix_effective_uid()
+            || (meta.mode() & 0o077) != 0
+        {
             return false;
         }
     }
@@ -4635,6 +4638,142 @@ By probing image headers during layout and decoding visible figures into a bound
             "Unexpected status_notice: {:?}",
             app.status_notice
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn test_claude_review_hardening_fixes() -> Result<()> {
+        let engine = PdfEngine::new()?;
+        let dir = std::env::temp_dir().join(format!("micropdf_review_fixes_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+
+        // N1: format-neutral save_temp_path (.pdf stays .pdf, .md uses .tmp)
+        assert!(
+            PdfEngine::save_temp_path(&dir.join("notes.md"))
+                .to_string_lossy()
+                .ends_with(".micropdf-save.tmp")
+        );
+        assert!(
+            PdfEngine::save_temp_path(&dir.join("paper.pdf"))
+                .to_string_lossy()
+                .ends_with(".micropdf-save.pdf")
+        );
+
+        // N2: Toolbar Reload asks confirmation before discarding unsaved Markdown edits
+        let md_path = dir.join("reload_guard.md");
+        std::fs::write(&md_path, "# Disk Version\nOriginal")?;
+        let mut app = PdfViewerApp::new(&engine, None)?;
+        app.custom_session_ini_path = Some(dir.join("session.ini"));
+        app.open_document_in_new_tab(md_path.clone())?;
+        app.md_source = Some("# Unsaved User Edit".to_string());
+        app.has_unsaved_edits = true;
+        app.execute_toolbar_action(super::toolbar::ToolbarAction::MdReload);
+        assert!(
+            app.unsaved_changes_modal.is_some(),
+            "N2: Reload must prompt confirmation when unsaved edits exist"
+        );
+        assert_eq!(app.md_source.as_deref(), Some("# Unsaved User Edit"));
+        // Cancel keeps edits
+        app.handle_unsaved_modal_click(super::doc_props_modal::UnsavedChangesHit::Cancel);
+        assert!(app.unsaved_changes_modal.is_none());
+        assert!(app.has_unsaved_edits);
+        // Confirming Discard reloads disk content
+        app.execute_toolbar_action(super::toolbar::ToolbarAction::MdReload);
+        app.handle_unsaved_modal_click(super::doc_props_modal::UnsavedChangesHit::Discard);
+        assert!(!app.has_unsaved_edits);
+        assert_eq!(app.md_source.as_deref(), Some("# Disk Version\nOriginal"));
+
+        // N5: Vault password enforces >= 6 Unicode chars (2 Bangla chars = 6 bytes must be rejected)
+        app.vault_modal = Some(super::state::VaultModalState {
+            mode: super::state::VaultModalMode::Setup,
+            field1: "অআ".to_string(),
+            field2: "অআ".to_string(),
+            active_field: 0,
+            show_chars: false,
+            status_msg: None,
+        });
+        app.handle_vault_modal_click(super::state::VaultModalHit::Submit);
+        assert!(
+            app.vault_modal
+                .as_ref()
+                .and_then(|m| m.status_msg.as_deref())
+                .is_some_and(|s| s.contains("6 characters")),
+            "N5: 2-char Bangla password (6 bytes) must be rejected"
+        );
+
+        // Create vault with valid 6-char password & verify N3 revision increments
+        app.vault_modal = Some(super::state::VaultModalState {
+            mode: super::state::VaultModalMode::Setup,
+            field1: "secret1".to_string(),
+            field2: "secret1".to_string(),
+            active_field: 0,
+            show_chars: false,
+            status_msg: None,
+        });
+        app.handle_vault_modal_click(super::state::VaultModalHit::Submit);
+        assert!(app.vault_unlocked);
+        assert!(app.vault_data.revision >= 1);
+
+        // N4: Wrong password shows feedback by default and preserves pending_finished_epub
+        app.lock_vault_now();
+        app.pending_finished_epub = Some(crate::vault::FinishedEpub {
+            title: "Test Book".to_string(),
+            author: String::new(),
+            genre: String::new(),
+            finish_date: "2026-12-06".to_string(),
+            finish_time: "12:00".to_string(),
+            pages: 100,
+            rating: 5,
+        });
+        app.vault_stealth_on_wrong_pw = false;
+        app.open_vault_password_modal();
+        if let Some(ref mut m) = app.vault_modal {
+            m.field1 = "wrongpw".to_string();
+        }
+        app.handle_vault_modal_click(super::state::VaultModalHit::Submit);
+        assert!(
+            app.vault_modal
+                .as_ref()
+                .and_then(|m| m.status_msg.as_deref())
+                .is_some_and(|s| s.contains("Incorrect password")),
+            "N4: Default mode must keep modal open with error"
+        );
+        assert!(
+            app.pending_finished_epub.is_some(),
+            "N4: pending_finished_epub must be preserved on wrong password"
+        );
+
+        // N4: Opt-in stealth mode closes modal silently while still preserving pending_finished_epub
+        app.vault_stealth_on_wrong_pw = true;
+        if let Some(ref mut m) = app.vault_modal {
+            m.field1 = "wrongpw".to_string();
+        }
+        app.handle_vault_modal_click(super::state::VaultModalHit::Submit);
+        assert!(app.vault_modal.is_none(), "N4: Stealth mode must close modal silently");
+        assert!(app.pending_finished_epub.is_some());
+
+        // N10: decrypt_vault rejects excessive Argon2id m_cost (> 131_072 KiB)
+        let mut fake = vec![0u8; 96];
+        fake[0..8].copy_from_slice(b"MPDFVLT1");
+        fake[8] = 1;
+        fake[9..13].copy_from_slice(&524_288u32.to_le_bytes());
+        fake[13..17].copy_from_slice(&2u32.to_le_bytes());
+        fake[17..21].copy_from_slice(&1u32.to_le_bytes());
+        assert!(crate::vault::decrypt_vault(&fake, "secret1").is_err());
+
+        // N12: OS local time is valid and DST (+1h) shifts prayer times by 60 minutes
+        let (y, m, d, hr, mn, sec) = crate::prayer_times::local_now_civil_hms();
+        assert!(y >= 2024 && (1..=12).contains(&m) && (1..=31).contains(&d) && hr < 24 && mn < 60 && sec < 60);
+        let mut cfg_std = crate::vault::PrayerConfig::default();
+        cfg_std.dst_active = false;
+        let mut cfg_dst = cfg_std.clone();
+        cfg_dst.dst_active = true;
+        let pt_std = crate::prayer_times::compute_prayer_times(2026, 6, 21, &cfg_std);
+        let pt_dst = crate::prayer_times::compute_prayer_times(2026, 6, 21, &cfg_dst);
+        assert_eq!(pt_dst.dhuhr, pt_std.dhuhr + 60);
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())

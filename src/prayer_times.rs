@@ -121,6 +121,7 @@ pub fn unix_to_civil(unix_secs: i64, tz_offset_min: i32) -> (i32, u8, u8, u8, u8
     (year, m, d, hour, min)
 }
 
+#[allow(dead_code)]
 pub fn now_civil(tz_offset_min: i32) -> (i32, u8, u8, u8, u8) {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -137,6 +138,86 @@ pub fn now_civil_hms(tz_offset_min: i32) -> (i32, u8, u8, u8, u8, u8) {
     let (y, m, d, h, min) = unix_to_civil(secs, tz_offset_min);
     let sec = ((secs + (tz_offset_min as i64) * 60).rem_euclid(60)) as u8;
     (y, m, d, h, min, sec)
+}
+
+/// Returns the OS system local wall-clock `(year, month, day, hour, minute, second)`,
+/// automatically respecting the operating system's timezone and Daylight Saving Time (N12).
+pub fn local_now_civil_hms() -> (i32, u8, u8, u8, u8, u8) {
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        struct SystemTimeWin {
+            w_year: u16,
+            w_month: u16,
+            w_day_of_week: u16,
+            w_day: u16,
+            w_hour: u16,
+            w_minute: u16,
+            w_second: u16,
+            w_milliseconds: u16,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetLocalTime(lp_system_time: *mut SystemTimeWin);
+        }
+        let mut st = SystemTimeWin {
+            w_year: 1970,
+            w_month: 1,
+            w_day_of_week: 0,
+            w_day: 1,
+            w_hour: 0,
+            w_minute: 0,
+            w_second: 0,
+            w_milliseconds: 0,
+        };
+        unsafe {
+            GetLocalTime(&mut st);
+        }
+        return (
+            st.w_year as i32,
+            (st.w_month as u8).clamp(1, 12),
+            (st.w_day as u8).clamp(1, 31),
+            (st.w_hour as u8).min(23),
+            (st.w_minute as u8).min(59),
+            (st.w_second as u8).min(59),
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn localtime_r(timep: *const i64, result: *mut std::ffi::c_int) -> *mut std::ffi::c_void;
+        }
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        // POSIX `struct tm` begins with 9 `c_int` fields (`sec, min, hour, mday, mon, year, ...`),
+        // followed on Linux/macOS by `tm_gmtoff` + `tm_zone`; 32 `c_int`s safely covers all ABIs.
+        let mut tm = [0 as std::ffi::c_int; 32];
+        let ptr = unsafe { localtime_r(&secs, tm.as_mut_ptr()) };
+        if !ptr.is_null() {
+            return (
+                tm[5] + 1900,
+                (tm[4] + 1).clamp(1, 12) as u8,
+                tm[3].clamp(1, 31) as u8,
+                tm[2].clamp(0, 23) as u8,
+                tm[1].clamp(0, 59) as u8,
+                tm[0].clamp(0, 59) as u8,
+            );
+        }
+        return now_civil_hms(0);
+    }
+
+    #[cfg(not(any(target_os = "windows", unix)))]
+    {
+        now_civil_hms(0)
+    }
+}
+
+pub fn local_now_civil() -> (i32, u8, u8, u8, u8) {
+    let (y, m, d, h, min, _) = local_now_civil_hms();
+    (y, m, d, h, min)
 }
 
 /// Returns `0 = Sunday .. 6 = Saturday` using Sakamoto's algorithm.
@@ -243,7 +324,8 @@ pub fn compute_prayer_times(year: i32, month: u8, day: u8, cfg: &PrayerConfig) -
     let jd = julian_day(year, month, day) - cfg.lon / 360.0;
     let (decl, eot) = sun_declination_and_eot(jd);
     let lat_rad = cfg.lat.to_radians();
-    let tz_hours = (cfg.tz_offset_min as f64) / 60.0;
+    let effective_tz_min = cfg.tz_offset_min + if cfg.dst_active { 60 } else { 0 };
+    let tz_hours = (effective_tz_min as f64) / 60.0;
 
     let dhuhr_hours = 12.0 + tz_hours - cfg.lon / 15.0 - eot;
 

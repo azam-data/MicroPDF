@@ -2705,7 +2705,7 @@ impl<'a> PdfViewerApp<'a> {
             })
             .unwrap_or(1);
         let (y, m, d, hr, mn) =
-            crate::prayer_times::now_civil(self.vault_data.prayer.tz_offset_min);
+            crate::prayer_times::local_now_civil();
         let finish_date = crate::prayer_times::format_ymd(y, m, d);
         let finish_time = format!("{hr:02}:{mn:02}");
         let entry = crate::vault::FinishedEpub {

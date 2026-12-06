@@ -874,67 +874,172 @@ impl<'a> PdfViewerApp<'a> {
 
     /// Copies `text` to the OS system clipboard without external crate dependencies.
     pub(super) fn copy_text_to_os_clipboard(text: &str) -> anyhow::Result<()> {
-        use std::io::Write;
-        use std::process::{Command, Stdio};
-
-        #[cfg(target_os = "macos")]
-        let mut child = Command::new("pbcopy").stdin(Stdio::piped()).spawn()?;
-
         #[cfg(target_os = "windows")]
-        let mut child = Command::new("clip").stdin(Stdio::piped()).spawn()?;
-
-        #[cfg(target_os = "linux")]
-        let mut child = Command::new("wl-copy")
-            .stdin(Stdio::piped())
-            .spawn()
-            .or_else(|_| {
-                Command::new("xclip")
-                    .args(["-selection", "clipboard"])
-                    .stdin(Stdio::piped())
-                    .spawn()
-            })?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(text.as_bytes())?;
+        {
+            const CF_UNICODETEXT: u32 = 13;
+            const GMEM_MOVEABLE: u32 = 0x0002;
+            #[link(name = "user32")]
+            unsafe extern "system" {
+                fn OpenClipboard(hwnd: *mut std::ffi::c_void) -> i32;
+                fn EmptyClipboard() -> i32;
+                fn SetClipboardData(
+                    format: u32,
+                    hmem: *mut std::ffi::c_void,
+                ) -> *mut std::ffi::c_void;
+                fn CloseClipboard() -> i32;
+            }
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn GlobalAlloc(flags: u32, bytes: usize) -> *mut std::ffi::c_void;
+                fn GlobalLock(hmem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+                fn GlobalUnlock(hmem: *mut std::ffi::c_void) -> i32;
+                fn GlobalFree(hmem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+            }
+            let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0u16)).collect();
+            let byte_len = wide
+                .len()
+                .checked_mul(std::mem::size_of::<u16>())
+                .ok_or_else(|| anyhow::anyhow!("Clipboard text too large"))?;
+            unsafe {
+                let mut opened = false;
+                for _ in 0..5 {
+                    if OpenClipboard(std::ptr::null_mut()) != 0 {
+                        opened = true;
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                if !opened {
+                    anyhow::bail!("Failed to open Windows clipboard");
+                }
+                if EmptyClipboard() == 0 {
+                    CloseClipboard();
+                    anyhow::bail!("Failed to empty Windows clipboard");
+                }
+                let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
+                if hmem.is_null() {
+                    CloseClipboard();
+                    anyhow::bail!("GlobalAlloc failed for clipboard");
+                }
+                let dst = GlobalLock(hmem) as *mut u16;
+                if dst.is_null() {
+                    GlobalFree(hmem);
+                    CloseClipboard();
+                    anyhow::bail!("GlobalLock failed for clipboard");
+                }
+                std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+                GlobalUnlock(hmem);
+                if SetClipboardData(CF_UNICODETEXT, hmem).is_null() {
+                    GlobalFree(hmem);
+                    CloseClipboard();
+                    anyhow::bail!("SetClipboardData failed");
+                }
+                CloseClipboard();
+            }
+            return Ok(());
         }
-        let status = child.wait()?;
-        if !status.success() {
-            anyhow::bail!("Clipboard command exited with status {status}");
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            use std::io::Write;
+            use std::process::{Command, Stdio};
+
+            #[cfg(target_os = "macos")]
+            let mut child = Command::new("pbcopy").stdin(Stdio::piped()).spawn()?;
+
+            #[cfg(target_os = "linux")]
+            let mut child = Command::new("wl-copy")
+                .stdin(Stdio::piped())
+                .spawn()
+                .or_else(|_| {
+                    Command::new("xclip")
+                        .args(["-selection", "clipboard"])
+                        .stdin(Stdio::piped())
+                        .spawn()
+                })?;
+
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin.write_all(text.as_bytes())?;
+            }
+            let status = child.wait()?;
+            if !status.success() {
+                anyhow::bail!("Clipboard command exited with status {status}");
+            }
+            Ok(())
         }
-        Ok(())
     }
 
     /// Reads plain UTF-8 text from the OS system clipboard without external crate dependencies.
     pub(super) fn read_text_from_os_clipboard() -> anyhow::Result<String> {
-        use std::process::Command;
-
-        #[cfg(target_os = "macos")]
-        let out = Command::new("pbpaste").output()?;
-
         #[cfg(target_os = "windows")]
-        let out = {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            Command::new("powershell")
-                .args(["-NoProfile", "-Command", "Get-Clipboard"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()?
-        };
-
-        #[cfg(target_os = "linux")]
-        let out = Command::new("wl-paste")
-            .arg("-n")
-            .output()
-            .or_else(|_| {
-                Command::new("xclip")
-                    .args(["-selection", "clipboard", "-o"])
-                    .output()
-            })?;
-
-        if !out.status.success() {
-            anyhow::bail!("Clipboard read failed with status {}", out.status);
+        {
+            const CF_UNICODETEXT: u32 = 13;
+            #[link(name = "user32")]
+            unsafe extern "system" {
+                fn OpenClipboard(hwnd: *mut std::ffi::c_void) -> i32;
+                fn GetClipboardData(format: u32) -> *mut std::ffi::c_void;
+                fn CloseClipboard() -> i32;
+            }
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn GlobalLock(hmem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
+                fn GlobalUnlock(hmem: *mut std::ffi::c_void) -> i32;
+                fn GlobalSize(hmem: *mut std::ffi::c_void) -> usize;
+            }
+            unsafe {
+                let mut opened = false;
+                for _ in 0..5 {
+                    if OpenClipboard(std::ptr::null_mut()) != 0 {
+                        opened = true;
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                if !opened {
+                    anyhow::bail!("Failed to open Windows clipboard");
+                }
+                let hmem = GetClipboardData(CF_UNICODETEXT);
+                if hmem.is_null() {
+                    CloseClipboard();
+                    return Ok(String::new());
+                }
+                let max_units = GlobalSize(hmem) / std::mem::size_of::<u16>();
+                let ptr = GlobalLock(hmem) as *const u16;
+                if ptr.is_null() || max_units == 0 {
+                    CloseClipboard();
+                    return Ok(String::new());
+                }
+                let raw = std::slice::from_raw_parts(ptr, max_units);
+                let len = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
+                let text = String::from_utf16_lossy(&raw[..len]).replace("\r\n", "\n");
+                GlobalUnlock(hmem);
+                CloseClipboard();
+                return Ok(text);
+            }
         }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            use std::process::Command;
+
+            #[cfg(target_os = "macos")]
+            let out = Command::new("pbpaste").output()?;
+
+            #[cfg(target_os = "linux")]
+            let out = Command::new("wl-paste")
+                .arg("-n")
+                .output()
+                .or_else(|_| {
+                    Command::new("xclip")
+                        .args(["-selection", "clipboard", "-o"])
+                        .output()
+                })?;
+
+            if !out.status.success() {
+                anyhow::bail!("Clipboard read failed with status {}", out.status);
+            }
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        }
     }
 
     /// Copies `self.selected_text` to the OS clipboard (`Ctrl/Cmd+C`).
@@ -2666,24 +2771,20 @@ impl<'a> PdfViewerApp<'a> {
         let Some(doc) = self.doc.as_ref() else {
             return;
         };
-        let md = crate::export::export_document_to_markdown(doc);
-        match std::fs::write(&save_path, md.as_bytes()) {
-            Ok(()) => {
-                let fname = save_path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("export.md");
-                self.status_notice = Some(format!(
-                    "Exported Markdown to '{fname}' ({} KB)",
-                    (md.len() + 1023) / 1024
-                ));
+        let pages = crate::export::extract_document_blocks(doc);
+        let label = format!("Exporting Markdown '{default_name}'");
+        self.spawn_background_job(label, move || {
+            let md = crate::export::render_blocks_to_markdown(&pages);
+            let byte_len = md.len();
+            let result = crate::engine::PdfEngine::write_atomic(&save_path, md.as_bytes());
+            BackgroundJobResult::ExportWriteDone {
+                kind_label: "Markdown",
+                save_path,
+                default_name,
+                byte_len,
+                result,
             }
-            Err(e) => {
-                self.status_notice = Some(format!("Markdown export failed: {e}"));
-            }
-        }
-        self.update_title_bar();
-        self.request_redraw();
+        });
     }
 
     /// Exports the currently open PDF to a clean, compilable LaTeX (`.tex`) document.
@@ -2715,24 +2816,20 @@ impl<'a> PdfViewerApp<'a> {
         let Some(doc) = self.doc.as_ref() else {
             return;
         };
-        let tex = crate::export::export_document_to_latex(doc, &stem);
-        match std::fs::write(&save_path, tex.as_bytes()) {
-            Ok(()) => {
-                let fname = save_path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("export.tex");
-                self.status_notice = Some(format!(
-                    "Exported LaTeX to '{fname}' ({} KB)",
-                    (tex.len() + 1023) / 1024
-                ));
+        let pages = crate::export::extract_document_blocks(doc);
+        let label = format!("Exporting LaTeX '{default_name}'");
+        self.spawn_background_job(label, move || {
+            let tex = crate::export::render_blocks_to_latex(&stem, &pages);
+            let byte_len = tex.len();
+            let result = crate::engine::PdfEngine::write_atomic(&save_path, tex.as_bytes());
+            BackgroundJobResult::ExportWriteDone {
+                kind_label: "LaTeX",
+                save_path,
+                default_name,
+                byte_len,
+                result,
             }
-            Err(e) => {
-                self.status_notice = Some(format!("LaTeX export failed: {e}"));
-            }
-        }
-        self.update_title_bar();
-        self.request_redraw();
+        });
     }
 
     /// Exports the currently open PDF (or Markdown/LaTeX tab) to an EPUB 3 (`.epub`) e-book.
@@ -2765,22 +2862,20 @@ impl<'a> PdfViewerApp<'a> {
         let Some(save_path) = dialog.save_file() else {
             return;
         };
-        let md = crate::export::export_document_to_markdown(doc);
-        let parsed = crate::markdown::parse_markdown(&md, &stem);
-        match crate::epub_export::export_markdown_doc_to_epub(&parsed, &save_path) {
-            Ok(()) => {
-                let fname = save_path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("export.epub");
-                self.status_notice = Some(format!("Exported EPUB to '{fname}'"));
+        let pages = crate::export::extract_document_blocks(doc);
+        let label = format!("Exporting EPUB '{default_name}'");
+        self.spawn_background_job(label, move || {
+            let md = crate::export::render_blocks_to_markdown(&pages);
+            let parsed = crate::markdown::parse_markdown(&md, &stem);
+            let result = crate::epub_export::export_markdown_doc_to_epub(&parsed, &save_path);
+            BackgroundJobResult::ExportWriteDone {
+                kind_label: "EPUB",
+                save_path,
+                default_name,
+                byte_len: 0,
+                result,
             }
-            Err(e) => {
-                self.status_notice = Some(format!("EPUB export failed: {e}"));
-            }
-        }
-        self.update_title_bar();
-        self.request_redraw();
+        });
     }
 
     /// Exports the currently open PDF (or Markdown tab) to a native Microsoft Word (`.docx`) document using pure Rust.
@@ -2816,24 +2911,20 @@ impl<'a> PdfViewerApp<'a> {
         let Some(doc) = self.doc.as_ref() else {
             return;
         };
-        let bytes = crate::export::export_document_to_docx(doc, &stem);
-        match std::fs::write(&save_path, &bytes) {
-            Ok(()) => {
-                let fname = save_path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("export.docx");
-                self.status_notice = Some(format!(
-                    "Exported Word document to '{fname}' ({} KB)",
-                    (bytes.len() + 1023) / 1024
-                ));
+        let pages = crate::export::extract_document_blocks(doc);
+        let label = format!("Exporting Word '{default_name}'");
+        self.spawn_background_job(label, move || {
+            let bytes = crate::export::render_blocks_to_docx(&stem, &pages);
+            let byte_len = bytes.len();
+            let result = crate::engine::PdfEngine::write_atomic(&save_path, &bytes);
+            BackgroundJobResult::ExportWriteDone {
+                kind_label: "Word document",
+                save_path,
+                default_name,
+                byte_len,
+                result,
             }
-            Err(e) => {
-                self.status_notice = Some(format!("Word (.docx) export failed: {e}"));
-            }
-        }
-        self.update_title_bar();
-        self.request_redraw();
+        });
     }
 
     /// Exports tables and page text from the currently open PDF to an Excel (`.xlsx`) workbook using pure Rust.
@@ -2865,24 +2956,20 @@ impl<'a> PdfViewerApp<'a> {
         let Some(doc) = self.doc.as_ref() else {
             return;
         };
-        let bytes = crate::export::export_document_to_xlsx_with_options(doc, self.excel_export_opts);
-        match std::fs::write(&save_path, &bytes) {
-            Ok(()) => {
-                let fname = save_path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("export.xlsx");
-                self.status_notice = Some(format!(
-                    "Exported Excel workbook to '{fname}' ({} KB)",
-                    (bytes.len() + 1023) / 1024
-                ));
+        let xlsx_input = crate::export::extract_xlsx_input(doc, self.excel_export_opts);
+        let label = format!("Exporting Excel '{default_name}'");
+        self.spawn_background_job(label, move || {
+            let bytes = crate::export::build_xlsx_from_input(xlsx_input);
+            let byte_len = bytes.len();
+            let result = crate::engine::PdfEngine::write_atomic(&save_path, &bytes);
+            BackgroundJobResult::ExportWriteDone {
+                kind_label: "Excel workbook",
+                save_path,
+                default_name,
+                byte_len,
+                result,
             }
-            Err(e) => {
-                self.status_notice = Some(format!("Excel (.xlsx) export failed: {e}"));
-            }
-        }
-        self.update_title_bar();
-        self.request_redraw();
+        });
     }
 
     /// Saves a ready-to-edit sample bookmark `.txt` template (`Help -> Bookmark Import Format (.txt)`).

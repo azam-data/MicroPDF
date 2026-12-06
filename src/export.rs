@@ -814,7 +814,7 @@ fn detect_repeating_margin_text(all_pages: &[Vec<TextLine>]) -> std::collections
     repeated
 }
 
-fn extract_document_blocks(doc: &PdfDocument) -> Vec<Vec<ExportBlock>> {
+pub fn extract_document_blocks(doc: &PdfDocument) -> Vec<Vec<ExportBlock>> {
     let total = doc.pages().len();
     let mut page_lines: Vec<Vec<TextLine>> = Vec::with_capacity(total as usize);
     let mut fallback_text: Vec<Option<String>> = Vec::with_capacity(total as usize);
@@ -1222,12 +1222,14 @@ pub fn render_blocks_to_latex(doc_title: &str, pages: &[Vec<ExportBlock>]) -> St
 }
 
 /// Converts an open `PdfDocument` to Markdown (`.md`) using pure-Rust layout heuristics.
+#[allow(dead_code)]
 pub fn export_document_to_markdown(doc: &PdfDocument) -> String {
     let pages = extract_document_blocks(doc);
     render_blocks_to_markdown(&pages)
 }
 
 /// Converts an open `PdfDocument` to standalone LaTeX (`.tex`) using pure-Rust layout heuristics.
+#[allow(dead_code)]
 pub fn export_document_to_latex(doc: &PdfDocument, doc_title: &str) -> String {
     let pages = extract_document_blocks(doc);
     render_blocks_to_latex(doc_title, &pages)
@@ -1235,6 +1237,7 @@ pub fn export_document_to_latex(doc: &PdfDocument, doc_title: &str) -> String {
 
 /// Converts an open `PdfDocument` to an editable Microsoft Word OOXML (`.docx`) archive.
 /// Uses pure-Rust ZIP + XML generation with existing `flate2` (zero new dependencies, zero idle RAM).
+#[allow(dead_code)]
 pub fn export_document_to_docx(doc: &PdfDocument, doc_title: &str) -> Vec<u8> {
     let pages = extract_document_blocks(doc);
     render_blocks_to_docx(doc_title, &pages)
@@ -2774,12 +2777,16 @@ pub fn extract_page_excel_tables_hybrid(
     tables
 }
 
-/// Converts an open `PdfDocument` to `.xlsx` using the Milestone 4 Hybrid Lattice + Stream engine.
-pub fn export_document_to_xlsx_with_options(
-    doc: &PdfDocument,
+/// Owned, `Send` page data extracted from a `PdfDocument` so Excel table detection
+/// and `.xlsx` workbook compression can run off the UI thread (M2).
+pub struct ExtractedXlsxInput {
+    page_data: Vec<(usize, Vec<WordBox>, Vec<HSegment>, Vec<VSegment>)>,
+    fallback_blocks: Vec<Vec<ExportBlock>>,
     opts: ExcelExportOptions,
-) -> Vec<u8> {
-    let mut all_tables: Vec<ExcelTableGrid> = Vec::new();
+}
+
+pub fn extract_xlsx_input(doc: &PdfDocument, opts: ExcelExportOptions) -> ExtractedXlsxInput {
+    let mut page_data = Vec::new();
     for (p_idx, page) in doc.pages().iter().enumerate() {
         let words = extract_page_word_boxes(&page);
         let (h_raw, v_raw) = if opts.mode == ExcelExportMode::Stream {
@@ -2787,17 +2794,45 @@ pub fn export_document_to_xlsx_with_options(
         } else {
             extract_page_vector_segments(&page)
         };
-        let page_tables =
-            extract_page_excel_tables_hybrid(&h_raw, &v_raw, &words, p_idx + 1, opts.mode);
+        page_data.push((p_idx + 1, words, h_raw, v_raw));
+    }
+    let fallback_blocks = if opts.mode != ExcelExportMode::Lattice {
+        extract_document_blocks(doc)
+    } else {
+        Vec::new()
+    };
+    ExtractedXlsxInput {
+        page_data,
+        fallback_blocks,
+        opts,
+    }
+}
+
+pub fn build_xlsx_from_input(input: ExtractedXlsxInput) -> Vec<u8> {
+    let mut all_tables: Vec<ExcelTableGrid> = Vec::new();
+    for (page_num, words, h_raw, v_raw) in &input.page_data {
+        let page_tables = extract_page_excel_tables_hybrid(
+            h_raw,
+            v_raw,
+            words,
+            *page_num,
+            input.opts.mode,
+        );
         all_tables.extend(page_tables);
     }
-
-    if all_tables.is_empty() && opts.mode != ExcelExportMode::Lattice {
-        let pages = extract_document_blocks(doc);
-        return render_blocks_to_xlsx(&pages);
+    if all_tables.is_empty() && input.opts.mode != ExcelExportMode::Lattice {
+        return render_blocks_to_xlsx(&input.fallback_blocks);
     }
+    render_tables_to_xlsx(&all_tables, input.opts)
+}
 
-    render_tables_to_xlsx(&all_tables, opts)
+/// Converts an open `PdfDocument` to `.xlsx` using the Milestone 4 Hybrid Lattice + Stream engine.
+pub fn export_document_to_xlsx_with_options(
+    doc: &PdfDocument,
+    opts: ExcelExportOptions,
+) -> Vec<u8> {
+    let input = extract_xlsx_input(doc, opts);
+    build_xlsx_from_input(input)
 }
 
 fn finish_xlsx_workbook(

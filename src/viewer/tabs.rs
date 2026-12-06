@@ -296,7 +296,7 @@ impl<'a> PdfViewerApp<'a> {
         } else {
             self.md_source.clone().unwrap_or_default()
         };
-        match std::fs::write(&self.file_path, text.as_bytes()) {
+        match crate::engine::PdfEngine::write_atomic(&self.file_path, text.as_bytes()) {
             Ok(()) => {
                 let mtime = Self::read_file_mtime(&self.file_path);
                 self.has_unsaved_edits = false;
@@ -415,18 +415,53 @@ impl<'a> PdfViewerApp<'a> {
         let fallback = path
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or("Document");
+            .unwrap_or("Document")
+            .to_string();
         let is_epub = Self::is_epub_path(&path);
         let is_word = Self::is_word_path(&path);
         let is_tex = Self::is_latex_path(&path);
 
+        if (is_epub || is_word) && self.event_loop_proxy.is_some() {
+            let path_bg = path.clone();
+            let label = if is_epub {
+                format!("Opening EPUB '{fallback}'")
+            } else {
+                format!("Opening Word '{fallback}'")
+            };
+            self.spawn_background_job(label, move || {
+                let mtime = Self::read_file_mtime(&path_bg);
+                let parsed = std::fs::read(&path_bg)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|bytes| {
+                        if is_epub {
+                            crate::epub::parse_epub_bytes(&bytes, &fallback)
+                        } else {
+                            crate::docx_reader::parse_docx_bytes(&bytes, &fallback)
+                        }
+                    });
+                match parsed {
+                    Ok(doc) => BackgroundJobResult::ParsedDocumentReady {
+                        path: path_bg,
+                        new_tab,
+                        doc,
+                        mtime,
+                    },
+                    Err(e) => BackgroundJobResult::ParsedDocumentFailed {
+                        path: path_bg,
+                        error: e.to_string(),
+                    },
+                }
+            });
+            return Ok(());
+        }
+
         let (raw_opt, parsed) = if is_epub {
             let bytes = std::fs::read(&path)?;
-            let doc = crate::epub::parse_epub_bytes(&bytes, fallback)?;
+            let doc = crate::epub::parse_epub_bytes(&bytes, &fallback)?;
             (None, doc)
         } else if is_word {
             let bytes = std::fs::read(&path)?;
-            let doc = crate::docx_reader::parse_docx_bytes(&bytes, fallback)?;
+            let doc = crate::docx_reader::parse_docx_bytes(&bytes, &fallback)?;
             (None, doc)
         } else {
             let raw = std::fs::read_to_string(&path)?;
@@ -438,15 +473,29 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             let doc = if is_tex {
-                crate::latex::parse_latex(&raw, fallback, path.parent())
+                crate::latex::parse_latex(&raw, &fallback, path.parent())
             } else {
-                crate::markdown::parse_markdown(&raw, fallback)
+                crate::markdown::parse_markdown(&raw, &fallback)
             };
             (Some(raw), doc)
         };
+        let file_mtime = Self::read_file_mtime(&path);
+        self.attach_parsed_markdown_document(path, new_tab, raw_opt, parsed, file_mtime);
+        Ok(())
+    }
+
+    pub(super) fn attach_parsed_markdown_document(
+        &mut self,
+        path: PathBuf,
+        new_tab: bool,
+        raw_opt: Option<String>,
+        parsed: crate::markdown::MarkdownDoc,
+        file_mtime: Option<std::time::SystemTime>,
+    ) {
+        let is_epub = Self::is_epub_path(&path);
+        let is_word = Self::is_word_path(&path);
         let raw = raw_opt.unwrap_or_default();
         let loaded_bookmarks = Self::markdown_headings_to_bookmarks(&parsed);
-        let file_mtime = Self::read_file_mtime(&path);
 
         if new_tab && !self.tabs.is_empty() {
             self.sync_active_tab_to_slot();
@@ -575,7 +624,6 @@ impl<'a> PdfViewerApp<'a> {
         self.sync_epub_tab_resources();
         self.update_title_bar();
         self.request_redraw();
-        Ok(())
     }
 
     pub(super) fn reload_active_comic(&mut self) -> bool {
