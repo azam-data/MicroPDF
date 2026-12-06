@@ -4,6 +4,7 @@ mod bookmarks;
 mod bottom_bar;
 mod combine_modal;
 mod comic_view;
+mod command_palette;
 mod compare_mode;
 mod deskew;
 mod doc_props_modal;

@@ -5437,7 +5437,11 @@ impl<'a> PdfViewerApp<'a> {
                             self.jump_to_next_search_match();
                         }
                     } else if s.eq_ignore_ascii_case("p") {
-                        self.trigger_print();
+                        if self.shift_pressed || s == "P" {
+                            self.open_command_palette();
+                        } else {
+                            self.trigger_print();
+                        }
                     } else if s.eq_ignore_ascii_case("s") {
                         if self.shift_pressed || s == "S" {
                             self.pending_dialog = Some(PendingDialog::SaveAs);
@@ -6618,6 +6622,9 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                         return;
                     }
                 }
+                if self.handle_command_palette_wheel(dy as f32) {
+                    return;
+                }
                 if self.has_blocking_modal() {
                     return;
                 }
@@ -6949,6 +6956,26 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                     self.md_split_ratio = Self::clamp_md_split_ratio(rel);
                     self.md_layout = None;
                     self.request_redraw();
+                    return;
+                }
+                if self.command_palette.is_some() {
+                    if let Some(super::command_palette::PaletteHit::Row(f_idx)) =
+                        self.hit_test_command_palette(
+                            position.x,
+                            position.y,
+                            win_w,
+                            win_h,
+                            top_bars_h,
+                            sf,
+                        )
+                    {
+                        if let Some(ref mut st) = self.command_palette {
+                            if st.selected != f_idx {
+                                st.selected = f_idx;
+                                self.request_redraw();
+                            }
+                        }
+                    }
                     return;
                 }
                 if self.dispatch_screen_drag(
@@ -8032,7 +8059,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                     return;
                 }
 
-                if self.dispatch_screen_modal_click(state, button, win_w, win_h, scale_factor) {
+                if self.dispatch_screen_modal_click(state, button, win_w, win_h, top_bars_h, scale_factor) {
                     return;
                 }
 
