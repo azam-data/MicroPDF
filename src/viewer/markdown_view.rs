@@ -2011,9 +2011,9 @@ impl<'a> PdfViewerApp<'a> {
                     .markdown_doc
                     .as_ref()
                     .and_then(|d| d.book_meta.as_ref().and_then(|m| m.genre.clone()));
-                let epub_already_finished = (self.vault_unlocked
+                let epub_already_finished = (self.vault.unlocked
                     && self
-                        .vault_data
+                        .vault.data
                         .finished_epubs
                         .iter()
                         .any(|b| b.title.eq_ignore_ascii_case(&book_meta_title)))
@@ -2631,12 +2631,12 @@ impl<'a> PdfViewerApp<'a> {
                             .filter(|t| !t.is_empty())
                     })
                     .unwrap_or_else(|| self.filename_display());
-                if let Some(ref mut pending) = self.pending_finished_epub {
+                if let Some(ref mut pending) = self.vault.pending_finished_epub {
                     pending.rating = r;
                 }
-                if self.vault_unlocked {
+                if self.vault.unlocked {
                     if let Some(existing) = self
-                        .vault_data
+                        .vault.data
                         .finished_epubs
                         .iter_mut()
                         .find(|b| b.title.eq_ignore_ascii_case(&title))
@@ -2717,11 +2717,11 @@ impl<'a> PdfViewerApp<'a> {
             pages,
             rating: self.epub_finish_rating.clamp(1, 5),
         };
-        if self.vault_unlocked {
-            self.vault_data
+        if self.vault.unlocked {
+            self.vault.data
                 .finished_epubs
                 .retain(|b| !(b.title.eq_ignore_ascii_case(&entry.title) && b.finish_date == entry.finish_date));
-            self.vault_data.finished_epubs.insert(0, entry);
+            self.vault.data.finished_epubs.insert(0, entry);
             self.save_vault();
             if !self.file_path.as_os_str().is_empty() {
                 self.epub_finish_saved_key = Some(self.file_path.clone());
@@ -2732,7 +2732,7 @@ impl<'a> PdfViewerApp<'a> {
             ));
             self.request_redraw();
         } else {
-            self.pending_finished_epub = Some(entry);
+            self.vault.pending_finished_epub = Some(entry);
             if !self.file_path.as_os_str().is_empty() {
                 self.epub_finish_saved_key = Some(self.file_path.clone());
             }

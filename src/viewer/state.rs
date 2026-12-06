@@ -1729,6 +1729,186 @@ pub(super) enum BackgroundJobResult {
     },
 }
 
+/// Self-contained state for the encrypted personal vault (A1).
+pub(super) struct VaultState {
+    pub(super) setup_dismissed: bool,
+    pub(super) stealth_on_wrong_pw: bool,
+    pub(super) save_error: Option<String>,
+    pub(super) data: crate::vault::VaultData,
+    pub(super) key: Option<crate::vault::VaultKey>,
+    pub(super) unlocked: bool,
+    pub(super) stealth_hidden: bool,
+    pub(super) modal: Option<VaultModalState>,
+    pub(super) pending_finished_epub: Option<crate::vault::FinishedEpub>,
+}
+
+impl Default for VaultState {
+    fn default() -> Self {
+        Self {
+            setup_dismissed: false,
+            stealth_on_wrong_pw: false,
+            save_error: None,
+            data: crate::vault::VaultData::default(),
+            key: None,
+            unlocked: false,
+            stealth_hidden: true,
+            modal: None,
+            pending_finished_epub: None,
+        }
+    }
+}
+
+/// Self-contained UI state for the Today dashboard screen (A1).
+pub(super) struct TodayScreenState {
+    pub(super) prayer_modal: Option<PrayerSettingsModal>,
+    pub(super) mark_finished_modal: Option<MarkFinishedModal>,
+    pub(super) todo_input: String,
+    pub(super) diary_input: String,
+    pub(super) focus: HomeFocusField,
+    pub(super) todo_scroll: f32,
+    pub(super) scratch_scroll: f32,
+    pub(super) diary_scroll: f32,
+    pub(super) books_scroll: f32,
+    pub(super) page_scroll: f32,
+    pub(super) collapsed: [bool; 8],
+    pub(super) card_modes: [CardDrillMode; 3],
+    pub(super) books_mode: BooksDrillMode,
+    pub(super) finder_queries: [String; 3],
+    pub(super) todo_sort: TodoSortMode,
+    pub(super) todo_priority_dropdown: Option<usize>,
+    pub(super) expanded_card: Option<u8>,
+    pub(super) scratch_last_saved: String,
+    pub(super) scratch_clear_confirm: bool,
+    pub(super) card_slots: [u8; 3],
+    pub(super) edit_cursor: usize,
+    pub(super) edit_anchor: Option<usize>,
+    pub(super) drag_resize: Option<u8>,
+    pub(super) clock_last_sec: u8,
+    pub(super) pomodoro_mode: PomodoroMode,
+    pub(super) pomodoro_running: bool,
+    pub(super) pomodoro_remaining_secs: u32,
+    pub(super) pomodoro_last_tick: std::time::Instant,
+    pub(super) pomodoro_cycles_done: u8,
+    pub(super) pomodoro_muted: bool,
+}
+
+impl Default for TodayScreenState {
+    fn default() -> Self {
+        Self {
+            prayer_modal: None,
+            mark_finished_modal: None,
+            todo_input: String::new(),
+            diary_input: String::new(),
+            focus: HomeFocusField::None,
+            todo_scroll: 0.0,
+            scratch_scroll: 0.0,
+            diary_scroll: 0.0,
+            books_scroll: 0.0,
+            page_scroll: 0.0,
+            collapsed: [false; 8],
+            card_modes: [
+                CardDrillMode::Default,
+                CardDrillMode::Default,
+                CardDrillMode::Default,
+            ],
+            books_mode: BooksDrillMode::Default,
+            finder_queries: [String::new(), String::new(), String::new()],
+            todo_sort: TodoSortMode::Priority,
+            todo_priority_dropdown: None,
+            expanded_card: None,
+            scratch_last_saved: String::new(),
+            scratch_clear_confirm: false,
+            card_slots: [0, 1, 2],
+            edit_cursor: 0,
+            edit_anchor: None,
+            drag_resize: None,
+            clock_last_sec: 255,
+            pomodoro_mode: PomodoroMode::Focus,
+            pomodoro_running: false,
+            pomodoro_remaining_secs: 25 * 60,
+            pomodoro_last_tick: std::time::Instant::now(),
+            pomodoro_cycles_done: 0,
+            pomodoro_muted: false,
+        }
+    }
+}
+
+impl TodayScreenState {
+    pub(super) fn reset_on_lock(&mut self) {
+        self.todo_input.clear();
+        self.diary_input.clear();
+        self.focus = HomeFocusField::None;
+        self.prayer_modal = None;
+        self.mark_finished_modal = None;
+    }
+}
+
+/// Self-contained UI state for the offline Ampara (Juz 30) Quran screen (A1).
+pub(super) struct QuranScreenState {
+    pub(super) surahs: Vec<crate::quran_data::QuranSurah>,
+    pub(super) active_surah: u8,
+    pub(super) selected_ayah: usize,
+    pub(super) lang: QuranLang,
+    pub(super) arabic_size: f32,
+    pub(super) show_library: bool,
+    pub(super) dropdown_open: bool,
+    pub(super) dropdown_scroll: usize,
+    pub(super) pending_sync_scroll: bool,
+    pub(super) ar_scroll: f32,
+    pub(super) tr_scroll: f32,
+    pub(super) tj_scroll: f32,
+    pub(super) lib_scroll: f32,
+    pub(super) show_arabic: bool,
+    pub(super) show_trans: bool,
+    pub(super) show_tafsir: bool,
+    pub(super) sidebar_w: f32,
+    pub(super) arabic_frac: f32,
+    pub(super) split_ratio: f32,
+    pub(super) drag_splitter: Option<QuranSplitter>,
+    pub(super) pane_slots: [QuranPaneKind; 3],
+    pub(super) active_pane: QuranPaneKind,
+}
+
+impl Default for QuranScreenState {
+    fn default() -> Self {
+        Self {
+            surahs: Vec::new(),
+            active_surah: 0,
+            selected_ayah: 0,
+            lang: QuranLang::En,
+            arabic_size: 26.0,
+            show_library: false,
+            dropdown_open: false,
+            dropdown_scroll: 0,
+            pending_sync_scroll: false,
+            ar_scroll: 0.0,
+            tr_scroll: 0.0,
+            tj_scroll: 0.0,
+            lib_scroll: 0.0,
+            show_arabic: true,
+            show_trans: true,
+            show_tafsir: true,
+            sidebar_w: 272.0,
+            arabic_frac: 0.36,
+            split_ratio: 0.48,
+            drag_splitter: None,
+            pane_slots: [
+                QuranPaneKind::Arabic,
+                QuranPaneKind::Translation,
+                QuranPaneKind::Tafsir,
+            ],
+            active_pane: QuranPaneKind::Arabic,
+        }
+    }
+}
+
+impl QuranScreenState {
+    pub(super) fn release_surahs(&mut self) {
+        self.surahs.clear();
+        self.surahs.shrink_to_fit();
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct IncrementalSearchState {
     pub(super) query: String,
@@ -2107,71 +2287,13 @@ pub struct PdfViewerApp<'a> {
     pub(super) show_notifications: bool,
     /// Reusable pixel buffer so page turns never reallocate when `cached_page` is invalidated.
     pub(super) spare_pixel_buf: Vec<u32>,
-    // --- Pinned Today Tab, Encrypted Vault & Dual Landing Page (v1.9) ---
+    // --- Pinned Today Tab, Encrypted Vault & Dual Landing Page (A1 sub-states) ---
     pub(super) landing_page_mode: LandingPageMode,
-    pub(super) vault_setup_dismissed: bool,
-    pub(super) vault_stealth_on_wrong_pw: bool,
-    pub(super) vault_save_error: Option<String>,
-    pub(super) vault_data: crate::vault::VaultData,
-    pub(super) vault_key: Option<crate::vault::VaultKey>,
-    pub(super) vault_unlocked: bool,
-    pub(super) vault_stealth_hidden: bool,
     pub(super) showing_today_tab: bool,
     pub(super) showing_landing_tab: bool,
-    pub(super) vault_modal: Option<VaultModalState>,
-    pub(super) prayer_modal: Option<PrayerSettingsModal>,
-    pub(super) mark_finished_modal: Option<MarkFinishedModal>,
-    pub(super) home_todo_input: String,
-    pub(super) home_diary_input: String,
-    pub(super) home_focus: HomeFocusField,
-    pub(super) home_todo_scroll: f32,
-    pub(super) home_scratch_scroll: f32,
-    pub(super) home_diary_scroll: f32,
-    pub(super) home_books_scroll: f32,
-    pub(super) home_page_scroll: f32,
-    pub(super) home_collapsed: [bool; 8],
-    pub(super) home_card_modes: [CardDrillMode; 3],
-    pub(super) home_books_mode: BooksDrillMode,
-    pub(super) home_finder_queries: [String; 3],
-    pub(super) home_todo_sort: TodoSortMode,
-    pub(super) home_todo_priority_dropdown: Option<usize>,
-    pub(super) home_expanded_card: Option<u8>,
-    pub(super) home_scratch_last_saved: String,
-    pub(super) home_scratch_clear_confirm: bool,
-    pub(super) home_card_slots: [u8; 3],
-    pub(super) home_edit_cursor: usize,
-    pub(super) home_edit_anchor: Option<usize>,
-    pub(super) home_drag_resize: Option<u8>,
-    pub(super) home_clock_last_sec: u8,
-    pub(super) pomodoro_mode: PomodoroMode,
-    pub(super) pomodoro_running: bool,
-    pub(super) pomodoro_remaining_secs: u32,
-    pub(super) pomodoro_last_tick: std::time::Instant,
-    pub(super) pomodoro_cycles_done: u8,
-    pub(super) pomodoro_muted: bool,
-    pub(super) quran_surahs: Vec<crate::quran_data::QuranSurah>,
-    pub(super) quran_active_surah: u8,
-    pub(super) quran_selected_ayah: usize,
-    pub(super) quran_lang: QuranLang,
-    pub(super) quran_arabic_size: f32,
-    pub(super) quran_show_library: bool,
-    pub(super) quran_dropdown_open: bool,
-    pub(super) quran_dropdown_scroll: usize,
-    pub(super) quran_pending_sync_scroll: bool,
-    pub(super) quran_ar_scroll: f32,
-    pub(super) quran_tr_scroll: f32,
-    pub(super) quran_tj_scroll: f32,
-    pub(super) quran_lib_scroll: f32,
-    pub(super) quran_show_arabic: bool,
-    pub(super) quran_show_trans: bool,
-    pub(super) quran_show_tafsir: bool,
-    pub(super) quran_sidebar_w: f32,
-    pub(super) quran_arabic_frac: f32,
-    pub(super) quran_split_ratio: f32,
-    pub(super) quran_drag_splitter: Option<QuranSplitter>,
-    pub(super) quran_pane_slots: [QuranPaneKind; 3],
-    pub(super) quran_active_pane: QuranPaneKind,
-    pub(super) pending_finished_epub: Option<crate::vault::FinishedEpub>,
+    pub(super) vault: VaultState,
+    pub(super) today: TodayScreenState,
+    pub(super) quran: QuranScreenState,
     pub(super) epub_finish_rating: u8,
     pub(super) epub_finish_saved_key: Option<PathBuf>,
     pub(super) ipc_wake_rx: Option<std::sync::mpsc::Receiver<PathBuf>>,
@@ -2616,77 +2738,11 @@ impl<'a> PdfViewerApp<'a> {
             show_notifications: false,
             spare_pixel_buf: Vec::new(),
             landing_page_mode: LandingPageMode::Classic,
-            vault_setup_dismissed: false,
-            vault_stealth_on_wrong_pw: false,
-            vault_save_error: None,
-            vault_data: crate::vault::VaultData::default(),
-            vault_key: None,
-            vault_unlocked: false,
-            vault_stealth_hidden: true,
             showing_today_tab: false,
             showing_landing_tab: false,
-            vault_modal: None,
-            prayer_modal: None,
-            mark_finished_modal: None,
-            home_todo_input: String::new(),
-            home_diary_input: String::new(),
-            home_focus: HomeFocusField::None,
-            home_todo_scroll: 0.0,
-            home_scratch_scroll: 0.0,
-            home_diary_scroll: 0.0,
-            home_books_scroll: 0.0,
-            home_page_scroll: 0.0,
-            home_collapsed: [false; 8],
-            home_card_modes: [
-                CardDrillMode::Default,
-                CardDrillMode::Default,
-                CardDrillMode::Default,
-            ],
-            home_books_mode: BooksDrillMode::Default,
-            home_finder_queries: [String::new(), String::new(), String::new()],
-            home_todo_sort: TodoSortMode::Priority,
-            home_todo_priority_dropdown: None,
-            home_expanded_card: None,
-            home_scratch_last_saved: String::new(),
-            home_scratch_clear_confirm: false,
-            home_card_slots: [0, 1, 2],
-            home_edit_cursor: 0,
-            home_edit_anchor: None,
-            home_drag_resize: None,
-            home_clock_last_sec: 255,
-            pomodoro_mode: PomodoroMode::Focus,
-            pomodoro_running: false,
-            pomodoro_remaining_secs: 25 * 60,
-            pomodoro_last_tick: std::time::Instant::now(),
-            pomodoro_cycles_done: 0,
-            pomodoro_muted: false,
-            quran_surahs: Vec::new(),
-            quran_active_surah: 0,
-            quran_selected_ayah: 0,
-            quran_lang: QuranLang::En,
-            quran_arabic_size: 26.0,
-            quran_show_library: false,
-            quran_dropdown_open: false,
-            quran_dropdown_scroll: 0,
-            quran_pending_sync_scroll: false,
-            quran_ar_scroll: 0.0,
-            quran_tr_scroll: 0.0,
-            quran_tj_scroll: 0.0,
-            quran_lib_scroll: 0.0,
-            quran_show_arabic: true,
-            quran_show_trans: true,
-            quran_show_tafsir: true,
-            quran_sidebar_w: 272.0,
-            quran_arabic_frac: 0.36,
-            quran_split_ratio: 0.48,
-            quran_drag_splitter: None,
-            quran_pane_slots: [
-                QuranPaneKind::Arabic,
-                QuranPaneKind::Translation,
-                QuranPaneKind::Tafsir,
-            ],
-            quran_active_pane: QuranPaneKind::Arabic,
-            pending_finished_epub: None,
+            vault: VaultState::default(),
+            today: TodayScreenState::default(),
+            quran: QuranScreenState::default(),
             epub_finish_rating: 5,
             epub_finish_saved_key: None,
             ipc_wake_rx: None,
@@ -2727,9 +2783,9 @@ impl<'a> PdfViewerApp<'a> {
             || self.doc_props_modal.is_some()
             || self.user_guide_modal.is_some()
             || self.favorites_modal.is_some()
-            || self.vault_modal.is_some()
-            || self.prayer_modal.is_some()
-            || self.mark_finished_modal.is_some()
+            || self.vault.modal.is_some()
+            || self.today.prayer_modal.is_some()
+            || self.today.mark_finished_modal.is_some()
             || self.show_customize_toolbar
             || self.show_help_overlay
             || self.show_bookmark_format_overlay
@@ -3389,9 +3445,9 @@ impl<'a> PdfViewerApp<'a> {
             encrypt_config: self.encrypt_config,
             favorites: self.favorites.clone(),
             landing_page_mode: self.landing_page_mode,
-            vault_setup_dismissed: self.vault_setup_dismissed,
-            vault_stealth_on_wrong_pw: self.vault_stealth_on_wrong_pw,
-            quran_pane_slots: self.quran_pane_slots,
+            vault_setup_dismissed: self.vault.setup_dismissed,
+            vault_stealth_on_wrong_pw: self.vault.stealth_on_wrong_pw,
+            quran_pane_slots: self.quran.pane_slots,
             epub_prefs: self.epub_prefs.clone(),
             comic_prefs: self.comic_prefs.clone(),
             md_code_font_px: self.md_code_font_px,
@@ -3496,9 +3552,9 @@ impl<'a> PdfViewerApp<'a> {
         self.show_toolbar = cfg.show_toolbar;
         self.encrypt_config = was_encrypted || cfg.encrypt_config;
         self.landing_page_mode = cfg.landing_page_mode;
-        self.quran_pane_slots = cfg.quran_pane_slots;
-        self.vault_setup_dismissed = cfg.vault_setup_dismissed;
-        self.vault_stealth_on_wrong_pw = cfg.vault_stealth_on_wrong_pw;
+        self.quran.pane_slots = cfg.quran_pane_slots;
+        self.vault.setup_dismissed = cfg.vault_setup_dismissed;
+        self.vault.stealth_on_wrong_pw = cfg.vault_stealth_on_wrong_pw;
         self.favorites = cfg.favorites;
         self.epub_prefs = cfg.epub_prefs;
         self.comic_prefs = cfg.comic_prefs;

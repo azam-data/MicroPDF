@@ -568,8 +568,8 @@ impl<'a> PdfViewerApp<'a> {
             .and_then(|d| d.book_meta.as_ref().map(|m| m.title.trim()))
             .filter(|t| !t.is_empty())
             .and_then(|title| {
-                if self.vault_unlocked {
-                    self.vault_data
+                if self.vault.unlocked {
+                    self.vault.data
                         .finished_epubs
                         .iter()
                         .find(|b| b.title.eq_ignore_ascii_case(title))
@@ -1457,7 +1457,7 @@ impl<'a> PdfViewerApp<'a> {
         };
         let num_tabs = vis_count_total.max(1);
         let tab_gap = (3.0 * s).round() as i32;
-        let pinned_w = if self.vault_unlocked { (82.0 * s).round() as i32 + tab_gap } else { 0 };
+        let pinned_w = if self.vault.unlocked { (82.0 * s).round() as i32 + tab_gap } else { 0 };
         let pad_l = (8.0 * s).round() as i32 + pinned_w;
         let pad_r = (8.0 * s).round() as i32;
         let plus_w = (26.0 * s).round() as u32;
@@ -1641,7 +1641,7 @@ impl<'a> PdfViewerApp<'a> {
         let arr_ic = (11.0 * s).round() as u32;
 
         let vis_tabs = self.visible_tab_indices();
-        if self.vault_unlocked {
+        if self.vault.unlocked {
             let pin_x = (8.0 * s).round() as i32;
             let pin_w = (82.0 * s).round() as u32;
             let pin_active = self.showing_today_tab;
@@ -1900,7 +1900,7 @@ impl<'a> PdfViewerApp<'a> {
             return None;
         }
         let s = scale_factor as f32;
-        if self.vault_unlocked {
+        if self.vault.unlocked {
             let pin_x = (8.0 * s).round() as i32;
             let pin_w = (82.0 * s).round() as i32;
             if ix >= pin_x && ix < pin_x + pin_w {

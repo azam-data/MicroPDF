@@ -26,11 +26,23 @@ pub(super) enum EditorSyntax {
     LaTeX,
 }
 
+const MAX_EDITOR_UNDO_BYTES: usize = 16 * 1024 * 1024;
+
 #[derive(Clone)]
 struct EditorSnap {
     lines: Vec<String>,
     cursor: (usize, usize),
     sel_anchor: Option<(usize, usize)>,
+}
+
+impl EditorSnap {
+    fn approx_bytes(&self) -> usize {
+        self.lines
+            .iter()
+            .map(|s| s.capacity() + std::mem::size_of::<String>())
+            .sum::<usize>()
+            + std::mem::size_of::<Self>()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -967,11 +979,23 @@ impl TextEditorState {
         }
     }
 
-    fn push_undo(&mut self) {
-        if self.undo.len() >= MAX_EDITOR_UNDO {
-            self.undo.pop_front();
+    fn trim_editor_stack(stack: &mut VecDeque<EditorSnap>) {
+        while stack.len() > MAX_EDITOR_UNDO {
+            stack.pop_front();
         }
+        let mut total: usize = stack.iter().map(EditorSnap::approx_bytes).sum();
+        while stack.len() > 1 && total > MAX_EDITOR_UNDO_BYTES {
+            if let Some(dropped) = stack.pop_front() {
+                total = total.saturating_sub(dropped.approx_bytes());
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn push_undo(&mut self) {
         self.undo.push_back(self.snap());
+        Self::trim_editor_stack(&mut self.undo);
         self.redo.clear();
     }
 
@@ -980,6 +1004,7 @@ impl TextEditorState {
             return false;
         };
         self.redo.push_back(self.snap());
+        Self::trim_editor_stack(&mut self.redo);
         self.lines = prev.lines;
         self.cursor = prev.cursor;
         self.sel_anchor = prev.sel_anchor;
@@ -992,10 +1017,8 @@ impl TextEditorState {
         let Some(next) = self.redo.pop_back() else {
             return false;
         };
-        if self.undo.len() >= MAX_EDITOR_UNDO {
-            self.undo.pop_front();
-        }
         self.undo.push_back(self.snap());
+        Self::trim_editor_stack(&mut self.undo);
         self.lines = next.lines;
         self.cursor = next.cursor;
         self.sel_anchor = next.sel_anchor;
@@ -2113,5 +2136,22 @@ mod tests {
         }
         assert_eq!(crate::viewer::state::PdfViewerApp::clamp_md_split_ratio(0.10), 0.25);
         assert_eq!(crate::viewer::state::PdfViewerApp::clamp_md_split_ratio(0.95), 0.75);
+    }
+
+    #[test]
+    fn test_text_editor_undo_byte_budget_16mb() {
+        // 2 MB document: 20 edits would be ~40 MB without a byte budget; cap must keep <= 16 MB.
+        let big = "a".repeat(2 * 1024 * 1024);
+        let mut ed = TextEditorState::from_text(&big);
+        for i in 0..20u8 {
+            ed.insert_str(&format!("{i}"));
+        }
+        let total_bytes: usize = ed.undo.iter().map(EditorSnap::approx_bytes).sum();
+        assert!(
+            total_bytes <= MAX_EDITOR_UNDO_BYTES,
+            "Undo stack ({total_bytes} bytes) exceeded 16 MB budget"
+        );
+        assert!(ed.undo.len() >= 1 && ed.undo.len() < 20);
+        assert!(ed.undo(), "Most recent edit must still be undoable");
     }
 }
