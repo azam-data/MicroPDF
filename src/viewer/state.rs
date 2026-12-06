@@ -2294,6 +2294,7 @@ pub struct PdfViewerApp<'a> {
     pub(super) vault: VaultState,
     pub(super) today: TodayScreenState,
     pub(super) quran: QuranScreenState,
+    pub(super) command_palette: Option<super::command_palette::CommandPaletteState>,
     pub(super) epub_finish_rating: u8,
     pub(super) epub_finish_saved_key: Option<PathBuf>,
     pub(super) ipc_wake_rx: Option<std::sync::mpsc::Receiver<PathBuf>>,
@@ -2743,6 +2744,7 @@ impl<'a> PdfViewerApp<'a> {
             vault: VaultState::default(),
             today: TodayScreenState::default(),
             quran: QuranScreenState::default(),
+            command_palette: None,
             epub_finish_rating: 5,
             epub_finish_saved_key: None,
             ipc_wake_rx: None,
@@ -2784,6 +2786,7 @@ impl<'a> PdfViewerApp<'a> {
             || self.user_guide_modal.is_some()
             || self.favorites_modal.is_some()
             || self.vault.modal.is_some()
+            || self.command_palette.is_some()
             || self.today.prayer_modal.is_some()
             || self.today.mark_finished_modal.is_some()
             || self.show_customize_toolbar

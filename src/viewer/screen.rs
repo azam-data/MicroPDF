@@ -125,7 +125,7 @@ impl<'a> PdfViewerApp<'a> {
         false
     }
 
-    /// Routes mouse clicks to blocking screen modals (`VaultModal`, `PrayerSettingsModal`, `MarkFinishedModal`).
+    /// Routes mouse clicks to blocking screen modals (`CommandPalette`, `VaultModal`, `PrayerSettingsModal`, `MarkFinishedModal`).
     /// Returns `true` if one of those modals is open and consumed the event.
     pub(super) fn dispatch_screen_modal_click(
         &mut self,
@@ -133,8 +133,31 @@ impl<'a> PdfViewerApp<'a> {
         button: MouseButton,
         win_w: u32,
         win_h: u32,
+        top_bars_h: u32,
         sf: f64,
     ) -> bool {
+        if self.command_palette.is_some() {
+            if state == ElementState::Pressed && button == MouseButton::Left {
+                match self.hit_test_command_palette(
+                    self.cursor_pos.0,
+                    self.cursor_pos.1,
+                    win_w,
+                    win_h,
+                    top_bars_h,
+                    sf,
+                ) {
+                    Some(super::command_palette::PaletteHit::Row(f_idx)) => {
+                        self.execute_palette_selection(f_idx);
+                    }
+                    Some(super::command_palette::PaletteHit::InsideModal) => {}
+                    None => {
+                        self.command_palette = None;
+                        self.request_redraw();
+                    }
+                }
+            }
+            return true;
+        }
         if self.vault.modal.is_some() {
             if state == ElementState::Pressed && button == MouseButton::Left {
                 if let Some(hit) = self.hit_test_vault_modal(
@@ -287,9 +310,25 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
-    /// Routes keyboard events to screen modals (`Vault`, `MarkFinished`, `Prayer`) and
-    /// active non-document screens (`Today`, `QuranLanding`). Returns `true` if handled.
+    /// Routes keyboard events to screen modals (`CommandPalette`, `Vault`, `MarkFinished`, `Prayer`)
+    /// and active non-document screens (`Today`, `QuranLanding`). Returns `true` if handled.
     pub(super) fn dispatch_screen_key(&mut self, event: &winit::event::KeyEvent) -> bool {
+        if self.handle_command_palette_key(event) {
+            return true;
+        }
+        // Global `Ctrl/Cmd+Shift+P` opens Command Palette from any screen when no modal blocks it
+        if event.state == ElementState::Pressed
+            && !self.has_blocking_modal()
+            && (self.cmd_or_ctrl_pressed || self.ctrl_pressed)
+            && matches!(
+                &event.logical_key,
+                winit::keyboard::Key::Character(s)
+                    if s.eq_ignore_ascii_case("p") && (self.shift_pressed || s.as_str() == "P")
+            )
+        {
+            self.open_command_palette();
+            return true;
+        }
         if self.handle_vault_modal_key(event) {
             return true;
         }
@@ -370,12 +409,13 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
-    /// Renders screen modals (`PrayerSettingsModal`, `MarkFinishedModal`, `VaultModal`).
+    /// Renders screen modals (`PrayerSettingsModal`, `MarkFinishedModal`, `VaultModal`, `CommandPalette`).
     pub(super) fn draw_screen_modals(
         &self,
         buffer: &mut [u32],
         width: u32,
         height: u32,
+        top_bars_h: u32,
         scale_factor: f64,
     ) {
         if self.today.prayer_modal.is_some() {
@@ -386,6 +426,9 @@ impl<'a> PdfViewerApp<'a> {
         }
         if self.vault.modal.is_some() {
             self.draw_vault_modal(buffer, width, height, scale_factor);
+        }
+        if self.command_palette.is_some() {
+            self.draw_command_palette(buffer, width, height, top_bars_h, scale_factor);
         }
     }
 }

@@ -63,6 +63,10 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 3,
+                text: "Quick Command Palette: press Ctrl+Shift+P (or Cmd+Shift+P on macOS) anytime to search and run any menu command (such as Split PDF, Watermark, Export to Word, Dark Mode, or Today View) or jump straight to any open tab.",
+            },
+            GuideBlock::Step {
+                number: 4,
                 text: "Optional Privacy: click File -> Obfuscate Portable Config (micropdf.ini) to scramble saved tabs, recent files, and favorites so they cannot be read casually in Notepad (note: this uses a built-in portable key for zero-prompt USB portability; use Today Vault for password protection).",
             },
             GuideBlock::Heading("How to Create a New PDF from Photos or Scanned Images"),

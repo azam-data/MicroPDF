@@ -808,6 +808,7 @@ impl<'a> PdfViewerApp<'a> {
             ("O / S / W", "Open PDF/DOCX/CBZ/EPUB/MD/TEX / Save / Watermark"),
             ("Ctrl+D / ★", "Favorites Menu & Tab ★ Star / Close Tab (Ctrl+W)"),
             ("Ctrl+P", "Print Preview (or Export Word/EPUB/MD/LaTeX to PDF)"),
+            ("Ctrl+Shift+P", "Command Palette: Search & Run Any Command or Switch Tabs"),
             ("Ctrl+Z / Y", "Undo (Ctrl+Z) / Redo (Ctrl+Y or Ctrl+Shift+Z)"),
             ("Ctrl+B/I/D", "Editor: Bold / Italic / Dup (Shift+D) / Comment (/)"),
             ("Pop Out ↗", "Detach .md/.tex Editor Window (Dock Back restores Split)"),

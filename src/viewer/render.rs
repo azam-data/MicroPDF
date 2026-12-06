@@ -2429,7 +2429,7 @@ impl<'a> PdfViewerApp<'a> {
             self.draw_about_overlay(buffer, width, height, scale_factor);
         }
 
-        self.draw_screen_modals(buffer, width, height, scale_factor);
+        self.draw_screen_modals(buffer, width, height, top_bars_h, scale_factor);
 
         // Interactive Combine / Insert Multiple PDFs Modal (`Shift+M` / `Page -> Insert PDF(s)...`)
         if self.combine_modal.is_some() {
