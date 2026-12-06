@@ -231,7 +231,7 @@ fn draw_circle_dot(buffer: &mut [u32], buf_w: u32, buf_h: u32, cx: i32, cy: i32,
     }
 }
 
-/// Crisp procedural tapered water glass with dynamic fill level, meniscus wave, bubbles, and shine.
+/// Smooth anti-aliased tapered water glass with translucent body, top rim ellipse, gradient fill, and bubbles.
 #[allow(clippy::too_many_arguments)]
 fn draw_water_glass(
     buffer: &mut [u32],
@@ -247,13 +247,14 @@ fn draw_water_glass(
     let w = gw as f32;
     let h = gh as f32;
     let ratio = fill_ratio.clamp(0.0, 1.0);
-    let rim_y = 6.0 / 84.0 * h;
+    let rim_y = 7.0 / 84.0 * h;
     let bot_y = 78.0 / 84.0 * h;
     let glass_h = (bot_y - rim_y).max(1.0);
-    let water_top = bot_y - glass_h * (0.06 + 0.84 * ratio);
+    let water_top = bot_y - glass_h * (0.04 + 0.88 * ratio);
 
-    let outline_col = if dark { 0x0038_BDF8 } else { 0x007D_D3FC };
-    let empty_tint = if dark { 0x001E_3A4C } else { 0x00E0_F2FE };
+    let outline_col = if dark { 0x004B_7088 } else { 0x0093_C5FD };
+    let glass_top_tint = if dark { 0x001E_303C } else { 0x00E0_F2FE };
+    let glass_bot_tint = if dark { 0x0016_2530 } else { 0x00BA_E6FD };
     let top_water = (56.0f32, 189.0f32, 248.0f32);
     let bot_water = (2.0f32, 132.0f32, 199.0f32);
 
@@ -263,11 +264,18 @@ fn draw_water_glass(
             continue;
         }
         let yf = py_off as f32;
-        if yf < rim_y - 3.0 || yf > bot_y + 2.5 {
+        if yf < rim_y - 3.5 || yf > bot_y + 2.5 {
             continue;
         }
         let t_y = ((yf - rim_y) / glass_h).clamp(0.0, 1.0);
-        let half_w = w * (0.38 - 0.10 * t_y);
+        // Subtle rounded taper near the bottom
+        let bot_round = if t_y > 0.90 {
+            let bt = (t_y - 0.90) / 0.10;
+            bt * bt * 0.05
+        } else {
+            0.0
+        };
+        let half_w = w * (0.37 - 0.09 * t_y - bot_round);
         let cx = w * 0.5;
         let left_edge = cx - half_w;
         let right_edge = cx + half_w;
@@ -280,70 +288,97 @@ fn draw_water_glass(
             let xf = px_off as f32;
             let dist_side = (xf - left_edge).min(right_edge - xf);
             let dist_bot = bot_y - yf;
-            let inside_glass = yf >= rim_y && yf <= bot_y && dist_side >= 0.0;
 
-            if inside_glass {
-                put_pixel_alpha(buffer, buf_w, buf_h, px, py, empty_tint, if dark { 70 } else { 95 });
+            // Smooth anti-aliased interior mask
+            let side_cov = (dist_side + 0.6).clamp(0.0, 1.2) / 1.2;
+            let bot_cov = (dist_bot + 0.6).clamp(0.0, 1.2) / 1.2;
+            let top_cov = (yf - rim_y + 0.5).clamp(0.0, 1.0);
+            let inner_cov = side_cov.min(bot_cov).min(top_cov);
+
+            if inner_cov > 0.01 {
+                let glass_col = if t_y < 0.5 { glass_top_tint } else { glass_bot_tint };
+                let base_alpha = ((if dark { 72.0 } else { 115.0 }) * inner_cov).round() as u8;
+                put_pixel_alpha(buffer, buf_w, buf_h, px, py, glass_col, base_alpha);
+
                 if ratio > 0.01 {
-                    let wave = ((xf - cx) / half_w.max(1.0) * std::f32::consts::PI).sin() * 1.4;
+                    let wave = ((xf - cx) / half_w.max(1.0) * std::f32::consts::PI).sin() * 1.1;
                     let surf_y = water_top + wave;
-                    if yf >= surf_y {
+                    let water_cov = ((yf - surf_y + 0.8) / 1.6).clamp(0.0, 1.0) * inner_cov;
+                    if water_cov > 0.01 {
                         let wt = ((yf - surf_y) / (bot_y - surf_y).max(1.0)).clamp(0.0, 1.0);
                         let r = (top_water.0 + (bot_water.0 - top_water.0) * wt) as u32;
                         let g = (top_water.1 + (bot_water.1 - top_water.1) * wt) as u32;
                         let b = (top_water.2 + (bot_water.2 - top_water.2) * wt) as u32;
                         let col = (r << 16) | (g << 8) | b;
-                        let alpha = if yf - surf_y < 1.2 {
-                            (((yf - surf_y) / 1.2) * 245.0).clamp(0.0, 245.0) as u8
-                        } else {
-                            245
-                        };
+                        let alpha = (water_cov * 238.0).round() as u8;
                         put_pixel_alpha(buffer, buf_w, buf_h, px, py, col, alpha);
-                        if (yf - surf_y).abs() < 1.3 {
-                            put_pixel_alpha(buffer, buf_w, buf_h, px, py, 0x00BA_E6FD, 200);
+                        if (yf - surf_y).abs() < 1.2 {
+                            let men_a = ((1.0 - (yf - surf_y).abs() / 1.2) * 165.0 * inner_cov).round() as u8;
+                            put_pixel_alpha(buffer, buf_w, buf_h, px, py, 0x00BA_E6FD, men_a);
                         }
                     }
                 }
-                let shine_x = left_edge + 4.5;
-                if (xf - shine_x).abs() <= 1.8 && yf > rim_y + 5.0 && yf < bot_y - 6.0 {
-                    put_pixel_alpha(buffer, buf_w, buf_h, px, py, 0x00FF_FFFF, 75);
+
+                // Soft vertical glass specular sheen
+                let shine_x = left_edge + w * 0.11;
+                let shine_d = (xf - shine_x).abs();
+                if shine_d < 2.4 && yf > rim_y + 5.0 && yf < bot_y - 6.0 {
+                    let sa = ((1.0 - shine_d / 2.4) * (if dark { 42.0 } else { 85.0 }) * inner_cov).round() as u8;
+                    put_pixel_alpha(buffer, buf_w, buf_h, px, py, 0x00FF_FFFF, sa);
                 }
             }
 
+            // Smooth anti-aliased glass outline
             if yf >= rim_y && yf <= bot_y + 1.5 {
-                let on_side = dist_side.abs() <= 1.4 && yf <= bot_y;
-                let on_bot = dist_bot.abs() <= 1.4 && xf >= left_edge - 1.0 && xf <= right_edge + 1.0;
-                if on_side || on_bot {
-                    put_pixel_alpha(buffer, buf_w, buf_h, px, py, outline_col, 225);
+                let side_ring = if yf <= bot_y {
+                    (1.0 - (dist_side.abs() / 1.25)).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let bot_ring = if xf >= left_edge - 0.8 && xf <= right_edge + 0.8 {
+                    (1.0 - (dist_bot.abs() / 1.25)).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let edge_cov = side_ring.max(bot_ring);
+                if edge_cov > 0.02 {
+                    let ea = (edge_cov * if dark { 155.0 } else { 190.0 }).round() as u8;
+                    put_pixel_alpha(buffer, buf_w, buf_h, px, py, outline_col, ea);
                 }
             }
         }
     }
 
-    let rim_rx = w * 0.38;
-    let rim_ry = (3.0 / 84.0 * h).max(2.0);
+    // Smooth anti-aliased top rim ellipse
+    let rim_rx = w * 0.37;
+    let rim_ry = (3.4 / 84.0 * h).max(2.2);
     let rcx = gx as f32 + w * 0.5;
     let rcy = gy as f32 + rim_y;
-    for py_off in -(rim_ry.ceil() as i32 + 1)..=(rim_ry.ceil() as i32 + 1) {
+    for py_off in -(rim_ry.ceil() as i32 + 2)..=(rim_ry.ceil() as i32 + 2) {
         let py = rcy.round() as i32 + py_off;
-        for px_off in -(rim_rx.ceil() as i32 + 1)..=(rim_rx.ceil() as i32 + 1) {
+        for px_off in -(rim_rx.ceil() as i32 + 2)..=(rim_rx.ceil() as i32 + 2) {
             let px = rcx.round() as i32 + px_off;
             let nx = px_off as f32 / rim_rx.max(1.0);
             let ny = py_off as f32 / rim_ry.max(1.0);
             let e = (nx * nx + ny * ny).sqrt();
-            if e <= 0.92 {
-                put_pixel_alpha(buffer, buf_w, buf_h, px, py, if dark { 0x001E_3A4C } else { 0x00F0_F9FF }, 165);
-            } else if e <= 1.12 {
-                put_pixel_alpha(buffer, buf_w, buf_h, px, py, outline_col, 230);
+            if e < 0.96 {
+                let fill_a = ((1.0 - (e - 0.85).max(0.0) / 0.15).clamp(0.0, 1.0) * if dark { 95.0 } else { 150.0 }).round() as u8;
+                put_pixel_alpha(buffer, buf_w, buf_h, px, py, if dark { 0x0024_3B4A } else { 0x00F0_F9FF }, fill_a);
+            }
+            let rim_d = (e - 0.98).abs();
+            if rim_d < 0.14 {
+                let ra = ((1.0 - rim_d / 0.14) * if dark { 165.0 } else { 205.0 }).round() as u8;
+                put_pixel_alpha(buffer, buf_w, buf_h, px, py, outline_col, ra);
             }
         }
     }
 
+    // Soft translucent bubbles when water is present
     if ratio >= 0.25 {
         for (bx, by, br) in [
-            (0.38f32, 0.62f32, 2.0f32),
-            (0.59, 0.74, 1.5),
-            (0.47, 0.45, 1.2),
+            (0.40f32, 0.64f32, 2.0f32),
+            (0.58, 0.74, 1.5),
+            (0.48, 0.48, 1.3),
         ] {
             let cy_f = gy as f32 + by * h;
             if cy_f > gy as f32 + water_top + 4.0 {
@@ -352,11 +387,12 @@ fn draw_water_glass(
         }
     }
 
+    // Subtle completion sparkle when goal met
     if ratio >= 0.99 {
         let sx = gx + (w * 0.78) as i32;
         let sy = gy + (h * 0.12) as i32;
-        fill_rect(buffer, buf_w, buf_h, sx - 5, sy, 11, 2, 0x0038_BDF8);
-        fill_rect(buffer, buf_w, buf_h, sx, sy - 5, 2, 11, 0x0038_BDF8);
+        fill_rect(buffer, buf_w, buf_h, sx - 4, sy, 9, 1, 0x0038_BDF8);
+        fill_rect(buffer, buf_w, buf_h, sx, sy - 4, 1, 9, 0x0038_BDF8);
     }
 }
 
@@ -400,26 +436,70 @@ const fn mono_style(size_px: f32, bold: bool) -> TextStyle {
     }
 }
 
+/// Unified crisp calendar icon with top rings, header bar, and subtle date grid dots.
 fn draw_calendar_icon(buffer: &mut [u32], buf_w: u32, buf_h: u32, x: i32, y: i32, sz: i32, color: u32) {
-    let s = sz.max(10) as u32;
-    stroke_rounded_rect(buffer, buf_w, buf_h, x, y + 2, s, s.saturating_sub(2), 2.0, color);
+    let s = sz.max(11) as u32;
+    let body_y = y + 2;
+    let body_h = s.saturating_sub(2);
+    stroke_rounded_rect(buffer, buf_w, buf_h, x, body_y, s, body_h, 2.5, color);
     fill_rect(buffer, buf_w, buf_h, x + 3, y, 2, 3, color);
     fill_rect(buffer, buf_w, buf_h, x + s as i32 - 5, y, 2, 3, color);
-    fill_rect(buffer, buf_w, buf_h, x + 1, y + 5, s.saturating_sub(2), 1, color);
+    fill_rect(buffer, buf_w, buf_h, x + 1, body_y + 3, s.saturating_sub(2), 1, color);
+    // Subtle 2x3 date dots inside
+    if s >= 12 {
+        let dx0 = x + 3;
+        let dy0 = body_y + 6;
+        let step_x = ((s as i32 - 6) / 2).max(3);
+        let step_y = ((body_h as i32 - 8) / 2).max(2);
+        for r in 0..2 {
+            for c in 0..3 {
+                let px = dx0 + c * step_x;
+                let py = dy0 + r * step_y;
+                if px < x + s as i32 - 2 && py < body_y + body_h as i32 - 2 {
+                    fill_rect(buffer, buf_w, buf_h, px, py, 1, 1, color);
+                }
+            }
+        }
+    }
 }
 
+/// Crisp 8-tooth anti-aliased settings gear icon (`⚙`).
 fn draw_gear_icon(buffer: &mut [u32], buf_w: u32, buf_h: u32, x: i32, y: i32, sz: i32, color: u32) {
-    let cx = x + sz / 2;
-    let cy = y + sz / 2;
-    let r = (sz as f32 * 0.34).max(3.0);
-    stroke_rounded_rect(buffer, buf_w, buf_h, cx - r as i32, cy - r as i32, (r * 2.0) as u32, (r * 2.0) as u32, r, color);
-    fill_rect(buffer, buf_w, buf_h, cx - 1, y, 2, 3, color);
-    fill_rect(buffer, buf_w, buf_h, cx - 1, y + sz - 3, 2, 3, color);
-    fill_rect(buffer, buf_w, buf_h, x, cy - 1, 3, 2, color);
-    fill_rect(buffer, buf_w, buf_h, x + sz - 3, cy - 1, 3, 2, color);
-    draw_circle_dot(buffer, buf_w, buf_h, cx, cy, 1.8, color);
-}
+    let cx = x as f32 + sz as f32 * 0.5;
+    let cy = y as f32 + sz as f32 * 0.5;
+    let outer_r = (sz as f32 * 0.46).max(4.5);
+    let ring_r = (sz as f32 * 0.34).max(3.2);
+    let inner_r = (sz as f32 * 0.17).max(1.6);
 
+    for py_off in -1..=(sz + 1) {
+        let py = y + py_off;
+        if py < 0 || py >= buf_h as i32 {
+            continue;
+        }
+        for px_off in -1..=(sz + 1) {
+            let px = x + px_off;
+            if px < 0 || px >= buf_w as i32 {
+                continue;
+            }
+            let dx = px as f32 + 0.5 - cx;
+            let dy = py as f32 + 0.5 - cy;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist > outer_r + 1.0 || dist < inner_r - 0.6 {
+                continue;
+            }
+            let angle = dy.atan2(dx);
+            // 8 teeth around the perimeter
+            let tooth_wave = (angle * 8.0).cos();
+            let target_r = ring_r + if tooth_wave > 0.2 { (outer_r - ring_r) * ((tooth_wave - 0.2) / 0.8).min(1.0) } else { 0.0 };
+            let outer_cov = ((target_r + 0.6 - dist) / 1.2).clamp(0.0, 1.0);
+            let inner_cov = ((dist - (inner_r - 0.5)) / 1.1).clamp(0.0, 1.0);
+            let cov = outer_cov.min(inner_cov);
+            if cov > 0.05 {
+                put_pixel_alpha(buffer, buf_w, buf_h, px, py, color, (cov * 235.0).round() as u8);
+            }
+        }
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 fn draw_scrollbar(
@@ -435,6 +515,10 @@ fn draw_scrollbar(
     track_col: u32,
     thumb_col: u32,
 ) {
+    // Only render scrollbar when content actually overflows the viewport
+    if content_h <= h as f32 + 2.0 {
+        return;
+    }
     let track_w = 5u32;
     let tx = x + w as i32 - track_w as i32 - 3;
     let ty = y + 3;
@@ -443,11 +527,6 @@ fn draw_scrollbar(
         return;
     }
     fill_rounded_rect(buffer, buf_w, buf_h, tx, ty, track_w, th, 2.5, track_col);
-    if content_h <= h as f32 + 1.0 {
-        let thumb_h = (th / 2).clamp(24, th);
-        fill_rounded_rect(buffer, buf_w, buf_h, tx, ty, track_w, thumb_h, 2.5, thumb_col);
-        return;
-    }
     let ratio = (h as f32 / content_h).clamp(0.15, 0.92);
     let thumb_h = ((th as f32 * ratio).round() as u32).max(20).min(th);
     let max_s = (content_h - h as f32).max(1.0);
@@ -468,11 +547,14 @@ fn draw_resize_grip(
     active: bool,
     pal: &DashboardPalette,
 ) {
-    let grip_col = if active { pal.accent } else { pal.border };
-    let bar_w = 32u32.min(w.saturating_sub(24));
+    // Show bottom card resize handle only on hover or active drag
+    if !active {
+        return;
+    }
+    let bar_w = 36u32.min(w.saturating_sub(24));
     let bar_x = x + ((w.saturating_sub(bar_w)) / 2) as i32;
     let bar_y = y + (h as i32 / 2) - 1;
-    fill_rounded_rect(buffer, buf_w, buf_h, bar_x, bar_y, bar_w, 3, 1.5, grip_col);
+    fill_rounded_rect(buffer, buf_w, buf_h, bar_x, bar_y, bar_w, 3, 1.5, pal.accent);
 }
 
 impl<'a> PdfViewerApp<'a> {
@@ -924,14 +1006,17 @@ impl<'a> PdfViewerApp<'a> {
                         let list_y = cy + (90.0 * s).round() as i32;
                         let list_h = ch.saturating_sub((136.0 * s).round() as u32);
                         let row_h = (38.0 * s).round() as i32;
-                        let prio_w = (68.0 * s).round() as u32;
+                        let prio_w = (72.0 * s).round() as u32;
                         let sorted = self.sorted_todo_indices();
+                        let total_list_h = (sorted.len() as i32 * row_h) as f32;
+                        let sb_reserve = if total_list_h > list_h as f32 + 2.0 { (12.0 * s).round() as i32 } else { 0 };
+                        let row_w = cw.saturating_sub((pad * 2 + sb_reserve) as u32);
                         let mut ry = list_y - self.home_todo_scroll.max(0.0) as i32;
                         for orig_i in sorted {
                             if ry + row_h > list_y && ry < list_y + list_h as i32 {
                                 let row_y = ry.max(list_y);
                                 let row_draw_h = (row_h - 6).max(16) as u32;
-                                let prio_x = cx + cw as i32 - pad - (14.0 * s).round() as i32 - prio_w as i32;
+                                let prio_x = cx + pad + row_w as i32 - (8.0 * s).round() as i32 - prio_w as i32;
                                 let prio_y = row_y + ((row_draw_h as i32 - (22.0 * s).round() as i32) / 2).max(0);
                                 let prio_h = (22.0 * s).round() as u32;
                                 hits.push(HomeHitBox {
@@ -1155,11 +1240,15 @@ impl<'a> PdfViewerApp<'a> {
         });
         let hb_y = y0 + top_row_h as i32 - (66.0 * s).round() as i32;
         let hb_h = (28.0 * s).round() as u32;
-        let hb_gap = (6.0 * s).round() as i32;
-        let hb_w = ((w_hyd as i32 - h_pad * 2 - hb_gap * 2) / 3).max(28) as u32;
-        hits.push(HomeHitBox { x: x_hyd + h_pad, y: hb_y, w: hb_w, h: hb_h, hit: HomeHit::WaterDelta(1) });
-        hits.push(HomeHitBox { x: x_hyd + h_pad + hb_w as i32 + hb_gap, y: hb_y, w: hb_w, h: hb_h, hit: HomeHit::WaterDelta(-1) });
-        hits.push(HomeHitBox { x: x_hyd + h_pad + (hb_w as i32 + hb_gap) * 2, y: hb_y, w: hb_w, h: hb_h, hit: HomeHit::WaterReset });
+        let hb_gap = (7.0 * s).round() as i32;
+        let avail_hb = (w_hyd as i32 - h_pad * 2 - hb_gap * 2).max(96);
+        let pm_w = ((avail_hb as f32 * 0.29).round() as i32).clamp((30.0 * s).round() as i32, (46.0 * s).round() as i32) as u32;
+        let rst_w = ((avail_hb as f32 * 0.42).round() as i32).clamp((44.0 * s).round() as i32, (66.0 * s).round() as i32) as u32;
+        let row_tot = pm_w * 2 + rst_w + (hb_gap * 2) as u32;
+        let hb_x0 = x_hyd + ((w_hyd.saturating_sub(row_tot)) / 2) as i32;
+        hits.push(HomeHitBox { x: hb_x0, y: hb_y, w: pm_w, h: hb_h, hit: HomeHit::WaterDelta(1) });
+        hits.push(HomeHitBox { x: hb_x0 + pm_w as i32 + hb_gap, y: hb_y, w: pm_w, h: hb_h, hit: HomeHit::WaterDelta(-1) });
+        hits.push(HomeHitBox { x: hb_x0 + (pm_w as i32 + hb_gap) * 2, y: hb_y, w: rst_w, h: hb_h, hit: HomeHit::WaterReset });
 
         // Focus Timer controls: 3 segmented mode tabs + [Start] [Reset] [>]
         let t_pad = (16.0 * s).round() as i32;
@@ -1376,7 +1465,7 @@ impl<'a> PdfViewerApp<'a> {
             None
         };
 
-        let max_bottom = ly.max(ry) + scroll - top_bars_h as i32 + pad_y;
+        let max_bottom = ly.max(ry) - gap + scroll - top_bars_h as i32 + pad_y;
         TodayLayout {
             hits,
             content_total_h: max_bottom.max(0) as u32,
@@ -1536,7 +1625,10 @@ impl<'a> PdfViewerApp<'a> {
             if self.hovered_widget == Some(UiHit::Home(HomeHit::ToggleCollapse(collapse_idx))) {
                 fill_rounded_rect(buffer, buf_w, buf_h, col_b.x, col_b.y, col_b.w, col_b.h, 6.0 * s, pal.pill);
             }
-            draw_centered_label(buffer, buf_w, buf_h, col_b.x, col_b.y, col_b.w, col_b.h, if collapsed { "+" } else { "v" }, (11.0 * s).max(10.0), pal.muted, true);
+            let ic = (12.0 * s).round() as u32;
+            let ix = col_b.x + (col_b.w as i32 - ic as i32) / 2;
+            let iy = col_b.y + (col_b.h as i32 - ic as i32) / 2;
+            draw_icon(buffer, buf_w, buf_h, if collapsed { UiIcon::ChevronRight } else { UiIcon::ChevronDown }, ix, iy, ic, pal.muted);
         }
 
         if collapsed {
@@ -1573,17 +1665,20 @@ impl<'a> PdfViewerApp<'a> {
                     let list_h = ch.saturating_sub((136.0 * s).round() as u32);
                     let row_h = (38.0 * s).round() as i32;
                     let sorted = self.sorted_todo_indices();
+                    let total_list_h = (sorted.len() as i32 * row_h) as f32;
+                    let has_scroll = total_list_h > list_h as f32 + 2.0;
                     if sorted.is_empty() {
                         draw_centered_label(buffer, buf_w, buf_h, cx + pad, list_y + 18, cw.saturating_sub((pad * 2) as u32), 24, "No tasks yet — type above and press Enter.", (12.0 * s).max(11.0), pal.muted, false);
                     } else {
-                        let prio_w = (68.0 * s).round() as u32;
+                        let prio_w = (72.0 * s).round() as u32;
+                        let sb_reserve = if has_scroll { (12.0 * s).round() as i32 } else { 0 };
                         let mut ry = list_y - self.home_todo_scroll.max(0.0) as i32;
                         for orig_i in &sorted {
                             let item = &self.vault_data.todos[*orig_i];
                             if ry + row_h > list_y && ry < list_y + list_h as i32 {
                                 let row_y = ry.max(list_y);
                                 let row_draw_h = (row_h - 6).max(18) as u32;
-                                let row_w = cw.saturating_sub((pad * 2 + (12.0 * s).round() as i32) as u32);
+                                let row_w = cw.saturating_sub((pad * 2 + sb_reserve) as u32);
                                 let row_bg = if item.done { pal.card_inner } else { pal.card };
                                 fill_rounded_rect(buffer, buf_w, buf_h, cx + pad, row_y, row_w, row_draw_h, 9.0 * s, row_bg);
                                 stroke_rounded_rect(buffer, buf_w, buf_h, cx + pad, row_y, row_w, row_draw_h, 9.0 * s, pal.border);
@@ -1594,33 +1689,40 @@ impl<'a> PdfViewerApp<'a> {
                                 let cby = row_y + ((row_draw_h as i32 - cbs as i32) / 2);
                                 if item.done {
                                     fill_rounded_rect(buffer, buf_w, buf_h, cbx, cby, cbs, cbs, 4.0 * s, accent_col);
-                                    draw_centered_label(buffer, buf_w, buf_h, cbx, cby, cbs, cbs, "v", (10.0 * s).max(9.0), 0x00FF_FFFF, true);
+                                    let chk_sz = (11.0 * s).round() as u32;
+                                    draw_icon(buffer, buf_w, buf_h, UiIcon::Check, cbx + (cbs as i32 - chk_sz as i32) / 2, cby + (cbs as i32 - chk_sz as i32) / 2, chk_sz, 0x00FF_FFFF);
                                 } else {
                                     fill_rounded_rect(buffer, buf_w, buf_h, cbx, cby, cbs, cbs, 4.0 * s, pal.card);
                                     stroke_rounded_rect(buffer, buf_w, buf_h, cbx, cby, cbs, cbs, 4.0 * s, pal.border);
                                 }
 
-                                // Priority dropdown pill on right
+                                // Soft-tinted priority dropdown badge on right
                                 let prio_x = cx + pad + row_w as i32 - (8.0 * s).round() as i32 - prio_w as i32;
                                 let prio_h = (22.0 * s).round() as u32;
                                 let prio_y = row_y + ((row_draw_h as i32 - prio_h as i32) / 2);
                                 let (p_bg, p_fg, p_bd) = match item.priority {
                                     TodoPriority::High => (
-                                        if dark { 0x003D_2914 } else { 0x00FF_FBEB },
+                                        if dark { 0x003B_2A16 } else { 0x00FF_FBEB },
                                         if dark { 0x00FB_BF24 } else { 0x00D9_7706 },
-                                        if dark { 0x0078_4A1A } else { 0x00FD_E68A },
+                                        if dark { 0x006B_481E } else { 0x00FD_E68A },
                                     ),
                                     TodoPriority::Medium => (
-                                        if dark { 0x001E_2F4D } else { 0x00EF_F6FF },
-                                        if dark { 0x0060_A5FA } else { 0x0025_63EB },
-                                        if dark { 0x002B_4C7E } else { 0x00BF_DBFE },
+                                        if dark { 0x0024_2C38 } else { 0x00F1_F5F9 },
+                                        if dark { 0x0093_C5FD } else { 0x0047_5569 },
+                                        if dark { 0x0037_465C } else { 0x00CB_D5E1 },
                                     ),
                                     TodoPriority::Low => (pal.pill, pal.muted, pal.border),
                                 };
                                 fill_rounded_rect(buffer, buf_w, buf_h, prio_x, prio_y, prio_w, prio_h, 6.0 * s, p_bg);
                                 stroke_rounded_rect(buffer, buf_w, buf_h, prio_x, prio_y, prio_w, prio_h, 6.0 * s, p_bd);
-                                let p_lbl = format!("{} v", item.priority.label());
-                                draw_centered_label(buffer, buf_w, buf_h, prio_x, prio_y, prio_w, prio_h, &p_lbl, (10.0 * s).max(9.0), p_fg, true);
+                                let p_sz = (10.0 * s).max(9.0);
+                                let chev_sz = (9.0 * s).round() as u32;
+                                let p_lbl = item.priority.label();
+                                let p_tw = measure_text(p_lbl, p_sz, true).round() as i32;
+                                let p_tot_w = p_tw + (4.0 * s).round() as i32 + chev_sz as i32;
+                                let p_tx = prio_x + ((prio_w as i32 - p_tot_w) / 2).max(4);
+                                draw_text_vcenter(buffer, buf_w, buf_h, p_tx, prio_y, prio_h, prio_x + prio_w as i32 - chev_sz as i32 - 3, p_lbl, p_sz, p_fg, true);
+                                draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronDown, p_tx + p_tw + (3.0 * s).round() as i32, prio_y + ((prio_h as i32 - chev_sz as i32) / 2), chev_sz, p_fg);
 
                                 // Optional time label just left of priority pill for completed tasks
                                 let mut text_max_x = prio_x - (6.0 * s).round() as i32;
@@ -1648,8 +1750,7 @@ impl<'a> PdfViewerApp<'a> {
                             ry += row_h;
                         }
                     }
-                    let total_list_h = (sorted.len() as i32 * row_h) as f32;
-                    draw_scrollbar(buffer, buf_w, buf_h, cx + pad, list_y, cw.saturating_sub((pad * 2) as u32), list_h, self.home_todo_scroll, total_list_h, pal.pill, accent_col);
+                    draw_scrollbar(buffer, buf_w, buf_h, cx + pad, list_y, cw.saturating_sub((pad * 2) as u32), list_h, self.home_todo_scroll, total_list_h, pal.pill, pal.muted);
 
                     // Footer divider + Sort cycle button + Clear completed
                     let foot_div_y = cy + ch as i32 - (42.0 * s).round() as i32;
@@ -1687,7 +1788,7 @@ impl<'a> PdfViewerApp<'a> {
                             }
                             ty += lh;
                         }
-                        draw_scrollbar(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, self.home_scratch_scroll, (lines.len() as i32 * lh + 20) as f32, pal.pill, accent_col);
+                        draw_scrollbar(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, self.home_scratch_scroll, (lines.len() as i32 * lh + 20) as f32, pal.pill, pal.muted);
                     }
                     let foot_div_y = cy + ch as i32 - (50.0 * s).round() as i32;
                     fill_rect(buffer, buf_w, buf_h, cx + pad, foot_div_y, cw.saturating_sub((pad * 2) as u32), 1, pal.border);
@@ -1729,7 +1830,7 @@ impl<'a> PdfViewerApp<'a> {
                             }
                             ty += lh;
                         }
-                        draw_scrollbar(buffer, buf_w, buf_h, db.x, db.y, db.w, db.h, self.home_diary_scroll, (lines.len() as i32 * lh + 20) as f32, pal.pill, accent_col);
+                        draw_scrollbar(buffer, buf_w, buf_h, db.x, db.y, db.w, db.h, self.home_diary_scroll, (lines.len() as i32 * lh + 20) as f32, pal.pill, pal.muted);
                     }
                     let foot_y = cy + ch as i32 - (44.0 * s).round() as i32;
                     draw_text_vcenter(buffer, buf_w, buf_h, cx + pad, foot_y, (28.0 * s).round() as u32, cx + cw as i32 - (170.0 * s).round() as i32, "Entries archived to searchable logbook", (11.0 * s).max(10.0), pal.muted, false);
@@ -2019,31 +2120,31 @@ impl<'a> PdfViewerApp<'a> {
                 let pad = (16.0 * s).round() as i32;
                 let pill_y = cy + pad;
                 let pill_h = (26.0 * s).round() as u32;
-                let pill_w = cw.saturating_sub((pad * 2) as u32);
-                fill_rounded_rect(buffer, buf_w, buf_h, cx + pad, pill_y, pill_w, pill_h, 13.0 * s, pal.card_inner);
-                stroke_rounded_rect(buffer, buf_w, buf_h, cx + pad, pill_y, pill_w, pill_h, 13.0 * s, pal.border);
-                draw_circle_dot(buffer, buf_w, buf_h, cx + pad + (12.0 * s).round() as i32, pill_y + (pill_h as i32 / 2), 3.5 * s, 0x00F5_9E0B);
                 let date_str = format!("{}, {} {}, {}", weekday_short(wd), month_short(m), d, y);
-                draw_text_vcenter(buffer, buf_w, buf_h, cx + pad + (22.0 * s).round() as i32, pill_y, pill_h, cx + cw as i32 - pad, &date_str, (11.5 * s).max(10.5), pal.fg, true);
+                let date_sz = (11.5 * s).max(10.5);
+                let max_pill_w = cw.saturating_sub((pad * 2) as u32);
+                let pill_w = ((measure_text(&date_str, date_sz, true) + 34.0 * s).round() as u32).min(max_pill_w);
+                fill_rounded_rect(buffer, buf_w, buf_h, cx + pad, pill_y, pill_w, pill_h, (pill_h as f32) * 0.5, pal.card_inner);
+                stroke_rounded_rect(buffer, buf_w, buf_h, cx + pad, pill_y, pill_w, pill_h, (pill_h as f32) * 0.5, pal.border);
+                draw_circle_dot(buffer, buf_w, buf_h, cx + pad + (12.0 * s).round() as i32, pill_y + (pill_h as i32 / 2), 3.5 * s, 0x00F5_9E0B);
+                draw_text_vcenter(buffer, buf_w, buf_h, cx + pad + (22.0 * s).round() as i32, pill_y, pill_h, cx + pad + pill_w as i32 - 8, &date_str, date_sz, pal.fg, true);
 
                 let hr12 = match hr % 12 { 0 => 12, h => h };
                 let ampm = if hr < 12 { "AM" } else { "PM" };
                 let hm_str = format!("{hr12:02}:{mn:02}");
                 let sec_str = format!(":{sec:02}");
-                let hm_sz = (46.0 * s).min((cw as f32 * 0.21).max(30.0));
-                let sec_sz = (24.0 * s).min(hm_sz * 0.56);
-                let ap_sz = (16.0 * s).min(hm_sz * 0.40);
-                let hm_style = mono_style(hm_sz, true);
-                let sec_style = mono_style(sec_sz, true);
-                let clock_y = cy + (74.0 * s).round() as i32;
-                draw_text_styled_clipped(buffer, buf_w, buf_h, cx + pad, clock_y, cx + cw as i32 - pad, &hm_str, hm_style, sage_fg);
-                let hm_w = measure_text_styled(&hm_str, hm_style).round() as i32;
-                let sec_x = cx + pad + hm_w + (4.0 * s).round() as i32;
-                let sec_y = clock_y + (hm_sz - sec_sz).round() as i32 - (4.0 * s).round() as i32;
-                draw_text_styled_clipped(buffer, buf_w, buf_h, sec_x, sec_y, cx + cw as i32 - pad, &sec_str, sec_style, pal.muted);
-                let sec_w = measure_text_styled(&sec_str, sec_style).round() as i32;
-                let ap_x = sec_x + sec_w + (6.0 * s).round() as i32;
-                let ap_y = clock_y + (hm_sz - ap_sz).round() as i32 - (5.0 * s).round() as i32;
+                let hm_sz = (54.0 * s).min((cw as f32 * 0.25).max(34.0));
+                let sec_sz = (24.0 * s).min(hm_sz * 0.48);
+                let ap_sz = (17.0 * s).min(hm_sz * 0.36);
+                let clock_y = cy + (72.0 * s).round() as i32;
+                draw_text_clipped(buffer, buf_w, buf_h, cx + pad, clock_y, cx + cw as i32 - pad, &hm_str, hm_sz, sage_fg, true);
+                let hm_w = measure_text(&hm_str, hm_sz, true).round() as i32;
+                let sec_x = cx + pad + hm_w + (3.0 * s).round() as i32;
+                let sec_y = clock_y + (hm_sz - sec_sz).round() as i32 - (5.0 * s).round() as i32;
+                draw_text_clipped(buffer, buf_w, buf_h, sec_x, sec_y, cx + cw as i32 - pad, &sec_str, sec_sz, pal.muted, true);
+                let sec_w = measure_text(&sec_str, sec_sz, true).round() as i32;
+                let ap_x = sec_x + sec_w + (5.0 * s).round() as i32;
+                let ap_y = clock_y + (hm_sz - ap_sz).round() as i32 - (6.0 * s).round() as i32;
                 draw_text_clipped(buffer, buf_w, buf_h, ap_x, ap_y, cx + cw as i32 - pad, ampm, ap_sz, pal.fg, true);
 
                 let greet = match hr {
@@ -2051,8 +2152,7 @@ impl<'a> PdfViewerApp<'a> {
                     12..=16 => "Good Afternoon",
                     _ => "Good Evening",
                 };
-                draw_text_clipped(buffer, buf_w, buf_h, cx + pad, clock_y + hm_sz.round() as i32 + (12.0 * s).round() as i32, cx + cw as i32 - pad, greet, (18.5 * s).max(15.0), pal.fg, true);
-                fill_rect(buffer, buf_w, buf_h, cx + pad, cy + ch as i32 - (22.0 * s).round() as i32, pill_w, 1, pal.border);
+                draw_text_clipped(buffer, buf_w, buf_h, cx + pad, clock_y + hm_sz.round() as i32 + (10.0 * s).round() as i32, cx + cw as i32 - pad, greet, (20.0 * s).max(16.0), pal.fg, true);
             }
         }
 
@@ -2099,7 +2199,8 @@ impl<'a> PdfViewerApp<'a> {
                     if self.hovered_widget == Some(UiHit::Home(HomeHit::PrayerSettings)) {
                         fill_rounded_rect(buffer, buf_w, buf_h, gb.x, gb.y, gb.w, gb.h, 6.0 * s, pal.pill);
                     }
-                    draw_gear_icon(buffer, buf_w, buf_h, gb.x + (5.0 * s).round() as i32, gb.y + (5.0 * s).round() as i32, (14.0 * s).round() as i32, pal.muted);
+                    let g_ic = (15.0 * s).round() as i32;
+                    draw_gear_icon(buffer, buf_w, buf_h, gb.x + (gb.w as i32 - g_ic) / 2, gb.y + (gb.h as i32 - g_ic) / 2, g_ic, pal.muted);
                 }
 
                 let next_lbl = format!("Next: {} {}", next_name, format_hhmm(next_min));
@@ -2124,31 +2225,48 @@ impl<'a> PdfViewerApp<'a> {
                     if !is_act {
                         stroke_rounded_rect(buffer, buf_w, buf_h, cx, cy, cell_w, cell_h, 10.0 * s, pal.border);
                     }
-                    let lbl_col = if is_act { 0x00A7_F3D0 } else { pal.muted };
+                    let lbl_col = if is_act { 0x00EC_FDF5 } else { pal.muted };
                     let tm_col = if is_act { 0x00FF_FFFF } else { pal.fg };
+                    let hdr_y = cy + (9.0 * s).round() as i32;
+                    let hdr_h = (16.0 * s).round() as u32;
                     if is_act {
-                        let lbl = format!("{name}  Active");
-                        draw_centered_label(buffer, buf_w, buf_h, cx, cy + (10.0 * s).round() as i32, cell_w, (16.0 * s).round() as u32, &lbl, (10.5 * s).max(9.5), lbl_col, true);
+                        // Green status dot + Prayer Name + rounded "Active" badge
+                        let n_sz = (10.5 * s).max(9.5);
+                        let b_sz = (8.5 * s).max(8.0);
+                        let n_w = measure_text(name, n_sz, true).round() as i32;
+                        let badge_w = (measure_text("Active", b_sz, true) + 10.0 * s).round() as u32;
+                        let dot_sp = (10.0 * s).round() as i32;
+                        let gap_nb = (5.0 * s).round() as i32;
+                        let tot_w = dot_sp + n_w + gap_nb + badge_w as i32;
+                        let sx = cx + ((cell_w as i32 - tot_w) / 2).max(4);
+                        draw_circle_dot(buffer, buf_w, buf_h, sx + (3.0 * s).round() as i32, hdr_y + hdr_h as i32 / 2, 2.8 * s, 0x0034_D399);
+                        draw_text_vcenter(buffer, buf_w, buf_h, sx + dot_sp, hdr_y, hdr_h, cx + cell_w as i32 - 4, name, n_sz, lbl_col, true);
+                        let bx = sx + dot_sp + n_w + gap_nb;
+                        let bh = (14.0 * s).round() as u32;
+                        let by = hdr_y + ((hdr_h as i32 - bh as i32) / 2);
+                        fill_rounded_rect(buffer, buf_w, buf_h, bx, by, badge_w, bh, (bh as f32) * 0.5, 0x0026_6B52);
+                        draw_centered_label(buffer, buf_w, buf_h, bx, by, badge_w, bh, "Active", b_sz, 0x00A7_F3D0, true);
                     } else {
-                        draw_centered_label(buffer, buf_w, buf_h, cx, cy + (10.0 * s).round() as i32, cell_w, (16.0 * s).round() as u32, name, (11.0 * s).max(10.0), lbl_col, true);
+                        draw_centered_label(buffer, buf_w, buf_h, cx, hdr_y, cell_w, hdr_h, name, (10.5 * s).max(9.5), lbl_col, true);
                     }
-                    draw_centered_mono(buffer, buf_w, buf_h, cx, cy + (30.0 * s).round() as i32, cell_w, (26.0 * s).round() as u32, &format_hhmm(mins), (19.0 * s).min(cell_w as f32 * 0.24), tm_col, true);
+                    let tm_sz = (20.0 * s).min(cell_w as f32 * 0.25);
+                    draw_centered_label(buffer, buf_w, buf_h, cx, cy + (30.0 * s).round() as i32, cell_w, (26.0 * s).round() as u32, &format_hhmm(mins), tm_sz, tm_col, true);
                 }
 
                 let s6_x = g_x0 + 2 * (cell_w as i32 + g_gap);
                 let s6_y = g_y0 + cell_h as i32 + g_gap;
-                let mini_h = ((cell_h as i32 - 4) / 2).max(24) as u32;
+                let mini_gap = (6.0 * s).round() as i32;
+                let mini_h = ((cell_h as i32 - mini_gap) / 2).max(24) as u32;
                 for (si, (lbl, mins)) in [("SUNRISE", pt.sunrise), ("SUNSET", pt.sunset)].iter().enumerate() {
-                    let my = s6_y + (si as i32) * (mini_h as i32 + 4);
+                    let my = s6_y + (si as i32) * (mini_h as i32 + mini_gap);
                     fill_rounded_rect(buffer, buf_w, buf_h, s6_x, my, cell_w, mini_h, 8.0 * s, pal.card_inner);
                     stroke_rounded_rect(buffer, buf_w, buf_h, s6_x, my, cell_w, mini_h, 8.0 * s, pal.border);
                     draw_text_vcenter(buffer, buf_w, buf_h, s6_x + (7.0 * s).round() as i32, my, mini_h, s6_x + cell_w as i32 / 2 + 4, lbl, (8.5 * s).max(8.0), pal.muted, true);
                     let t_str = format_hhmm(*mins);
-                    let ts = mono_style((12.5 * s).max(11.0), true);
-                    let tw = measure_text_styled(&t_str, ts).round() as i32;
+                    let t_sz = (12.5 * s).max(11.0);
+                    let tw = measure_text(&t_str, t_sz, true).round() as i32;
                     let tx = s6_x + cell_w as i32 - tw - (7.0 * s).round() as i32;
-                    let ty = my + ((mini_h as i32 - (13.0 * s).round() as i32) / 2);
-                    draw_text_styled_clipped(buffer, buf_w, buf_h, tx, ty, s6_x + cell_w as i32 - 4, &t_str, ts, pal.fg);
+                    draw_text_vcenter(buffer, buf_w, buf_h, tx, my, mini_h, s6_x + cell_w as i32 - 4, &t_str, t_sz, pal.fg, true);
                 }
 
                 let foot_y = py + ph as i32 - (26.0 * s).round() as i32;
@@ -2187,11 +2305,11 @@ impl<'a> PdfViewerApp<'a> {
 
                 let mx = gx + glass_w as i32 + (10.0 * s).round() as i32;
                 let big_str = format!("{cups}");
-                let big_sz = (32.0 * s).max(24.0);
-                draw_text_clipped(buffer, buf_w, buf_h, mx, gy + (18.0 * s).round() as i32, hx + hw as i32 - pad, &big_str, big_sz, pal.fg, true);
+                let big_sz = (38.0 * s).max(28.0);
+                draw_text_clipped(buffer, buf_w, buf_h, mx, gy + (14.0 * s).round() as i32, hx + hw as i32 - pad, &big_str, big_sz, pal.fg, true);
                 let bw = measure_text(&big_str, big_sz, true).round() as i32;
                 draw_text_clipped(buffer, buf_w, buf_h, mx + bw + 4, gy + (31.0 * s).round() as i32, hx + hw as i32 - pad, &format!("/ {goal}"), (14.0 * s).max(12.0), pal.muted, false);
-                draw_text_clipped(buffer, buf_w, buf_h, mx, gy + (56.0 * s).round() as i32, hx + hw as i32 - pad, "GLASSES", (10.0 * s).max(9.0), pal.muted, true);
+                draw_text_clipped(buffer, buf_w, buf_h, mx, gy + (58.0 * s).round() as i32, hx + hw as i32 - pad, "GLASSES", (10.0 * s).max(9.0), pal.muted, true);
 
                 let hb_y = hy + hh as i32 - (66.0 * s).round() as i32;
                 for (hit, lbl, primary) in [
@@ -2200,8 +2318,8 @@ impl<'a> PdfViewerApp<'a> {
                     (HomeHit::WaterReset, "Reset", false),
                 ] {
                     if let Some(b) = lay.hits.iter().find(|h| h.hit == hit && h.y == hb_y) {
-                        fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 9.0 * s, if primary { 0x000E_A5E9 } else { pal.pill });
-                        draw_centered_label(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, lbl, if lbl == "Reset" { (10.5 * s).max(9.5) } else { (14.0 * s).max(12.0) }, if primary { 0x00FF_FFFF } else { pal.fg }, true);
+                        fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, (b.h as f32) * 0.5, if primary { 0x000E_A5E9 } else { pal.pill });
+                        draw_centered_label(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, lbl, if lbl == "Reset" { (10.5 * s).max(9.5) } else { (15.0 * s).max(12.5) }, if primary { 0x00FF_FFFF } else { pal.fg }, true);
                     }
                 }
 
@@ -2211,7 +2329,7 @@ impl<'a> PdfViewerApp<'a> {
                 let days_met = self.vault_data.water_cups.iter().filter(|(k, v)| k.starts_with(&month_prefix) && **v >= goal).count();
                 let d_lbl = format!("{days_met} Days");
                 let dw = measure_text(&d_lbl, (10.5 * s).max(9.5), true).round() as i32;
-                draw_text_vcenter(buffer, buf_w, buf_h, hx + pad, foot_y, 20, hx + hw as i32 - pad - dw - 4, "Goal met this month", (10.0 * s).max(9.0), pal.muted, false);
+                draw_text_vcenter(buffer, buf_w, buf_h, hx + pad, foot_y, 20, hx + hw as i32 - pad - dw - 4, "Goal met in this month", (10.0 * s).max(9.0), pal.muted, false);
                 draw_text_vcenter(buffer, buf_w, buf_h, hx + hw as i32 - pad - dw, foot_y, 20, hx + hw as i32 - pad, &d_lbl, (10.5 * s).max(9.5), pal.fg, true);
             }
         }
@@ -2238,11 +2356,13 @@ impl<'a> PdfViewerApp<'a> {
                 let seg_y = ty + (44.0 * s).round() as i32;
                 let seg_h = (30.0 * s).round() as u32;
                 fill_rounded_rect(buffer, buf_w, buf_h, tx + pad, seg_y, tw.saturating_sub((pad * 2) as u32), seg_h, 10.0 * s, pal.pill);
+                let active_tab_bg = if dark { 0x0036_3028 } else { pal.card };
                 for (mode, lbl) in [(PomodoroMode::Focus, "Focus"), (PomodoroMode::ShortBreak, "Short"), (PomodoroMode::LongBreak, "Long")] {
                     if let Some(b) = lay.hits.iter().find(|h| h.hit == HomeHit::TimerMode(mode)) {
                         let active = self.pomodoro_mode == mode;
                         if active {
-                            fill_rounded_rect(buffer, buf_w, buf_h, b.x + 3, b.y + 3, b.w.saturating_sub(6), b.h.saturating_sub(6), 7.0 * s, pal.card);
+                            fill_rounded_rect(buffer, buf_w, buf_h, b.x + 3, b.y + 3, b.w.saturating_sub(6), b.h.saturating_sub(6), 7.0 * s, active_tab_bg);
+                            stroke_rounded_rect(buffer, buf_w, buf_h, b.x + 3, b.y + 3, b.w.saturating_sub(6), b.h.saturating_sub(6), 7.0 * s, pal.border);
                         }
                         draw_centered_label(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, lbl, (11.5 * s).max(10.5), if active { pal.fg } else { pal.muted }, active);
                     }
@@ -2251,12 +2371,11 @@ impl<'a> PdfViewerApp<'a> {
                 let mm = self.pomodoro_remaining_secs / 60;
                 let ss = self.pomodoro_remaining_secs % 60;
                 let t_str = format!("{mm:02}:{ss:02}");
-                let t_sz = (40.0 * s).min((tw as f32 * 0.19).max(28.0));
-                let t_style = mono_style(t_sz, true);
-                let t_y = ty + (98.0 * s).round() as i32;
-                draw_text_styled_clipped(buffer, buf_w, buf_h, tx + pad + 4, t_y, tx + tw as i32 - (84.0 * s).round() as i32, &t_str, t_style, if dark { 0x006E_E7B7 } else { 0x0006_5F46 });
+                let t_sz = (46.0 * s).min((tw as f32 * 0.22).max(32.0));
+                let t_y = ty + (94.0 * s).round() as i32;
+                draw_text_clipped(buffer, buf_w, buf_h, tx + pad + 4, t_y, tx + tw as i32 - (84.0 * s).round() as i32, &t_str, t_sz, if dark { 0x006E_E7B7 } else { 0x0006_5F46 }, true);
 
-                let dot_y = t_y + (t_sz * 0.52).round() as i32;
+                let dot_y = t_y + (t_sz * 0.50).round() as i32;
                 for di in 0..4u8 {
                     let dx = tx + tw as i32 - pad - (58.0 * s).round() as i32 + (di as i32) * (15.0 * s).round() as i32;
                     let filled = di < cyc_cur;
@@ -2266,16 +2385,17 @@ impl<'a> PdfViewerApp<'a> {
                 let act_div = ty + th as i32 - (54.0 * s).round() as i32;
                 fill_rect(buffer, buf_w, buf_h, tx + pad, act_div, tw.saturating_sub((pad * 2) as u32), 1, pal.border);
                 if let Some(sb) = lay.hits.iter().find(|h| h.hit == HomeHit::TimerStartPause) {
-                    fill_rounded_rect(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, 9.0 * s, coral_brand);
+                    fill_rounded_rect(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, (sb.h as f32) * 0.5, coral_brand);
                     draw_centered_label(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, if self.pomodoro_running { "Pause" } else { "Start" }, (12.0 * s).max(11.0), 0x00FF_FFFF, true);
                 }
                 if let Some(rb) = lay.hits.iter().find(|h| h.hit == HomeHit::TimerReset) {
-                    fill_rounded_rect(buffer, buf_w, buf_h, rb.x, rb.y, rb.w, rb.h, 9.0 * s, pal.pill);
+                    fill_rounded_rect(buffer, buf_w, buf_h, rb.x, rb.y, rb.w, rb.h, (rb.h as f32) * 0.5, pal.pill);
                     draw_centered_label(buffer, buf_w, buf_h, rb.x, rb.y, rb.w, rb.h, "Reset", (11.5 * s).max(10.5), pal.fg, true);
                 }
                 if let Some(kb) = lay.hits.iter().find(|h| h.hit == HomeHit::TimerSkip) {
-                    fill_rounded_rect(buffer, buf_w, buf_h, kb.x, kb.y, kb.w, kb.h, 9.0 * s, pal.pill);
-                    draw_centered_label(buffer, buf_w, buf_h, kb.x, kb.y, kb.w, kb.h, ">", (12.0 * s).max(11.0), pal.fg, true);
+                    fill_rounded_rect(buffer, buf_w, buf_h, kb.x, kb.y, kb.w, kb.h, (kb.h as f32) * 0.5, pal.pill);
+                    let ic = (12.0 * s).round() as u32;
+                    draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronRight, kb.x + (kb.w as i32 - ic as i32) / 2, kb.y + (kb.h as i32 - ic as i32) / 2, ic, pal.fg);
                 }
             }
         }
@@ -2303,7 +2423,8 @@ impl<'a> PdfViewerApp<'a> {
                 stroke_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, r_card, pal.border);
 
                 let pad = (14.0 * s).round() as i32;
-                draw_book_icon(buffer, buf_w, buf_h, mx + pad, my + (15.0 * s).round() as i32, (14.0 * s).round() as i32, pal.accent);
+                let year_blue = if dark { 0x0060_A5FA } else { 0x0025_63EB };
+                draw_book_icon(buffer, buf_w, buf_h, mx + pad, my + (15.0 * s).round() as i32, (14.0 * s).round() as i32, year_blue);
                 draw_text_vcenter(buffer, buf_w, buf_h, mx + pad + (20.0 * s).round() as i32, my + (10.0 * s).round() as i32, (24.0 * s).round() as u32, mx + mw as i32 - (125.0 * s).round() as i32, "READING MOMENTUM", (11.5 * s).max(10.5), pal.fg, true);
 
                 let badge_w = (76.0 * s).round() as u32;
@@ -2312,7 +2433,8 @@ impl<'a> PdfViewerApp<'a> {
                 draw_centered_label(buffer, buf_w, buf_h, badge_x, my + (12.0 * s).round() as i32, badge_w, (20.0 * s).round() as u32, "Auto-tracked", (9.5 * s).max(8.5), pal.success, true);
 
                 if let Some(cb) = lay.hits.iter().find(|h| h.hit == HomeHit::ToggleCollapse(6)) {
-                    draw_centered_label(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, if self.home_collapsed[6] { "+" } else { "v" }, (11.0 * s).max(10.0), pal.muted, true);
+                    let ic = (12.0 * s).round() as u32;
+                    draw_icon(buffer, buf_w, buf_h, if self.home_collapsed[6] { UiIcon::ChevronRight } else { UiIcon::ChevronDown }, cb.x + (cb.w as i32 - ic as i32) / 2, cb.y + (cb.h as i32 - ic as i32) / 2, ic, pal.muted);
                 }
 
                 if !self.home_collapsed[6] {
@@ -2322,7 +2444,7 @@ impl<'a> PdfViewerApp<'a> {
                         ("TODAY".to_string(), format_thousands(p_today), "pages", pal.fg),
                         ("THIS WEEK".to_string(), format!("{p_week:.1}"), "p/day", pal.fg),
                         (format!("THIS MONTH ({})", month_upper(m)), format_thousands(p_month), "pages", pal.fg),
-                        (format!("THIS YEAR ({y})"), format_thousands(p_year), "pages", pal.accent),
+                        (format!("THIS YEAR ({y})"), format_thousands(p_year), "pages", year_blue),
                     ];
                     let g_gap = (8.0 * s).round() as i32;
                     let tile_w = ((mw as i32 - pad * 2 - g_gap) / 2).max(80) as u32;
@@ -2336,11 +2458,11 @@ impl<'a> PdfViewerApp<'a> {
                         fill_rounded_rect(buffer, buf_w, buf_h, tx, ty, tile_w, tile_h, 10.0 * s, pal.card_inner);
                         stroke_rounded_rect(buffer, buf_w, buf_h, tx, ty, tile_w, tile_h, 10.0 * s, pal.border);
                         let lw = measure_text(lbl, (9.5 * s).max(8.5), true).round() as i32;
-                        draw_text_clipped(buffer, buf_w, buf_h, tx + tile_w as i32 - lw - 10, ty + 7, tx + tile_w as i32 - 6, lbl, (9.5 * s).max(8.5), pal.muted, true);
-                        let val_sz = (28.0 * s).min((tile_w as f32 * 0.22).max(20.0));
-                        draw_text_clipped(buffer, buf_w, buf_h, tx + 10, ty + tile_h as i32 - val_sz.round() as i32 - 6, tx + tile_w as i32 - 42, val, val_sz, *v_col, true);
+                        draw_text_clipped(buffer, buf_w, buf_h, tx + tile_w as i32 - lw - 10, ty + 6, tx + tile_w as i32 - 6, lbl, (9.5 * s).max(8.5), pal.muted, true);
+                        let val_sz = (38.0 * s).min((tile_w as f32 * 0.28).max(26.0));
+                        draw_text_clipped(buffer, buf_w, buf_h, tx + 10, ty + tile_h as i32 - val_sz.round() as i32 - 4, tx + tile_w as i32 - 40, val, val_sz, *v_col, true);
                         let uw = measure_text(unit, (10.5 * s).max(9.5), false).round() as i32;
-                        draw_text_clipped(buffer, buf_w, buf_h, tx + tile_w as i32 - uw - 10, ty + tile_h as i32 - 19, tx + tile_w as i32 - 6, unit, (10.5 * s).max(9.5), pal.muted, false);
+                        draw_text_clipped(buffer, buf_w, buf_h, tx + tile_w as i32 - uw - 10, ty + tile_h as i32 - 18, tx + tile_w as i32 - 6, unit, (10.5 * s).max(9.5), pal.muted, false);
                     }
                 }
             }
@@ -2360,6 +2482,7 @@ impl<'a> PdfViewerApp<'a> {
                 let year_books_count = self.vault_data.finished_epubs.iter().filter(|b| b.finish_date.starts_with(&year_prefix)).count();
                 let target = self.vault_data.yearly_book_target.max(1);
                 let pct = ((year_books_count as f32 / target as f32) * 100.0).round() as u32;
+                let books_blue = 0x0025_63EB;
 
                 draw_circle_dot(buffer, buf_w, buf_h, bx + pad + 4, by + (22.0 * s).round() as i32, 4.0 * s, 0x00F5_9E0B);
                 let b_title = format!("{y} FINISHED BOOKS");
@@ -2374,14 +2497,14 @@ impl<'a> PdfViewerApp<'a> {
                 }
 
                 if let Some(lb) = lay.hits.iter().find(|h| h.hit == HomeHit::MarkCurrentEpubFinished) {
-                    fill_rounded_rect(buffer, buf_w, buf_h, lb.x, lb.y, lb.w, lb.h, 8.0 * s, pal.accent);
+                    fill_rounded_rect(buffer, buf_w, buf_h, lb.x, lb.y, lb.w, lb.h, 8.0 * s, books_blue);
                     draw_centered_label(buffer, buf_w, buf_h, lb.x, lb.y, lb.w, lb.h, "+ Log Book", (11.0 * s).max(10.0), 0x00FF_FFFF, true);
                 }
                 if let Some(cal_b) = lay.hits.iter().find(|h| h.hit == HomeHit::BooksCalendarToggle && h.y < by + (40.0 * s).round() as i32) {
                     let active = matches!(self.home_books_mode, BooksDrillMode::CalendarMonths(_));
                     fill_rounded_rect(buffer, buf_w, buf_h, cal_b.x, cal_b.y, cal_b.w, cal_b.h, 8.0 * s, if active { pal.accent_soft } else { pal.card_inner });
-                    stroke_rounded_rect(buffer, buf_w, buf_h, cal_b.x, cal_b.y, cal_b.w, cal_b.h, 8.0 * s, if active { pal.accent } else { pal.border });
-                    draw_calendar_icon(buffer, buf_w, buf_h, cal_b.x + (6.0 * s).round() as i32, cal_b.y + (6.0 * s).round() as i32, (14.0 * s).round() as i32, if active { pal.accent } else { pal.muted });
+                    stroke_rounded_rect(buffer, buf_w, buf_h, cal_b.x, cal_b.y, cal_b.w, cal_b.h, 8.0 * s, if active { books_blue } else { pal.border });
+                    draw_calendar_icon(buffer, buf_w, buf_h, cal_b.x + (6.0 * s).round() as i32, cal_b.y + (6.0 * s).round() as i32, (14.0 * s).round() as i32, if active { books_blue } else { pal.muted });
                 }
 
                 if !self.home_collapsed[7] {
@@ -2434,7 +2557,9 @@ impl<'a> PdfViewerApp<'a> {
                                 draw_centered_label(buffer, buf_w, buf_h, bx + pad, list_y + 50, bw.saturating_sub((pad * 2) as u32), 20, "Click '+ Log Book' to record one.", (11.0 * s).max(10.0), pal.muted, false);
                             } else {
                                 let row_h = (52.0 * s).round() as i32;
-                                let row_w = bw.saturating_sub((pad * 2 + 10) as u32);
+                                let total_books_h = (filtered.len() as i32 * row_h) as f32;
+                                let sb_reserve = if total_books_h > list_h as f32 + 2.0 { 10u32 } else { 0u32 };
+                                let row_w = bw.saturating_sub((pad * 2) as u32 + sb_reserve);
                                 let mut ry = list_y - self.home_books_scroll.max(0.0) as i32;
                                 for book in &filtered {
                                     if ry + row_h > list_y && ry < list_y + list_h as i32 {
@@ -2463,13 +2588,16 @@ impl<'a> PdfViewerApp<'a> {
                                     }
                                     ry += row_h;
                                 }
-                                draw_scrollbar(buffer, buf_w, buf_h, bx + pad, list_y, bw.saturating_sub((pad * 2) as u32), list_h, self.home_books_scroll, (filtered.len() as i32 * row_h) as f32, pal.pill, 0x00F5_9E0B);
+                                draw_scrollbar(buffer, buf_w, buf_h, bx + pad, list_y, bw.saturating_sub((pad * 2) as u32), list_h, self.home_books_scroll, total_books_h, pal.pill, pal.muted);
                             }
 
                             fill_rect(buffer, buf_w, buf_h, bx + pad, foot_div_y, bw.saturating_sub((pad * 2) as u32), 1, pal.border);
+                            let link_col = if dark { 0x0060_A5FA } else { 0x0025_63EB };
                             if let BooksDrillMode::MonthFiltered(fy, fm) = self.home_books_mode {
                                 if let Some(bb) = lay.hits.iter().find(|h| h.hit == HomeHit::BooksBackDefault) {
-                                    draw_text_vcenter(buffer, buf_w, buf_h, bb.x, bb.y, bb.h, bb.x + bb.w as i32, &format!("<- All ({} {fy})", month_short(fm)), (10.5 * s).max(9.5), pal.accent, true);
+                                    let ic = (10.0 * s).round() as u32;
+                                    draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronLeft, bb.x, bb.y + (bb.h as i32 - ic as i32) / 2, ic, link_col);
+                                    draw_text_vcenter(buffer, buf_w, buf_h, bb.x + ic as i32 + 3, bb.y, bb.h, bb.x + bb.w as i32, &format!("All ({} {fy})", month_short(fm)), (10.5 * s).max(9.5), link_col, true);
                                 }
                             } else {
                                 let status_str = if year_books_count as u32 >= target {
@@ -2480,7 +2608,13 @@ impl<'a> PdfViewerApp<'a> {
                                 draw_text_vcenter(buffer, buf_w, buf_h, bx + pad, foot_div_y + 6, 22, bx + bw as i32 - (120.0 * s).round() as i32, status_str, (10.5 * s).max(9.5), pal.muted, false);
                             }
                             if let Some(cal_link) = lay.hits.iter().find(|h| h.hit == HomeHit::BooksCalendarToggle && h.y >= foot_div_y) {
-                                draw_centered_label(buffer, buf_w, buf_h, cal_link.x, cal_link.y, cal_link.w, cal_link.h, "View Calendar ->", (10.5 * s).max(9.5), pal.accent, true);
+                                let l_sz = (10.5 * s).max(9.5);
+                                let l_txt = "View Archive";
+                                let l_tw = measure_text(l_txt, l_sz, true).round() as i32;
+                                let ic = (10.0 * s).round() as u32;
+                                let lx = cal_link.x + cal_link.w as i32 - l_tw - ic as i32 - 4;
+                                draw_text_vcenter(buffer, buf_w, buf_h, lx, cal_link.y, cal_link.h, cal_link.x + cal_link.w as i32 - ic as i32 - 2, l_txt, l_sz, link_col, true);
+                                draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronRight, lx + l_tw + 3, cal_link.y + (cal_link.h as i32 - ic as i32) / 2, ic, link_col);
                             }
                         }
                         BooksDrillMode::CalendarMonths(yr) => {
@@ -2514,8 +2648,11 @@ impl<'a> PdfViewerApp<'a> {
                                 }
                             }
                             fill_rect(buffer, buf_w, buf_h, bx + pad, foot_div_y, bw.saturating_sub((pad * 2) as u32), 1, pal.border);
+                            let link_col = if dark { 0x0060_A5FA } else { 0x0025_63EB };
                             if let Some(bb) = lay.hits.iter().find(|h| h.hit == HomeHit::BooksBackDefault) {
-                                draw_text_vcenter(buffer, buf_w, buf_h, bb.x, bb.y, bb.h, bb.x + bb.w as i32, "<- List View", (10.5 * s).max(9.5), pal.accent, true);
+                                let ic = (10.0 * s).round() as u32;
+                                draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronLeft, bb.x, bb.y + (bb.h as i32 - ic as i32) / 2, ic, link_col);
+                                draw_text_vcenter(buffer, buf_w, buf_h, bb.x + ic as i32 + 3, bb.y, bb.h, bb.x + bb.w as i32, "List View", (10.5 * s).max(9.5), link_col, true);
                             }
                             let foot_r = format!("{yr_total} books recorded across {yr}");
                             let frw = measure_text(&foot_r, (10.0 * s).max(9.0), false).round() as i32;
