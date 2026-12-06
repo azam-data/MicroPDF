@@ -1,7 +1,7 @@
 //! Pure-Rust offline 5-time Salah + Sunrise/Sunset astronomical calculator
 //! with Mazhab (Shafi vs Hanafi) and Country/City preset database.
 
-use crate::vault::{CalcMethod, Mazhab, PrayerConfig};
+use crate::vault::{CalcMethod, DstMode, Mazhab, PrayerConfig};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -131,22 +131,68 @@ pub fn now_civil_hms(tz_offset_min: i32) -> (i32, u8, u8, u8, u8, u8) {
     (y, m, d, h, min, sec)
 }
 
+#[cfg(target_os = "windows")]
+#[repr(C)]
+#[derive(Copy, Clone)]
+struct SystemTimeWin {
+    w_year: u16,
+    w_month: u16,
+    w_day_of_week: u16,
+    w_day: u16,
+    w_hour: u16,
+    w_minute: u16,
+    w_second: u16,
+    w_milliseconds: u16,
+}
+
+#[cfg(unix)]
+/// Properly aligned POSIX + BSD/glibc `struct tm` layout for `localtime_r` (R2).
+#[repr(C)]
+struct LibcTm {
+    tm_sec: std::ffi::c_int,
+    tm_min: std::ffi::c_int,
+    tm_hour: std::ffi::c_int,
+    tm_mday: std::ffi::c_int,
+    tm_mon: std::ffi::c_int,
+    tm_year: std::ffi::c_int,
+    tm_wday: std::ffi::c_int,
+    tm_yday: std::ffi::c_int,
+    tm_isdst: std::ffi::c_int,
+    tm_gmtoff: std::ffi::c_long,
+    tm_zone: *const std::ffi::c_char,
+}
+
+#[cfg(unix)]
+fn local_now_tm() -> Option<LibcTm> {
+    unsafe extern "C" {
+        fn localtime_r(timep: *const std::ffi::c_long, result: *mut LibcTm) -> *mut LibcTm;
+    }
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as std::ffi::c_long)
+        .unwrap_or(0);
+    let mut tm = LibcTm {
+        tm_sec: 0,
+        tm_min: 0,
+        tm_hour: 0,
+        tm_mday: 0,
+        tm_mon: 0,
+        tm_year: 0,
+        tm_wday: 0,
+        tm_yday: 0,
+        tm_isdst: 0,
+        tm_gmtoff: 0,
+        tm_zone: std::ptr::null(),
+    };
+    let ptr = unsafe { localtime_r(&secs, &mut tm) };
+    if ptr.is_null() { None } else { Some(tm) }
+}
+
 /// Returns the OS system local wall-clock `(year, month, day, hour, minute, second)`,
 /// automatically respecting the operating system's timezone and Daylight Saving Time (N12).
 pub fn local_now_civil_hms() -> (i32, u8, u8, u8, u8, u8) {
     #[cfg(target_os = "windows")]
     {
-        #[repr(C)]
-        struct SystemTimeWin {
-            w_year: u16,
-            w_month: u16,
-            w_day_of_week: u16,
-            w_day: u16,
-            w_hour: u16,
-            w_minute: u16,
-            w_second: u16,
-            w_milliseconds: u16,
-        }
         #[link(name = "kernel32")]
         unsafe extern "system" {
             fn GetLocalTime(lp_system_time: *mut SystemTimeWin);
@@ -176,43 +222,7 @@ pub fn local_now_civil_hms() -> (i32, u8, u8, u8, u8, u8) {
 
     #[cfg(unix)]
     {
-        /// Properly aligned POSIX + BSD/glibc `struct tm` layout for `localtime_r` (R2).
-        #[repr(C)]
-        struct LibcTm {
-            tm_sec: std::ffi::c_int,
-            tm_min: std::ffi::c_int,
-            tm_hour: std::ffi::c_int,
-            tm_mday: std::ffi::c_int,
-            tm_mon: std::ffi::c_int,
-            tm_year: std::ffi::c_int,
-            tm_wday: std::ffi::c_int,
-            tm_yday: std::ffi::c_int,
-            tm_isdst: std::ffi::c_int,
-            tm_gmtoff: std::ffi::c_long,
-            tm_zone: *const std::ffi::c_char,
-        }
-        unsafe extern "C" {
-            fn localtime_r(timep: *const std::ffi::c_long, result: *mut LibcTm) -> *mut LibcTm;
-        }
-        let secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as std::ffi::c_long)
-            .unwrap_or(0);
-        let mut tm = LibcTm {
-            tm_sec: 0,
-            tm_min: 0,
-            tm_hour: 0,
-            tm_mday: 0,
-            tm_mon: 0,
-            tm_year: 0,
-            tm_wday: 0,
-            tm_yday: 0,
-            tm_isdst: 0,
-            tm_gmtoff: 0,
-            tm_zone: std::ptr::null(),
-        };
-        let ptr = unsafe { localtime_r(&secs, &mut tm) };
-        if !ptr.is_null() {
+        if let Some(tm) = local_now_tm() {
             return (
                 tm.tm_year + 1900,
                 (tm.tm_mon + 1).clamp(1, 12) as u8,
@@ -229,6 +239,88 @@ pub fn local_now_civil_hms() -> (i32, u8, u8, u8, u8, u8) {
     {
         now_civil_hms(0)
     }
+}
+
+/// Returns the operating system's current UTC offset in minutes (including DST if active),
+/// e.g. `+60` for UK BST, `-240` for US EDT, `+360` for Bangladesh Standard Time (R3).
+pub fn local_utc_offset_minutes() -> Option<i32> {
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        struct TimeZoneInformation {
+            bias: i32,
+            standard_name: [u16; 32],
+            standard_date: SystemTimeWin,
+            standard_bias: i32,
+            daylight_name: [u16; 32],
+            daylight_date: SystemTimeWin,
+            daylight_bias: i32,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetTimeZoneInformation(lp_tz_info: *mut TimeZoneInformation) -> u32;
+        }
+        const TIME_ZONE_ID_STANDARD: u32 = 1;
+        const TIME_ZONE_ID_DAYLIGHT: u32 = 2;
+        const TIME_ZONE_ID_INVALID: u32 = 0xFFFF_FFFF;
+        let zero_st = SystemTimeWin {
+            w_year: 0,
+            w_month: 0,
+            w_day_of_week: 0,
+            w_day: 0,
+            w_hour: 0,
+            w_minute: 0,
+            w_second: 0,
+            w_milliseconds: 0,
+        };
+        let mut tzi = TimeZoneInformation {
+            bias: 0,
+            standard_name: [0; 32],
+            standard_date: zero_st,
+            standard_bias: 0,
+            daylight_name: [0; 32],
+            daylight_date: zero_st,
+            daylight_bias: 0,
+        };
+        let ret = unsafe { GetTimeZoneInformation(&mut tzi) };
+        return match ret {
+            TIME_ZONE_ID_INVALID => None,
+            TIME_ZONE_ID_DAYLIGHT => Some(-(tzi.bias + tzi.daylight_bias)),
+            TIME_ZONE_ID_STANDARD => Some(-(tzi.bias + tzi.standard_bias)),
+            _ => Some(-tzi.bias),
+        };
+    }
+
+    #[cfg(unix)]
+    {
+        let tm = local_now_tm()?;
+        Some((tm.tm_gmtoff / 60) as i32)
+    }
+
+    #[cfg(not(any(target_os = "windows", unix)))]
+    {
+        None
+    }
+}
+
+/// Pure helper resolving whether +60 min DST should be applied for a city with standard offset
+/// `base_tz_min`. In `DstMode::Auto`, applies +60 only when `os_utc_offset_min == Some(base_tz_min + 60)`,
+/// so viewing a city in a different time zone never inherits the local machine's DST (R3).
+pub fn resolve_dst_active_with_os_offset(
+    base_tz_min: i32,
+    dst_mode: DstMode,
+    os_utc_offset_min: Option<i32>,
+) -> bool {
+    match dst_mode {
+        DstMode::On => true,
+        DstMode::Off => false,
+        DstMode::Auto => os_utc_offset_min == Some(base_tz_min + 60),
+    }
+}
+
+/// Returns whether +60 min DST is currently active for `base_tz_min` under `dst_mode` (R3).
+pub fn effective_dst_active(base_tz_min: i32, dst_mode: DstMode) -> bool {
+    resolve_dst_active_with_os_offset(base_tz_min, dst_mode, local_utc_offset_minutes())
 }
 
 pub fn local_now_civil() -> (i32, u8, u8, u8, u8) {
@@ -340,7 +432,8 @@ pub fn compute_prayer_times(year: i32, month: u8, day: u8, cfg: &PrayerConfig) -
     let jd = julian_day(year, month, day) - cfg.lon / 360.0;
     let (decl, eot) = sun_declination_and_eot(jd);
     let lat_rad = cfg.lat.to_radians();
-    let effective_tz_min = cfg.tz_offset_min + if cfg.dst_active { 60 } else { 0 };
+    let dst_on = effective_dst_active(cfg.tz_offset_min, cfg.dst_mode);
+    let effective_tz_min = cfg.tz_offset_min + if dst_on { 60 } else { 0 };
     let tz_hours = (effective_tz_min as f64) / 60.0;
 
     let dhuhr_hours = 12.0 + tz_hours - cfg.lon / 15.0 - eot;
@@ -408,5 +501,28 @@ mod tests {
         assert!(shafi.asr < hanafi.asr);
         assert!(hanafi.asr < shafi.maghrib);
         assert!(shafi.maghrib < shafi.isha);
+    }
+
+    #[test]
+    fn r3_auto_dst_resolution_and_os_offset_bounds() {
+        // OS UTC offset must be present and within valid IANA bounds (-12h .. +14h).
+        let os_off = local_utc_offset_minutes().expect("OS UTC offset available");
+        assert!((-720..=840).contains(&os_off), "Unexpected OS offset {os_off}");
+
+        // Auto mode for London (base UTC+0): applies +1h during BST (+60), off during GMT (0).
+        assert!(resolve_dst_active_with_os_offset(0, DstMode::Auto, Some(60)));
+        assert!(!resolve_dst_active_with_os_offset(0, DstMode::Auto, Some(0)));
+
+        // Auto mode for New York (base UTC-5 = -300): applies +1h during EDT (-240), off during EST (-300).
+        assert!(resolve_dst_active_with_os_offset(-300, DstMode::Auto, Some(-240)));
+        assert!(!resolve_dst_active_with_os_offset(-300, DstMode::Auto, Some(-300)));
+
+        // Cross-timezone safety: user in London during BST (+60) viewing Dhaka (UTC+6 = +360)
+        // must NOT apply UK DST to Dhaka.
+        assert!(!resolve_dst_active_with_os_offset(360, DstMode::Auto, Some(60)));
+
+        // Manual overrides always win regardless of OS offset.
+        assert!(resolve_dst_active_with_os_offset(360, DstMode::On, Some(0)));
+        assert!(!resolve_dst_active_with_os_offset(0, DstMode::Off, Some(60)));
     }
 }

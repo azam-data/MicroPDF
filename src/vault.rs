@@ -116,6 +116,43 @@ impl Mazhab {
     }
 }
 
+/// Daylight Saving Time handling for offline prayer-time calculation (R3).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DstMode {
+    /// Automatically follow the OS timezone offset when it matches `city.tz_offset_min + 60`.
+    Auto,
+    /// Always apply +1 hour DST.
+    On,
+    /// Never apply DST.
+    Off,
+}
+
+impl DstMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::On,
+            Self::On => Self::Off,
+            Self::Off => Self::Auto,
+        }
+    }
+
+    pub fn to_code(self) -> &'static str {
+        match self {
+            Self::Off => "0",
+            Self::On => "1",
+            Self::Auto => "auto",
+        }
+    }
+
+    pub fn from_code(s: &str) -> Self {
+        match s.trim() {
+            "1" | "on" => Self::On,
+            "0" | "off" => Self::Off,
+            _ => Self::Auto,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PrayerConfig {
     pub country: String,
@@ -123,7 +160,7 @@ pub struct PrayerConfig {
     pub lat: f64,
     pub lon: f64,
     pub tz_offset_min: i32,
-    pub dst_active: bool,
+    pub dst_mode: DstMode,
     pub method: CalcMethod,
     pub mazhab: Mazhab,
 }
@@ -136,7 +173,7 @@ impl Default for PrayerConfig {
             lat: 23.8103,
             lon: 90.4125,
             tz_offset_min: 360,
-            dst_active: false,
+            dst_mode: DstMode::Auto,
             method: CalcMethod::Karachi,
             mazhab: Mazhab::Hanafi,
         }
@@ -479,7 +516,7 @@ fn serialize_vault(data: &VaultData) -> String {
         data.prayer.tz_offset_min,
         data.prayer.method.to_code(),
         data.prayer.mazhab.to_code(),
-        u8::from(data.prayer.dst_active),
+        data.prayer.dst_mode.to_code(),
     ));
     out.push_str(&format!("scratchpad={}\n", esc(&data.scratchpad)));
     out.push_str(&format!("pomodoro={}|{}\n", esc(&data.pomodoro_day), data.pomodoro_mins));
@@ -578,7 +615,10 @@ fn parse_vault(raw: &str) -> VaultData {
                     }
                     data.prayer.method = CalcMethod::from_code(parts[5]);
                     data.prayer.mazhab = Mazhab::from_code(parts[6]);
-                    data.prayer.dst_active = parts.get(7).is_some_and(|v| v.trim() == "1");
+                    data.prayer.dst_mode = parts
+                        .get(7)
+                        .map(|v| DstMode::from_code(v))
+                        .unwrap_or(DstMode::Auto);
                 }
             }
             "scratchpad" => {

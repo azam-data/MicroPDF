@@ -691,7 +691,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 3,
-                text: "Click the gear button on the Prayer & Sun strip to choose your Country, City, Calculation Method, Mazhab (Shafi / Standard or Hanafi), and Daylight Saving (DST +1h) toggle for offline 5-time Salah and Sunrise/Sunset times.",
+                text: "Click the gear button on the Prayer & Sun strip to choose your Country, City, Calculation Method, Mazhab (Shafi / Standard or Hanafi), and Daylight Saving (Auto / Manual ON / Manual OFF — automatically follows your computer's clock in your local time zone) for offline 5-time Salah and Sunrise/Sunset times.",
             },
             GuideBlock::Heading("2. Dual Landing Page & Ampara Reader"),
             GuideBlock::Step {

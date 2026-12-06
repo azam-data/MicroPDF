@@ -1376,7 +1376,7 @@ pub(super) struct PrayerSettingsModal {
     pub(super) city_idx: usize,
     pub(super) mazhab: crate::vault::Mazhab,
     pub(super) method: crate::vault::CalcMethod,
-    pub(super) dst_active: bool,
+    pub(super) dst_mode: crate::vault::DstMode,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

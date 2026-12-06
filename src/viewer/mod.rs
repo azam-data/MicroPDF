@@ -4770,12 +4770,19 @@ By probing image headers during layout and decoding visible figures into a bound
         let (y, m, d, hr, mn, sec) = crate::prayer_times::local_now_civil_hms();
         assert!(y >= 2024 && (1..=12).contains(&m) && (1..=31).contains(&d) && hr < 24 && mn < 60 && sec < 60);
         let mut cfg_std = crate::vault::PrayerConfig::default();
-        cfg_std.dst_active = false;
+        cfg_std.dst_mode = crate::vault::DstMode::Off;
         let mut cfg_dst = cfg_std.clone();
-        cfg_dst.dst_active = true;
+        cfg_dst.dst_mode = crate::vault::DstMode::On;
         let pt_std = crate::prayer_times::compute_prayer_times(2026, 6, 21, &cfg_std);
         let pt_dst = crate::prayer_times::compute_prayer_times(2026, 6, 21, &cfg_dst);
         assert_eq!(pt_dst.dhuhr, pt_std.dhuhr + 60);
+        // R3: DstMode serialization roundtrip + legacy 0/1 compatibility
+        assert_eq!(crate::vault::DstMode::from_code("0"), crate::vault::DstMode::Off);
+        assert_eq!(crate::vault::DstMode::from_code("1"), crate::vault::DstMode::On);
+        assert_eq!(crate::vault::DstMode::from_code("auto"), crate::vault::DstMode::Auto);
+        assert_eq!(crate::vault::DstMode::Auto.next(), crate::vault::DstMode::On);
+        assert_eq!(crate::vault::DstMode::On.next(), crate::vault::DstMode::Off);
+        assert_eq!(crate::vault::DstMode::Off.next(), crate::vault::DstMode::Auto);
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
