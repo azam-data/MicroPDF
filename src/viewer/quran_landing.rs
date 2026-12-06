@@ -407,54 +407,54 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn ensure_quran_loaded(&mut self) {
-        if !self.quran_surahs.is_empty() {
+        if !self.quran.surahs.is_empty() {
             return;
         }
-        self.quran_surahs = load_ampara_surahs();
-        if self.quran_active_surah == 0 {
+        self.quran.surahs = load_ampara_surahs();
+        if self.quran.active_surah == 0 {
             let (y, m, d, _, _) = local_now_civil();
-            self.quran_active_surah = daily_surah_num(y, m, d, &self.quran_surahs);
+            self.quran.active_surah = daily_surah_num(y, m, d, &self.quran.surahs);
         }
     }
 
     pub(super) fn drop_quran_if_unused(&mut self) {
         if !self.is_showing_landing_page() || !self.should_show_quran_landing() {
-            if !self.quran_surahs.is_empty() {
-                self.quran_surahs.clear();
-                self.quran_surahs.shrink_to_fit();
+            if !self.quran.surahs.is_empty() {
+                self.quran.surahs.clear();
+                self.quran.surahs.shrink_to_fit();
             }
         }
     }
 
     fn quran_arabic_px(&self, s: f32) -> f32 {
-        (self.quran_arabic_size * s).clamp(15.0, 48.0)
+        (self.quran.arabic_size * s).clamp(15.0, 48.0)
     }
 
     fn quran_body_px(&self, s: f32) -> f32 {
-        ((self.quran_arabic_size * 0.62).clamp(10.5, 22.0) * s).clamp(10.5, 34.0)
+        ((self.quran.arabic_size * 0.62).clamp(10.5, 22.0) * s).clamp(10.5, 34.0)
     }
 
     fn daily_pick_num(&self) -> u8 {
         let (y, m, d, _, _) = local_now_civil();
-        daily_surah_num(y, m, d, &self.quran_surahs)
+        daily_surah_num(y, m, d, &self.quran.surahs)
     }
 
     fn active_surah(&self) -> Option<&QuranSurah> {
-        self.quran_surahs
+        self.quran.surahs
             .iter()
-            .find(|s| s.num == self.quran_active_surah)
-            .or_else(|| self.quran_surahs.first())
+            .find(|s| s.num == self.quran.active_surah)
+            .or_else(|| self.quran.surahs.first())
     }
 
     fn is_ayah_bookmarked(&self, surah: u8, ayah_1based: u16) -> bool {
-        self.vault_data.quran_bookmarks.contains(&(surah, ayah_1based))
+        self.vault.data.quran_bookmarks.contains(&(surah, ayah_1based))
     }
 
     fn is_quran_pane_visible(&self, kind: QuranPaneKind) -> bool {
         match kind {
-            QuranPaneKind::Arabic => self.quran_show_arabic,
-            QuranPaneKind::Translation => self.quran_show_trans,
-            QuranPaneKind::Tafsir => self.quran_show_tafsir,
+            QuranPaneKind::Arabic => self.quran.show_arabic,
+            QuranPaneKind::Translation => self.quran.show_trans,
+            QuranPaneKind::Tafsir => self.quran.show_tafsir,
         }
     }
 
@@ -484,7 +484,7 @@ impl<'a> PdfViewerApp<'a> {
         let mut y = start_y;
         for (i, a) in surah.ayahs.iter().enumerate() {
             let header = format!("[{}:{}]", surah.num, a.num);
-            let (lines, bn_lines) = match self.quran_lang {
+            let (lines, bn_lines) = match self.quran.lang {
                 QuranLang::En => (wrap_text_lines(&a.en_trans, text_max_w, body_sz), Vec::new()),
                 QuranLang::Bn => (wrap_text_lines(&a.bn_trans, text_max_w, body_sz), Vec::new()),
                 QuranLang::Both => (
@@ -595,7 +595,7 @@ impl<'a> PdfViewerApp<'a> {
             }
         };
 
-        match self.quran_lang {
+        match self.quran.lang {
             QuranLang::En => push_groups(false),
             QuranLang::Bn => push_groups(true),
             QuranLang::Both => {
@@ -666,15 +666,15 @@ impl<'a> PdfViewerApp<'a> {
         status_bar_h: u32,
         sf: f64,
     ) {
-        if !self.quran_pending_sync_scroll || self.quran_show_library {
+        if !self.quran.pending_sync_scroll || self.quran.show_library {
             return;
         }
-        self.quran_pending_sync_scroll = false;
+        self.quran.pending_sync_scroll = false;
         let Some(surah) = self.active_surah().cloned() else {
             return;
         };
         let s = sf as f32;
-        let sel_idx = self.quran_selected_ayah.min(surah.ayahs.len().saturating_sub(1));
+        let sel_idx = self.quran.selected_ayah.min(surah.ayahs.len().saturating_sub(1));
         let lay = self.layout_quran_landing(buf_w, buf_h, top_bars_h, status_bar_h, sf);
 
         // 1. Arabic pane
@@ -691,11 +691,11 @@ impl<'a> PdfViewerApp<'a> {
             let (segs, _) = build_centered_arabic_segments(&items, ax, aw, body_y + bismillah_h, line_h, ar_sz, (16.0 * s).round() as i32);
             if let Some(first) = segs.iter().find(|sg| sg.ayah_idx == sel_idx) {
                 let rel_y = (first.y - body_y).max(0) as f32;
-                if rel_y < self.quran_ar_scroll || rel_y + first.h as f32 > self.quran_ar_scroll + body_h as f32 {
-                    self.quran_ar_scroll = (rel_y - 14.0 * s).clamp(0.0, max_scroll);
+                if rel_y < self.quran.ar_scroll || rel_y + first.h as f32 > self.quran.ar_scroll + body_h as f32 {
+                    self.quran.ar_scroll = (rel_y - 14.0 * s).clamp(0.0, max_scroll);
                 }
             }
-            self.quran_ar_scroll = self.quran_ar_scroll.clamp(0.0, max_scroll);
+            self.quran.ar_scroll = self.quran.ar_scroll.clamp(0.0, max_scroll);
         }
 
         // 2. Translation pane
@@ -704,25 +704,25 @@ impl<'a> PdfViewerApp<'a> {
             let (cards, _) = self.build_translation_cards(&surah, tw, body_y, s);
             if let Some(card) = cards.iter().find(|c| c.ayah_idx == sel_idx) {
                 let rel_y = (card.y - body_y).max(0) as f32;
-                if rel_y < self.quran_tr_scroll || rel_y + card.h as f32 > self.quran_tr_scroll + body_h as f32 {
-                    self.quran_tr_scroll = (rel_y - 8.0 * s).clamp(0.0, max_scroll);
+                if rel_y < self.quran.tr_scroll || rel_y + card.h as f32 > self.quran.tr_scroll + body_h as f32 {
+                    self.quran.tr_scroll = (rel_y - 8.0 * s).clamp(0.0, max_scroll);
                 }
             }
-            self.quran_tr_scroll = self.quran_tr_scroll.clamp(0.0, max_scroll);
+            self.quran.tr_scroll = self.quran.tr_scroll.clamp(0.0, max_scroll);
         }
 
         // 3. Tafsir pane
         if let Some((jx, jy, jw, jh)) = lay.tafsir_rect {
             let (body_y, body_h, max_scroll) = self.quran_pane_body_and_max_scroll(QuranPaneKind::Tafsir, (jx, jy, jw, jh), &surah, s);
             let (cards, _) = self.build_tafsir_cards(&surah, jw, body_y, s);
-            let target_idx = surah.tafsir_group_start(sel_idx, self.quran_lang == QuranLang::Bn);
+            let target_idx = surah.tafsir_group_start(sel_idx, self.quran.lang == QuranLang::Bn);
             if let Some(card) = cards.iter().find(|c| c.ayah_idx == target_idx) {
                 let rel_y = (card.y - body_y).max(0) as f32;
-                if rel_y < self.quran_tj_scroll || rel_y + card.h as f32 > self.quran_tj_scroll + body_h as f32 {
-                    self.quran_tj_scroll = (rel_y - 8.0 * s).clamp(0.0, max_scroll);
+                if rel_y < self.quran.tj_scroll || rel_y + card.h as f32 > self.quran.tj_scroll + body_h as f32 {
+                    self.quran.tj_scroll = (rel_y - 8.0 * s).clamp(0.0, max_scroll);
                 }
             }
-            self.quran_tj_scroll = self.quran_tj_scroll.clamp(0.0, max_scroll);
+            self.quran.tj_scroll = self.quran.tj_scroll.clamp(0.0, max_scroll);
         }
     }
 
@@ -746,20 +746,20 @@ impl<'a> PdfViewerApp<'a> {
         match splitter {
             QuranSplitter::Sidebar => {
                 let new_w_px = (px as f32 - cx as f32).clamp(190.0 * s, (avail_w as f32 * 0.44).max(200.0 * s));
-                self.quran_sidebar_w = (new_w_px / s).clamp(190.0, 520.0);
+                self.quran.sidebar_w = (new_w_px / s).clamp(190.0, 520.0);
             }
             QuranSplitter::ArabicVertical => {
                 let bar_h = (42.0 * s).round() as i32;
                 let top_y = top_bars_h as i32 + pad + bar_h + (8.0 * s).round() as i32;
                 let rem_h = (avail_h as i32 - bar_h - (8.0 * s).round() as i32).max(200) as f32;
                 let frac = ((py as f32 - top_y as f32) / rem_h).clamp(0.18, 0.72);
-                self.quran_arabic_frac = frac;
+                self.quran.arabic_frac = frac;
             }
             QuranSplitter::PanesHorizontal => {
                 let lay = self.layout_quran_landing(win_w, win_h, top_bars_h, status_bar_h, sf);
                 let (rx, _, rw, _) = lay.right_workspace;
                 let ratio = ((px as f32 - rx as f32) / (rw.max(1) as f32)).clamp(0.24, 0.76);
-                self.quran_split_ratio = ratio;
+                self.quran.split_ratio = ratio;
             }
             QuranSplitter::Scrollbar(target) => {
                 let lay = self.layout_quran_landing(win_w, win_h, top_bars_h, status_bar_h, sf);
@@ -778,19 +778,19 @@ impl<'a> PdfViewerApp<'a> {
                     QuranScrollTarget::Arabic => {
                         if let (Some(rect), Some(surah)) = (lay.arabic_rect, self.active_surah()) {
                             let (body_y, body_h, max_s) = self.quran_pane_body_and_max_scroll(QuranPaneKind::Arabic, rect, surah, s);
-                            self.quran_ar_scroll = scroll_from_y(body_y, body_h, max_s);
+                            self.quran.ar_scroll = scroll_from_y(body_y, body_h, max_s);
                         }
                     }
                     QuranScrollTarget::Translation => {
                         if let (Some(rect), Some(surah)) = (lay.trans_rect, self.active_surah()) {
                             let (body_y, body_h, max_s) = self.quran_pane_body_and_max_scroll(QuranPaneKind::Translation, rect, surah, s);
-                            self.quran_tr_scroll = scroll_from_y(body_y, body_h, max_s);
+                            self.quran.tr_scroll = scroll_from_y(body_y, body_h, max_s);
                         }
                     }
                     QuranScrollTarget::Tafsir => {
                         if let (Some(rect), Some(surah)) = (lay.tafsir_rect, self.active_surah()) {
                             let (body_y, body_h, max_s) = self.quran_pane_body_and_max_scroll(QuranPaneKind::Tafsir, rect, surah, s);
-                            self.quran_tj_scroll = scroll_from_y(body_y, body_h, max_s);
+                            self.quran.tj_scroll = scroll_from_y(body_y, body_h, max_s);
                         }
                     }
                     QuranScrollTarget::Library => {
@@ -799,9 +799,9 @@ impl<'a> PdfViewerApp<'a> {
                             let area_h = lh.saturating_sub((56.0 * s).round() as u32) as i32;
                             let card_h = (104.0 * s).round() as i32;
                             let card_gap = (8.0 * s).round() as i32;
-                            let total_h = (self.vault_data.quran_bookmarks.len() as f32) * ((card_h + card_gap) as f32);
+                            let total_h = (self.vault.data.quran_bookmarks.len() as f32) * ((card_h + card_gap) as f32);
                             let max_s = (total_h - area_h.max(1) as f32).max(0.0);
-                            self.quran_lib_scroll = scroll_from_y(area_y, area_h, max_s);
+                            self.quran.lib_scroll = scroll_from_y(area_y, area_h, max_s);
                         }
                     }
                 }
@@ -829,7 +829,7 @@ impl<'a> PdfViewerApp<'a> {
         let gap = (8.0 * s).round() as i32;
 
         // Left sidebar split into 2 cards (Drop Zone + Recent Files)
-        let left_w = (self.quran_sidebar_w * s)
+        let left_w = (self.quran.sidebar_w * s)
             .clamp(190.0 * s, (avail_w as f32 * 0.44).max(200.0 * s))
             .round() as u32;
         let drop_h = ((avail_h as i32 - gap) as f32 * 0.48).round().max(175.0 * s) as u32;
@@ -969,7 +969,7 @@ impl<'a> PdfViewerApp<'a> {
         let mut panes_h_splitter_rect = None;
         let mut library_rect = None;
 
-        if self.quran_show_library {
+        if self.quran.show_library {
             library_rect = Some((rx, body_top, rw, body_rem_h));
             hits.push(QuranHitBox {
                 x: rx + (14.0 * s).round() as i32,
@@ -991,7 +991,7 @@ impl<'a> PdfViewerApp<'a> {
             });
             let card_h = (104.0 * s).round() as i32;
             let card_gap = (8.0 * s).round() as i32;
-            let total_h = (self.vault_data.quran_bookmarks.len() as f32) * ((card_h + card_gap) as f32);
+            let total_h = (self.vault.data.quran_bookmarks.len() as f32) * ((card_h + card_gap) as f32);
             if total_h > area_h as f32 + 2.0 && area_h >= 16 {
                 let sb_w = (16.0 * s).round().max(12.0) as u32;
                 hits.push(QuranHitBox {
@@ -1003,9 +1003,9 @@ impl<'a> PdfViewerApp<'a> {
                 });
             }
         } else {
-            let slot0 = self.quran_pane_slots[0];
-            let slot1 = self.quran_pane_slots[1];
-            let slot2 = self.quran_pane_slots[2];
+            let slot0 = self.quran.pane_slots[0];
+            let slot1 = self.quran.pane_slots[1];
+            let slot2 = self.quran.pane_slots[2];
             let vis0 = self.is_quran_pane_visible(slot0);
             let vis1 = self.is_quran_pane_visible(slot1);
             let vis2 = self.is_quran_pane_visible(slot2);
@@ -1058,7 +1058,7 @@ impl<'a> PdfViewerApp<'a> {
 
             if vis0 {
                 let top_h = if any_bottom {
-                    ((body_rem_h as f32 * self.quran_arabic_frac)
+                    ((body_rem_h as f32 * self.quran.arabic_frac)
                         .clamp(130.0 * s, (body_rem_h as f32 - 140.0 * s).max(130.0 * s)))
                     .round() as u32
                 } else {
@@ -1171,7 +1171,7 @@ impl<'a> PdfViewerApp<'a> {
                 match (vis1, vis2) {
                     (true, true) => {
                         let v_split_w = (10.0 * s).round() as u32;
-                        let left_w = ((rw.saturating_sub(v_split_w) as f32 * self.quran_split_ratio)
+                        let left_w = ((rw.saturating_sub(v_split_w) as f32 * self.quran.split_ratio)
                             .clamp(160.0 * s, (rw.saturating_sub(v_split_w) as f32 - 160.0 * s).max(160.0 * s)))
                         .round() as u32;
                         let sp_x = rx + left_w as i32;
@@ -1198,11 +1198,11 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         // Scrollable Surah Dropdown Overlay (37 Surahs)
-        if self.quran_dropdown_open {
+        if self.quran.dropdown_open {
             let item_h = (25.0 * s).round() as i32;
-            let visible = 12usize.min(self.quran_surahs.len());
-            let max_start = self.quran_surahs.len().saturating_sub(visible);
-            let start = self.quran_dropdown_scroll.min(max_start);
+            let visible = 12usize.min(self.quran.surahs.len());
+            let max_start = self.quran.surahs.len().saturating_sub(visible);
+            let start = self.quran.dropdown_scroll.min(max_start);
             let dd_x = rx + inner_pad;
             let dd_y = ctrl_y + ctrl_h as i32 + 4;
             let dd_menu_w = dd_w.max((260.0 * s).round() as u32);
@@ -1249,7 +1249,7 @@ impl<'a> PdfViewerApp<'a> {
         let s = sf as f32;
 
         // 1. Dropdown overlay takes highest priority
-        if self.quran_dropdown_open {
+        if self.quran.dropdown_open {
             for h in lay.hits.iter().rev() {
                 if matches!(h.hit, UiHit::Quran(QuranHit::SurahOption(_))) && pt_in(px, py, h.x, h.y, h.w, h.h) {
                     return Some(h.hit);
@@ -1265,7 +1265,7 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         // 2. Bookmark Library card clicks
-        if self.quran_show_library {
+        if self.quran.show_library {
             if let Some((lx, ly, lw, lh)) = lay.library_rect {
                 let area_x = lx + (14.0 * s).round() as i32;
                 let area_y = ly + (46.0 * s).round() as i32;
@@ -1274,8 +1274,8 @@ impl<'a> PdfViewerApp<'a> {
                 if pt_in(px, py, area_x, area_y, area_w, area_h) {
                     let card_h = (104.0 * s).round() as i32;
                     let card_gap = (8.0 * s).round() as i32;
-                    let mut by = area_y - self.quran_lib_scroll.max(0.0) as i32;
-                    for idx in 0..self.vault_data.quran_bookmarks.len() {
+                    let mut by = area_y - self.quran.lib_scroll.max(0.0) as i32;
+                    for idx in 0..self.vault.data.quran_bookmarks.len() {
                         if pt_in(px, py, area_x, by, area_w, card_h as u32) {
                             if px >= (area_x + area_w as i32 - (84.0 * s).round() as i32) as f64 {
                                 return Some(UiHit::Quran(QuranHit::RemoveBookmark(idx)));
@@ -1307,7 +1307,7 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         // 4. Per-ayah clicks inside Arabic, Translation, and Tafsir panes
-        if !self.quran_show_library {
+        if !self.quran.show_library {
             if let Some(surah) = self.active_surah() {
                 let hdr_h = (32.0 * s).round() as i32;
                 let foot_h = (24.0 * s).round() as i32;
@@ -1332,7 +1332,7 @@ impl<'a> PdfViewerApp<'a> {
                             0
                         };
                         let max_scroll = (content_h as f32 - body_h.max(1) as f32).max(0.0);
-                        let shift_y = body_y + v_off + bismillah_h - self.quran_ar_scroll.clamp(0.0, max_scroll) as i32;
+                        let shift_y = body_y + v_off + bismillah_h - self.quran.ar_scroll.clamp(0.0, max_scroll) as i32;
                         for mut seg in probe_segs {
                             seg.y += shift_y;
                             if pt_in(px, py, seg.x - 4, seg.y, seg.w + 8, seg.h) {
@@ -1348,7 +1348,7 @@ impl<'a> PdfViewerApp<'a> {
                     if pt_in(px, py, tx, body_y, tw, body_h) {
                         let (cards, total_h) = self.build_translation_cards(surah, tw, body_y, s);
                         let max_s = (total_h.max(0) as f32 - body_h.max(1) as f32).max(0.0);
-                        let scroll_off = self.quran_tr_scroll.clamp(0.0, max_s) as i32;
+                        let scroll_off = self.quran.tr_scroll.clamp(0.0, max_s) as i32;
                         for mut c in cards {
                             c.y -= scroll_off;
                             if pt_in(px, py, tx + (10.0 * s).round() as i32, c.y, tw.saturating_sub((24.0 * s).round() as u32), c.h) {
@@ -1364,7 +1364,7 @@ impl<'a> PdfViewerApp<'a> {
                     if pt_in(px, py, jx, body_y, jw, body_h) {
                         let (cards, total_h) = self.build_tafsir_cards(surah, jw, body_y, s);
                         let max_s = (total_h.max(0) as f32 - body_h.max(1) as f32).max(0.0);
-                        let scroll_off = self.quran_tj_scroll.clamp(0.0, max_s) as i32;
+                        let scroll_off = self.quran.tj_scroll.clamp(0.0, max_s) as i32;
                         for mut c in cards {
                             c.y -= scroll_off;
                             if pt_in(px, py, jx + (10.0 * s).round() as i32, c.y, jw.saturating_sub((24.0 * s).round() as u32), c.h) {
@@ -1389,161 +1389,161 @@ impl<'a> PdfViewerApp<'a> {
         self.ensure_quran_loaded();
         match hit {
             QuranHit::SurahDropdown => {
-                self.quran_dropdown_open = !self.quran_dropdown_open;
-                if self.quran_dropdown_open {
-                    if let Some(pos) = self.quran_surahs.iter().position(|s| s.num == self.quran_active_surah) {
-                        let max_start = self.quran_surahs.len().saturating_sub(12);
-                        self.quran_dropdown_scroll = pos.saturating_sub(4).min(max_start);
+                self.quran.dropdown_open = !self.quran.dropdown_open;
+                if self.quran.dropdown_open {
+                    if let Some(pos) = self.quran.surahs.iter().position(|s| s.num == self.quran.active_surah) {
+                        let max_start = self.quran.surahs.len().saturating_sub(12);
+                        self.quran.dropdown_scroll = pos.saturating_sub(4).min(max_start);
                     }
                 }
             }
             QuranHit::SurahOption(idx) => {
-                if let Some(s) = self.quran_surahs.get(idx) {
-                    self.quran_active_surah = s.num;
-                    self.quran_selected_ayah = 0;
-                    self.quran_ar_scroll = 0.0;
-                    self.quran_tr_scroll = 0.0;
-                    self.quran_tj_scroll = 0.0;
-                    self.quran_show_library = false;
+                if let Some(s) = self.quran.surahs.get(idx) {
+                    self.quran.active_surah = s.num;
+                    self.quran.selected_ayah = 0;
+                    self.quran.ar_scroll = 0.0;
+                    self.quran.tr_scroll = 0.0;
+                    self.quran.tj_scroll = 0.0;
+                    self.quran.show_library = false;
                 }
-                self.quran_dropdown_open = false;
+                self.quran.dropdown_open = false;
             }
             QuranHit::Lang(lang) => {
-                self.quran_lang = lang;
-                self.quran_tr_scroll = 0.0;
-                self.quran_tj_scroll = 0.0;
+                self.quran.lang = lang;
+                self.quran.tr_scroll = 0.0;
+                self.quran.tj_scroll = 0.0;
             }
             QuranHit::Random => {
-                if !self.quran_surahs.is_empty() {
+                if !self.quran.surahs.is_empty() {
                     let nanos = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.subsec_nanos() as usize)
                         .unwrap_or(7);
-                    let mut idx = nanos % self.quran_surahs.len();
-                    if self.quran_surahs[idx].num == self.quran_active_surah {
-                        idx = (idx + 1) % self.quran_surahs.len();
+                    let mut idx = nanos % self.quran.surahs.len();
+                    if self.quran.surahs[idx].num == self.quran.active_surah {
+                        idx = (idx + 1) % self.quran.surahs.len();
                     }
-                    self.quran_active_surah = self.quran_surahs[idx].num;
-                    self.quran_selected_ayah = 0;
-                    self.quran_ar_scroll = 0.0;
-                    self.quran_tr_scroll = 0.0;
-                    self.quran_tj_scroll = 0.0;
-                    self.quran_show_library = false;
+                    self.quran.active_surah = self.quran.surahs[idx].num;
+                    self.quran.selected_ayah = 0;
+                    self.quran.ar_scroll = 0.0;
+                    self.quran.tr_scroll = 0.0;
+                    self.quran.tj_scroll = 0.0;
+                    self.quran.show_library = false;
                 }
             }
             QuranHit::ToggleLibrary => {
-                self.quran_show_library = !self.quran_show_library;
-                self.quran_dropdown_open = false;
+                self.quran.show_library = !self.quran.show_library;
+                self.quran.dropdown_open = false;
             }
             QuranHit::BackToReader => {
-                self.quran_show_library = false;
+                self.quran.show_library = false;
             }
             QuranHit::ArabicSize(delta) => {
-                self.quran_arabic_size = (self.quran_arabic_size + delta as f32 * 2.0).clamp(14.0, 34.0);
+                self.quran.arabic_size = (self.quran.arabic_size + delta as f32 * 2.0).clamp(14.0, 34.0);
             }
             QuranHit::PrevAyah => {
-                if self.quran_selected_ayah > 0 {
-                    self.quran_selected_ayah -= 1;
-                    self.quran_pending_sync_scroll = true;
+                if self.quran.selected_ayah > 0 {
+                    self.quran.selected_ayah -= 1;
+                    self.quran.pending_sync_scroll = true;
                 }
             }
             QuranHit::NextAyah => {
                 let max_idx = self.active_surah().map(|s| s.ayahs.len().saturating_sub(1)).unwrap_or(0);
-                if self.quran_selected_ayah < max_idx {
-                    self.quran_selected_ayah += 1;
-                    self.quran_pending_sync_scroll = true;
+                if self.quran.selected_ayah < max_idx {
+                    self.quran.selected_ayah += 1;
+                    self.quran.pending_sync_scroll = true;
                 }
             }
             QuranHit::SelectAyah(idx) => {
-                self.quran_selected_ayah = idx;
-                self.quran_pending_sync_scroll = true;
-                self.quran_dropdown_open = false;
+                self.quran.selected_ayah = idx;
+                self.quran.pending_sync_scroll = true;
+                self.quran.dropdown_open = false;
             }
             QuranHit::ReturnToday => {
-                self.quran_active_surah = self.daily_pick_num();
-                self.quran_selected_ayah = 0;
-                self.quran_ar_scroll = 0.0;
-                self.quran_tr_scroll = 0.0;
-                self.quran_tj_scroll = 0.0;
-                self.quran_show_library = false;
+                self.quran.active_surah = self.daily_pick_num();
+                self.quran.selected_ayah = 0;
+                self.quran.ar_scroll = 0.0;
+                self.quran.tr_scroll = 0.0;
+                self.quran.tj_scroll = 0.0;
+                self.quran.show_library = false;
             }
             QuranHit::ToggleArabic => {
-                self.quran_show_arabic = !self.quran_show_arabic;
-                if !self.quran_show_arabic && !self.quran_show_trans && !self.quran_show_tafsir {
-                    self.quran_show_trans = true;
+                self.quran.show_arabic = !self.quran.show_arabic;
+                if !self.quran.show_arabic && !self.quran.show_trans && !self.quran.show_tafsir {
+                    self.quran.show_trans = true;
                 }
             }
             QuranHit::ToggleTrans => {
-                self.quran_show_trans = !self.quran_show_trans;
-                if !self.quran_show_arabic && !self.quran_show_trans && !self.quran_show_tafsir {
-                    self.quran_show_arabic = true;
+                self.quran.show_trans = !self.quran.show_trans;
+                if !self.quran.show_arabic && !self.quran.show_trans && !self.quran.show_tafsir {
+                    self.quran.show_arabic = true;
                 }
             }
             QuranHit::ToggleTafsir => {
-                self.quran_show_tafsir = !self.quran_show_tafsir;
-                if !self.quran_show_arabic && !self.quran_show_trans && !self.quran_show_tafsir {
-                    self.quran_show_arabic = true;
+                self.quran.show_tafsir = !self.quran.show_tafsir;
+                if !self.quran.show_arabic && !self.quran.show_trans && !self.quran.show_tafsir {
+                    self.quran.show_arabic = true;
                 }
             }
             QuranHit::RefreshRecent => {
                 self.recent_files.retain(|p| p.exists());
             }
             QuranHit::DragSplitter(sp) => {
-                self.quran_drag_splitter = Some(sp);
+                self.quran.drag_splitter = Some(sp);
             }
             QuranHit::DragScrollbar(target) => {
-                self.quran_drag_splitter = Some(QuranSplitter::Scrollbar(target));
-                self.quran_dropdown_open = false;
+                self.quran.drag_splitter = Some(QuranSplitter::Scrollbar(target));
+                self.quran.dropdown_open = false;
                 match target {
-                    QuranScrollTarget::Arabic => self.quran_active_pane = QuranPaneKind::Arabic,
-                    QuranScrollTarget::Translation => self.quran_active_pane = QuranPaneKind::Translation,
-                    QuranScrollTarget::Tafsir => self.quran_active_pane = QuranPaneKind::Tafsir,
+                    QuranScrollTarget::Arabic => self.quran.active_pane = QuranPaneKind::Arabic,
+                    QuranScrollTarget::Translation => self.quran.active_pane = QuranPaneKind::Translation,
+                    QuranScrollTarget::Tafsir => self.quran.active_pane = QuranPaneKind::Tafsir,
                     QuranScrollTarget::Library => {}
                 }
             }
             QuranHit::ToggleBookmarkSelected => {
-                let key = (self.quran_active_surah, (self.quran_selected_ayah + 1) as u16);
-                if let Some(pos) = self.vault_data.quran_bookmarks.iter().position(|k| *k == key) {
-                    self.vault_data.quran_bookmarks.remove(pos);
+                let key = (self.quran.active_surah, (self.quran.selected_ayah + 1) as u16);
+                if let Some(pos) = self.vault.data.quran_bookmarks.iter().position(|k| *k == key) {
+                    self.vault.data.quran_bookmarks.remove(pos);
                 } else {
-                    self.vault_data.quran_bookmarks.push(key);
+                    self.vault.data.quran_bookmarks.push(key);
                 }
                 self.save_vault();
             }
             QuranHit::OpenBookmark(idx) => {
-                if let Some(&(s_num, a_num)) = self.vault_data.quran_bookmarks.get(idx) {
-                    self.quran_active_surah = s_num;
-                    self.quran_selected_ayah = a_num.saturating_sub(1) as usize;
-                    self.quran_show_library = false;
-                    self.quran_pending_sync_scroll = true;
+                if let Some(&(s_num, a_num)) = self.vault.data.quran_bookmarks.get(idx) {
+                    self.quran.active_surah = s_num;
+                    self.quran.selected_ayah = a_num.saturating_sub(1) as usize;
+                    self.quran.show_library = false;
+                    self.quran.pending_sync_scroll = true;
                 }
             }
             QuranHit::RemoveBookmark(idx) => {
-                if idx < self.vault_data.quran_bookmarks.len() {
-                    self.vault_data.quran_bookmarks.remove(idx);
+                if idx < self.vault.data.quran_bookmarks.len() {
+                    self.vault.data.quran_bookmarks.remove(idx);
                     self.save_vault();
                 }
             }
             QuranHit::ArabicScroll => {
-                self.quran_active_pane = QuranPaneKind::Arabic;
-                self.quran_dropdown_open = false;
+                self.quran.active_pane = QuranPaneKind::Arabic;
+                self.quran.dropdown_open = false;
             }
             QuranHit::TransScroll => {
-                self.quran_active_pane = QuranPaneKind::Translation;
-                self.quran_dropdown_open = false;
+                self.quran.active_pane = QuranPaneKind::Translation;
+                self.quran.dropdown_open = false;
             }
             QuranHit::TafsirScroll => {
-                self.quran_active_pane = QuranPaneKind::Tafsir;
-                self.quran_dropdown_open = false;
+                self.quran.active_pane = QuranPaneKind::Tafsir;
+                self.quran.dropdown_open = false;
             }
             QuranHit::LibraryScroll => {
-                self.quran_dropdown_open = false;
+                self.quran.dropdown_open = false;
             }
             QuranHit::SwapPaneSlot(kind, target_slot) => {
                 if target_slot < 3 {
-                    if let Some(cur_slot) = self.quran_pane_slots.iter().position(|&k| k == kind) {
+                    if let Some(cur_slot) = self.quran.pane_slots.iter().position(|&k| k == kind) {
                         if cur_slot != target_slot {
-                            self.quran_pane_slots.swap(cur_slot, target_slot);
+                            self.quran.pane_slots.swap(cur_slot, target_slot);
                             self.save_session_to_ini();
                         }
                     }
@@ -1563,25 +1563,25 @@ impl<'a> PdfViewerApp<'a> {
         status_bar_h: u32,
         sf: f64,
     ) {
-        if self.quran_show_library {
+        if self.quran.show_library {
             return;
         }
         let lay = self.layout_quran_landing(win_w, win_h, top_bars_h, status_bar_h, sf);
         if let Some((ax, ay, aw, ah)) = lay.arabic_rect {
             if pt_in(px, py, ax, ay, aw, ah) {
-                self.quran_active_pane = QuranPaneKind::Arabic;
+                self.quran.active_pane = QuranPaneKind::Arabic;
                 return;
             }
         }
         if let Some((tx, ty, tw, th)) = lay.trans_rect {
             if pt_in(px, py, tx, ty, tw, th) {
-                self.quran_active_pane = QuranPaneKind::Translation;
+                self.quran.active_pane = QuranPaneKind::Translation;
                 return;
             }
         }
         if let Some((jx, jy, jw, jh)) = lay.tafsir_rect {
             if pt_in(px, py, jx, jy, jw, jh) {
-                self.quran_active_pane = QuranPaneKind::Tafsir;
+                self.quran.active_pane = QuranPaneKind::Tafsir;
             }
         }
     }
@@ -1599,14 +1599,14 @@ impl<'a> PdfViewerApp<'a> {
     ) -> bool {
         let lay = self.layout_quran_landing(win_w, win_h, top_bars_h, status_bar_h, sf);
         let s = sf as f32;
-        if self.quran_dropdown_open {
+        if self.quran.dropdown_open {
             for h in &lay.hits {
                 if matches!(h.hit, UiHit::Quran(QuranHit::SurahOption(_))) && pt_in(px, py, h.x, h.y, h.w, h.h) {
-                    let max_start = self.quran_surahs.len().saturating_sub(12);
+                    let max_start = self.quran.surahs.len().saturating_sub(12);
                     if delta_y < 0.0 {
-                        self.quran_dropdown_scroll = (self.quran_dropdown_scroll + 2).min(max_start);
+                        self.quran.dropdown_scroll = (self.quran.dropdown_scroll + 2).min(max_start);
                     } else if delta_y > 0.0 {
-                        self.quran_dropdown_scroll = self.quran_dropdown_scroll.saturating_sub(2);
+                        self.quran.dropdown_scroll = self.quran.dropdown_scroll.saturating_sub(2);
                     }
                     self.request_redraw();
                     return true;
@@ -1618,36 +1618,36 @@ impl<'a> PdfViewerApp<'a> {
         let surah_opt = self.active_surah().cloned();
         if let Some((ax, ay, aw, ah)) = lay.arabic_rect {
             if pt_in(px, py, ax, ay, aw, ah) {
-                self.quran_active_pane = QuranPaneKind::Arabic;
+                self.quran.active_pane = QuranPaneKind::Arabic;
                 let max_s = surah_opt
                     .as_ref()
                     .map(|su| self.quran_pane_body_and_max_scroll(QuranPaneKind::Arabic, (ax, ay, aw, ah), su, s).2)
                     .unwrap_or(0.0);
-                self.quran_ar_scroll = (self.quran_ar_scroll + step).clamp(0.0, max_s);
+                self.quran.ar_scroll = (self.quran.ar_scroll + step).clamp(0.0, max_s);
                 self.request_redraw();
                 return true;
             }
         }
         if let Some((tx, ty, tw, th)) = lay.trans_rect {
             if pt_in(px, py, tx, ty, tw, th) {
-                self.quran_active_pane = QuranPaneKind::Translation;
+                self.quran.active_pane = QuranPaneKind::Translation;
                 let max_s = surah_opt
                     .as_ref()
                     .map(|su| self.quran_pane_body_and_max_scroll(QuranPaneKind::Translation, (tx, ty, tw, th), su, s).2)
                     .unwrap_or(0.0);
-                self.quran_tr_scroll = (self.quran_tr_scroll + step).clamp(0.0, max_s);
+                self.quran.tr_scroll = (self.quran.tr_scroll + step).clamp(0.0, max_s);
                 self.request_redraw();
                 return true;
             }
         }
         if let Some((jx, jy, jw, jh)) = lay.tafsir_rect {
             if pt_in(px, py, jx, jy, jw, jh) {
-                self.quran_active_pane = QuranPaneKind::Tafsir;
+                self.quran.active_pane = QuranPaneKind::Tafsir;
                 let max_s = surah_opt
                     .as_ref()
                     .map(|su| self.quran_pane_body_and_max_scroll(QuranPaneKind::Tafsir, (jx, jy, jw, jh), su, s).2)
                     .unwrap_or(0.0);
-                self.quran_tj_scroll = (self.quran_tj_scroll + step).clamp(0.0, max_s);
+                self.quran.tj_scroll = (self.quran.tj_scroll + step).clamp(0.0, max_s);
                 self.request_redraw();
                 return true;
             }
@@ -1657,9 +1657,9 @@ impl<'a> PdfViewerApp<'a> {
                 let area_h = lh.saturating_sub((56.0 * s).round() as u32) as f32;
                 let card_h = (104.0 * s).round() as i32;
                 let card_gap = (8.0 * s).round() as i32;
-                let total_h = (self.vault_data.quran_bookmarks.len() as f32) * ((card_h + card_gap) as f32);
+                let total_h = (self.vault.data.quran_bookmarks.len() as f32) * ((card_h + card_gap) as f32);
                 let max_s = (total_h - area_h).max(0.0);
-                self.quran_lib_scroll = (self.quran_lib_scroll + step).clamp(0.0, max_s);
+                self.quran.lib_scroll = (self.quran.lib_scroll + step).clamp(0.0, max_s);
                 self.request_redraw();
                 return true;
             }
@@ -1696,21 +1696,21 @@ impl<'a> PdfViewerApp<'a> {
             return false;
         }
         let s = sf as f32;
-        if self.quran_dropdown_open {
+        if self.quran.dropdown_open {
             match logical_key {
                 Key::Named(NamedKey::Escape) => {
-                    self.quran_dropdown_open = false;
+                    self.quran.dropdown_open = false;
                     self.request_redraw();
                     return true;
                 }
                 Key::Named(NamedKey::ArrowDown) => {
-                    let max_start = self.quran_surahs.len().saturating_sub(12);
-                    self.quran_dropdown_scroll = (self.quran_dropdown_scroll + 1).min(max_start);
+                    let max_start = self.quran.surahs.len().saturating_sub(12);
+                    self.quran.dropdown_scroll = (self.quran.dropdown_scroll + 1).min(max_start);
                     self.request_redraw();
                     return true;
                 }
                 Key::Named(NamedKey::ArrowUp) => {
-                    self.quran_dropdown_scroll = self.quran_dropdown_scroll.saturating_sub(1);
+                    self.quran.dropdown_scroll = self.quran.dropdown_scroll.saturating_sub(1);
                     self.request_redraw();
                     return true;
                 }
@@ -1719,8 +1719,8 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         if let Key::Named(NamedKey::Escape) = logical_key {
-            if self.quran_show_library {
-                self.quran_show_library = false;
+            if self.quran.show_library {
+                self.quran.show_library = false;
                 self.request_redraw();
                 return true;
             }
@@ -1728,12 +1728,12 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         let lay = self.layout_quran_landing(win_w, win_h, top_bars_h, status_bar_h, sf);
-        if self.quran_show_library {
+        if self.quran.show_library {
             if let Some((_, _, _, lh)) = lay.library_rect {
                 let area_h = lh.saturating_sub((56.0 * s).round() as u32) as f32;
                 let card_h = (104.0 * s).round() as i32;
                 let card_gap = (8.0 * s).round() as i32;
-                let total_h = (self.vault_data.quran_bookmarks.len() as f32) * ((card_h + card_gap) as f32);
+                let total_h = (self.vault.data.quran_bookmarks.len() as f32) * ((card_h + card_gap) as f32);
                 let max_s = (total_h - area_h).max(0.0);
                 let line_step = 48.0 * s;
                 let page_step = (area_h - 48.0 * s).max(line_step);
@@ -1743,19 +1743,19 @@ impl<'a> PdfViewerApp<'a> {
                     Key::Named(NamedKey::PageDown | NamedKey::Space) => Some(page_step),
                     Key::Named(NamedKey::PageUp) => Some(-page_step),
                     Key::Named(NamedKey::Home) => {
-                        self.quran_lib_scroll = 0.0;
+                        self.quran.lib_scroll = 0.0;
                         self.request_redraw();
                         return true;
                     }
                     Key::Named(NamedKey::End) => {
-                        self.quran_lib_scroll = max_s;
+                        self.quran.lib_scroll = max_s;
                         self.request_redraw();
                         return true;
                     }
                     _ => None,
                 };
                 if let Some(d) = delta {
-                    self.quran_lib_scroll = (self.quran_lib_scroll + d).clamp(0.0, max_s);
+                    self.quran.lib_scroll = (self.quran.lib_scroll + d).clamp(0.0, max_s);
                     self.request_redraw();
                     return true;
                 }
@@ -1766,18 +1766,18 @@ impl<'a> PdfViewerApp<'a> {
         // Previous / Next Ayah with Left / Right arrow keys
         match logical_key {
             Key::Named(NamedKey::ArrowLeft) => {
-                if self.quran_selected_ayah > 0 {
-                    self.quran_selected_ayah -= 1;
-                    self.quran_pending_sync_scroll = true;
+                if self.quran.selected_ayah > 0 {
+                    self.quran.selected_ayah -= 1;
+                    self.quran.pending_sync_scroll = true;
                     self.request_redraw();
                 }
                 return true;
             }
             Key::Named(NamedKey::ArrowRight) => {
                 let max_idx = self.active_surah().map(|su| su.ayahs.len().saturating_sub(1)).unwrap_or(0);
-                if self.quran_selected_ayah < max_idx {
-                    self.quran_selected_ayah += 1;
-                    self.quran_pending_sync_scroll = true;
+                if self.quran.selected_ayah < max_idx {
+                    self.quran.selected_ayah += 1;
+                    self.quran.pending_sync_scroll = true;
                     self.request_redraw();
                 }
                 return true;
@@ -1789,10 +1789,10 @@ impl<'a> PdfViewerApp<'a> {
             return false;
         };
         let target_pane = [
-            self.quran_active_pane,
-            self.quran_pane_slots[0],
-            self.quran_pane_slots[1],
-            self.quran_pane_slots[2],
+            self.quran.active_pane,
+            self.quran.pane_slots[0],
+            self.quran.pane_slots[1],
+            self.quran.pane_slots[2],
         ]
         .into_iter()
         .find(|&p| match p {
@@ -1817,9 +1817,9 @@ impl<'a> PdfViewerApp<'a> {
         // Keep ~1.5 lines overlapping so boundary sentences remain visible across PageDown/PageUp
         let page_step = (body_h as f32 - line_step * 1.5).max(line_step);
         let scroll_ref = match pane {
-            QuranPaneKind::Arabic => &mut self.quran_ar_scroll,
-            QuranPaneKind::Translation => &mut self.quran_tr_scroll,
-            QuranPaneKind::Tafsir => &mut self.quran_tj_scroll,
+            QuranPaneKind::Arabic => &mut self.quran.ar_scroll,
+            QuranPaneKind::Translation => &mut self.quran.tr_scroll,
+            QuranPaneKind::Tafsir => &mut self.quran.tj_scroll,
         };
         match logical_key {
             Key::Named(NamedKey::ArrowDown) => {
@@ -1881,6 +1881,36 @@ impl<'a> PdfViewerApp<'a> {
         let q_body_sz = self.quran_body_px(s);
         let q_body_lh = (q_body_sz * 1.52).round().max(16.0) as i32;
 
+        let daily_num = self.daily_pick_num();
+        let active_surah = self.active_surah();
+
+        self.draw_quran_left_sidebar(
+            buffer, buf_w, buf_h, &lay, &pal, s, title_sz, body_sz, small_sz, tiny_sz,
+        );
+        self.draw_quran_control_bar(
+            buffer, buf_w, buf_h, &lay, &pal, s, small_sz, tiny_sz, daily_num, active_surah,
+        );
+        self.draw_quran_workspace_body(
+            buffer, buf_w, buf_h, &lay, &pal, s, body_sz, small_sz, tiny_sz, ar_sz,
+            q_body_sz, q_body_lh, active_surah,
+        );
+        self.draw_quran_surah_dropdown(buffer, buf_w, buf_h, &lay, &pal, s, small_sz);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_quran_left_sidebar(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        lay: &QuranLayout,
+        pal: &DashboardPalette,
+        s: f32,
+        title_sz: f32,
+        body_sz: f32,
+        small_sz: f32,
+        tiny_sz: f32,
+    ) {
         // =====================================================================
         // 1. LEFT SIDEBAR (2 separate cards: Drop Zone + Recent Files)
         // =====================================================================
@@ -1988,12 +2018,28 @@ impl<'a> PdfViewerApp<'a> {
 
         // Sidebar Vertical Splitter Handle
         let (sx, sy, sw, sh) = lay.sidebar_splitter_rect;
-        let sb_active = self.quran_drag_splitter == Some(QuranSplitter::Sidebar)
+        let sb_active = self.quran.drag_splitter == Some(QuranSplitter::Sidebar)
             || self.hovered_widget == Some(UiHit::Quran(QuranHit::DragSplitter(QuranSplitter::Sidebar)));
         let grip_col = if sb_active { pal.accent } else { pal.border };
         let grip_h = if sb_active { (44.0 * s).round() as u32 } else { (28.0 * s).round() as u32 };
         fill_rounded_rect(buffer, buf_w, buf_h, sx + (sw as i32 / 2) - 1, sy + ((sh.saturating_sub(grip_h)) / 2) as i32, 3, grip_h, 1.5, grip_col);
 
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_quran_control_bar(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        lay: &QuranLayout,
+        pal: &DashboardPalette,
+        s: f32,
+        small_sz: f32,
+        tiny_sz: f32,
+        daily_num: u8,
+        active_surah: Option<&QuranSurah>,
+    ) {
         // =====================================================================
         // 2. RIGHT WORKSPACE — ROW 1: UNIFIED SINGLE-LINE TOP CONTROL BAR
         // =====================================================================
@@ -2001,8 +2047,6 @@ impl<'a> PdfViewerApp<'a> {
         fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, 8.0, pal.card);
         stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, 8.0, pal.border);
 
-        let daily_num = self.daily_pick_num();
-        let active_surah = self.active_surah();
         let ctrl_text_y_off = (7.0 * s).round() as i32;
 
         // Surah Dropdown
@@ -2028,8 +2072,8 @@ impl<'a> PdfViewerApp<'a> {
             fill_rounded_rect(buffer, buf_w, buf_h, grp_x, prev_b.y, grp_w, prev_b.h, 6.0, pal.card_inner);
             stroke_rounded_rect(buffer, buf_w, buf_h, grp_x, prev_b.y, grp_w, prev_b.h, 6.0, pal.border);
 
-            let sel_1 = self.quran_selected_ayah + 1;
-            let ayah_lbl = format!("Ayah {}:{}", self.quran_active_surah, sel_1);
+            let sel_1 = self.quran.selected_ayah + 1;
+            let ayah_lbl = format!("Ayah {}:{}", self.quran.active_surah, sel_1);
             draw_text_clipped(buffer, buf_w, buf_h, grp_x + (7.0 * s).round() as i32, prev_b.y + ctrl_text_y_off, prev_b.x - 2, &ayah_lbl, small_sz, pal.accent, true);
 
             let ico_sz = (10.0 * s).round() as u32;
@@ -2037,7 +2081,7 @@ impl<'a> PdfViewerApp<'a> {
             draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronRight, next_b.x + ((next_b.w.saturating_sub(ico_sz)) / 2) as i32, next_b.y + ((next_b.h.saturating_sub(ico_sz)) / 2) as i32, ico_sz, pal.fg);
             fill_rect(buffer, buf_w, buf_h, next_b.x + next_b.w as i32 + 2, prev_b.y + 5, 1, prev_b.h.saturating_sub(10), pal.border);
 
-            let is_bm = self.is_ayah_bookmarked(self.quran_active_surah, sel_1 as u16);
+            let is_bm = self.is_ayah_bookmarked(self.quran.active_surah, sel_1 as u16);
             if is_bm {
                 fill_rounded_rect(buffer, buf_w, buf_h, bm_b.x, bm_b.y + 2, bm_b.w - 2, bm_b.h.saturating_sub(4), 4.0, pal.bookmark_soft);
             }
@@ -2049,7 +2093,7 @@ impl<'a> PdfViewerApp<'a> {
 
         // Today's Pick Pill (with star icon)
         if let Some(b) = lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::ReturnToday)) {
-            let is_today = self.quran_active_surah == daily_num;
+            let is_today = self.quran.active_surah == daily_num;
             let bg = if is_today { pal.bookmark_soft } else { pal.card_inner };
             let fg = if is_today { pal.bookmark } else { pal.accent };
             fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, (b.h as f32) * 0.5, bg);
@@ -2074,7 +2118,7 @@ impl<'a> PdfViewerApp<'a> {
         }
         for (lang, lbl) in [(QuranLang::En, "EN"), (QuranLang::Bn, "বাংলা"), (QuranLang::Both, "Both")] {
             if let Some(b) = lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::Lang(lang))) {
-                let active = self.quran_lang == lang;
+                let active = self.quran.lang == lang;
                 if active {
                     fill_rounded_rect(buffer, buf_w, buf_h, b.x + 2, b.y + 2, b.w.saturating_sub(4), b.h.saturating_sub(4), 4.0, pal.accent);
                 } else if lang != QuranLang::En {
@@ -2105,13 +2149,13 @@ impl<'a> PdfViewerApp<'a> {
 
         // Bookmarks [N] Button
         if let Some(b) = lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::ToggleLibrary)) {
-            let active = self.quran_show_library;
+            let active = self.quran.show_library;
             fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 6.0, if active { pal.bookmark_soft } else { pal.card_inner });
             stroke_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 6.0, if active { pal.bookmark } else { pal.border });
             let ico_sz = (11.0 * s).round() as u32;
             draw_icon(buffer, buf_w, buf_h, UiIcon::Star, b.x + (7.0 * s).round() as i32, b.y + ((b.h.saturating_sub(ico_sz)) / 2) as i32, ico_sz, pal.bookmark);
             draw_text(buffer, buf_w, buf_h, b.x + (21.0 * s).round() as i32, b.y + ctrl_text_y_off, "Bookmarks", small_sz, pal.bookmark, active);
-            let cnt = format!("{}", self.vault_data.quran_bookmarks.len());
+            let cnt = format!("{}", self.vault.data.quran_bookmarks.len());
             let cw_pill = (measure_text(&cnt, tiny_sz, true) + 9.0 * s).max(16.0 * s).round() as u32;
             let px_c = b.x + b.w as i32 - cw_pill as i32 - (5.0 * s).round() as i32;
             let py_c = b.y + (6.0 * s).round() as i32;
@@ -2136,6 +2180,25 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
 
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_quran_workspace_body(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        lay: &QuranLayout,
+        pal: &DashboardPalette,
+        s: f32,
+        body_sz: f32,
+        small_sz: f32,
+        tiny_sz: f32,
+        ar_sz: f32,
+        q_body_sz: f32,
+        q_body_lh: i32,
+        active_surah: Option<&QuranSurah>,
+    ) {
         // =====================================================================
         // 3. RIGHT WORKSPACE BODY: READER OR BOOKMARK LIBRARY
         // =====================================================================
@@ -2143,12 +2206,12 @@ impl<'a> PdfViewerApp<'a> {
         let foot_h = (24.0 * s).round() as i32;
         let gold_marker_col = if matches!(self.reading_filter, super::state::ReadingFilter::DarkInvert | super::state::ReadingFilter::NightAmber) { 0x00F59E0B } else { 0x00D97706 };
 
-        if !self.quran_show_library {
+        if !self.quran.show_library {
             if let Some(surah) = active_surah {
-                let sel_idx = self.quran_selected_ayah.min(surah.ayahs.len().saturating_sub(1));
-                let slot0 = self.quran_pane_slots[0];
-                let slot1 = self.quran_pane_slots[1];
-                let slot2 = self.quran_pane_slots[2];
+                let sel_idx = self.quran.selected_ayah.min(surah.ayahs.len().saturating_sub(1));
+                let slot0 = self.quran.pane_slots[0];
+                let slot1 = self.quran.pane_slots[1];
+                let slot2 = self.quran.pane_slots[2];
 
                 let draw_pane_chrome = |buffer: &mut [u32], kind: QuranPaneKind, px: i32, py: i32, pw: u32, ph: u32| {
                     let is_top_wide = kind == slot0;
@@ -2170,7 +2233,7 @@ impl<'a> PdfViewerApp<'a> {
                         QuranPaneKind::Translation => {
                             fill_rounded_rect(buffer, buf_w, buf_h, px + (12.0 * s).round() as i32, py + (11.0 * s).round() as i32, (8.0 * s).round() as u32, (8.0 * s).round() as u32, 4.0, pal.accent);
                             let hdr_end = draw_text(buffer, buf_w, buf_h, px + (25.0 * s).round() as i32, py + (9.0 * s).round() as i32, "TRANSLATION", small_sz, pal.fg, true);
-                            let ed_badge = match self.quran_lang {
+                            let ed_badge = match self.quran.lang {
                                 QuranLang::En => "Saheeh International",
                                 QuranLang::Bn => "Taisirul Quran",
                                 QuranLang::Both => "Saheeh + Taisirul",
@@ -2277,7 +2340,7 @@ impl<'a> PdfViewerApp<'a> {
                         draw_text(buffer, buf_w, buf_h, close_x + (6.0 * s).round() as i32, close_y + (3.0 * s).round() as i32, "x", small_sz, pal.muted, true);
 
                         if matches!(kind, QuranPaneKind::Translation | QuranPaneKind::Tafsir) {
-                            let lang_r = match self.quran_lang {
+                            let lang_r = match self.quran.lang {
                                 QuranLang::En => "English",
                                 QuranLang::Bn => "বাংলা",
                                 QuranLang::Both => "EN + বাংলা",
@@ -2338,7 +2401,7 @@ impl<'a> PdfViewerApp<'a> {
                     };
                     let total_h = content_h.max(0) as f32;
                     let max_ar = (total_h - body_h.max(1) as f32).max(0.0);
-                    let clamped_ar = self.quran_ar_scroll.clamp(0.0, max_ar);
+                    let clamped_ar = self.quran.ar_scroll.clamp(0.0, max_ar);
                     let bis_y = body_y + v_off - clamped_ar as i32;
                     if bis_y + bis_h > body_y && bis_y < body_y + body_h as i32 {
                         let bw_txt = measure_shaped_text(bismillah, bis_sz);
@@ -2376,7 +2439,7 @@ impl<'a> PdfViewerApp<'a> {
                             );
                         }
                     }
-                    let ar_sb_active = self.quran_drag_splitter == Some(QuranSplitter::Scrollbar(QuranScrollTarget::Arabic))
+                    let ar_sb_active = self.quran.drag_splitter == Some(QuranSplitter::Scrollbar(QuranScrollTarget::Arabic))
                         || self.hovered_widget == Some(UiHit::Quran(QuranHit::DragScrollbar(QuranScrollTarget::Arabic)));
                     draw_pane_scrollbar(
                         buffer,
@@ -2405,7 +2468,7 @@ impl<'a> PdfViewerApp<'a> {
 
                 // 3B. Horizontal Drag Splitter (•••••) between Top Slot & Bottom Slots
                 if let Some((hx, hy, hw, hh)) = lay.arabic_v_splitter_rect {
-                    let active = self.quran_drag_splitter == Some(QuranSplitter::ArabicVertical)
+                    let active = self.quran.drag_splitter == Some(QuranSplitter::ArabicVertical)
                         || self.hovered_widget == Some(UiHit::Quran(QuranHit::DragSplitter(QuranSplitter::ArabicVertical)));
                     let mid_y = hy + (hh as i32 / 2);
                     fill_rect(buffer, buf_w, buf_h, hx + 8, mid_y, hw.saturating_sub(16), 1, if active { pal.accent } else { pal.border });
@@ -2431,7 +2494,7 @@ impl<'a> PdfViewerApp<'a> {
                     let clip_bot = body_y + body_h as i32;
                     let (cards, total_h) = self.build_translation_cards(surah, tw, body_y, s);
                     let max_tr = (total_h.max(0) as f32 - body_h.max(1) as f32).max(0.0);
-                    let clamped_tr = self.quran_tr_scroll.clamp(0.0, max_tr);
+                    let clamped_tr = self.quran.tr_scroll.clamp(0.0, max_tr);
                     let scroll_off = clamped_tr as i32;
                     let card_x = tx + (10.0 * s).round() as i32;
                     let card_w = tw.saturating_sub((24.0 * s).round() as u32);
@@ -2480,7 +2543,7 @@ impl<'a> PdfViewerApp<'a> {
                             }
                         }
                     }
-                    let tr_sb_active = self.quran_drag_splitter == Some(QuranSplitter::Scrollbar(QuranScrollTarget::Translation))
+                    let tr_sb_active = self.quran.drag_splitter == Some(QuranSplitter::Scrollbar(QuranScrollTarget::Translation))
                         || self.hovered_widget == Some(UiHit::Quran(QuranHit::DragScrollbar(QuranScrollTarget::Translation)));
                     draw_pane_scrollbar(
                         buffer,
@@ -2505,7 +2568,7 @@ impl<'a> PdfViewerApp<'a> {
 
                 // 3D. Vertical Drag Splitter (⋮) between Bottom Slot 1 & Bottom Slot 2
                 if let Some((vx, vy, vw, vh)) = lay.panes_h_splitter_rect {
-                    let active = self.quran_drag_splitter == Some(QuranSplitter::PanesHorizontal)
+                    let active = self.quran.drag_splitter == Some(QuranSplitter::PanesHorizontal)
                         || self.hovered_widget == Some(UiHit::Quran(QuranHit::DragSplitter(QuranSplitter::PanesHorizontal)));
                     let mid_x = vx + (vw as i32 / 2);
                     let mid_y = vy + (vh as i32 / 2);
@@ -2531,7 +2594,7 @@ impl<'a> PdfViewerApp<'a> {
                     let clip_bot = body_y + body_h as i32;
                     let (cards, total_h) = self.build_tafsir_cards(surah, jw, body_y, s);
                     let max_tj = (total_h.max(0) as f32 - body_h.max(1) as f32).max(0.0);
-                    let clamped_tj = self.quran_tj_scroll.clamp(0.0, max_tj);
+                    let clamped_tj = self.quran.tj_scroll.clamp(0.0, max_tj);
                     let scroll_off = clamped_tj as i32;
                     let card_x = jx + (10.0 * s).round() as i32;
                     let card_w = jw.saturating_sub((24.0 * s).round() as u32);
@@ -2551,7 +2614,7 @@ impl<'a> PdfViewerApp<'a> {
                         if c.y + c.h as i32 <= body_y || c.y >= clip_bot {
                             continue;
                         }
-                        let is_sel = match self.quran_lang {
+                        let is_sel = match self.quran.lang {
                             QuranLang::En => c.ayah_idx == sel_en,
                             QuranLang::Bn => c.ayah_idx == sel_bn,
                             QuranLang::Both => c.ayah_idx == sel_en || c.ayah_idx == sel_bn,
@@ -2631,7 +2694,7 @@ impl<'a> PdfViewerApp<'a> {
                             }
                         }
                     }
-                    let tj_sb_active = self.quran_drag_splitter == Some(QuranSplitter::Scrollbar(QuranScrollTarget::Tafsir))
+                    let tj_sb_active = self.quran.drag_splitter == Some(QuranSplitter::Scrollbar(QuranScrollTarget::Tafsir))
                         || self.hovered_widget == Some(UiHit::Quran(QuranHit::DragScrollbar(QuranScrollTarget::Tafsir)));
                     draw_pane_scrollbar(
                         buffer,
@@ -2677,10 +2740,10 @@ impl<'a> PdfViewerApp<'a> {
             let card_gap = (8.0 * s).round() as i32;
             let item_w = area_w.saturating_sub((10.0 * s).round() as u32);
             let ar_lib_sz = (16.0 * s).clamp(13.0, 26.0);
-            let mut by = area_y - self.quran_lib_scroll.max(0.0) as i32;
+            let mut by = area_y - self.quran.lib_scroll.max(0.0) as i32;
 
-            for &(s_num, a_num) in &self.vault_data.quran_bookmarks {
-                if let Some(surah) = self.quran_surahs.iter().find(|su| su.num == s_num) {
+            for &(s_num, a_num) in &self.vault.data.quran_bookmarks {
+                if let Some(surah) = self.quran.surahs.iter().find(|su| su.num == s_num) {
                     let a_idx = a_num.saturating_sub(1) as usize;
                     if let Some(a) = surah.ayahs.get(a_idx) {
                         if by >= area_y && by + card_h <= area_y + area_h as i32 {
@@ -2696,10 +2759,10 @@ impl<'a> PdfViewerApp<'a> {
                             let ar_x = (area_x + item_w as i32 - (12.0 * s).round() as i32 - ar_w.round() as i32).max(area_x + (12.0 * s).round() as i32);
                             draw_shaped_text_clipped(buffer, buf_w, buf_h, ar_x, by + (26.0 * s).round() as i32, area_x + item_w as i32 - (10.0 * s).round() as i32, area_y, area_y + area_h as i32, &a.ar, ar_lib_sz, pal.fg, true);
 
-                            let tr = if self.quran_lang == QuranLang::Bn { &a.bn_trans } else { &a.en_trans };
+                            let tr = if self.quran.lang == QuranLang::Bn { &a.bn_trans } else { &a.en_trans };
                             draw_shaped_text_clipped(buffer, buf_w, buf_h, area_x + (12.0 * s).round() as i32, by + (56.0 * s).round() as i32, area_x + item_w as i32 - (12.0 * s).round() as i32, area_y, area_y + area_h as i32, tr, small_sz, pal.fg, false);
 
-                            let tj = if self.quran_lang == QuranLang::Bn {
+                            let tj = if self.quran.lang == QuranLang::Bn {
                                 format!("তাফসীর: {}", surah.tafsir_for_ayah(a_idx, true))
                             } else {
                                 format!("Tafsir: {}", surah.tafsir_for_ayah(a_idx, false))
@@ -2710,8 +2773,8 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
             }
-            let total_h = (self.vault_data.quran_bookmarks.len() as f32) * ((card_h + card_gap) as f32);
-            let lib_sb_active = self.quran_drag_splitter == Some(QuranSplitter::Scrollbar(QuranScrollTarget::Library))
+            let total_h = (self.vault.data.quran_bookmarks.len() as f32) * ((card_h + card_gap) as f32);
+            let lib_sb_active = self.quran.drag_splitter == Some(QuranSplitter::Scrollbar(QuranScrollTarget::Library))
                 || self.hovered_widget == Some(UiHit::Quran(QuranHit::DragScrollbar(QuranScrollTarget::Library)));
             draw_pane_scrollbar(
                 buffer,
@@ -2721,21 +2784,34 @@ impl<'a> PdfViewerApp<'a> {
                 area_y,
                 area_w,
                 area_h,
-                self.quran_lib_scroll,
+                self.quran.lib_scroll,
                 total_h,
                 pal.card_inner,
                 if lib_sb_active { pal.accent } else { pal.muted },
                 lib_sb_active,
             );
-            if self.vault_data.quran_bookmarks.is_empty() {
+            if self.vault.data.quran_bookmarks.is_empty() {
                 draw_text(buffer, buf_w, buf_h, area_x + (12.0 * s).round() as i32, area_y + (16.0 * s).round() as i32, "No bookmarked ayahs yet. Click any ayah in the reader and press Bookmark.", body_sz, pal.muted, false);
             }
         }
 
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_quran_surah_dropdown(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        lay: &QuranLayout,
+        pal: &DashboardPalette,
+        s: f32,
+        small_sz: f32,
+    ) {
         // =====================================================================
         // 4. SCROLLABLE 37-SURAH DROPDOWN OVERLAY (DRAWN LAST)
         // =====================================================================
-        if self.quran_dropdown_open {
+        if self.quran.dropdown_open {
             let dd_items: Vec<&QuranHitBox> = lay
                 .hits
                 .iter()
@@ -2747,8 +2823,8 @@ impl<'a> PdfViewerApp<'a> {
                 stroke_rounded_rect(buffer, buf_w, buf_h, first.x - 2, first.y - 2, first.w + 4, menu_h + 4, 7.0, pal.border);
                 for h in &dd_items {
                     if let UiHit::Quran(QuranHit::SurahOption(idx)) = h.hit {
-                        if let Some(su) = self.quran_surahs.get(idx) {
-                            let is_cur = su.num == self.quran_active_surah;
+                        if let Some(su) = self.quran.surahs.get(idx) {
+                            let is_cur = su.num == self.quran.active_surah;
                             let hovered = self.hovered_widget == Some(h.hit);
                             if is_cur {
                                 fill_rounded_rect(buffer, buf_w, buf_h, h.x + 2, h.y + 1, h.w.saturating_sub(10), h.h.saturating_sub(2), 4.0, pal.accent_soft);
@@ -2761,8 +2837,8 @@ impl<'a> PdfViewerApp<'a> {
                         }
                     }
                 }
-                let total_dd_h = self.quran_surahs.len() as f32 * first.h as f32;
-                let scroll_dd = self.quran_dropdown_scroll as f32 * first.h as f32;
+                let total_dd_h = self.quran.surahs.len() as f32 * first.h as f32;
+                let scroll_dd = self.quran.dropdown_scroll as f32 * first.h as f32;
                 draw_pane_scrollbar(buffer, buf_w, buf_h, first.x, first.y, first.w, menu_h, scroll_dd, total_dd_h, pal.card_inner, pal.muted, false);
             }
         }
@@ -2798,8 +2874,8 @@ mod tests {
         };
         let mut app = PdfViewerApp::new(&engine, None).expect("app");
         app.landing_page_mode = LandingPageMode::QuranAmpara;
-        app.vault_stealth_hidden = false;
-        app.quran_active_surah = 108;
+        app.vault.stealth_hidden = false;
+        app.quran.active_surah = 108;
         app.recent_files = vec![
             PathBuf::from("C:/Docs/Holy-Quran-Hafs-Madina.pdf"),
             PathBuf::from("C:/Docs/Tafsir_Ibn_Kathir_Vol1.pdf"),
@@ -2826,13 +2902,13 @@ mod tests {
         let tmp_ini = std::env::temp_dir().join(format!("micropdf_quran_test_{}.ini", std::process::id()));
         let mut app = PdfViewerApp::new(&engine, None).expect("app");
         app.custom_session_ini_path = Some(tmp_ini.clone());
-        app.quran_pane_slots = [QuranPaneKind::Arabic, QuranPaneKind::Translation, QuranPaneKind::Tafsir];
+        app.quran.pane_slots = [QuranPaneKind::Arabic, QuranPaneKind::Translation, QuranPaneKind::Tafsir];
         app.landing_page_mode = LandingPageMode::QuranAmpara;
         assert!(app.should_show_quran_landing(), "Quran landing shows even with vault stealth hidden");
 
         app.ensure_quran_loaded();
-        app.quran_active_surah = 78; // Long surah for scrolling tests
-        app.quran_lang = QuranLang::Bn;
+        app.quran.active_surah = 78; // Long surah for scrolling tests
+        app.quran.lang = QuranLang::Bn;
         let surah = app.active_surah().cloned().expect("surah 78");
 
         // 1. Bangla Tafsir cards include Arabic ayah callouts & all lines wrap strictly inside max_w
@@ -2860,12 +2936,12 @@ mod tests {
 
         // 2. Swappable 3-pane slots
         assert_eq!(
-            app.quran_pane_slots,
+            app.quran.pane_slots,
             [QuranPaneKind::Arabic, QuranPaneKind::Translation, QuranPaneKind::Tafsir]
         );
         app.handle_quran_click(QuranHit::SwapPaneSlot(QuranPaneKind::Tafsir, 0));
-        assert_eq!(app.quran_pane_slots[0], QuranPaneKind::Tafsir);
-        assert_eq!(app.quran_pane_slots[2], QuranPaneKind::Arabic);
+        assert_eq!(app.quran.pane_slots[0], QuranPaneKind::Tafsir);
+        assert_eq!(app.quran.pane_slots[2], QuranPaneKind::Arabic);
 
         // 3. Wheel & keyboard scrolling clamps cleanly within [0.0, max_scroll]
         let lay = app.layout_quran_landing(1280, 900, 56, 26, 1.0);
@@ -2874,14 +2950,14 @@ mod tests {
         assert!(max_tr > 50.0);
         assert!(app.handle_quran_wheel(tx as f64 + 20.0, ty as f64 + 60.0, -50_000.0, 1280, 900, 56, 26, 1.0));
         assert!(
-            (app.quran_tr_scroll - max_tr).abs() < 0.01,
+            (app.quran.tr_scroll - max_tr).abs() < 0.01,
             "Wheel scroll must clamp to max_tr={max_tr}, got {}",
-            app.quran_tr_scroll
+            app.quran.tr_scroll
         );
         assert!(app.handle_quran_wheel(tx as f64 + 20.0, ty as f64 + 60.0, 50_000.0, 1280, 900, 56, 26, 1.0));
-        assert_eq!(app.quran_tr_scroll, 0.0);
+        assert_eq!(app.quran.tr_scroll, 0.0);
 
-        app.quran_active_pane = QuranPaneKind::Translation;
+        app.quran.active_pane = QuranPaneKind::Translation;
         assert!(app.handle_quran_logical_key(
             &winit::keyboard::Key::Named(winit::keyboard::NamedKey::ArrowDown),
             1280,
@@ -2890,7 +2966,7 @@ mod tests {
             26,
             1.0,
         ));
-        assert!(app.quran_tr_scroll > 0.0);
+        assert!(app.quran.tr_scroll > 0.0);
 
         // 4. Translation & Tafsir scrollbar hitboxes + drag-to-scroll
         let tr_sb = lay
@@ -2914,7 +2990,7 @@ mod tests {
             26,
             1.0,
         );
-        assert!(app.quran_tr_scroll > max_tr * 0.25 && app.quran_tr_scroll < max_tr * 0.75);
+        assert!(app.quran.tr_scroll > max_tr * 0.25 && app.quran.tr_scroll < max_tr * 0.75);
 
         let tj_sb = lay
             .hits
@@ -2931,7 +3007,7 @@ mod tests {
             26,
             1.0,
         );
-        assert!(app.quran_tj_scroll > 50.0);
+        assert!(app.quran.tj_scroll > 50.0);
 
         // 5. Left sidebar clears the 38px Format Drawer Rail when tabs are open
         let tmp_md = std::env::temp_dir().join(format!("micropdf_quran_tab_{}.md", std::process::id()));

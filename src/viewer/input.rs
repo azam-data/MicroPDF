@@ -6299,7 +6299,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
             event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
         }
         let sending_to_lp = self.lp_job.is_some() && self.poll_lp_job();
-        if (self.showing_today_tab && self.vault_unlocked) || self.pomodoro_running {
+        if (self.showing_today_tab && self.vault.unlocked) || self.today.pomodoro_running {
             self.tick_today_timers();
         }
         if self.incremental_search.is_some() {
@@ -6319,8 +6319,8 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
             ));
         } else if self.optimize_job.is_none()
             && !printing
-            && ((self.showing_today_tab && self.vault_unlocked)
-                || self.pomodoro_running
+            && ((self.showing_today_tab && self.vault.unlocked)
+                || self.today.pomodoro_running
                 || self.session_dirty_at.is_some()
                 || (self.window_focused && self.has_any_document()))
         {
@@ -6621,24 +6621,8 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                 if self.has_blocking_modal() {
                     return;
                 }
-                if (self.showing_today_tab && self.vault_unlocked)
-                    || (self.is_showing_landing_page() && self.should_show_quran_landing())
-                {
-                    if let Some(w) = self.window.as_ref() {
-                        let sz = w.inner_size();
-                        let win_w = sz.width.max(1);
-                        let win_h = sz.height.max(1);
-                        let sf = self.effective_scale_factor(w.scale_factor());
-                        let top_bars_h = self.top_bars_height_px(sf).min(win_h.saturating_sub(32));
-                        let status_bar_h = self.status_bar_height_px(sf).min(win_h.saturating_sub(top_bars_h));
-                        if self.showing_today_tab && self.vault_unlocked {
-                            if self.handle_today_wheel(self.cursor_pos.0, self.cursor_pos.1, dy as f32, win_w, win_h, top_bars_h, status_bar_h, sf) {
-                                return;
-                            }
-                        } else if self.handle_quran_wheel(self.cursor_pos.0, self.cursor_pos.1, dy as f32, win_w, win_h, top_bars_h, status_bar_h, sf) {
-                            return;
-                        }
-                    }
+                if self.dispatch_screen_wheel(dy as f32) {
+                    return;
                 }
                 if false
                     || self.open_menu.is_some()
@@ -6967,21 +6951,15 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                     self.request_redraw();
                     return;
                 }
-                if let Some(splitter) = self.quran_drag_splitter {
-                    self.handle_quran_splitter_drag(
-                        splitter,
-                        position.x,
-                        position.y,
-                        win_w,
-                        win_h,
-                        top_bars_h,
-                        status_bar_h,
-                        sf,
-                    );
-                    return;
-                }
-                if let Some(card_idx) = self.home_drag_resize {
-                    self.handle_today_resize_drag(card_idx, position.y, sf);
+                if self.dispatch_screen_drag(
+                    position.x,
+                    position.y,
+                    win_w,
+                    win_h,
+                    top_bars_h,
+                    status_bar_h,
+                    sf,
+                ) {
                     return;
                 }
                 if self.md_editor.as_ref().is_some_and(|e| e.scrollbar_drag) {
@@ -7438,7 +7416,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                                 SidebarHit::BookmarkRow { index, on_delete: false } => UiHit::SidebarRow(index),
                             });
                         }
-                    } else if new_hover.is_none() && self.showing_today_tab && self.vault_unlocked {
+                    } else if new_hover.is_none() && self.showing_today_tab && self.vault.unlocked {
                         if let Some(hh) = self.hit_test_today_page(position.x, position.y, win_w, win_h, top_bars_h, status_bar_h, sf) {
                             new_hover = Some(UiHit::Home(hh));
                         }
@@ -7689,15 +7667,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                     self.request_redraw();
                     return;
                 }
-                if state == ElementState::Released && self.quran_drag_splitter.is_some() {
-                    self.quran_drag_splitter = None;
-                    self.request_redraw();
-                    return;
-                }
-                if state == ElementState::Released && self.home_drag_resize.is_some() {
-                    self.home_drag_resize = None;
-                    self.save_vault();
-                    self.request_redraw();
+                if state == ElementState::Released && self.release_screen_drags() {
                     return;
                 }
                 if state == ElementState::Released && self.md_editor.as_ref().is_some_and(|e| e.dragging || e.scrollbar_drag) {
@@ -8062,38 +8032,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                     return;
                 }
 
-                if self.vault_modal.is_some() {
-                    if state == ElementState::Pressed && button == MouseButton::Left {
-                        if let Some(hit) = self.hit_test_vault_modal(self.cursor_pos.0, self.cursor_pos.1, win_w, win_h, scale_factor) {
-                            self.handle_vault_modal_click(hit);
-                        }
-                    }
-                    return;
-                }
-
-                if self.prayer_modal.is_some() {
-                    if state == ElementState::Pressed && button == MouseButton::Left {
-                        match self.hit_test_prayer_modal(self.cursor_pos.0, self.cursor_pos.1, win_w, win_h, scale_factor) {
-                            Some(hit) => self.handle_prayer_modal_click(hit),
-                            None => {
-                                self.prayer_modal = None;
-                                self.request_redraw();
-                            }
-                        }
-                    }
-                    return;
-                }
-
-                if self.mark_finished_modal.is_some() {
-                    if state == ElementState::Pressed && button == MouseButton::Left {
-                        match self.hit_test_mark_finished_modal(self.cursor_pos.0, self.cursor_pos.1, win_w, win_h, scale_factor) {
-                            Some(hit) => self.handle_mark_finished_click(hit),
-                            None => {
-                                self.mark_finished_modal = None;
-                                self.request_redraw();
-                            }
-                        }
-                    }
+                if self.dispatch_screen_modal_click(state, button, win_w, win_h, scale_factor) {
                     return;
                 }
 
@@ -8687,81 +8626,15 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                 }
 
                 // 0d0. Pinned Today Tab or Welcome / Quran Landing Screen clicks
-                if self.showing_today_tab && self.vault_unlocked {
-                    if state == ElementState::Pressed && button == MouseButton::Left {
-                        if let Some(hh) = self.hit_test_today_page(
-                            self.cursor_pos.0,
-                            self.cursor_pos.1,
-                            win_w,
-                            win_h,
-                            top_bars_h,
-                            status_bar_h,
-                            scale_factor,
-                        ) {
-                            self.handle_today_click(hh);
-                        } else {
-                            self.home_focus = HomeFocusField::None;
-                            self.request_redraw();
-                        }
-                    }
-                    return;
-                }
-                if self.is_showing_landing_page() {
-                    if state == ElementState::Pressed && button == MouseButton::Left {
-                        if self.should_show_quran_landing() {
-                            self.update_quran_active_pane_hover(
-                                self.cursor_pos.0,
-                                self.cursor_pos.1,
-                                win_w,
-                                win_h,
-                                top_bars_h,
-                                status_bar_h,
-                                scale_factor,
-                            );
-                            match self.hit_test_quran_landing(
-                                self.cursor_pos.0,
-                                self.cursor_pos.1,
-                                win_w,
-                                win_h,
-                                top_bars_h,
-                                status_bar_h,
-                                scale_factor,
-                            ) {
-                                Some(UiHit::Quran(qh)) => {
-                                    self.handle_quran_click(qh);
-                                    if let QuranHit::DragScrollbar(target) = qh {
-                                        self.handle_quran_splitter_drag(
-                                            QuranSplitter::Scrollbar(target),
-                                            self.cursor_pos.0,
-                                            self.cursor_pos.1,
-                                            win_w,
-                                            win_h,
-                                            top_bars_h,
-                                            status_bar_h,
-                                            scale_factor,
-                                        );
-                                    }
-                                }
-                                Some(UiHit::Overlay(oh)) => self.handle_overlay_click(oh),
-                                _ => {
-                                    if self.quran_dropdown_open {
-                                        self.quran_dropdown_open = false;
-                                        self.request_redraw();
-                                    }
-                                }
-                            }
-                        } else if let Some(oh) = self.hit_test_welcome(
-                            self.cursor_pos.0,
-                            self.cursor_pos.1,
-                            win_w,
-                            win_h,
-                            top_bars_h,
-                            status_bar_h,
-                            scale_factor,
-                        ) {
-                            self.handle_overlay_click(oh);
-                        }
-                    }
+                if self.dispatch_screen_click(
+                    state,
+                    button,
+                    win_w,
+                    win_h,
+                    top_bars_h,
+                    status_bar_h,
+                    scale_factor,
+                ) {
                     return;
                 }
 
@@ -10252,36 +10125,8 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                if self.handle_vault_modal_key(&event) {
+                if self.dispatch_screen_key(&event) {
                     return;
-                }
-                if self.handle_mark_finished_key(&event) {
-                    return;
-                }
-                if self.prayer_modal.is_some() {
-                    if event.state == ElementState::Pressed
-                        && matches!(event.logical_key, winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape))
-                    {
-                        self.prayer_modal = None;
-                        self.request_redraw();
-                    }
-                    return;
-                }
-                if self.showing_today_tab && self.vault_unlocked && self.handle_today_key(&event) {
-                    return;
-                }
-                if self.is_showing_landing_page() && self.should_show_quran_landing() && !self.has_blocking_modal() {
-                    if let Some(w) = self.window.as_ref() {
-                        let sz = w.inner_size();
-                        let win_w = sz.width.max(1);
-                        let win_h = sz.height.max(1);
-                        let sf = self.effective_scale_factor(w.scale_factor());
-                        let top_bars_h = self.top_bars_height_px(sf).min(win_h.saturating_sub(32));
-                        let status_bar_h = self.status_bar_height_px(sf).min(win_h.saturating_sub(top_bars_h));
-                        if self.handle_quran_key(&event, win_w, win_h, top_bars_h, status_bar_h, sf) {
-                            return;
-                        }
-                    }
                 }
                 if event.state == ElementState::Pressed {
                     let text_ref = event.text.as_deref();

@@ -23,6 +23,7 @@ mod overlays;
 mod print_preview;
 mod quran_landing;
 pub(crate) mod render;
+mod screen;
 mod split_pages_modal;
 mod stamp_manager_modal;
 mod state;
@@ -4267,9 +4268,9 @@ By probing image headers during layout and decoding visible figures into a bound
 
         // 2. #5 Clean startup: Classic landing page, Today hidden, NO password modal opened on startup
         assert_eq!(app.landing_page_mode, LandingPageMode::Classic);
-        assert!(app.vault_stealth_hidden);
+        assert!(app.vault.stealth_hidden);
         assert!(!app.showing_today_tab);
-        assert!(app.vault_modal.is_none());
+        assert!(app.vault.modal.is_none());
         assert!(app.menu_item_enabled(MenuCategory::Help, 4), "Landing Page menu item must always be enabled");
 
         let tmp = std::env::temp_dir().join(format!("micropdf_v18_test_{}", std::process::id()));
@@ -4411,10 +4412,10 @@ By probing image headers during layout and decoding visible figures into a bound
         assert!(star_center_gold(&star3_rect), "Selected star #3 center must be solid gold");
         assert!(!star_center_gold(&star5_rect), "Unselected star #5 center must be hollow");
 
-        app.vault_unlocked = true;
+        app.vault.unlocked = true;
         app.handle_markdown_click(MarkdownHit::EpubMarkFinished);
-        assert_eq!(app.vault_data.finished_epubs.len(), 1);
-        let logged = &app.vault_data.finished_epubs[0];
+        assert_eq!(app.vault.data.finished_epubs.len(), 1);
+        let logged = &app.vault.data.finished_epubs[0];
         assert_eq!(logged.title, "Test EPUB Book");
         assert_eq!(logged.author, "Ada Lovelace");
         assert_eq!(logged.genre, "History & Philosophy");
@@ -4423,7 +4424,7 @@ By probing image headers during layout and decoding visible figures into a bound
 
         // Clicking a star after marking finished updates the saved logbook rating immediately
         app.handle_markdown_click(MarkdownHit::EpubFinishStar(2));
-        assert_eq!(app.vault_data.finished_epubs[0].rating, 2);
+        assert_eq!(app.vault.data.finished_epubs[0].rating, 2);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -4687,7 +4688,7 @@ By probing image headers during layout and decoding visible figures into a bound
         assert_eq!(app.md_source.as_deref(), Some("# Disk Version\nOriginal"));
 
         // N5: Vault password enforces >= 6 Unicode chars (2 Bangla chars = 6 bytes must be rejected)
-        app.vault_modal = Some(super::state::VaultModalState {
+        app.vault.modal = Some(super::state::VaultModalState {
             mode: super::state::VaultModalMode::Setup,
             field1: "অআ".to_string(),
             field2: "অআ".to_string(),
@@ -4697,7 +4698,7 @@ By probing image headers during layout and decoding visible figures into a bound
         });
         app.handle_vault_modal_click(super::state::VaultModalHit::Submit);
         assert!(
-            app.vault_modal
+            app.vault.modal
                 .as_ref()
                 .and_then(|m| m.status_msg.as_deref())
                 .is_some_and(|s| s.contains("6 characters")),
@@ -4705,7 +4706,7 @@ By probing image headers during layout and decoding visible figures into a bound
         );
 
         // Create vault with valid 6-char password & verify N3 revision increments
-        app.vault_modal = Some(super::state::VaultModalState {
+        app.vault.modal = Some(super::state::VaultModalState {
             mode: super::state::VaultModalMode::Setup,
             field1: "secret1".to_string(),
             field2: "secret1".to_string(),
@@ -4714,12 +4715,12 @@ By probing image headers during layout and decoding visible figures into a bound
             status_msg: None,
         });
         app.handle_vault_modal_click(super::state::VaultModalHit::Submit);
-        assert!(app.vault_unlocked);
-        assert!(app.vault_data.revision >= 1);
+        assert!(app.vault.unlocked);
+        assert!(app.vault.data.revision >= 1);
 
         // N4: Wrong password shows feedback by default and preserves pending_finished_epub
         app.lock_vault_now();
-        app.pending_finished_epub = Some(crate::vault::FinishedEpub {
+        app.vault.pending_finished_epub = Some(crate::vault::FinishedEpub {
             title: "Test Book".to_string(),
             author: String::new(),
             genre: String::new(),
@@ -4728,32 +4729,32 @@ By probing image headers during layout and decoding visible figures into a bound
             pages: 100,
             rating: 5,
         });
-        app.vault_stealth_on_wrong_pw = false;
+        app.vault.stealth_on_wrong_pw = false;
         app.open_vault_password_modal();
-        if let Some(ref mut m) = app.vault_modal {
+        if let Some(ref mut m) = app.vault.modal {
             m.field1 = "wrongpw".to_string();
         }
         app.handle_vault_modal_click(super::state::VaultModalHit::Submit);
         assert!(
-            app.vault_modal
+            app.vault.modal
                 .as_ref()
                 .and_then(|m| m.status_msg.as_deref())
                 .is_some_and(|s| s.contains("Incorrect password")),
             "N4: Default mode must keep modal open with error"
         );
         assert!(
-            app.pending_finished_epub.is_some(),
+            app.vault.pending_finished_epub.is_some(),
             "N4: pending_finished_epub must be preserved on wrong password"
         );
 
         // N4: Opt-in stealth mode closes modal silently while still preserving pending_finished_epub
-        app.vault_stealth_on_wrong_pw = true;
-        if let Some(ref mut m) = app.vault_modal {
+        app.vault.stealth_on_wrong_pw = true;
+        if let Some(ref mut m) = app.vault.modal {
             m.field1 = "wrongpw".to_string();
         }
         app.handle_vault_modal_click(super::state::VaultModalHit::Submit);
-        assert!(app.vault_modal.is_none(), "N4: Stealth mode must close modal silently");
-        assert!(app.pending_finished_epub.is_some());
+        assert!(app.vault.modal.is_none(), "N4: Stealth mode must close modal silently");
+        assert!(app.vault.pending_finished_epub.is_some());
 
         // N10: decrypt_vault rejects excessive Argon2id m_cost (> 131_072 KiB)
         let mut fake = vec![0u8; 96];

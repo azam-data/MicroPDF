@@ -61,37 +61,37 @@ impl<'a> PdfViewerApp<'a> {
         // Always start cleanly on the Classic Landing Page with Today hidden.
         // The user opens Today (via Help -> Open Today View / Password...) or switches
         // Landing Page (via Help -> Landing Page: Classic / Quran) explicitly when desired.
-        self.vault_unlocked = false;
-        self.vault_stealth_hidden = true;
+        self.vault.unlocked = false;
+        self.vault.stealth_hidden = true;
         self.showing_today_tab = false;
         self.landing_page_mode = LandingPageMode::Classic;
     }
 
     pub(super) fn save_vault(&mut self) -> bool {
-        let Some(ref key) = self.vault_key else {
+        let Some(ref key) = self.vault.key else {
             return false;
         };
-        self.vault_data.revision = self.vault_data.revision.saturating_add(1);
+        self.vault.data.revision = self.vault.data.revision.saturating_add(1);
         let primary = self.portable_vault_path();
         let fallback = Self::fallback_vault_path();
-        match save_vault_to_path(&primary, &self.vault_data, key) {
+        match save_vault_to_path(&primary, &self.vault.data, key) {
             Ok(()) => {
-                self.vault_save_error = None;
+                self.vault.save_error = None;
                 if fallback != primary && fallback.is_file() {
                     let _ = std::fs::remove_file(&fallback);
                 }
                 true
             }
-            Err(primary_err) => match save_vault_to_path(&fallback, &self.vault_data, key) {
+            Err(primary_err) => match save_vault_to_path(&fallback, &self.vault.data, key) {
                 Ok(()) => {
-                    self.vault_save_error = None;
+                    self.vault.save_error = None;
                     true
                 }
                 Err(fallback_err) => {
                     let msg = format!(
                         "Today data could not be saved ({primary_err}; fallback: {fallback_err})"
                     );
-                    self.vault_save_error = Some(msg.clone());
+                    self.vault.save_error = Some(msg.clone());
                     self.status_notice = Some(msg);
                     self.request_redraw();
                     false
@@ -101,26 +101,21 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn lock_vault_now(&mut self) {
-        self.vault_key = None;
-        self.vault_data = VaultData::default();
-        self.vault_unlocked = false;
-        self.vault_stealth_hidden = true;
-        self.vault_save_error = None;
+        self.vault.key = None;
+        self.vault.data = VaultData::default();
+        self.vault.unlocked = false;
+        self.vault.stealth_hidden = true;
+        self.vault.save_error = None;
         self.showing_today_tab = false;
         self.showing_landing_tab = false;
-        self.home_todo_input.clear();
-        self.home_diary_input.clear();
-        self.home_focus = HomeFocusField::None;
-        self.prayer_modal = None;
-        self.mark_finished_modal = None;
-        self.quran_surahs.clear();
-        self.quran_surahs.shrink_to_fit();
+        self.today.reset_on_lock();
+        self.quran.release_surahs();
         self.request_redraw();
     }
 
     pub(super) fn open_vault_password_modal(&mut self) {
-        if self.vault_unlocked {
-            self.vault_modal = Some(VaultModalState {
+        if self.vault.unlocked {
+            self.vault.modal = Some(VaultModalState {
                 mode: VaultModalMode::Manage,
                 field1: String::new(),
                 field2: String::new(),
@@ -129,7 +124,7 @@ impl<'a> PdfViewerApp<'a> {
                 status_msg: None,
             });
         } else if self.resolve_existing_vault_path().is_some() {
-            self.vault_modal = Some(VaultModalState {
+            self.vault.modal = Some(VaultModalState {
                 mode: VaultModalMode::Unlock,
                 field1: String::new(),
                 field2: String::new(),
@@ -138,7 +133,7 @@ impl<'a> PdfViewerApp<'a> {
                 status_msg: None,
             });
         } else {
-            self.vault_modal = Some(VaultModalState {
+            self.vault.modal = Some(VaultModalState {
                 mode: VaultModalMode::Setup,
                 field1: String::new(),
                 field2: String::new(),
@@ -151,40 +146,40 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     fn apply_pending_finished_epub(&mut self) {
-        if let Some(bk) = self.pending_finished_epub.take() {
+        if let Some(bk) = self.vault.pending_finished_epub.take() {
             let title = bk.title.clone();
-            self.vault_data.finished_epubs.insert(0, bk);
+            self.vault.data.finished_epubs.insert(0, bk);
             self.save_vault();
             self.status_notice = Some(format!("Marked '{title}' as Finished in Today's logbook"));
         }
     }
 
     fn submit_vault_modal(&mut self) {
-        let Some(modal) = self.vault_modal.clone() else {
+        let Some(modal) = self.vault.modal.clone() else {
             return;
         };
         match modal.mode {
             VaultModalMode::Setup => {
                 if modal.field1.chars().count() < 6 {
-                    if let Some(ref mut m) = self.vault_modal {
+                    if let Some(ref mut m) = self.vault.modal {
                         m.status_msg = Some("Use at least 6 characters.".to_string());
                     }
                     self.request_redraw();
                     return;
                 }
                 if modal.field1 != modal.field2 {
-                    if let Some(ref mut m) = self.vault_modal {
+                    if let Some(ref mut m) = self.vault.modal {
                         m.status_msg = Some("Passwords do not match.".to_string());
                     }
                     self.request_redraw();
                     return;
                 }
                 if let Ok(key) = derive_vault_key_new(&modal.field1) {
-                    self.vault_key = Some(key);
-                    self.vault_unlocked = true;
-                    self.vault_stealth_hidden = false;
-                    self.vault_setup_dismissed = false;
-                    let stay_in_book = self.pending_finished_epub.is_some();
+                    self.vault.key = Some(key);
+                    self.vault.unlocked = true;
+                    self.vault.stealth_hidden = false;
+                    self.vault.setup_dismissed = false;
+                    let stay_in_book = self.vault.pending_finished_epub.is_some();
                     if stay_in_book {
                         self.apply_pending_finished_epub();
                     } else {
@@ -194,7 +189,7 @@ impl<'a> PdfViewerApp<'a> {
                     }
                     self.save_vault();
                     self.save_session_to_ini();
-                    self.vault_modal = None;
+                    self.vault.modal = None;
                 }
             }
             VaultModalMode::Unlock => {
@@ -219,56 +214,56 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
                 if let Some((data, key)) = best {
-                    self.home_scratch_last_saved = data.scratchpad.clone();
-                    self.vault_data = data;
-                    self.vault_key = Some(key);
-                    self.vault_unlocked = true;
-                    self.vault_stealth_hidden = false;
-                    self.vault_save_error = None;
-                    let stay_in_book = self.pending_finished_epub.is_some();
+                    self.today.scratch_last_saved = data.scratchpad.clone();
+                    self.vault.data = data;
+                    self.vault.key = Some(key);
+                    self.vault.unlocked = true;
+                    self.vault.stealth_hidden = false;
+                    self.vault.save_error = None;
+                    let stay_in_book = self.vault.pending_finished_epub.is_some();
                     if stay_in_book {
                         self.apply_pending_finished_epub();
                     } else {
                         self.showing_today_tab = true;
                         self.showing_landing_tab = false;
                     }
-                    self.vault_modal = None;
+                    self.vault.modal = None;
                     self.request_redraw();
                     return;
                 }
-                self.vault_key = None;
-                self.vault_data = VaultData::default();
-                self.vault_unlocked = false;
-                self.vault_stealth_hidden = true;
+                self.vault.key = None;
+                self.vault.data = VaultData::default();
+                self.vault.unlocked = false;
+                self.vault.stealth_hidden = true;
                 self.showing_today_tab = false;
-                if self.vault_stealth_on_wrong_pw {
+                if self.vault.stealth_on_wrong_pw {
                     // Opt-in Stealth Mode: silently close without error message.
                     // Preserve `pending_finished_epub` so the user can retry later.
-                    self.vault_modal = None;
-                } else if let Some(ref mut m) = self.vault_modal {
+                    self.vault.modal = None;
+                } else if let Some(ref mut m) = self.vault.modal {
                     m.field1.clear();
                     m.status_msg = Some("Incorrect password. Please try again.".to_string());
                 }
             }
             VaultModalMode::Manage => {
                 if modal.field1.chars().count() < 6 {
-                    if let Some(ref mut m) = self.vault_modal {
+                    if let Some(ref mut m) = self.vault.modal {
                         m.status_msg = Some("New password must be at least 6 characters.".to_string());
                     }
                     self.request_redraw();
                     return;
                 }
                 if modal.field1 != modal.field2 {
-                    if let Some(ref mut m) = self.vault_modal {
+                    if let Some(ref mut m) = self.vault.modal {
                         m.status_msg = Some("New passwords do not match.".to_string());
                     }
                     self.request_redraw();
                     return;
                 }
                 if let Ok(new_key) = derive_vault_key_new(&modal.field1) {
-                    self.vault_key = Some(new_key);
+                    self.vault.key = Some(new_key);
                     self.save_vault();
-                    self.vault_modal = None;
+                    self.vault.modal = None;
                     self.status_notice = Some("Today vault password updated".to_string());
                 }
             }
@@ -285,7 +280,7 @@ impl<'a> PdfViewerApp<'a> {
     ) -> ((i32, i32, u32, u32), Vec<(i32, i32, u32, u32, VaultModalHit)>) {
         let s = sf as f32;
         let mw = ((440.0 * s).round() as u32).min(buf_w.saturating_sub(32));
-        let mode = self.vault_modal.as_ref().map(|m| m.mode).unwrap_or(VaultModalMode::Unlock);
+        let mode = self.vault.modal.as_ref().map(|m| m.mode).unwrap_or(VaultModalMode::Unlock);
         let mh = match mode {
             VaultModalMode::Setup => (316.0 * s).round() as u32,
             VaultModalMode::Unlock => (212.0 * s).round() as u32,
@@ -353,7 +348,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn draw_vault_modal(&self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sf: f64) {
-        let Some(ref modal) = self.vault_modal else {
+        let Some(ref modal) = self.vault.modal else {
             return;
         };
         let theme = self.ui_theme();
@@ -428,7 +423,7 @@ impl<'a> PdfViewerApp<'a> {
                 VaultModalHit::ToggleStealth => {
                     let cb_sz = (14.0 * s).round() as u32;
                     let cb_y = ry + ((rh.saturating_sub(cb_sz)) / 2) as i32;
-                    let on = self.vault_stealth_on_wrong_pw;
+                    let on = self.vault.stealth_on_wrong_pw;
                     fill_rounded_rect(
                         buffer,
                         buf_w,
@@ -526,7 +521,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn hit_test_vault_modal(&self, mx: f64, my: f64, buf_w: u32, buf_h: u32, sf: f64) -> Option<VaultModalHit> {
-        if self.vault_modal.is_none() {
+        if self.vault.modal.is_none() {
             return None;
         }
         let (_, hits) = self.layout_vault_modal(buf_w, buf_h, sf);
@@ -541,17 +536,17 @@ impl<'a> PdfViewerApp<'a> {
     pub(super) fn handle_vault_modal_click(&mut self, hit: VaultModalHit) {
         match hit {
             VaultModalHit::Field(idx) => {
-                if let Some(ref mut m) = self.vault_modal {
+                if let Some(ref mut m) = self.vault.modal {
                     m.active_field = idx;
                 }
             }
             VaultModalHit::ToggleMask => {
-                if let Some(ref mut m) = self.vault_modal {
+                if let Some(ref mut m) = self.vault.modal {
                     m.show_chars = !m.show_chars;
                 }
             }
             VaultModalHit::ToggleStealth => {
-                self.vault_stealth_on_wrong_pw = !self.vault_stealth_on_wrong_pw;
+                self.vault.stealth_on_wrong_pw = !self.vault.stealth_on_wrong_pw;
                 self.save_session_to_ini();
             }
             VaultModalHit::Submit => {
@@ -559,29 +554,29 @@ impl<'a> PdfViewerApp<'a> {
                 return;
             }
             VaultModalHit::CancelOrSkip => {
-                if let Some(ref m) = self.vault_modal {
+                if let Some(ref m) = self.vault.modal {
                     match m.mode {
                         VaultModalMode::Setup => {
-                            self.vault_setup_dismissed = true;
+                            self.vault.setup_dismissed = true;
                             self.save_session_to_ini();
                         }
                         VaultModalMode::Unlock => {
-                            self.vault_unlocked = false;
-                            self.vault_stealth_hidden = true;
+                            self.vault.unlocked = false;
+                            self.vault.stealth_hidden = true;
                             self.showing_today_tab = false;
                         }
                         _ => {}
                     }
                 }
-                self.vault_modal = None;
+                self.vault.modal = None;
             }
             VaultModalHit::LockNow => {
-                self.vault_modal = None;
+                self.vault.modal = None;
                 self.lock_vault_now();
                 return;
             }
             VaultModalHit::RequestReset => {
-                if let Some(ref mut m) = self.vault_modal {
+                if let Some(ref mut m) = self.vault.modal {
                     m.mode = VaultModalMode::ConfirmReset;
                     m.status_msg = None;
                 }
@@ -591,14 +586,14 @@ impl<'a> PdfViewerApp<'a> {
                 let _ = std::fs::remove_file(&p);
                 let fb = Self::fallback_vault_path();
                 let _ = std::fs::remove_file(&fb);
-                self.vault_modal = None;
+                self.vault.modal = None;
                 self.lock_vault_now();
-                self.vault_stealth_hidden = false;
+                self.vault.stealth_hidden = false;
                 self.status_notice = Some("Vault deleted. Set a new password in Help -> Today Tab Password...".to_string());
                 return;
             }
             VaultModalHit::Close => {
-                self.vault_modal = None;
+                self.vault.modal = None;
             }
         }
         self.request_redraw();
@@ -606,7 +601,7 @@ impl<'a> PdfViewerApp<'a> {
 
     pub(super) fn handle_vault_modal_key(&mut self, event: &winit::event::KeyEvent) -> bool {
         use winit::keyboard::{Key, NamedKey};
-        let Some(ref mut modal) = self.vault_modal else {
+        let Some(ref mut modal) = self.vault.modal else {
             return false;
         };
         if event.state != winit::event::ElementState::Pressed {

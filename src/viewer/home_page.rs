@@ -733,52 +733,52 @@ impl<'a> PdfViewerApp<'a> {
         let (y, m, d, _, _, sec) = local_now_civil_hms();
         let today_ymd = format_ymd(y, m, d);
 
-        if self.pomodoro_running {
-            let elapsed = now.duration_since(self.pomodoro_last_tick).as_secs() as u32;
+        if self.today.pomodoro_running {
+            let elapsed = now.duration_since(self.today.pomodoro_last_tick).as_secs() as u32;
             if elapsed >= 1 {
-                self.pomodoro_last_tick = now;
-                if self.pomodoro_remaining_secs > elapsed {
-                    self.pomodoro_remaining_secs -= elapsed;
+                self.today.pomodoro_last_tick = now;
+                if self.today.pomodoro_remaining_secs > elapsed {
+                    self.today.pomodoro_remaining_secs -= elapsed;
                 } else {
-                    self.pomodoro_remaining_secs = 0;
-                    self.pomodoro_running = false;
-                    if self.pomodoro_mode == PomodoroMode::Focus {
-                        if self.vault_data.pomodoro_day != today_ymd {
-                            self.vault_data.pomodoro_day = today_ymd.clone();
-                            self.vault_data.pomodoro_mins = 0;
+                    self.today.pomodoro_remaining_secs = 0;
+                    self.today.pomodoro_running = false;
+                    if self.today.pomodoro_mode == PomodoroMode::Focus {
+                        if self.vault.data.pomodoro_day != today_ymd {
+                            self.vault.data.pomodoro_day = today_ymd.clone();
+                            self.vault.data.pomodoro_mins = 0;
                         }
-                        self.vault_data.pomodoro_mins = self.vault_data.pomodoro_mins.saturating_add(25);
-                        self.pomodoro_cycles_done = (self.pomodoro_cycles_done + 1).min(4);
+                        self.vault.data.pomodoro_mins = self.vault.data.pomodoro_mins.saturating_add(25);
+                        self.today.pomodoro_cycles_done = (self.today.pomodoro_cycles_done + 1).min(4);
                         self.save_vault();
-                        self.pomodoro_mode = if self.pomodoro_cycles_done >= 4 {
+                        self.today.pomodoro_mode = if self.today.pomodoro_cycles_done >= 4 {
                             PomodoroMode::LongBreak
                         } else {
                             PomodoroMode::ShortBreak
                         };
-                        self.pomodoro_remaining_secs = if self.pomodoro_mode == PomodoroMode::LongBreak {
+                        self.today.pomodoro_remaining_secs = if self.today.pomodoro_mode == PomodoroMode::LongBreak {
                             15 * 60
                         } else {
                             5 * 60
                         };
-                        if !self.pomodoro_muted {
+                        if !self.today.pomodoro_muted {
                             self.status_notice = Some("Focus session complete! Time for a break.".to_string());
                         }
                     } else {
-                        self.pomodoro_mode = PomodoroMode::Focus;
-                        self.pomodoro_remaining_secs = 25 * 60;
-                        if !self.pomodoro_muted {
+                        self.today.pomodoro_mode = PomodoroMode::Focus;
+                        self.today.pomodoro_remaining_secs = 25 * 60;
+                        if !self.today.pomodoro_muted {
                             self.status_notice = Some("Break complete! Ready for next Focus session.".to_string());
                         }
                     }
                 }
-                if self.showing_today_tab && self.vault_unlocked {
+                if self.showing_today_tab && self.vault.unlocked {
                     self.request_redraw();
                 }
             }
         }
 
-        if self.showing_today_tab && self.vault_unlocked && sec != self.home_clock_last_sec {
-            self.home_clock_last_sec = sec;
+        if self.showing_today_tab && self.vault.unlocked && sec != self.today.clock_last_sec {
+            self.today.clock_last_sec = sec;
             self.request_redraw();
         }
     }
@@ -805,13 +805,13 @@ impl<'a> PdfViewerApp<'a> {
         };
         let min_h = if idx == 3 { 250.0 } else { 230.0 };
         let new_h = ((py as f32 - rect.1 as f32) / s).clamp(min_h, 860.0);
-        self.vault_data.card_heights[idx] = new_h;
+        self.vault.data.card_heights[idx] = new_h;
         self.request_redraw();
     }
 
     /// Records a single unique EPUB page visit into the unlocked vault (0-cost when locked).
     pub(super) fn record_epub_page_visit(&mut self) {
-        if !self.vault_unlocked || self.active_doc_kind() != super::theme::DocKind::Epub {
+        if !self.vault.unlocked || self.active_doc_kind() != super::theme::DocKind::Epub {
             return;
         }
         let (y, m, d, _, _) = local_now_civil();
@@ -822,15 +822,15 @@ impl<'a> PdfViewerApp<'a> {
             .and_then(|n| n.to_str())
             .unwrap_or("epub");
         let visit_key = format!("{ymd}|{book_key}|{}", self.current_page_index);
-        if self.vault_data.epub_visited_pages.insert(visit_key) {
-            let entry = self.vault_data.epub_daily_pages.entry(ymd).or_insert(0);
+        if self.vault.data.epub_visited_pages.insert(visit_key) {
+            let entry = self.vault.data.epub_daily_pages.entry(ymd).or_insert(0);
             *entry = entry.saturating_add(1);
             self.save_vault();
         }
     }
 
     pub(super) fn open_mark_finished_modal(&mut self) {
-        if !self.vault_unlocked {
+        if !self.vault.unlocked {
             return;
         }
         let active_meta = self.markdown_doc.as_ref().and_then(|d| d.book_meta.as_ref());
@@ -870,7 +870,7 @@ impl<'a> PdfViewerApp<'a> {
             .filter(|g| !g.trim().is_empty())
             .unwrap_or_default();
         let (y, m, d, hr, mn) = local_now_civil();
-        self.mark_finished_modal = Some(MarkFinishedModal {
+        self.today.mark_finished_modal = Some(MarkFinishedModal {
             title,
             author,
             genre,
@@ -890,12 +890,12 @@ impl<'a> PdfViewerApp<'a> {
         let month_prefix = format!("{y:04}-{m:02}-");
         let year_prefix = format!("{y:04}-");
 
-        let today = *self.vault_data.epub_daily_pages.get(&today_str).unwrap_or(&0);
+        let today = *self.vault.data.epub_daily_pages.get(&today_str).unwrap_or(&0);
         let mut week_sum = 0u32;
         let mut month = 0u32;
         let mut year = 0u32;
 
-        for (k, &v) in &self.vault_data.epub_daily_pages {
+        for (k, &v) in &self.vault.data.epub_daily_pages {
             if k.starts_with(&year_prefix) {
                 year = year.saturating_add(v);
             }
@@ -911,14 +911,14 @@ impl<'a> PdfViewerApp<'a> {
         (today, week_sum as f32 / 7.0, month, year)
     }
 
-    /// Returns indices into `self.vault_data.todos` ordered by the active `home_todo_sort` mode.
+    /// Returns indices into `self.vault.data.todos` ordered by the active `home_todo_sort` mode.
     pub(super) fn sorted_todo_indices(&self) -> Vec<usize> {
-        let mut idxs: Vec<usize> = (0..self.vault_data.todos.len()).collect();
-        match self.home_todo_sort {
+        let mut idxs: Vec<usize> = (0..self.vault.data.todos.len()).collect();
+        match self.today.todo_sort {
             TodoSortMode::Priority => {
                 idxs.sort_by(|&a, &b| {
-                    let ta = &self.vault_data.todos[a];
-                    let tb = &self.vault_data.todos[b];
+                    let ta = &self.vault.data.todos[a];
+                    let tb = &self.vault.data.todos[b];
                     ta.done
                         .cmp(&tb.done)
                         .then_with(|| ta.priority.cmp(&tb.priority))
@@ -927,15 +927,15 @@ impl<'a> PdfViewerApp<'a> {
             }
             TodoSortMode::OpenFirst => {
                 idxs.sort_by(|&a, &b| {
-                    let ta = &self.vault_data.todos[a];
-                    let tb = &self.vault_data.todos[b];
+                    let ta = &self.vault.data.todos[a];
+                    let tb = &self.vault.data.todos[b];
                     ta.done.cmp(&tb.done).then_with(|| a.cmp(&b))
                 });
             }
             TodoSortMode::CompletedFirst => {
                 idxs.sort_by(|&a, &b| {
-                    let ta = &self.vault_data.todos[a];
-                    let tb = &self.vault_data.todos[b];
+                    let ta = &self.vault.data.todos[a];
+                    let tb = &self.vault.data.todos[b];
                     tb.done.cmp(&ta.done).then_with(|| a.cmp(&b))
                 });
             }
@@ -944,15 +944,15 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn scratchpad_is_dirty(&self) -> bool {
-        !self.vault_data.scratchpad.trim().is_empty()
-            && self.vault_data.scratchpad != self.home_scratch_last_saved
+        !self.vault.data.scratchpad.trim().is_empty()
+            && self.vault.data.scratchpad != self.today.scratch_last_saved
     }
 
     fn scratchpad_total_notes(&self) -> usize {
-        if !self.vault_data.scratchpad_notes.is_empty() {
-            self.vault_data.scratchpad_notes.len()
+        if !self.vault.data.scratchpad_notes.is_empty() {
+            self.vault.data.scratchpad_notes.len()
         } else {
-            self.vault_data
+            self.vault.data
                 .scratchpad_history
                 .values()
                 .filter(|v| !v.trim().is_empty())
@@ -964,33 +964,33 @@ impl<'a> PdfViewerApp<'a> {
         let mut min_y = cur_year;
         match card_idx {
             0 => {
-                for t in &self.vault_data.todos {
+                for t in &self.vault.data.todos {
                     if let Some((y, _, _)) = parse_ymd(&t.date) {
                         min_y = min_y.min(y);
                     }
                 }
             }
             1 => {
-                for n in &self.vault_data.scratchpad_notes {
+                for n in &self.vault.data.scratchpad_notes {
                     if let Some((y, _, _)) = parse_ymd(&n.date) {
                         min_y = min_y.min(y);
                     }
                 }
-                for k in self.vault_data.scratchpad_history.keys() {
+                for k in self.vault.data.scratchpad_history.keys() {
                     if let Some((y, _, _)) = parse_ymd(k) {
                         min_y = min_y.min(y);
                     }
                 }
             }
             2 => {
-                for d in &self.vault_data.diary {
+                for d in &self.vault.data.diary {
                     if let Some((y, _, _)) = parse_ymd(&d.date) {
                         min_y = min_y.min(y);
                     }
                 }
             }
             _ => {
-                for b in &self.vault_data.finished_epubs {
+                for b in &self.vault.data.finished_epubs {
                     if let Some((y, _, _)) = parse_ymd(&b.finish_date) {
                         min_y = min_y.min(y);
                     }
@@ -1003,10 +1003,10 @@ impl<'a> PdfViewerApp<'a> {
     fn card_count_for_month(&self, card_idx: u8, year: i32, month: u8) -> usize {
         let prefix = format!("{year:04}-{month:02}-");
         match card_idx {
-            0 => self.vault_data.todos.iter().filter(|t| t.date.starts_with(&prefix)).count(),
+            0 => self.vault.data.todos.iter().filter(|t| t.date.starts_with(&prefix)).count(),
             1 => {
                 let n = self
-                    .vault_data
+                    .vault.data
                     .scratchpad_notes
                     .iter()
                     .filter(|s| s.date.starts_with(&prefix))
@@ -1014,16 +1014,16 @@ impl<'a> PdfViewerApp<'a> {
                 if n > 0 {
                     n
                 } else {
-                    self.vault_data
+                    self.vault.data
                         .scratchpad_history
                         .iter()
                         .filter(|(k, v)| k.starts_with(&prefix) && !v.trim().is_empty())
                         .count()
                 }
             }
-            2 => self.vault_data.diary.iter().filter(|d| d.date.starts_with(&prefix)).count(),
+            2 => self.vault.data.diary.iter().filter(|d| d.date.starts_with(&prefix)).count(),
             _ => self
-                .vault_data
+                .vault.data
                 .finished_epubs
                 .iter()
                 .filter(|b| b.finish_date.starts_with(&prefix))
@@ -1034,32 +1034,32 @@ impl<'a> PdfViewerApp<'a> {
     fn card_count_for_day(&self, card_idx: u8, year: i32, month: u8, day: u8) -> usize {
         let ymd = format_ymd(year, month, day);
         match card_idx {
-            0 => self.vault_data.todos.iter().filter(|t| t.date == ymd).count(),
+            0 => self.vault.data.todos.iter().filter(|t| t.date == ymd).count(),
             1 => {
-                let n = self.vault_data.scratchpad_notes.iter().filter(|s| s.date == ymd).count();
+                let n = self.vault.data.scratchpad_notes.iter().filter(|s| s.date == ymd).count();
                 if n > 0 {
                     n
                 } else {
                     usize::from(
-                        self.vault_data
+                        self.vault.data
                             .scratchpad_history
                             .get(&ymd)
                             .is_some_and(|s| !s.trim().is_empty()),
                     )
                 }
             }
-            2 => self.vault_data.diary.iter().filter(|d| d.date == ymd).count(),
-            _ => self.vault_data.finished_epubs.iter().filter(|b| b.finish_date == ymd).count(),
+            2 => self.vault.data.diary.iter().filter(|d| d.date == ymd).count(),
+            _ => self.vault.data.finished_epubs.iter().filter(|b| b.finish_date == ymd).count(),
         }
     }
 
     /// Returns `(date_ymd, meta, body_text)` search results for Focus (0), Scratchpad (1), or Diary (2).
     fn finder_results(&self, card_idx: u8) -> Vec<(String, String, String)> {
-        let q = self.home_finder_queries[card_idx as usize].trim().to_lowercase();
+        let q = self.today.finder_queries[card_idx as usize].trim().to_lowercase();
         let mut out = Vec::new();
         match card_idx {
             0 => {
-                for t in &self.vault_data.todos {
+                for t in &self.vault.data.todos {
                     let hay = format!("{} {} {}", t.text, t.tag, t.priority.label()).to_lowercase();
                     if q.is_empty() || hay.contains(&q) {
                         let d = if t.date.is_empty() { "Today".to_string() } else { t.date.clone() };
@@ -1074,9 +1074,9 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             1 => {
-                if !self.vault_data.scratchpad_notes.is_empty() {
-                    let total = self.vault_data.scratchpad_notes.len();
-                    for (idx, n) in self.vault_data.scratchpad_notes.iter().enumerate() {
+                if !self.vault.data.scratchpad_notes.is_empty() {
+                    let total = self.vault.data.scratchpad_notes.len();
+                    for (idx, n) in self.vault.data.scratchpad_notes.iter().enumerate() {
                         if q.is_empty() || n.text.to_lowercase().contains(&q) {
                             let num = total.saturating_sub(idx);
                             let meta = format!("Saved {} • Scratch #{}", format_pretty_date(&n.date), num);
@@ -1084,8 +1084,8 @@ impl<'a> PdfViewerApp<'a> {
                         }
                     }
                 } else {
-                    let total = self.vault_data.scratchpad_history.len();
-                    for (idx, (d, txt)) in self.vault_data.scratchpad_history.iter().rev().enumerate() {
+                    let total = self.vault.data.scratchpad_history.len();
+                    for (idx, (d, txt)) in self.vault.data.scratchpad_history.iter().rev().enumerate() {
                         if !txt.trim().is_empty() && (q.is_empty() || txt.to_lowercase().contains(&q)) {
                             let num = total.saturating_sub(idx);
                             let meta = format!("Saved {} • Scratch #{}", format_pretty_date(d), num);
@@ -1095,7 +1095,7 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             _ => {
-                for d in &self.vault_data.diary {
+                for d in &self.vault.data.diary {
                     if q.is_empty() || d.text.to_lowercase().contains(&q) {
                         out.push((d.date.clone(), d.time.clone(), d.text.clone()));
                     }
@@ -1150,7 +1150,7 @@ impl<'a> PdfViewerApp<'a> {
         } else {
             // Default & Calendar header: [ SwapA ] [ SwapB ] [ Expand ] [ Search ] [ Calendar ] [ Collapse ]
             hits.push(HomeHitBox { x: rx, y: by, w: b_sz, h: b_sz, hit: HomeHit::ToggleCollapse(collapse_idx) });
-            if !self.home_collapsed[collapse_idx as usize] {
+            if !self.today.collapsed[collapse_idx as usize] {
                 rx -= b_sz as i32 + (4.0 * s).round() as i32;
                 hits.push(HomeHitBox { x: rx, y: by, w: b_sz, h: b_sz, hit: HomeHit::CardCalendarBtn(card_idx) });
                 rx -= b_sz as i32 + (4.0 * s).round() as i32;
@@ -1180,7 +1180,7 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
 
-        if !is_expanded && self.home_collapsed[collapse_idx as usize] {
+        if !is_expanded && self.today.collapsed[collapse_idx as usize] {
             return;
         }
 
@@ -1207,7 +1207,7 @@ impl<'a> PdfViewerApp<'a> {
                         let total_list_h = (sorted.len() as i32 * row_h) as f32;
                         let sb_reserve = if total_list_h > list_h as f32 + 2.0 { (12.0 * s).round() as i32 } else { 0 };
                         let row_w = cw.saturating_sub((pad * 2 + sb_reserve) as u32);
-                        let mut ry = list_y - self.home_todo_scroll.max(0.0) as i32;
+                        let mut ry = list_y - self.today.todo_scroll.max(0.0) as i32;
                         for orig_i in sorted {
                             if ry + row_h > list_y && ry < list_y + list_h as i32 {
                                 let row_y = ry.max(list_y);
@@ -1229,7 +1229,7 @@ impl<'a> PdfViewerApp<'a> {
                                     h: prio_h,
                                     hit: HomeHit::TodoPriorityToggle(orig_i),
                                 });
-                                if self.home_todo_priority_dropdown == Some(orig_i) {
+                                if self.today.todo_priority_dropdown == Some(orig_i) {
                                     let menu_w = (96.0 * s).round() as u32;
                                     let menu_h = (82.0 * s).round() as u32;
                                     let mx = (prio_x + prio_w as i32 - menu_w as i32).max(cx + 8);
@@ -1395,7 +1395,7 @@ impl<'a> PdfViewerApp<'a> {
         let gap = (10.0 * s).round() as i32;
         let content_w = avail_w.saturating_sub((pad_x * 2) as u32).min((1680.0 * s).round() as u32);
         let x0 = rail_w as i32 + ((avail_w.saturating_sub(content_w)) / 2) as i32;
-        let scroll = self.home_page_scroll.max(0.0).round() as i32;
+        let scroll = self.today.page_scroll.max(0.0).round() as i32;
         let y0 = top_bars_h as i32 + pad_y - scroll;
         let collapsed_h = (40.0 * s).round() as u32;
 
@@ -1500,48 +1500,48 @@ impl<'a> PdfViewerApp<'a> {
         //   Slot 0 = Full-Height Left Column
         //   Slot 1 = Middle-Top Card
         //   Slot 2 = Middle-Bottom Card
-        let c0 = self.home_card_slots[0].min(2);
-        let c1 = self.home_card_slots[1].min(2);
-        let c2 = self.home_card_slots[2].min(2);
+        let c0 = self.today.card_slots[0].min(2);
+        let c1 = self.today.card_slots[1].min(2);
+        let c2 = self.today.card_slots[2].min(2);
 
         let half_w = ((left_w as i32 - gap) / 2).max(200) as u32;
         let col2_x = x0 + half_w as i32 + gap;
         let col2_w = left_w.saturating_sub(half_w + gap as u32);
 
-        let slot0_h = if self.home_collapsed[(c0 + 1) as usize] {
+        let slot0_h = if self.today.collapsed[(c0 + 1) as usize] {
             collapsed_h
-        } else if is_default_h(self.vault_data.card_heights[0], 310.0) {
+        } else if is_default_h(self.vault.data.card_heights[0], 310.0) {
             fit_mid_total_h
         } else {
-            (self.vault_data.card_heights[0] * s).clamp(220.0 * s, 860.0 * s).round() as u32
+            (self.vault.data.card_heights[0] * s).clamp(220.0 * s, 860.0 * s).round() as u32
         };
-        let slot1_h = if self.home_collapsed[(c1 + 1) as usize] {
+        let slot1_h = if self.today.collapsed[(c1 + 1) as usize] {
             collapsed_h
-        } else if is_default_h(self.vault_data.card_heights[1], 310.0) {
+        } else if is_default_h(self.vault.data.card_heights[1], 310.0) {
             fit_top_h
         } else {
-            (self.vault_data.card_heights[1] * s).clamp(146.0 * s, 820.0 * s).round() as u32
+            (self.vault.data.card_heights[1] * s).clamp(146.0 * s, 820.0 * s).round() as u32
         };
-        let slot2_h = if self.home_collapsed[(c2 + 1) as usize] {
+        let slot2_h = if self.today.collapsed[(c2 + 1) as usize] {
             collapsed_h
-        } else if is_default_h(self.vault_data.card_heights[2], 240.0) {
+        } else if is_default_h(self.vault.data.card_heights[2], 240.0) {
             fit_bot_h
         } else {
-            (self.vault_data.card_heights[2] * s).clamp(140.0 * s, 820.0 * s).round() as u32
+            (self.vault.data.card_heights[2] * s).clamp(140.0 * s, 820.0 * s).round() as u32
         };
 
         let focus_rect = (x0, mid_y, half_w, slot0_h);
         let scratch_rect = (col2_x, mid_y, col2_w, slot1_h);
         let diary_rect = (col2_x, mid_y + slot1_h as i32 + gap, col2_w, slot2_h);
 
-        if self.home_expanded_card != Some(c0) {
-            self.push_prod_card_hits(&mut hits, focus_rect, c0, 0, c0 + 1, 0, &self.home_card_modes[c0 as usize], false, s, &mut priority_menu_rect);
+        if self.today.expanded_card != Some(c0) {
+            self.push_prod_card_hits(&mut hits, focus_rect, c0, 0, c0 + 1, 0, &self.today.card_modes[c0 as usize], false, s, &mut priority_menu_rect);
         }
-        if self.home_expanded_card != Some(c1) {
-            self.push_prod_card_hits(&mut hits, scratch_rect, c1, 1, c1 + 1, 1, &self.home_card_modes[c1 as usize], false, s, &mut priority_menu_rect);
+        if self.today.expanded_card != Some(c1) {
+            self.push_prod_card_hits(&mut hits, scratch_rect, c1, 1, c1 + 1, 1, &self.today.card_modes[c1 as usize], false, s, &mut priority_menu_rect);
         }
-        if self.home_expanded_card != Some(c2) {
-            self.push_prod_card_hits(&mut hits, diary_rect, c2, 2, c2 + 1, 2, &self.home_card_modes[c2 as usize], false, s, &mut priority_menu_rect);
+        if self.today.expanded_card != Some(c2) {
+            self.push_prod_card_hits(&mut hits, diary_rect, c2, 2, c2 + 1, 2, &self.today.card_modes[c2 as usize], false, s, &mut priority_menu_rect);
         }
         let col2_total_h = slot1_h + gap as u32 + slot2_h;
         let ly = mid_y + slot0_h.max(col2_total_h) as i32 + gap;
@@ -1549,7 +1549,7 @@ impl<'a> PdfViewerApp<'a> {
         // Right Column: Single-row Reading Momentum (4x1) + expanded 2026 Finished Books
         let mut ry = mid_y;
         let r_btn = (22.0 * s).round() as u32;
-        let mom_h = if self.home_collapsed[6] { collapsed_h } else { (104.0 * s).round() as u32 };
+        let mom_h = if self.today.collapsed[6] { collapsed_h } else { (104.0 * s).round() as u32 };
         let momentum_rect = (right_x, ry, right_w, mom_h);
         hits.push(HomeHitBox {
             x: right_x + right_w as i32 - (12.0 * s).round() as i32 - r_btn as i32,
@@ -1565,12 +1565,12 @@ impl<'a> PdfViewerApp<'a> {
         let fit_books_h = left_total_mid
             .saturating_sub(mom_h + gap as u32)
             .max((196.0 * s).round() as u32);
-        let books_h = if self.home_collapsed[7] {
+        let books_h = if self.today.collapsed[7] {
             collapsed_h
-        } else if is_default_h(self.vault_data.card_heights[3], 355.0) {
+        } else if is_default_h(self.vault.data.card_heights[3], 355.0) {
             fit_books_h
         } else {
-            (self.vault_data.card_heights[3] * s).clamp(196.0 * s, 860.0 * s).round() as u32
+            (self.vault.data.card_heights[3] * s).clamp(196.0 * s, 860.0 * s).round() as u32
         };
         let books_rect = (right_x, ry, right_w, books_h);
         let b_pad = (12.0 * s).round() as i32;
@@ -1591,19 +1591,19 @@ impl<'a> PdfViewerApp<'a> {
             hit: HomeHit::MarkCurrentEpubFinished,
         });
 
-        if !self.home_collapsed[7] {
+        if !self.today.collapsed[7] {
             // Goal progress bar +/- adjusters
             let goal_y = ry + (42.0 * s).round() as i32;
             hits.push(HomeHitBox { x: right_x + right_w as i32 - b_pad - (44.0 * s).round() as i32, y: goal_y + 5, w: (18.0 * s).round() as u32, h: (18.0 * s).round() as u32, hit: HomeHit::TargetDelta(-1) });
             hits.push(HomeHitBox { x: right_x + right_w as i32 - b_pad - (22.0 * s).round() as i32, y: goal_y + 5, w: (18.0 * s).round() as u32, h: (18.0 * s).round() as u32, hit: HomeHit::TargetDelta(1) });
 
             let foot_y = ry + books_h as i32 - (32.0 * s).round() as i32;
-            match self.home_books_mode {
+            match self.today.books_mode {
                 BooksDrillMode::Default | BooksDrillMode::MonthFiltered(_, _) => {
                     let list_y = ry + (94.0 * s).round() as i32;
                     let list_h = books_h.saturating_sub((132.0 * s).round() as u32);
                     hits.push(HomeHitBox { x: right_x + b_pad, y: list_y, w: right_w.saturating_sub((b_pad * 2) as u32), h: list_h, hit: HomeHit::BooksScrollArea });
-                    if matches!(self.home_books_mode, BooksDrillMode::MonthFiltered(_, _)) {
+                    if matches!(self.today.books_mode, BooksDrillMode::MonthFiltered(_, _)) {
                         hits.push(HomeHitBox { x: right_x + b_pad, y: foot_y, w: (96.0 * s).round() as u32, h: (22.0 * s).round() as u32, hit: HomeHit::BooksBackDefault });
                     }
                     hits.push(HomeHitBox {
@@ -1652,7 +1652,7 @@ impl<'a> PdfViewerApp<'a> {
         // OVERLAYS (Expanded Card, Priority Dropdown, Scratchpad Clear Confirm)
         // ---------------------------------------------------------------------
         let mut expanded_rect = None;
-        if let Some(exp_c) = self.home_expanded_card {
+        if let Some(exp_c) = self.today.expanded_card {
             let ew = ((920.0 * s).round() as u32).min(avail_w.saturating_sub((48.0 * s).round() as u32));
             let eh = ((620.0 * s).round() as u32).min(avail_h.saturating_sub((36.0 * s).round() as u32));
             let ex = rail_w as i32 + ((avail_w.saturating_sub(ew)) / 2) as i32;
@@ -1660,10 +1660,10 @@ impl<'a> PdfViewerApp<'a> {
             let er = (ex, ey, ew, eh);
             expanded_rect = Some(er);
             let ci = (exp_c as usize).min(2);
-            self.push_prod_card_hits(&mut hits, er, exp_c, exp_c, exp_c + 1, exp_c, &self.home_card_modes[ci], true, s, &mut priority_menu_rect);
+            self.push_prod_card_hits(&mut hits, er, exp_c, exp_c, exp_c + 1, exp_c, &self.today.card_modes[ci], true, s, &mut priority_menu_rect);
         }
 
-        if let (Some(todo_idx), Some((mx, my, mw, mh))) = (self.home_todo_priority_dropdown, priority_menu_rect) {
+        if let (Some(todo_idx), Some((mx, my, mw, mh))) = (self.today.todo_priority_dropdown, priority_menu_rect) {
             let item_h = ((mh as i32 - 8) / 3).max(20) as u32;
             for (pi, prio) in TodoPriority::ALL.iter().enumerate() {
                 hits.push(HomeHitBox {
@@ -1676,7 +1676,7 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
 
-        let clear_confirm_rect = if self.home_scratch_clear_confirm {
+        let clear_confirm_rect = if self.today.scratch_clear_confirm {
             let cw = ((460.0 * s).round() as u32).min(avail_w.saturating_sub(32));
             let ch = (176.0 * s).round() as u32;
             let cx = rail_w as i32 + ((avail_w.saturating_sub(cw)) / 2) as i32;
@@ -1742,13 +1742,13 @@ impl<'a> PdfViewerApp<'a> {
         fill_rounded_rect(buffer, buf_w, buf_h, cx, cy, cw, ch, r_card, pal.card);
         stroke_rounded_rect(buffer, buf_w, buf_h, cx, cy, cw, ch, r_card, pal.border);
 
-        let mode = &self.home_card_modes[card_idx as usize];
-        let collapsed = !is_expanded && self.home_collapsed[collapse_idx as usize];
+        let mode = &self.today.card_modes[card_idx as usize];
+        let collapsed = !is_expanded && self.today.collapsed[collapse_idx as usize];
 
         let (dot_col, title, badge_txt, badge_bg, badge_fg, accent_col, accent_soft, new_lbl) = match card_idx {
             0 => {
-                let done_c = self.vault_data.todos.iter().filter(|t| t.done).count();
-                let tot_c = self.vault_data.todos.len();
+                let done_c = self.vault.data.todos.iter().filter(|t| t.done).count();
+                let tot_c = self.vault.data.todos.len();
                 let b = if *mode == CardDrillMode::Finder {
                     format!("{done_c} done")
                 } else {
@@ -1769,7 +1769,7 @@ impl<'a> PdfViewerApp<'a> {
                 let b = if *mode == CardDrillMode::Finder {
                     format!("{} notes", self.scratchpad_total_notes())
                 } else {
-                    format!("{} chars", self.vault_data.scratchpad.chars().count())
+                    format!("{} chars", self.vault.data.scratchpad.chars().count())
                 };
                 (
                     0x0010_B981,
@@ -1784,7 +1784,7 @@ impl<'a> PdfViewerApp<'a> {
             }
             _ => {
                 let b = if *mode == CardDrillMode::Finder {
-                    format!("{} logged", self.vault_data.diary.len())
+                    format!("{} logged", self.vault.data.diary.len())
                 } else {
                     String::new()
                 };
@@ -1890,17 +1890,17 @@ impl<'a> PdfViewerApp<'a> {
                 0 => {
                     // Today's Focus default mode
                     if let Some(ib) = lay.hits.iter().find(|h| h.hit == HomeHit::TodoInput && in_card(h)) {
-                        let focused = self.home_focus == HomeFocusField::TodoInput;
+                        let focused = self.today.focus == HomeFocusField::TodoInput;
                         fill_rounded_rect(buffer, buf_w, buf_h, ib.x, ib.y, ib.w, ib.h, 9.0 * s, pal.card_inner);
                         stroke_rounded_rect(buffer, buf_w, buf_h, ib.x, ib.y, ib.w, ib.h, 9.0 * s, if focused { accent_col } else { pal.border });
-                        let show = if self.home_todo_input.is_empty() && !focused {
+                        let show = if self.today.todo_input.is_empty() && !focused {
                             "Add an intentional task...".to_string()
                         } else if focused {
-                            format!("{}|", self.home_todo_input)
+                            format!("{}|", self.today.todo_input)
                         } else {
-                            self.home_todo_input.clone()
+                            self.today.todo_input.clone()
                         };
-                        let col = if self.home_todo_input.is_empty() && !focused { pal.muted } else { pal.fg };
+                        let col = if self.today.todo_input.is_empty() && !focused { pal.muted } else { pal.fg };
                         draw_text_vcenter(buffer, buf_w, buf_h, ib.x + (10.0 * s).round() as i32, ib.y, ib.h, ib.x + ib.w as i32 - 8, &show, (12.0 * s).max(11.0), col, false);
                     }
                     if let Some(ab) = lay.hits.iter().find(|h| h.hit == HomeHit::TodoAdd && in_card(h)) {
@@ -1919,9 +1919,9 @@ impl<'a> PdfViewerApp<'a> {
                     } else {
                         let prio_w = (72.0 * s).round() as u32;
                         let sb_reserve = if has_scroll { (12.0 * s).round() as i32 } else { 0 };
-                        let mut ry = list_y - self.home_todo_scroll.max(0.0) as i32;
+                        let mut ry = list_y - self.today.todo_scroll.max(0.0) as i32;
                         for orig_i in &sorted {
-                            let item = &self.vault_data.todos[*orig_i];
+                            let item = &self.vault.data.todos[*orig_i];
                             if ry + row_h > list_y && ry < list_y + list_h as i32 {
                                 let row_y = ry.max(list_y);
                                 let row_draw_h = (row_h - 6).max(18) as u32;
@@ -1997,13 +1997,13 @@ impl<'a> PdfViewerApp<'a> {
                             ry += row_h;
                         }
                     }
-                    draw_scrollbar(buffer, buf_w, buf_h, cx + pad, list_y, cw.saturating_sub((pad * 2) as u32), list_h, self.home_todo_scroll, total_list_h, pal.pill, pal.muted);
+                    draw_scrollbar(buffer, buf_w, buf_h, cx + pad, list_y, cw.saturating_sub((pad * 2) as u32), list_h, self.today.todo_scroll, total_list_h, pal.pill, pal.muted);
 
                     // Footer divider + Sort cycle button + Clear completed
                     let foot_div_y = cy + ch as i32 - (42.0 * s).round() as i32;
                     fill_rect(buffer, buf_w, buf_h, cx + pad, foot_div_y, cw.saturating_sub((pad * 2) as u32), 1, pal.border);
                     if let Some(sb) = lay.hits.iter().find(|h| h.hit == HomeHit::TodoSortCycle && in_card(h)) {
-                        let s_lbl = format!("Organized by {}", self.home_todo_sort.label());
+                        let s_lbl = format!("Organized by {}", self.today.todo_sort.label());
                         let hov = self.hovered_widget == Some(UiHit::Home(HomeHit::TodoSortCycle));
                         draw_text_vcenter(buffer, buf_w, buf_h, sb.x, sb.y, sb.h, sb.x + sb.w as i32, &s_lbl, (11.0 * s).max(10.0), if hov { accent_col } else { pal.muted }, hov);
                     }
@@ -2014,19 +2014,19 @@ impl<'a> PdfViewerApp<'a> {
                 1 => {
                     // Scratchpad default mode (with selection highlight & exact caret)
                     if let Some(sb) = lay.hits.iter().find(|h| h.hit == HomeHit::Scratchpad && in_card(h)) {
-                        let focused = self.home_focus == HomeFocusField::Scratchpad;
+                        let focused = self.today.focus == HomeFocusField::Scratchpad;
                         fill_rounded_rect(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, 10.0 * s, pal.card_inner);
                         stroke_rounded_rect(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, 10.0 * s, if focused { accent_col } else { pal.border });
                         let style = mono_style((12.0 * s).max(11.0), false);
                         let lh = (19.0 * s).round() as i32;
                         let line_cnt = draw_editable_multiline(
                             buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h,
-                            &self.vault_data.scratchpad,
+                            &self.vault.data.scratchpad,
                             "Type quick notes, quotes, or snippets...",
-                            focused, self.home_edit_cursor, self.home_edit_anchor,
-                            self.home_scratch_scroll, style, lh, pal.fg, pal.muted, accent_col, s,
+                            focused, self.today.edit_cursor, self.today.edit_anchor,
+                            self.today.scratch_scroll, style, lh, pal.fg, pal.muted, accent_col, s,
                         );
-                        draw_scrollbar(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, self.home_scratch_scroll, (line_cnt as i32 * lh + 20) as f32, pal.pill, pal.muted);
+                        draw_scrollbar(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, self.today.scratch_scroll, (line_cnt as i32 * lh + 20) as f32, pal.pill, pal.muted);
                     }
                     let foot_div_y = cy + ch as i32 - (50.0 * s).round() as i32;
                     fill_rect(buffer, buf_w, buf_h, cx + pad, foot_div_y, cw.saturating_sub((pad * 2) as u32), 1, pal.border);
@@ -2049,19 +2049,19 @@ impl<'a> PdfViewerApp<'a> {
                 _ => {
                     // Work Diary default mode (with selection highlight & exact caret)
                     if let Some(db) = lay.hits.iter().find(|h| h.hit == HomeHit::DiaryInput && in_card(h)) {
-                        let focused = self.home_focus == HomeFocusField::DiaryInput;
+                        let focused = self.today.focus == HomeFocusField::DiaryInput;
                         fill_rounded_rect(buffer, buf_w, buf_h, db.x, db.y, db.w, db.h, 10.0 * s, pal.card_inner);
                         stroke_rounded_rect(buffer, buf_w, buf_h, db.x, db.y, db.w, db.h, 10.0 * s, if focused { accent_col } else { pal.border });
                         let style = TextStyle::ui((12.0 * s).max(11.0), false);
                         let lh = (19.0 * s).round() as i32;
                         let line_cnt = draw_editable_multiline(
                             buffer, buf_w, buf_h, db.x, db.y, db.w, db.h,
-                            &self.home_diary_input,
+                            &self.today.diary_input,
                             "Capture daily takeaways, reading revelations, blockers, and next steps...",
-                            focused, self.home_edit_cursor, self.home_edit_anchor,
-                            self.home_diary_scroll, style, lh, pal.fg, pal.muted, accent_col, s,
+                            focused, self.today.edit_cursor, self.today.edit_anchor,
+                            self.today.diary_scroll, style, lh, pal.fg, pal.muted, accent_col, s,
                         );
-                        draw_scrollbar(buffer, buf_w, buf_h, db.x, db.y, db.w, db.h, self.home_diary_scroll, (line_cnt as i32 * lh + 20) as f32, pal.pill, pal.muted);
+                        draw_scrollbar(buffer, buf_w, buf_h, db.x, db.y, db.w, db.h, self.today.diary_scroll, (line_cnt as i32 * lh + 20) as f32, pal.pill, pal.muted);
                     }
                     let foot_y = cy + ch as i32 - (44.0 * s).round() as i32;
                     draw_text_vcenter(buffer, buf_w, buf_h, cx + pad, foot_y, (28.0 * s).round() as u32, cx + cw as i32 - (170.0 * s).round() as i32, "Entries archived to searchable logbook", (11.0 * s).max(10.0), pal.muted, false);
@@ -2166,7 +2166,7 @@ impl<'a> PdfViewerApp<'a> {
                 let mut found = false;
                 match card_idx {
                     0 => {
-                        for t in self.vault_data.todos.iter().filter(|t| &t.date == ymd) {
+                        for t in self.vault.data.todos.iter().filter(|t| &t.date == ymd) {
                             found = true;
                             if ey + 26 > max_y { break; }
                             fill_rounded_rect(buffer, buf_w, buf_h, cx + pad, ey, inner_w, 24, 6.0 * s, pal.card_inner);
@@ -2177,7 +2177,7 @@ impl<'a> PdfViewerApp<'a> {
                         }
                     }
                     1 => {
-                        let notes: Vec<String> = self.vault_data.scratchpad_notes.iter().filter(|n| &n.date == ymd).map(|n| format!("{} — {}", n.time, n.text)).collect();
+                        let notes: Vec<String> = self.vault.data.scratchpad_notes.iter().filter(|n| &n.date == ymd).map(|n| format!("{} — {}", n.time, n.text)).collect();
                         if !notes.is_empty() {
                             for note in notes {
                                 found = true;
@@ -2188,7 +2188,7 @@ impl<'a> PdfViewerApp<'a> {
                                 }
                                 ey += 6;
                             }
-                        } else if let Some(txt) = self.vault_data.scratchpad_history.get(ymd) {
+                        } else if let Some(txt) = self.vault.data.scratchpad_history.get(ymd) {
                             if !txt.trim().is_empty() {
                                 found = true;
                                 for ln in wrap_lines(txt, inner_w as f32 - 16.0, (11.5 * s).max(10.5)) {
@@ -2200,7 +2200,7 @@ impl<'a> PdfViewerApp<'a> {
                         }
                     }
                     _ => {
-                        for d in self.vault_data.diary.iter().filter(|d| &d.date == ymd) {
+                        for d in self.vault.data.diary.iter().filter(|d| &d.date == ymd) {
                             found = true;
                             if ey + 20 > max_y { break; }
                             draw_text_clipped(buffer, buf_w, buf_h, cx + pad + 4, ey, cx + cw as i32 - pad, &d.time, (10.5 * s).max(9.5), accent_col, true);
@@ -2227,8 +2227,8 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             CardDrillMode::Finder => {
-                let q = &self.home_finder_queries[card_idx as usize];
-                let focused = self.home_focus == HomeFocusField::Finder(card_idx);
+                let q = &self.today.finder_queries[card_idx as usize];
+                let focused = self.today.focus == HomeFocusField::Finder(card_idx);
                 if let Some(ib) = lay.hits.iter().find(|h| h.hit == HomeHit::CardFinderInput(card_idx) && in_card(h)) {
                     let full_w = cw.saturating_sub((pad * 2) as u32);
                     fill_rounded_rect(buffer, buf_w, buf_h, ib.x, ib.y, full_w, ib.h, 9.0 * s, accent_soft);
@@ -2254,9 +2254,9 @@ impl<'a> PdfViewerApp<'a> {
 
                 let results = self.finder_results(card_idx);
                 let total_pool = match card_idx {
-                    0 => self.vault_data.todos.len(),
+                    0 => self.vault.data.todos.len(),
                     1 => self.scratchpad_total_notes(),
-                    _ => self.vault_data.diary.len(),
+                    _ => self.vault.data.diary.len(),
                 };
                 let status_y = cy + (77.0 * s).round() as i32;
                 let noun = match card_idx {
@@ -2314,7 +2314,7 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         if !is_expanded {
-            let active = self.home_drag_resize == Some(resize_idx)
+            let active = self.today.drag_resize == Some(resize_idx)
                 || self.hovered_widget == Some(UiHit::Home(HomeHit::ResizeCard(resize_idx)));
             draw_resize_grip(buffer, buf_w, buf_h, cx, cy + ch as i32 - (10.0 * s).round() as i32, cw, (10.0 * s).round() as u32, active, pal);
         }
@@ -2352,6 +2352,104 @@ impl<'a> PdfViewerApp<'a> {
         let sage_fg = if dark { 0x006E_E7B7 } else { 0x001D_4838 };
         let coral_brand = 0x00E1_4D3F;
 
+        self.draw_today_vital_row(
+            buffer, buf_w, buf_h, &lay, &pal, dark, s, r_card, clip_top, clip_bot, y, m, d, hr,
+            mn, sec, wd, &today, now_min, sage_brand, sage_fg, coral_brand,
+        );
+
+        // =====================================================================
+        // MIDDLE LEFT/CENTER CARDS: SWAPPABLE 3-SLOT GRID (Focus / Scratchpad / Diary)
+        // =====================================================================
+        for (slot_idx, rect) in [
+            (0u8, lay.focus_rect),
+            (1u8, lay.scratch_rect),
+            (2u8, lay.diary_rect),
+        ] {
+            let card_idx = self.today.card_slots[slot_idx as usize].min(2);
+            let collapse_idx = card_idx + 1;
+            if rect.1 + rect.3 as i32 > clip_top && rect.1 < clip_bot {
+                self.draw_prod_card(
+                    buffer,
+                    buf_w,
+                    buf_h,
+                    &lay,
+                    rect,
+                    card_idx,
+                    collapse_idx,
+                    slot_idx,
+                    false,
+                    &pal,
+                    dark,
+                    s,
+                    y,
+                    m,
+                );
+            }
+        }
+
+        self.draw_today_books_section(
+            buffer, buf_w, buf_h, &lay, &pal, dark, s, r_card, clip_top, clip_bot, y, m,
+        );
+
+        // Page-level vertical scrollbar
+        if lay.content_total_h > avail_h + 2 {
+            draw_scrollbar(
+                buffer,
+                buf_w,
+                buf_h,
+                0,
+                clip_top,
+                buf_w,
+                avail_h,
+                self.today.page_scroll,
+                lay.content_total_h as f32,
+                pal.pill,
+                pal.muted,
+            );
+        }
+
+        self.draw_today_overlays(
+            buffer,
+            buf_w,
+            buf_h,
+            &lay,
+            &pal,
+            dark,
+            s,
+            clip_top,
+            avail_h,
+            y,
+            m,
+            coral_brand,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_today_vital_row(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        lay: &TodayLayout,
+        pal: &DashboardPalette,
+        dark: bool,
+        s: f32,
+        r_card: f32,
+        clip_top: i32,
+        clip_bot: i32,
+        y: i32,
+        m: u8,
+        d: u8,
+        hr: u8,
+        mn: u8,
+        sec: u8,
+        wd: u8,
+        today: &str,
+        now_min: u16,
+        sage_brand: u32,
+        sage_fg: u32,
+        coral_brand: u32,
+    ) {
         // =====================================================================
         // TOP CARD 1: CLOCK & GREETING (Heavy Display Numerals, 720p-Ready)
         // =====================================================================
@@ -2411,7 +2509,7 @@ impl<'a> PdfViewerApp<'a> {
                 stroke_rounded_rect(buffer, buf_w, buf_h, px, py, pw, ph, r_card, pal.border);
 
                 let pad = (12.0 * s).round() as i32;
-                let pt = compute_prayer_times(y, m, d, &self.vault_data.prayer);
+                let pt = compute_prayer_times(y, m, d, &self.vault.data.prayer);
                 let now_i32 = now_min as i32;
                 let five = [
                     ("FAJR", pt.fajr),
@@ -2436,7 +2534,7 @@ impl<'a> PdfViewerApp<'a> {
                 let (next_name, next_min) = five[(active_idx + 1) % 5];
 
                 draw_circle_dot(buffer, buf_w, buf_h, px + pad + 4, py + (18.0 * s).round() as i32, 3.8 * s, 0x0005_9669);
-                let hdr_title = format!("PRAYER & SUN ({})", self.vault_data.prayer.mazhab.short_label().to_ascii_uppercase());
+                let hdr_title = format!("PRAYER & SUN ({})", self.vault.data.prayer.mazhab.short_label().to_ascii_uppercase());
                 draw_text_vcenter(buffer, buf_w, buf_h, px + pad + 14, py + (7.0 * s).round() as i32, (22.0 * s).round() as u32, px + pw as i32 - (150.0 * s).round() as i32, &hdr_title, (11.5 * s).max(10.0), pal.fg, true);
 
                 let gear_x = px + pw as i32 - pad - (22.0 * s).round() as i32;
@@ -2515,8 +2613,8 @@ impl<'a> PdfViewerApp<'a> {
 
                 let foot_y = py + ph as i32 - (22.0 * s).round() as i32;
                 fill_rect(buffer, buf_w, buf_h, px + pad, foot_y - 3, pw.saturating_sub((pad * 2) as u32), 1, pal.border);
-                let (qibla_deg, q_dir) = qibla_bearing(self.vault_data.prayer.lat, self.vault_data.prayer.lon);
-                let left_meta = format!("Auto-calculated • {} • Qibla {qibla_deg}° {q_dir}", self.vault_data.prayer.mazhab.short_label());
+                let (qibla_deg, q_dir) = qibla_bearing(self.vault.data.prayer.lat, self.vault.data.prayer.lon);
+                let left_meta = format!("Auto-calculated • {} • Qibla {qibla_deg}° {q_dir}", self.vault.data.prayer.mazhab.short_label());
                 let right_meta = format!("Local: {} {d}, {y}", month_short(m));
                 let rm_w = measure_text(&right_meta, (10.0 * s).max(9.0), false).round() as i32;
                 draw_text_vcenter(buffer, buf_w, buf_h, px + pad, foot_y, 18, px + pw as i32 - pad - rm_w - 8, &left_meta, (10.0 * s).max(9.0), pal.muted, false);
@@ -2537,8 +2635,8 @@ impl<'a> PdfViewerApp<'a> {
                 draw_circle_dot(buffer, buf_w, buf_h, hx + pad + 4, hy + (18.0 * s).round() as i32, 3.8 * s, 0x000E_A5E9);
                 draw_text_vcenter(buffer, buf_w, buf_h, hx + pad + 14, hy + (7.0 * s).round() as i32, (22.0 * s).round() as u32, hx + hw as i32 - pad, "HYDRATION", (11.5 * s).max(10.5), pal.fg, true);
 
-                let cups = *self.vault_data.water_cups.get(&today).unwrap_or(&0);
-                let goal = self.vault_data.water_goal.max(1);
+                let cups = *self.vault.data.water_cups.get(today).unwrap_or(&0);
+                let goal = self.vault.data.water_goal.max(1);
                 let ratio = (cups as f32 / goal as f32).clamp(0.0, 1.0);
 
                 let glass_w = (48.0 * s).round() as u32;
@@ -2570,7 +2668,7 @@ impl<'a> PdfViewerApp<'a> {
                 let foot_y = hy + hh as i32 - (22.0 * s).round() as i32;
                 fill_rect(buffer, buf_w, buf_h, hx + pad, foot_y - 3, hw.saturating_sub((pad * 2) as u32), 1, pal.border);
                 let month_prefix = format!("{y:04}-{m:02}-");
-                let days_met = self.vault_data.water_cups.iter().filter(|(k, v)| k.starts_with(&month_prefix) && **v >= goal).count();
+                let days_met = self.vault.data.water_cups.iter().filter(|(k, v)| k.starts_with(&month_prefix) && **v >= goal).count();
                 let d_lbl = format!("{days_met} Days");
                 let dw = measure_text(&d_lbl, (10.5 * s).max(9.5), true).round() as i32;
                 draw_text_vcenter(buffer, buf_w, buf_h, hx + pad, foot_y, 18, hx + hw as i32 - pad - dw - 4, "Goal met in this month", (10.0 * s).max(9.0), pal.muted, false);
@@ -2591,7 +2689,7 @@ impl<'a> PdfViewerApp<'a> {
                 draw_circle_dot(buffer, buf_w, buf_h, tx + pad + 4, ty + (18.0 * s).round() as i32, 3.8 * s, coral_brand);
                 draw_text_vcenter(buffer, buf_w, buf_h, tx + pad + 14, ty + (7.0 * s).round() as i32, (22.0 * s).round() as u32, tx + tw as i32 - (56.0 * s).round() as i32, "FOCUS TIMER", (11.5 * s).max(10.5), pal.fg, true);
 
-                let cyc_cur = (self.pomodoro_cycles_done + 1).min(4);
+                let cyc_cur = (self.today.pomodoro_cycles_done + 1).min(4);
                 let cyc_lbl = format!("{cyc_cur} / 4");
                 let cw_pill = (40.0 * s).round() as u32;
                 fill_rounded_rect(buffer, buf_w, buf_h, tx + tw as i32 - pad - cw_pill as i32, ty + (9.0 * s).round() as i32, cw_pill, (19.0 * s).round() as u32, 9.5 * s, if dark { 0x003B_1D1D } else { 0x00FE_F2F2 });
@@ -2603,7 +2701,7 @@ impl<'a> PdfViewerApp<'a> {
                 let active_tab_bg = if dark { 0x0036_3028 } else { pal.card };
                 for (mode, lbl) in [(PomodoroMode::Focus, "Focus"), (PomodoroMode::ShortBreak, "Short"), (PomodoroMode::LongBreak, "Long")] {
                     if let Some(b) = lay.hits.iter().find(|h| h.hit == HomeHit::TimerMode(mode)) {
-                        let active = self.pomodoro_mode == mode;
+                        let active = self.today.pomodoro_mode == mode;
                         if active {
                             fill_rounded_rect(buffer, buf_w, buf_h, b.x + 2, b.y + 2, b.w.saturating_sub(4), b.h.saturating_sub(4), 7.0 * s, active_tab_bg);
                             stroke_rounded_rect(buffer, buf_w, buf_h, b.x + 2, b.y + 2, b.w.saturating_sub(4), b.h.saturating_sub(4), 7.0 * s, pal.border);
@@ -2612,8 +2710,8 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
 
-                let mm = self.pomodoro_remaining_secs / 60;
-                let ss = self.pomodoro_remaining_secs % 60;
+                let mm = self.today.pomodoro_remaining_secs / 60;
+                let ss = self.today.pomodoro_remaining_secs % 60;
                 let t_str = format!("{mm:02}:{ss:02}");
                 let t_sz = (56.0 * s).min((tw as f32 * 0.25).max(36.0));
                 let t_y = ty + (68.0 * s).round() as i32;
@@ -2630,7 +2728,7 @@ impl<'a> PdfViewerApp<'a> {
                 fill_rect(buffer, buf_w, buf_h, tx + pad, act_div, tw.saturating_sub((pad * 2) as u32), 1, pal.border);
                 if let Some(sb) = lay.hits.iter().find(|h| h.hit == HomeHit::TimerStartPause) {
                     fill_rounded_rect(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, (sb.h as f32) * 0.5, coral_brand);
-                    draw_centered_label(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, if self.pomodoro_running { "Pause" } else { "Start" }, (12.0 * s).max(11.0), 0x00FF_FFFF, true);
+                    draw_centered_label(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, if self.today.pomodoro_running { "Pause" } else { "Start" }, (12.0 * s).max(11.0), 0x00FF_FFFF, true);
                 }
                 if let Some(rb) = lay.hits.iter().find(|h| h.hit == HomeHit::TimerReset) {
                     fill_rounded_rect(buffer, buf_w, buf_h, rb.x, rb.y, rb.w, rb.h, (rb.h as f32) * 0.5, pal.pill);
@@ -2644,21 +2742,24 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
 
-        // =====================================================================
-        // MIDDLE LEFT/CENTER CARDS: SWAPPABLE 3-SLOT GRID (Focus / Scratchpad / Diary)
-        // =====================================================================
-        for (slot_idx, rect) in [
-            (0u8, lay.focus_rect),
-            (1u8, lay.scratch_rect),
-            (2u8, lay.diary_rect),
-        ] {
-            let card_idx = self.home_card_slots[slot_idx as usize].min(2);
-            let collapse_idx = card_idx + 1;
-            if rect.1 + rect.3 as i32 > clip_top && rect.1 < clip_bot {
-                self.draw_prod_card(buffer, buf_w, buf_h, &lay, rect, card_idx, collapse_idx, slot_idx, false, &pal, dark, s, y, m);
-            }
-        }
+    }
 
+    #[allow(clippy::too_many_arguments)]
+    fn draw_today_books_section(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        lay: &TodayLayout,
+        pal: &DashboardPalette,
+        dark: bool,
+        s: f32,
+        r_card: f32,
+        clip_top: i32,
+        clip_bot: i32,
+        y: i32,
+        m: u8,
+    ) {
         // =====================================================================
         // RIGHT COLUMN 1: READING MOMENTUM (Single 4x1 Row — Frees Space for Books)
         // =====================================================================
@@ -2680,10 +2781,10 @@ impl<'a> PdfViewerApp<'a> {
 
                 if let Some(cb) = lay.hits.iter().find(|h| h.hit == HomeHit::ToggleCollapse(6)) {
                     let ic = (12.0 * s).round() as u32;
-                    draw_icon(buffer, buf_w, buf_h, if self.home_collapsed[6] { UiIcon::ChevronRight } else { UiIcon::ChevronDown }, cb.x + (cb.w as i32 - ic as i32) / 2, cb.y + (cb.h as i32 - ic as i32) / 2, ic, pal.muted);
+                    draw_icon(buffer, buf_w, buf_h, if self.today.collapsed[6] { UiIcon::ChevronRight } else { UiIcon::ChevronDown }, cb.x + (cb.w as i32 - ic as i32) / 2, cb.y + (cb.h as i32 - ic as i32) / 2, ic, pal.muted);
                 }
 
-                if !self.home_collapsed[6] {
+                if !self.today.collapsed[6] {
                     fill_rect(buffer, buf_w, buf_h, mx + pad, my + (33.0 * s).round() as i32, mw.saturating_sub((pad * 2) as u32), 1, pal.border);
                     let (p_today, p_week, p_month, p_year) = self.compute_epub_momentum();
                     let metrics = [
@@ -2720,8 +2821,8 @@ impl<'a> PdfViewerApp<'a> {
 
                 let pad = (12.0 * s).round() as i32;
                 let year_prefix = format!("{y:04}-");
-                let year_books_count = self.vault_data.finished_epubs.iter().filter(|b| b.finish_date.starts_with(&year_prefix)).count();
-                let target = self.vault_data.yearly_book_target.max(1);
+                let year_books_count = self.vault.data.finished_epubs.iter().filter(|b| b.finish_date.starts_with(&year_prefix)).count();
+                let target = self.vault.data.yearly_book_target.max(1);
                 let pct = ((year_books_count as f32 / target as f32) * 100.0).round() as u32;
                 let books_blue = 0x0025_63EB;
 
@@ -2742,13 +2843,13 @@ impl<'a> PdfViewerApp<'a> {
                     draw_centered_label(buffer, buf_w, buf_h, lb.x, lb.y, lb.w, lb.h, "+ Log Book", (11.0 * s).max(10.0), 0x00FF_FFFF, true);
                 }
                 if let Some(cal_b) = lay.hits.iter().find(|h| h.hit == HomeHit::BooksCalendarToggle && h.y < by + (36.0 * s).round() as i32) {
-                    let active = matches!(self.home_books_mode, BooksDrillMode::CalendarMonths(_));
+                    let active = matches!(self.today.books_mode, BooksDrillMode::CalendarMonths(_));
                     fill_rounded_rect(buffer, buf_w, buf_h, cal_b.x, cal_b.y, cal_b.w, cal_b.h, 8.0 * s, if active { pal.accent_soft } else { pal.card_inner });
                     stroke_rounded_rect(buffer, buf_w, buf_h, cal_b.x, cal_b.y, cal_b.w, cal_b.h, 8.0 * s, if active { books_blue } else { pal.border });
                     draw_calendar_icon(buffer, buf_w, buf_h, cal_b.x + (5.0 * s).round() as i32, cal_b.y + (5.0 * s).round() as i32, (14.0 * s).round() as i32, if active { books_blue } else { pal.muted });
                 }
 
-                if !self.home_collapsed[7] {
+                if !self.today.collapsed[7] {
                     fill_rect(buffer, buf_w, buf_h, bx + pad, by + (36.0 * s).round() as i32, bw.saturating_sub((pad * 2) as u32), 1, pal.border);
 
                     let goal_y = by + (42.0 * s).round() as i32;
@@ -2781,16 +2882,16 @@ impl<'a> PdfViewerApp<'a> {
                     }
 
                     let foot_div_y = by + bh as i32 - (36.0 * s).round() as i32;
-                    match self.home_books_mode {
+                    match self.today.books_mode {
                         BooksDrillMode::Default | BooksDrillMode::MonthFiltered(_, _) => {
                             let list_y = by + (94.0 * s).round() as i32;
                             let list_h = bh.saturating_sub((132.0 * s).round() as u32);
-                            let filtered: Vec<&FinishedEpub> = match self.home_books_mode {
+                            let filtered: Vec<&FinishedEpub> = match self.today.books_mode {
                                 BooksDrillMode::MonthFiltered(fy, fm) => {
                                     let pref = format!("{fy:04}-{fm:02}-");
-                                    self.vault_data.finished_epubs.iter().filter(|b| b.finish_date.starts_with(&pref)).collect()
+                                    self.vault.data.finished_epubs.iter().filter(|b| b.finish_date.starts_with(&pref)).collect()
                                 }
-                                _ => self.vault_data.finished_epubs.iter().collect(),
+                                _ => self.vault.data.finished_epubs.iter().collect(),
                             };
 
                             if filtered.is_empty() {
@@ -2801,7 +2902,7 @@ impl<'a> PdfViewerApp<'a> {
                                 let total_books_h = (filtered.len() as i32 * row_h) as f32;
                                 let sb_reserve = if total_books_h > list_h as f32 + 2.0 { 10u32 } else { 0u32 };
                                 let row_w = bw.saturating_sub((pad * 2) as u32 + sb_reserve);
-                                let mut ry = list_y - self.home_books_scroll.max(0.0) as i32;
+                                let mut ry = list_y - self.today.books_scroll.max(0.0) as i32;
                                 for book in &filtered {
                                     if ry + row_h > list_y && ry < list_y + list_h as i32 {
                                         let card_y = ry.max(list_y);
@@ -2829,12 +2930,12 @@ impl<'a> PdfViewerApp<'a> {
                                     }
                                     ry += row_h;
                                 }
-                                draw_scrollbar(buffer, buf_w, buf_h, bx + pad, list_y, bw.saturating_sub((pad * 2) as u32), list_h, self.home_books_scroll, total_books_h, pal.pill, pal.muted);
+                                draw_scrollbar(buffer, buf_w, buf_h, bx + pad, list_y, bw.saturating_sub((pad * 2) as u32), list_h, self.today.books_scroll, total_books_h, pal.pill, pal.muted);
                             }
 
                             fill_rect(buffer, buf_w, buf_h, bx + pad, foot_div_y, bw.saturating_sub((pad * 2) as u32), 1, pal.border);
                             let link_col = if dark { 0x0060_A5FA } else { 0x0025_63EB };
-                            if let BooksDrillMode::MonthFiltered(fy, fm) = self.home_books_mode {
+                            if let BooksDrillMode::MonthFiltered(fy, fm) = self.today.books_mode {
                                 if let Some(bb) = lay.hits.iter().find(|h| h.hit == HomeHit::BooksBackDefault) {
                                     let ic = (10.0 * s).round() as u32;
                                     draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronLeft, bb.x, bb.y + (bb.h as i32 - ic as i32) / 2, ic, link_col);
@@ -2901,33 +3002,46 @@ impl<'a> PdfViewerApp<'a> {
                         }
                     }
 
-                    let active_r = self.home_drag_resize == Some(3)
+                    let active_r = self.today.drag_resize == Some(3)
                         || self.hovered_widget == Some(UiHit::Home(HomeHit::ResizeCard(3)));
                     draw_resize_grip(buffer, buf_w, buf_h, bx, by + bh as i32 - (10.0 * s).round() as i32, bw, (10.0 * s).round() as u32, active_r, &pal);
                 }
             }
         }
 
-        // Page-level vertical scrollbar
-        if lay.content_total_h > avail_h + 2 {
-            draw_scrollbar(buffer, buf_w, buf_h, 0, clip_top, buf_w, avail_h, self.home_page_scroll, lay.content_total_h as f32, pal.pill, pal.muted);
-        }
+    }
 
+    #[allow(clippy::too_many_arguments)]
+    fn draw_today_overlays(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        lay: &TodayLayout,
+        pal: &DashboardPalette,
+        dark: bool,
+        s: f32,
+        clip_top: i32,
+        avail_h: u32,
+        y: i32,
+        m: u8,
+        coral_brand: u32,
+    ) {
         // =====================================================================
         // OVERLAY 1: EXPANDED CARD MODAL (Focus / Scratchpad / Work Diary)
         // =====================================================================
-        if let (Some(exp_c), Some(er)) = (self.home_expanded_card, lay.expanded_rect) {
+        if let (Some(exp_c), Some(er)) = (self.today.expanded_card, lay.expanded_rect) {
             fill_rounded_rect_alpha(buffer, buf_w, buf_h, 0, clip_top, buf_w, avail_h, 0.0, 0x000F_172A, 130);
-            self.draw_prod_card(buffer, buf_w, buf_h, &lay, er, exp_c, exp_c + 1, exp_c, true, &pal, dark, s, y, m);
+            self.draw_prod_card(buffer, buf_w, buf_h, lay, er, exp_c, exp_c + 1, exp_c, true, pal, dark, s, y, m);
         }
 
         // =====================================================================
         // OVERLAY 2: TASK PRIORITY DROPDOWN POPOVER (High / Medium / Low)
         // =====================================================================
-        if let (Some(todo_idx), Some((mx, my, mw, mh))) = (self.home_todo_priority_dropdown, lay.priority_menu_rect) {
+        if let (Some(todo_idx), Some((mx, my, mw, mh))) = (self.today.todo_priority_dropdown, lay.priority_menu_rect) {
             fill_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, 9.0 * s, pal.card);
             stroke_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, 9.0 * s, pal.border);
-            let cur_p = self.vault_data.todos.get(todo_idx).map(|t| t.priority).unwrap_or(TodoPriority::Medium);
+            let cur_p = self.vault.data.todos.get(todo_idx).map(|t| t.priority).unwrap_or(TodoPriority::Medium);
             for prio in TodoPriority::ALL {
                 if let Some(opt) = lay.hits.iter().find(|h| h.hit == HomeHit::TodoSetPriority(todo_idx, prio)) {
                     let is_sel = prio == cur_p;
@@ -3021,7 +3135,7 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             if !pt_in(mx, my, px, py, pw, ph) {
-                if let Some(orig) = self.home_todo_priority_dropdown {
+                if let Some(orig) = self.today.todo_priority_dropdown {
                     return Some(HomeHit::TodoPriorityToggle(orig));
                 }
             }
@@ -3086,43 +3200,43 @@ impl<'a> PdfViewerApp<'a> {
         let today = format_ymd(y, m, d);
 
         if !matches!(hit, HomeHit::TodoPriorityToggle(_) | HomeHit::TodoSetPriority(_, _)) {
-            self.home_todo_priority_dropdown = None;
+            self.today.todo_priority_dropdown = None;
         }
 
         match hit {
             HomeHit::PrayerSettings => {
                 let countries = unique_countries();
-                let c_idx = countries.iter().position(|c| c.eq_ignore_ascii_case(&self.vault_data.prayer.country)).unwrap_or(0);
+                let c_idx = countries.iter().position(|c| c.eq_ignore_ascii_case(&self.vault.data.prayer.country)).unwrap_or(0);
                 let cities = cities_for_country(countries[c_idx]);
-                let ci_idx = cities.iter().position(|p| p.city.eq_ignore_ascii_case(&self.vault_data.prayer.city)).unwrap_or(0);
-                self.prayer_modal = Some(PrayerSettingsModal {
+                let ci_idx = cities.iter().position(|p| p.city.eq_ignore_ascii_case(&self.vault.data.prayer.city)).unwrap_or(0);
+                self.today.prayer_modal = Some(PrayerSettingsModal {
                     country_idx: c_idx,
                     city_idx: ci_idx,
-                    mazhab: self.vault_data.prayer.mazhab,
-                    method: self.vault_data.prayer.method,
-                    dst_active: self.vault_data.prayer.dst_active,
+                    mazhab: self.vault.data.prayer.mazhab,
+                    method: self.vault.data.prayer.method,
+                    dst_active: self.vault.data.prayer.dst_active,
                 });
             }
             HomeHit::WaterDelta(delta) => {
-                let cur = *self.vault_data.water_cups.get(&today).unwrap_or(&0) as i32;
+                let cur = *self.vault.data.water_cups.get(&today).unwrap_or(&0) as i32;
                 let next = (cur + delta as i32).clamp(0, 24) as u8;
-                self.vault_data.water_cups.insert(today, next);
+                self.vault.data.water_cups.insert(today, next);
                 self.save_vault();
             }
             HomeHit::WaterReset => {
-                self.vault_data.water_cups.insert(today, 0);
+                self.vault.data.water_cups.insert(today, 0);
                 self.save_vault();
             }
             HomeHit::TodoInput => {
-                self.home_focus = HomeFocusField::TodoInput;
-                self.home_edit_cursor = self.home_todo_input.chars().count();
-                self.home_edit_anchor = None;
+                self.today.focus = HomeFocusField::TodoInput;
+                self.today.edit_cursor = self.today.todo_input.chars().count();
+                self.today.edit_anchor = None;
             }
             HomeHit::TodoAdd => {
-                let txt = self.home_todo_input.trim().to_string();
+                let txt = self.today.todo_input.trim().to_string();
                 if !txt.is_empty() {
-                    let id = self.vault_data.todos.iter().map(|t| t.id).max().unwrap_or(0) + 1;
-                    self.vault_data.todos.insert(
+                    let id = self.vault.data.todos.iter().map(|t| t.id).max().unwrap_or(0) + 1;
+                    self.vault.data.todos.insert(
                         0,
                         TodoItem {
                             id,
@@ -3133,15 +3247,15 @@ impl<'a> PdfViewerApp<'a> {
                             priority: TodoPriority::Medium,
                         },
                     );
-                    self.home_todo_input.clear();
-                    self.home_edit_cursor = 0;
-                    self.home_edit_anchor = None;
+                    self.today.todo_input.clear();
+                    self.today.edit_cursor = 0;
+                    self.today.edit_anchor = None;
                     self.save_vault();
                 }
-                self.home_focus = HomeFocusField::TodoInput;
+                self.today.focus = HomeFocusField::TodoInput;
             }
             HomeHit::TodoToggle(idx) => {
-                if let Some(t) = self.vault_data.todos.get_mut(idx) {
+                if let Some(t) = self.vault.data.todos.get_mut(idx) {
                     t.done = !t.done;
                     if t.done {
                         t.tag = format!("{hr:02}:{mn:02}");
@@ -3150,35 +3264,35 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             HomeHit::TodoClearDone => {
-                self.vault_data.todos.retain(|t| !t.done);
+                self.vault.data.todos.retain(|t| !t.done);
                 self.save_vault();
             }
             HomeHit::TodoSortCycle => {
-                self.home_todo_sort = self.home_todo_sort.next();
+                self.today.todo_sort = self.today.todo_sort.next();
             }
             HomeHit::TodoPriorityToggle(idx) => {
-                self.home_todo_priority_dropdown = if self.home_todo_priority_dropdown == Some(idx) {
+                self.today.todo_priority_dropdown = if self.today.todo_priority_dropdown == Some(idx) {
                     None
                 } else {
                     Some(idx)
                 };
             }
             HomeHit::TodoSetPriority(idx, prio) => {
-                if let Some(t) = self.vault_data.todos.get_mut(idx) {
+                if let Some(t) = self.vault.data.todos.get_mut(idx) {
                     t.priority = prio;
                     self.save_vault();
                 }
-                self.home_todo_priority_dropdown = None;
+                self.today.todo_priority_dropdown = None;
             }
             HomeHit::Scratchpad => {
-                self.home_focus = HomeFocusField::Scratchpad;
-                self.home_edit_cursor = self.vault_data.scratchpad.chars().count();
-                self.home_edit_anchor = None;
+                self.today.focus = HomeFocusField::Scratchpad;
+                self.today.edit_cursor = self.vault.data.scratchpad.chars().count();
+                self.today.edit_anchor = None;
             }
             HomeHit::ScratchpadSave => {
-                let txt = self.vault_data.scratchpad.trim().to_string();
+                let txt = self.vault.data.scratchpad.trim().to_string();
                 if !txt.is_empty() {
-                    self.vault_data.scratchpad_notes.insert(
+                    self.vault.data.scratchpad_notes.insert(
                         0,
                         ScratchNote {
                             date: today.clone(),
@@ -3186,27 +3300,27 @@ impl<'a> PdfViewerApp<'a> {
                             text: txt,
                         },
                     );
-                    self.vault_data.scratchpad_history.insert(today, self.vault_data.scratchpad.clone());
-                    self.home_scratch_last_saved = self.vault_data.scratchpad.clone();
+                    self.vault.data.scratchpad_history.insert(today, self.vault.data.scratchpad.clone());
+                    self.today.scratch_last_saved = self.vault.data.scratchpad.clone();
                     self.save_vault();
                     self.status_notice = Some("Saved Scratchpad note to searchable archive".to_string());
                 }
             }
             HomeHit::ScratchpadClear => {
                 if self.scratchpad_is_dirty() {
-                    self.home_scratch_clear_confirm = true;
+                    self.today.scratch_clear_confirm = true;
                 } else {
-                    self.vault_data.scratchpad.clear();
-                    self.home_scratch_last_saved.clear();
-                    self.home_edit_cursor = 0;
-                    self.home_edit_anchor = None;
+                    self.vault.data.scratchpad.clear();
+                    self.today.scratch_last_saved.clear();
+                    self.today.edit_cursor = 0;
+                    self.today.edit_anchor = None;
                     self.save_vault();
                 }
             }
             HomeHit::ScratchClearConfirmSave => {
-                let txt = self.vault_data.scratchpad.trim().to_string();
+                let txt = self.vault.data.scratchpad.trim().to_string();
                 if !txt.is_empty() {
-                    self.vault_data.scratchpad_notes.insert(
+                    self.vault.data.scratchpad_notes.insert(
                         0,
                         ScratchNote {
                             date: today.clone(),
@@ -3214,41 +3328,41 @@ impl<'a> PdfViewerApp<'a> {
                             text: txt,
                         },
                     );
-                    self.vault_data.scratchpad_history.insert(today, self.vault_data.scratchpad.clone());
+                    self.vault.data.scratchpad_history.insert(today, self.vault.data.scratchpad.clone());
                 }
-                self.vault_data.scratchpad.clear();
-                self.home_scratch_last_saved.clear();
-                self.home_scratch_clear_confirm = false;
-                self.home_edit_cursor = 0;
-                self.home_edit_anchor = None;
+                self.vault.data.scratchpad.clear();
+                self.today.scratch_last_saved.clear();
+                self.today.scratch_clear_confirm = false;
+                self.today.edit_cursor = 0;
+                self.today.edit_anchor = None;
                 self.save_vault();
                 self.status_notice = Some("Saved Scratchpad note and cleared pad".to_string());
             }
             HomeHit::ScratchClearConfirmDiscard => {
-                self.vault_data.scratchpad.clear();
-                self.home_scratch_last_saved.clear();
-                self.home_scratch_clear_confirm = false;
-                self.home_edit_cursor = 0;
-                self.home_edit_anchor = None;
+                self.vault.data.scratchpad.clear();
+                self.today.scratch_last_saved.clear();
+                self.today.scratch_clear_confirm = false;
+                self.today.edit_cursor = 0;
+                self.today.edit_anchor = None;
                 self.save_vault();
             }
             HomeHit::ScratchClearConfirmCancel => {
-                self.home_scratch_clear_confirm = false;
+                self.today.scratch_clear_confirm = false;
             }
             HomeHit::DiaryInput => {
-                self.home_focus = HomeFocusField::DiaryInput;
-                self.home_edit_cursor = self.home_diary_input.chars().count();
-                self.home_edit_anchor = None;
+                self.today.focus = HomeFocusField::DiaryInput;
+                self.today.edit_cursor = self.today.diary_input.chars().count();
+                self.today.edit_anchor = None;
             }
             HomeHit::DiaryClear => {
-                self.home_diary_input.clear();
-                self.home_edit_cursor = 0;
-                self.home_edit_anchor = None;
+                self.today.diary_input.clear();
+                self.today.edit_cursor = 0;
+                self.today.edit_anchor = None;
             }
             HomeHit::DiarySave => {
-                let txt = self.home_diary_input.trim().to_string();
+                let txt = self.today.diary_input.trim().to_string();
                 if !txt.is_empty() {
-                    self.vault_data.diary.insert(
+                    self.vault.data.diary.insert(
                         0,
                         DiaryEntry {
                             date: today,
@@ -3256,136 +3370,136 @@ impl<'a> PdfViewerApp<'a> {
                             text: txt,
                         },
                     );
-                    self.home_diary_input.clear();
-                    self.home_edit_cursor = 0;
-                    self.home_edit_anchor = None;
+                    self.today.diary_input.clear();
+                    self.today.edit_cursor = 0;
+                    self.today.edit_anchor = None;
                     self.save_vault();
                     self.status_notice = Some("Saved entry to Work Diary logbook".to_string());
                 }
             }
             HomeHit::TargetDelta(delta) => {
-                let next = (self.vault_data.yearly_book_target as i32 + delta as i32).clamp(1, 200) as u32;
-                self.vault_data.yearly_book_target = next;
+                let next = (self.vault.data.yearly_book_target as i32 + delta as i32).clamp(1, 200) as u32;
+                self.vault.data.yearly_book_target = next;
                 self.save_vault();
             }
             HomeHit::MarkCurrentEpubFinished => self.open_mark_finished_modal(),
             HomeHit::BooksCalendarToggle => {
-                self.home_books_mode = match self.home_books_mode {
+                self.today.books_mode = match self.today.books_mode {
                     BooksDrillMode::CalendarMonths(_) => BooksDrillMode::Default,
                     _ => BooksDrillMode::CalendarMonths(y),
                 };
             }
             HomeHit::BooksYearDelta(delta) => {
-                if let BooksDrillMode::CalendarMonths(cur_y) = self.home_books_mode {
+                if let BooksDrillMode::CalendarMonths(cur_y) = self.today.books_mode {
                     let min_y = self.earliest_year_for_card(3, y);
                     let next_y = (cur_y + delta as i32).clamp(min_y, y);
-                    self.home_books_mode = BooksDrillMode::CalendarMonths(next_y);
+                    self.today.books_mode = BooksDrillMode::CalendarMonths(next_y);
                 }
             }
             HomeHit::BooksSelectMonth(mo) => {
-                if let BooksDrillMode::CalendarMonths(cur_y) = self.home_books_mode {
-                    self.home_books_mode = BooksDrillMode::MonthFiltered(cur_y, mo);
-                    self.home_books_scroll = 0.0;
+                if let BooksDrillMode::CalendarMonths(cur_y) = self.today.books_mode {
+                    self.today.books_mode = BooksDrillMode::MonthFiltered(cur_y, mo);
+                    self.today.books_scroll = 0.0;
                 }
             }
             HomeHit::BooksBackDefault => {
-                self.home_books_mode = BooksDrillMode::Default;
-                self.home_books_scroll = 0.0;
+                self.today.books_mode = BooksDrillMode::Default;
+                self.today.books_scroll = 0.0;
             }
             HomeHit::TimerMode(mode) => {
-                self.pomodoro_mode = mode;
-                self.pomodoro_running = false;
-                self.pomodoro_remaining_secs = match mode {
+                self.today.pomodoro_mode = mode;
+                self.today.pomodoro_running = false;
+                self.today.pomodoro_remaining_secs = match mode {
                     PomodoroMode::Focus => 25 * 60,
                     PomodoroMode::ShortBreak => 5 * 60,
                     PomodoroMode::LongBreak => 15 * 60,
                 };
             }
             HomeHit::TimerStartPause => {
-                self.pomodoro_running = !self.pomodoro_running;
-                self.pomodoro_last_tick = std::time::Instant::now();
+                self.today.pomodoro_running = !self.today.pomodoro_running;
+                self.today.pomodoro_last_tick = std::time::Instant::now();
             }
             HomeHit::TimerReset => {
-                self.pomodoro_running = false;
-                self.pomodoro_remaining_secs = match self.pomodoro_mode {
+                self.today.pomodoro_running = false;
+                self.today.pomodoro_remaining_secs = match self.today.pomodoro_mode {
                     PomodoroMode::Focus => 25 * 60,
                     PomodoroMode::ShortBreak => 5 * 60,
                     PomodoroMode::LongBreak => 15 * 60,
                 };
             }
             HomeHit::TimerSkip => {
-                self.pomodoro_running = false;
-                self.pomodoro_mode = match self.pomodoro_mode {
+                self.today.pomodoro_running = false;
+                self.today.pomodoro_mode = match self.today.pomodoro_mode {
                     PomodoroMode::Focus => PomodoroMode::ShortBreak,
                     PomodoroMode::ShortBreak | PomodoroMode::LongBreak => PomodoroMode::Focus,
                 };
-                self.pomodoro_remaining_secs = match self.pomodoro_mode {
+                self.today.pomodoro_remaining_secs = match self.today.pomodoro_mode {
                     PomodoroMode::Focus => 25 * 60,
                     PomodoroMode::ShortBreak => 5 * 60,
                     PomodoroMode::LongBreak => 15 * 60,
                 };
             }
             HomeHit::ToggleCollapse(idx) => {
-                if let Some(slot) = self.home_collapsed.get_mut(idx as usize) {
+                if let Some(slot) = self.today.collapsed.get_mut(idx as usize) {
                     *slot = !*slot;
                 }
             }
             HomeHit::ResizeCard(idx) => {
-                self.home_drag_resize = Some(idx);
+                self.today.drag_resize = Some(idx);
             }
             HomeHit::CardExpandBtn(c) => {
-                self.home_expanded_card = if self.home_expanded_card == Some(c) { None } else { Some(c) };
+                self.today.expanded_card = if self.today.expanded_card == Some(c) { None } else { Some(c) };
             }
             HomeHit::CardExpandClose => {
-                self.home_expanded_card = None;
+                self.today.expanded_card = None;
             }
             HomeHit::CardCalendarBtn(c) => {
                 let ci = (c as usize).min(2);
-                self.home_card_modes[ci] = match self.home_card_modes[ci] {
+                self.today.card_modes[ci] = match self.today.card_modes[ci] {
                     CardDrillMode::CalendarMonths(_) | CardDrillMode::CalendarDays(_, _) | CardDrillMode::DayEntries(_) => CardDrillMode::Default,
                     _ => CardDrillMode::CalendarMonths(y),
                 };
             }
             HomeHit::CardFinderBtn(c) => {
                 let ci = (c as usize).min(2);
-                self.home_card_modes[ci] = if matches!(self.home_card_modes[ci], CardDrillMode::Finder) {
+                self.today.card_modes[ci] = if matches!(self.today.card_modes[ci], CardDrillMode::Finder) {
                     CardDrillMode::Default
                 } else {
-                    self.home_focus = HomeFocusField::Finder(c);
-                    self.home_edit_cursor = self.home_finder_queries[ci].chars().count();
-                    self.home_edit_anchor = None;
+                    self.today.focus = HomeFocusField::Finder(c);
+                    self.today.edit_cursor = self.today.finder_queries[ci].chars().count();
+                    self.today.edit_anchor = None;
                     CardDrillMode::Finder
                 };
             }
             HomeHit::CardFinderClear(c) => {
                 let ci = (c as usize).min(2);
-                self.home_finder_queries[ci].clear();
-                self.home_focus = HomeFocusField::Finder(c);
-                self.home_edit_cursor = 0;
-                self.home_edit_anchor = None;
+                self.today.finder_queries[ci].clear();
+                self.today.focus = HomeFocusField::Finder(c);
+                self.today.edit_cursor = 0;
+                self.today.edit_anchor = None;
             }
             HomeHit::CardNewEntry(c) => {
                 let ci = (c as usize).min(2);
-                self.home_card_modes[ci] = CardDrillMode::Default;
-                self.home_focus = match ci {
+                self.today.card_modes[ci] = CardDrillMode::Default;
+                self.today.focus = match ci {
                     0 => {
-                        self.home_edit_cursor = self.home_todo_input.chars().count();
+                        self.today.edit_cursor = self.today.todo_input.chars().count();
                         HomeFocusField::TodoInput
                     }
                     1 => {
-                        self.home_edit_cursor = self.vault_data.scratchpad.chars().count();
+                        self.today.edit_cursor = self.vault.data.scratchpad.chars().count();
                         HomeFocusField::Scratchpad
                     }
                     _ => {
-                        self.home_edit_cursor = self.home_diary_input.chars().count();
+                        self.today.edit_cursor = self.today.diary_input.chars().count();
                         HomeFocusField::DiaryInput
                     }
                 };
-                self.home_edit_anchor = None;
+                self.today.edit_anchor = None;
             }
             HomeHit::CardBackBtn(c) => {
                 let ci = (c as usize).min(2);
-                self.home_card_modes[ci] = match &self.home_card_modes[ci] {
+                self.today.card_modes[ci] = match &self.today.card_modes[ci] {
                     CardDrillMode::DayEntries(ymd) => {
                         if let Some((ey, em, _)) = parse_ymd(ymd) {
                             CardDrillMode::CalendarDays(ey, em)
@@ -3399,39 +3513,39 @@ impl<'a> PdfViewerApp<'a> {
             }
             HomeHit::CardYearDelta(c, delta) => {
                 let ci = (c as usize).min(2);
-                if let CardDrillMode::CalendarMonths(cur_y) = self.home_card_modes[ci] {
+                if let CardDrillMode::CalendarMonths(cur_y) = self.today.card_modes[ci] {
                     let min_y = self.earliest_year_for_card(c, y);
-                    self.home_card_modes[ci] = CardDrillMode::CalendarMonths((cur_y + delta as i32).clamp(min_y, y));
+                    self.today.card_modes[ci] = CardDrillMode::CalendarMonths((cur_y + delta as i32).clamp(min_y, y));
                 }
             }
             HomeHit::CardSelectMonth(c, mo) => {
                 let ci = (c as usize).min(2);
-                if let CardDrillMode::CalendarMonths(cur_y) = self.home_card_modes[ci] {
-                    self.home_card_modes[ci] = CardDrillMode::CalendarDays(cur_y, mo);
+                if let CardDrillMode::CalendarMonths(cur_y) = self.today.card_modes[ci] {
+                    self.today.card_modes[ci] = CardDrillMode::CalendarDays(cur_y, mo);
                 }
             }
             HomeHit::CardSelectDay(c, day) => {
                 let ci = (c as usize).min(2);
-                if let CardDrillMode::CalendarDays(cur_y, mo) = self.home_card_modes[ci] {
-                    self.home_card_modes[ci] = CardDrillMode::DayEntries(format_ymd(cur_y, mo, day));
+                if let CardDrillMode::CalendarDays(cur_y, mo) = self.today.card_modes[ci] {
+                    self.today.card_modes[ci] = CardDrillMode::DayEntries(format_ymd(cur_y, mo, day));
                 }
             }
             HomeHit::CardFinderInput(c) => {
-                self.home_focus = HomeFocusField::Finder(c);
-                self.home_edit_cursor = self.home_finder_queries[(c as usize).min(2)].chars().count();
-                self.home_edit_anchor = None;
+                self.today.focus = HomeFocusField::Finder(c);
+                self.today.edit_cursor = self.today.finder_queries[(c as usize).min(2)].chars().count();
+                self.today.edit_anchor = None;
             }
             HomeHit::CardFinderPickDate(c, r) => {
                 let results = self.finder_results(c);
                 if let Some((d, _, _)) = results.get(r) {
-                    self.home_card_modes[(c as usize).min(2)] = CardDrillMode::DayEntries(d.clone());
+                    self.today.card_modes[(c as usize).min(2)] = CardDrillMode::DayEntries(d.clone());
                 }
             }
             HomeHit::CardSwapSlot(card_idx, target_slot) => {
                 let t = (target_slot as usize).min(2);
-                if let Some(cur_slot) = self.home_card_slots.iter().position(|&c| c == card_idx) {
+                if let Some(cur_slot) = self.today.card_slots.iter().position(|&c| c == card_idx) {
                     if cur_slot != t {
-                        self.home_card_slots.swap(cur_slot, t);
+                        self.today.card_slots.swap(cur_slot, t);
                     }
                 }
             }
@@ -3448,22 +3562,22 @@ impl<'a> PdfViewerApp<'a> {
         let step = -delta_y * 32.0;
         match self.hit_test_today_page(mx, my, win_w, win_h, top_bars_h, status_bar_h, sf) {
             Some(HomeHit::TodoScrollArea) | Some(HomeHit::TodoToggle(_)) | Some(HomeHit::TodoPriorityToggle(_)) => {
-                self.home_todo_scroll = (self.home_todo_scroll + step).max(0.0);
+                self.today.todo_scroll = (self.today.todo_scroll + step).max(0.0);
             }
             Some(HomeHit::ScratchScrollArea) | Some(HomeHit::Scratchpad) => {
-                self.home_scratch_scroll = (self.home_scratch_scroll + step).max(0.0);
+                self.today.scratch_scroll = (self.today.scratch_scroll + step).max(0.0);
             }
             Some(HomeHit::DiaryScrollArea) | Some(HomeHit::DiaryInput) => {
-                self.home_diary_scroll = (self.home_diary_scroll + step).max(0.0);
+                self.today.diary_scroll = (self.today.diary_scroll + step).max(0.0);
             }
             Some(HomeHit::BooksScrollArea) => {
-                self.home_books_scroll = (self.home_books_scroll + step).max(0.0);
+                self.today.books_scroll = (self.today.books_scroll + step).max(0.0);
             }
             _ => {
                 let lay = self.layout_today_page(win_w, win_h, top_bars_h, status_bar_h, sf);
                 let avail_h = win_h.saturating_sub(top_bars_h + status_bar_h) as f32;
                 let max_scroll = (lay.content_total_h as f32 - avail_h).max(0.0);
-                self.home_page_scroll = (self.home_page_scroll + step).clamp(0.0, max_scroll);
+                self.today.page_scroll = (self.today.page_scroll + step).clamp(0.0, max_scroll);
             }
         }
         self.request_redraw();
@@ -3471,11 +3585,11 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     fn focused_today_text_mut(&mut self) -> Option<(&mut String, bool)> {
-        match self.home_focus {
-            HomeFocusField::TodoInput => Some((&mut self.home_todo_input, false)),
-            HomeFocusField::Scratchpad => Some((&mut self.vault_data.scratchpad, true)),
-            HomeFocusField::DiaryInput => Some((&mut self.home_diary_input, true)),
-            HomeFocusField::Finder(c) => Some((&mut self.home_finder_queries[(c as usize).min(2)], false)),
+        match self.today.focus {
+            HomeFocusField::TodoInput => Some((&mut self.today.todo_input, false)),
+            HomeFocusField::Scratchpad => Some((&mut self.vault.data.scratchpad, true)),
+            HomeFocusField::DiaryInput => Some((&mut self.today.diary_input, true)),
+            HomeFocusField::Finder(c) => Some((&mut self.today.finder_queries[(c as usize).min(2)], false)),
             HomeFocusField::None => None,
         }
     }
@@ -3483,45 +3597,45 @@ impl<'a> PdfViewerApp<'a> {
     pub(super) fn handle_today_key(&mut self, event: &winit::event::KeyEvent) -> bool {
         use winit::keyboard::{Key, NamedKey};
         if event.state != winit::event::ElementState::Pressed {
-            return self.home_focus != HomeFocusField::None
-                || self.home_scratch_clear_confirm
-                || self.home_expanded_card.is_some()
-                || self.home_todo_priority_dropdown.is_some();
+            return self.today.focus != HomeFocusField::None
+                || self.today.scratch_clear_confirm
+                || self.today.expanded_card.is_some()
+                || self.today.todo_priority_dropdown.is_some();
         }
         if matches!(&event.logical_key, Key::Named(NamedKey::Escape)) {
-            if self.home_scratch_clear_confirm {
-                self.home_scratch_clear_confirm = false;
+            if self.today.scratch_clear_confirm {
+                self.today.scratch_clear_confirm = false;
                 self.request_redraw();
                 return true;
             }
-            if self.home_todo_priority_dropdown.is_some() {
-                self.home_todo_priority_dropdown = None;
+            if self.today.todo_priority_dropdown.is_some() {
+                self.today.todo_priority_dropdown = None;
                 self.request_redraw();
                 return true;
             }
-            if self.home_focus != HomeFocusField::None {
-                self.home_focus = HomeFocusField::None;
-                self.home_edit_anchor = None;
+            if self.today.focus != HomeFocusField::None {
+                self.today.focus = HomeFocusField::None;
+                self.today.edit_anchor = None;
                 self.request_redraw();
                 return true;
             }
-            if self.home_expanded_card.is_some() {
-                self.home_expanded_card = None;
+            if self.today.expanded_card.is_some() {
+                self.today.expanded_card = None;
                 self.request_redraw();
                 return true;
             }
             return false;
         }
-        if self.home_scratch_clear_confirm {
+        if self.today.scratch_clear_confirm {
             return true;
         }
-        if self.home_focus == HomeFocusField::None {
+        if self.today.focus == HomeFocusField::None {
             return false;
         }
 
         let ctrl = self.cmd_or_ctrl_pressed;
         let shift = self.shift_pressed;
-        let is_scratch = self.home_focus == HomeFocusField::Scratchpad;
+        let is_scratch = self.today.focus == HomeFocusField::Scratchpad;
 
         let char_to_byte = |s: &str, ci: usize| -> usize {
             s.char_indices().nth(ci).map(|(b, _)| b).unwrap_or(s.len())
@@ -3535,15 +3649,15 @@ impl<'a> PdfViewerApp<'a> {
                     "a" => {
                         if let Some((buf, _)) = self.focused_today_text_mut() {
                             let len = buf.chars().count();
-                            self.home_edit_anchor = Some(0);
-                            self.home_edit_cursor = len;
+                            self.today.edit_anchor = Some(0);
+                            self.today.edit_cursor = len;
                             self.request_redraw();
                         }
                         return true;
                     }
                     "c" => {
-                        let cursor = self.home_edit_cursor;
-                        let anchor = self.home_edit_anchor;
+                        let cursor = self.today.edit_cursor;
+                        let anchor = self.today.edit_anchor;
                         if let Some((buf, _)) = self.focused_today_text_mut() {
                             let len = buf.chars().count();
                             let c = cursor.min(len);
@@ -3563,8 +3677,8 @@ impl<'a> PdfViewerApp<'a> {
                         return true;
                     }
                     "x" => {
-                        let cursor = self.home_edit_cursor;
-                        let anchor = self.home_edit_anchor;
+                        let cursor = self.today.edit_cursor;
+                        let anchor = self.today.edit_anchor;
                         let mut cut_len = 0usize;
                         if let Some((buf, _)) = self.focused_today_text_mut() {
                             let len = buf.chars().count();
@@ -3580,8 +3694,8 @@ impl<'a> PdfViewerApp<'a> {
                                 cut_len = slice.chars().count();
                                 let _ = Self::copy_text_to_os_clipboard(&slice);
                                 buf.replace_range(b0..b1, "");
-                                self.home_edit_cursor = s0;
-                                self.home_edit_anchor = None;
+                                self.today.edit_cursor = s0;
+                                self.today.edit_anchor = None;
                             }
                         }
                         if cut_len > 0 {
@@ -3596,8 +3710,8 @@ impl<'a> PdfViewerApp<'a> {
                     "v" => {
                         if let Ok(raw) = Self::read_text_from_os_clipboard() {
                             let norm = raw.replace("\r\n", "\n").replace('\r', "\n");
-                            let cursor = self.home_edit_cursor;
-                            let anchor = self.home_edit_anchor;
+                            let cursor = self.today.edit_cursor;
+                            let anchor = self.today.edit_anchor;
                             let mut changed = false;
                             if let Some((buf, multiline)) = self.focused_today_text_mut() {
                                 let paste: String = if multiline {
@@ -3616,8 +3730,8 @@ impl<'a> PdfViewerApp<'a> {
                                     let b1 = char_to_byte(buf, s1);
                                     let added = paste.chars().count();
                                     buf.replace_range(b0..b1, &paste);
-                                    self.home_edit_cursor = s0 + added;
-                                    self.home_edit_anchor = None;
+                                    self.today.edit_cursor = s0 + added;
+                                    self.today.edit_anchor = None;
                                     changed = true;
                                 }
                             }
@@ -3640,17 +3754,17 @@ impl<'a> PdfViewerApp<'a> {
             Key::Named(NamedKey::ArrowLeft) => {
                 if let Some((buf, _)) = self.focused_today_text_mut() {
                     let len = buf.chars().count();
-                    let cur = self.home_edit_cursor.min(len);
+                    let cur = self.today.edit_cursor.min(len);
                     if shift {
-                        if self.home_edit_anchor.is_none() {
-                            self.home_edit_anchor = Some(cur);
+                        if self.today.edit_anchor.is_none() {
+                            self.today.edit_anchor = Some(cur);
                         }
-                        self.home_edit_cursor = cur.saturating_sub(1);
-                    } else if let Some(a) = self.home_edit_anchor {
-                        self.home_edit_cursor = a.min(cur);
-                        self.home_edit_anchor = None;
+                        self.today.edit_cursor = cur.saturating_sub(1);
+                    } else if let Some(a) = self.today.edit_anchor {
+                        self.today.edit_cursor = a.min(cur);
+                        self.today.edit_anchor = None;
                     } else {
-                        self.home_edit_cursor = cur.saturating_sub(1);
+                        self.today.edit_cursor = cur.saturating_sub(1);
                     }
                 }
                 self.request_redraw();
@@ -3659,17 +3773,17 @@ impl<'a> PdfViewerApp<'a> {
             Key::Named(NamedKey::ArrowRight) => {
                 if let Some((buf, _)) = self.focused_today_text_mut() {
                     let len = buf.chars().count();
-                    let cur = self.home_edit_cursor.min(len);
+                    let cur = self.today.edit_cursor.min(len);
                     if shift {
-                        if self.home_edit_anchor.is_none() {
-                            self.home_edit_anchor = Some(cur);
+                        if self.today.edit_anchor.is_none() {
+                            self.today.edit_anchor = Some(cur);
                         }
-                        self.home_edit_cursor = (cur + 1).min(len);
-                    } else if let Some(a) = self.home_edit_anchor {
-                        self.home_edit_cursor = a.max(cur).min(len);
-                        self.home_edit_anchor = None;
+                        self.today.edit_cursor = (cur + 1).min(len);
+                    } else if let Some(a) = self.today.edit_anchor {
+                        self.today.edit_cursor = a.max(cur).min(len);
+                        self.today.edit_anchor = None;
                     } else {
-                        self.home_edit_cursor = (cur + 1).min(len);
+                        self.today.edit_cursor = (cur + 1).min(len);
                     }
                 }
                 self.request_redraw();
@@ -3678,15 +3792,15 @@ impl<'a> PdfViewerApp<'a> {
             Key::Named(NamedKey::Home) => {
                 if let Some((buf, _)) = self.focused_today_text_mut() {
                     let len = buf.chars().count();
-                    let cur = self.home_edit_cursor.min(len);
+                    let cur = self.today.edit_cursor.min(len);
                     if shift {
-                        if self.home_edit_anchor.is_none() {
-                            self.home_edit_anchor = Some(cur);
+                        if self.today.edit_anchor.is_none() {
+                            self.today.edit_anchor = Some(cur);
                         }
                     } else {
-                        self.home_edit_anchor = None;
+                        self.today.edit_anchor = None;
                     }
-                    self.home_edit_cursor = 0;
+                    self.today.edit_cursor = 0;
                 }
                 self.request_redraw();
                 true
@@ -3694,22 +3808,22 @@ impl<'a> PdfViewerApp<'a> {
             Key::Named(NamedKey::End) => {
                 if let Some((buf, _)) = self.focused_today_text_mut() {
                     let len = buf.chars().count();
-                    let cur = self.home_edit_cursor.min(len);
+                    let cur = self.today.edit_cursor.min(len);
                     if shift {
-                        if self.home_edit_anchor.is_none() {
-                            self.home_edit_anchor = Some(cur);
+                        if self.today.edit_anchor.is_none() {
+                            self.today.edit_anchor = Some(cur);
                         }
                     } else {
-                        self.home_edit_anchor = None;
+                        self.today.edit_anchor = None;
                     }
-                    self.home_edit_cursor = len;
+                    self.today.edit_cursor = len;
                 }
                 self.request_redraw();
                 true
             }
             Key::Named(NamedKey::Backspace) => {
-                let cursor = self.home_edit_cursor;
-                let anchor = self.home_edit_anchor;
+                let cursor = self.today.edit_cursor;
+                let anchor = self.today.edit_anchor;
                 let mut changed = false;
                 if let Some((buf, _)) = self.focused_today_text_mut() {
                     let len = buf.chars().count();
@@ -3719,15 +3833,15 @@ impl<'a> PdfViewerApp<'a> {
                         let b0 = char_to_byte(buf, s0);
                         let b1 = char_to_byte(buf, s1);
                         buf.replace_range(b0..b1, "");
-                        self.home_edit_cursor = s0;
-                        self.home_edit_anchor = None;
+                        self.today.edit_cursor = s0;
+                        self.today.edit_anchor = None;
                         changed = true;
                     } else if c > 0 {
                         let b0 = char_to_byte(buf, c - 1);
                         let b1 = char_to_byte(buf, c);
                         buf.replace_range(b0..b1, "");
-                        self.home_edit_cursor = c - 1;
-                        self.home_edit_anchor = None;
+                        self.today.edit_cursor = c - 1;
+                        self.today.edit_anchor = None;
                         changed = true;
                     }
                 }
@@ -3738,8 +3852,8 @@ impl<'a> PdfViewerApp<'a> {
                 true
             }
             Key::Named(NamedKey::Delete) => {
-                let cursor = self.home_edit_cursor;
-                let anchor = self.home_edit_anchor;
+                let cursor = self.today.edit_cursor;
+                let anchor = self.today.edit_anchor;
                 let mut changed = false;
                 if let Some((buf, _)) = self.focused_today_text_mut() {
                     let len = buf.chars().count();
@@ -3749,15 +3863,15 @@ impl<'a> PdfViewerApp<'a> {
                         let b0 = char_to_byte(buf, s0);
                         let b1 = char_to_byte(buf, s1);
                         buf.replace_range(b0..b1, "");
-                        self.home_edit_cursor = s0;
-                        self.home_edit_anchor = None;
+                        self.today.edit_cursor = s0;
+                        self.today.edit_anchor = None;
                         changed = true;
                     } else if c < len {
                         let b0 = char_to_byte(buf, c);
                         let b1 = char_to_byte(buf, c + 1);
                         buf.replace_range(b0..b1, "");
-                        self.home_edit_cursor = c;
-                        self.home_edit_anchor = None;
+                        self.today.edit_cursor = c;
+                        self.today.edit_anchor = None;
                         changed = true;
                     }
                 }
@@ -3768,11 +3882,11 @@ impl<'a> PdfViewerApp<'a> {
                 true
             }
             Key::Named(NamedKey::Enter) => {
-                if self.home_focus == HomeFocusField::TodoInput {
+                if self.today.focus == HomeFocusField::TodoInput {
                     self.handle_today_click(HomeHit::TodoAdd);
                 } else {
-                    let cursor = self.home_edit_cursor;
-                    let anchor = self.home_edit_anchor;
+                    let cursor = self.today.edit_cursor;
+                    let anchor = self.today.edit_anchor;
                     let mut changed = false;
                     if let Some((buf, multiline)) = self.focused_today_text_mut() {
                         if multiline {
@@ -3785,8 +3899,8 @@ impl<'a> PdfViewerApp<'a> {
                             let b0 = char_to_byte(buf, s0);
                             let b1 = char_to_byte(buf, s1);
                             buf.replace_range(b0..b1, "\n");
-                            self.home_edit_cursor = s0 + 1;
-                            self.home_edit_anchor = None;
+                            self.today.edit_cursor = s0 + 1;
+                            self.today.edit_anchor = None;
                             changed = true;
                         }
                     }
@@ -3803,8 +3917,8 @@ impl<'a> PdfViewerApp<'a> {
                 if let Some(txt) = &event.text {
                     let clean: String = txt.chars().filter(|c| !c.is_control()).collect();
                     if !clean.is_empty() {
-                        let cursor = self.home_edit_cursor;
-                        let anchor = self.home_edit_anchor;
+                        let cursor = self.today.edit_cursor;
+                        let anchor = self.today.edit_anchor;
                         if let Some((buf, _)) = self.focused_today_text_mut() {
                             let len = buf.chars().count();
                             let c = cursor.min(len);
@@ -3816,8 +3930,8 @@ impl<'a> PdfViewerApp<'a> {
                             let b1 = char_to_byte(buf, s1);
                             let added = clean.chars().count();
                             buf.replace_range(b0..b1, &clean);
-                            self.home_edit_cursor = s0 + added;
-                            self.home_edit_anchor = None;
+                            self.today.edit_cursor = s0 + added;
+                            self.today.edit_anchor = None;
                         }
                         if is_scratch {
                             self.save_vault();
@@ -3873,7 +3987,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn draw_prayer_modal(&self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sf: f64) {
-        let Some(ref pm) = self.prayer_modal else {
+        let Some(ref pm) = self.today.prayer_modal else {
             return;
         };
         let theme = self.ui_theme();
@@ -3956,7 +4070,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn hit_test_prayer_modal(&self, mx: f64, my: f64, buf_w: u32, buf_h: u32, sf: f64) -> Option<PrayerModalHit> {
-        if self.prayer_modal.is_none() {
+        if self.today.prayer_modal.is_none() {
             return None;
         }
         let (_, hits) = self.layout_prayer_modal(buf_w, buf_h, sf);
@@ -3966,7 +4080,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn handle_prayer_modal_click(&mut self, hit: PrayerModalHit) {
-        let Some(ref mut pm) = self.prayer_modal else {
+        let Some(ref mut pm) = self.today.prayer_modal else {
             return;
         };
         let countries = unique_countries();
@@ -4005,21 +4119,21 @@ impl<'a> PdfViewerApp<'a> {
             PrayerModalHit::Save => {
                 let cities = cities_for_country(countries[pm.country_idx]);
                 let preset = cities[pm.city_idx % cities.len()];
-                self.vault_data.prayer.country = preset.country.to_string();
-                self.vault_data.prayer.city = preset.city.to_string();
-                self.vault_data.prayer.lat = preset.lat;
-                self.vault_data.prayer.lon = preset.lon;
-                self.vault_data.prayer.tz_offset_min = preset.tz_offset_min;
-                self.vault_data.prayer.dst_active = pm.dst_active;
-                self.vault_data.prayer.mazhab = pm.mazhab;
-                self.vault_data.prayer.method = pm.method;
-                self.prayer_modal = None;
+                self.vault.data.prayer.country = preset.country.to_string();
+                self.vault.data.prayer.city = preset.city.to_string();
+                self.vault.data.prayer.lat = preset.lat;
+                self.vault.data.prayer.lon = preset.lon;
+                self.vault.data.prayer.tz_offset_min = preset.tz_offset_min;
+                self.vault.data.prayer.dst_active = pm.dst_active;
+                self.vault.data.prayer.mazhab = pm.mazhab;
+                self.vault.data.prayer.method = pm.method;
+                self.today.prayer_modal = None;
                 self.save_vault();
                 self.request_redraw();
                 return;
             }
             PrayerModalHit::Close => {
-                self.prayer_modal = None;
+                self.today.prayer_modal = None;
             }
         }
         self.request_redraw();
@@ -4072,7 +4186,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn draw_mark_finished_modal(&self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sf: f64) {
-        let Some(ref mf) = self.mark_finished_modal else {
+        let Some(ref mf) = self.today.mark_finished_modal else {
             return;
         };
         let theme = self.ui_theme();
@@ -4163,7 +4277,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn hit_test_mark_finished_modal(&self, mx: f64, my: f64, buf_w: u32, buf_h: u32, sf: f64) -> Option<MarkFinishedHit> {
-        if self.mark_finished_modal.is_none() {
+        if self.today.mark_finished_modal.is_none() {
             return None;
         }
         let (_, hits) = self.layout_mark_finished_modal(buf_w, buf_h, sf);
@@ -4175,44 +4289,45 @@ impl<'a> PdfViewerApp<'a> {
     pub(super) fn handle_mark_finished_click(&mut self, hit: MarkFinishedHit) {
         match hit {
             MarkFinishedHit::TitleField => {
-                if let Some(ref mut mf) = self.mark_finished_modal { mf.active_field = 0; mf.error = None; }
+                if let Some(ref mut mf) = self.today.mark_finished_modal { mf.active_field = 0; mf.error = None; }
             }
             MarkFinishedHit::AuthorField => {
-                if let Some(ref mut mf) = self.mark_finished_modal { mf.active_field = 1; }
+                if let Some(ref mut mf) = self.today.mark_finished_modal { mf.active_field = 1; }
             }
             MarkFinishedHit::GenreField => {
-                if let Some(ref mut mf) = self.mark_finished_modal { mf.active_field = 2; }
+                if let Some(ref mut mf) = self.today.mark_finished_modal { mf.active_field = 2; }
             }
             MarkFinishedHit::PagesField => {
-                if let Some(ref mut mf) = self.mark_finished_modal { mf.active_field = 3; }
+                if let Some(ref mut mf) = self.today.mark_finished_modal { mf.active_field = 3; }
             }
             MarkFinishedHit::DateField => {
-                if let Some(ref mut mf) = self.mark_finished_modal { mf.active_field = 4; }
+                if let Some(ref mut mf) = self.today.mark_finished_modal { mf.active_field = 4; }
             }
             MarkFinishedHit::TimeField => {
-                if let Some(ref mut mf) = self.mark_finished_modal { mf.active_field = 5; }
+                if let Some(ref mut mf) = self.today.mark_finished_modal { mf.active_field = 5; }
             }
             MarkFinishedHit::Star(r) => {
-                if let Some(ref mut mf) = self.mark_finished_modal { mf.rating = r.clamp(1, 5); }
+                if let Some(ref mut mf) = self.today.mark_finished_modal { mf.rating = r.clamp(1, 5); }
             }
             MarkFinishedHit::Cancel => {
-                self.mark_finished_modal = None;
+                self.today.mark_finished_modal = None;
             }
             MarkFinishedHit::Save => {
                 let valid = self
+                    .today
                     .mark_finished_modal
                     .as_ref()
                     .map(|mf| !mf.title.trim().is_empty())
                     .unwrap_or(false);
                 if !valid {
-                    if let Some(ref mut mf) = self.mark_finished_modal {
+                    if let Some(ref mut mf) = self.today.mark_finished_modal {
                         mf.active_field = 0;
                         mf.error = Some("Please enter a book name before saving.".to_string());
                     }
                     self.request_redraw();
                     return;
                 }
-                if let Some(mf) = self.mark_finished_modal.take() {
+                if let Some(mf) = self.today.mark_finished_modal.take() {
                     let (y, m, d, hr, mn) = local_now_civil();
                     let f_date = if parse_ymd(mf.finish_date.trim()).is_some() {
                         mf.finish_date.trim().to_string()
@@ -4225,7 +4340,7 @@ impl<'a> PdfViewerApp<'a> {
                         format!("{hr:02}:{mn:02}")
                     };
                     let pages = mf.pages.trim().parse::<u32>().unwrap_or(0);
-                    self.vault_data.finished_epubs.insert(
+                    self.vault.data.finished_epubs.insert(
                         0,
                         FinishedEpub {
                             title: mf.title.trim().to_string(),
@@ -4247,7 +4362,7 @@ impl<'a> PdfViewerApp<'a> {
 
     pub(super) fn handle_mark_finished_key(&mut self, event: &winit::event::KeyEvent) -> bool {
         use winit::keyboard::{Key, NamedKey};
-        if self.mark_finished_modal.is_none() {
+        if self.today.mark_finished_modal.is_none() {
             return false;
         }
         if event.state != winit::event::ElementState::Pressed {
@@ -4255,11 +4370,11 @@ impl<'a> PdfViewerApp<'a> {
         }
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => {
-                self.mark_finished_modal = None;
+                self.today.mark_finished_modal = None;
                 self.request_redraw();
             }
             Key::Named(NamedKey::Tab) => {
-                if let Some(ref mut mf) = self.mark_finished_modal {
+                if let Some(ref mut mf) = self.today.mark_finished_modal {
                     mf.active_field = (mf.active_field + 1) % 6;
                 }
                 self.request_redraw();
@@ -4268,7 +4383,7 @@ impl<'a> PdfViewerApp<'a> {
                 self.handle_mark_finished_click(MarkFinishedHit::Save);
             }
             Key::Named(NamedKey::Backspace) => {
-                if let Some(ref mut mf) = self.mark_finished_modal {
+                if let Some(ref mut mf) = self.today.mark_finished_modal {
                     match mf.active_field {
                         0 => { mf.title.pop(); }
                         1 => { mf.author.pop(); }
@@ -4284,7 +4399,7 @@ impl<'a> PdfViewerApp<'a> {
                 if let Some(txt) = &event.text {
                     let clean: String = txt.chars().filter(|c| !c.is_control()).collect();
                     if !clean.is_empty() {
-                        if let Some(ref mut mf) = self.mark_finished_modal {
+                        if let Some(ref mut mf) = self.today.mark_finished_modal {
                             match mf.active_field {
                                 0 if mf.title.len() < 120 => {
                                     mf.title.push_str(&clean);
@@ -4360,25 +4475,25 @@ mod tests {
         };
         let mut app = PdfViewerApp::new(&engine, None).expect("app");
         app.showing_today_tab = true;
-        app.vault_unlocked = true;
-        app.vault_stealth_hidden = false;
+        app.vault.unlocked = true;
+        app.vault.stealth_hidden = false;
         let (y, m, d, _, _) = local_now_civil();
         let today = format_ymd(y, m, d);
 
-        app.vault_data.todos = vec![
+        app.vault.data.todos = vec![
             TodoItem { id: 1, text: "Read 35 pages of Clean Architecture EPUB".into(), done: true, date: today.clone(), tag: "09:30".into(), priority: TodoPriority::Medium },
             TodoItem { id: 2, text: "Annotate Chapter 4 highlights".into(), done: true, date: today.clone(), tag: "11:15".into(), priority: TodoPriority::Low },
             TodoItem { id: 3, text: "Review quarterly reading milestones".into(), done: false, date: today.clone(), tag: "14:00".into(), priority: TodoPriority::High },
             TodoItem { id: 4, text: "Write evening reflection notes in Diary".into(), done: false, date: today.clone(), tag: "19:30".into(), priority: TodoPriority::Medium },
         ];
-        app.vault_data.scratchpad = "• \"Architecture is about the intent of the system, not the framework used.\" (Martin)\n• Check Chapter 7 before tomorrow's synthesis session.".into();
-        app.home_scratch_last_saved = app.vault_data.scratchpad.clone();
-        app.vault_data.water_cups.insert(today.clone(), 8);
-        app.vault_data.pomodoro_day = today.clone();
-        app.vault_data.pomodoro_mins = 50;
-        app.pomodoro_cycles_done = 0;
-        app.vault_data.epub_daily_pages.insert(today.clone(), 35);
-        app.vault_data.finished_epubs = vec![
+        app.vault.data.scratchpad = "• \"Architecture is about the intent of the system, not the framework used.\" (Martin)\n• Check Chapter 7 before tomorrow's synthesis session.".into();
+        app.today.scratch_last_saved = app.vault.data.scratchpad.clone();
+        app.vault.data.water_cups.insert(today.clone(), 8);
+        app.vault.data.pomodoro_day = today.clone();
+        app.vault.data.pomodoro_mins = 50;
+        app.today.pomodoro_cycles_done = 0;
+        app.vault.data.epub_daily_pages.insert(today.clone(), 35);
+        app.vault.data.finished_epubs = vec![
             FinishedEpub { title: "Designing Data-Intensive Applications".into(), author: "Martin Kleppmann".into(), genre: "Engineering".into(), finish_date: format!("{y:04}-{m:02}-18"), finish_time: "21:15".into(), pages: 616, rating: 5 },
             FinishedEpub { title: "Clean Architecture".into(), author: "Robert C. Martin".into(), genre: "Software Design".into(), finish_date: format!("{y:04}-{m:02}-04"), finish_time: "18:40".into(), pages: 432, rating: 5 },
             FinishedEpub { title: "A Philosophy of Software Design".into(), author: "John Ousterhout".into(), genre: "Computer Science".into(), finish_date: format!("{y:04}-10-22"), finish_time: "22:05".into(), pages: 190, rating: 5 },
@@ -4389,7 +4504,7 @@ mod tests {
         let mut buf = vec![0u32; (w * h) as usize];
 
         app.reading_filter = ReadingFilter::Normal;
-        app.home_focus = HomeFocusField::None;
+        app.today.focus = HomeFocusField::None;
         app.render_frame_into_buffer(&mut buf, w, h, 1.0);
         save_argb_png(&buf, w, h, &PathBuf::from(&out_dir).join("today_v2_light.png"));
 
@@ -4401,7 +4516,7 @@ mod tests {
         let (w720, h720) = (1280u32, 680u32);
         let mut buf720 = vec![0u32; (w720 * h720) as usize];
         app.reading_filter = ReadingFilter::Normal;
-        app.home_focus = HomeFocusField::None;
+        app.today.focus = HomeFocusField::None;
         app.render_frame_into_buffer(&mut buf720, w720, h720, 1.0);
         save_argb_png(&buf720, w720, h720, &PathBuf::from(&out_dir).join("today_v2_720p_light.png"));
 
@@ -4414,11 +4529,11 @@ mod tests {
         app.open_mark_finished_modal();
         app.render_frame_into_buffer(&mut buf720, w720, h720, 1.0);
         save_argb_png(&buf720, w720, h720, &PathBuf::from(&out_dir).join("today_v2_log_book_modal.png"));
-        app.mark_finished_modal = None;
+        app.today.mark_finished_modal = None;
 
         // Capture 720p Calendar view across all 3 cards (verify zero overlap!)
         app.reading_filter = ReadingFilter::Normal;
-        app.home_card_modes = [
+        app.today.card_modes = [
             CardDrillMode::CalendarMonths(y),
             CardDrillMode::CalendarMonths(y),
             CardDrillMode::CalendarMonths(y),
@@ -4428,8 +4543,8 @@ mod tests {
 
         // Also capture Search + Books Calendar mode in Light theme (1440x980)
         app.reading_filter = ReadingFilter::Normal;
-        app.home_card_modes = [CardDrillMode::Finder, CardDrillMode::Finder, CardDrillMode::Finder];
-        app.home_books_mode = BooksDrillMode::CalendarMonths(y);
+        app.today.card_modes = [CardDrillMode::Finder, CardDrillMode::Finder, CardDrillMode::Finder];
+        app.today.books_mode = BooksDrillMode::CalendarMonths(y);
         app.render_frame_into_buffer(&mut buf, w, h, 1.0);
         save_argb_png(&buf, w, h, &PathBuf::from(&out_dir).join("today_v2_search_cal.png"));
     }
@@ -4441,7 +4556,7 @@ mod tests {
         };
         let mut app = PdfViewerApp::new(&engine, None).expect("app");
         app.showing_today_tab = true;
-        app.vault_unlocked = true;
+        app.vault.unlocked = true;
         let (y, m, d, _, _) = local_now_civil();
         let today = format_ymd(y, m, d);
 
@@ -4456,7 +4571,7 @@ mod tests {
             lay720.content_total_h,
             avail720
         );
-        app.home_card_modes = [
+        app.today.card_modes = [
             CardDrillMode::CalendarMonths(y),
             CardDrillMode::CalendarMonths(y),
             CardDrillMode::CalendarMonths(y),
@@ -4475,88 +4590,88 @@ mod tests {
                 }
             }
         }
-        app.home_card_modes = [CardDrillMode::Default, CardDrillMode::Default, CardDrillMode::Default];
+        app.today.card_modes = [CardDrillMode::Default, CardDrillMode::Default, CardDrillMode::Default];
 
         // 0b. Swappable 3-card slots (Focus / Scratchpad / Work Diary)
-        assert_eq!(app.home_card_slots, [0, 1, 2]);
+        assert_eq!(app.today.card_slots, [0, 1, 2]);
         app.handle_today_click(HomeHit::CardSwapSlot(2, 0));
-        assert_eq!(app.home_card_slots, [2, 1, 0]);
+        assert_eq!(app.today.card_slots, [2, 1, 0]);
         app.handle_today_click(HomeHit::CardSwapSlot(1, 2));
-        assert_eq!(app.home_card_slots, [2, 0, 1]);
-        app.home_card_slots = [0, 1, 2];
+        assert_eq!(app.today.card_slots, [2, 0, 1]);
+        app.today.card_slots = [0, 1, 2];
 
         // 1. Priority dropdown + sorting (Priority / OpenFirst / CompletedFirst)
-        app.vault_data.todos = vec![
+        app.vault.data.todos = vec![
             TodoItem { id: 1, text: "Low task".into(), done: false, date: today.clone(), tag: "09:00".into(), priority: TodoPriority::Low },
             TodoItem { id: 2, text: "Done task".into(), done: true, date: today.clone(), tag: "10:00".into(), priority: TodoPriority::High },
             TodoItem { id: 3, text: "High task".into(), done: false, date: today.clone(), tag: "11:00".into(), priority: TodoPriority::High },
         ];
         assert_eq!(app.sorted_todo_indices(), vec![2, 0, 1]);
         app.handle_today_click(HomeHit::TodoPriorityToggle(0));
-        assert_eq!(app.home_todo_priority_dropdown, Some(0));
+        assert_eq!(app.today.todo_priority_dropdown, Some(0));
         app.handle_today_click(HomeHit::TodoSetPriority(0, TodoPriority::Medium));
-        assert_eq!(app.vault_data.todos[0].priority, TodoPriority::Medium);
-        assert_eq!(app.home_todo_priority_dropdown, None);
+        assert_eq!(app.vault.data.todos[0].priority, TodoPriority::Medium);
+        assert_eq!(app.today.todo_priority_dropdown, None);
         app.handle_today_click(HomeHit::TodoSortCycle);
-        assert_eq!(app.home_todo_sort, TodoSortMode::OpenFirst);
+        assert_eq!(app.today.todo_sort, TodoSortMode::OpenFirst);
         app.handle_today_click(HomeHit::TodoSortCycle);
-        assert_eq!(app.home_todo_sort, TodoSortMode::CompletedFirst);
+        assert_eq!(app.today.todo_sort, TodoSortMode::CompletedFirst);
         assert_eq!(app.sorted_todo_indices()[0], 1);
 
         // 2. Scratchpad Save pad (archives without clearing) + Unsaved Clear pad confirmation
-        app.vault_data.scratchpad = "Important architecture note".to_string();
+        app.vault.data.scratchpad = "Important architecture note".to_string();
         assert!(app.scratchpad_is_dirty());
         // Clicking Clear pad while unsaved prompts confirmation instead of clearing
         app.handle_today_click(HomeHit::ScratchpadClear);
-        assert!(app.home_scratch_clear_confirm);
-        assert_eq!(app.vault_data.scratchpad, "Important architecture note");
+        assert!(app.today.scratch_clear_confirm);
+        assert_eq!(app.vault.data.scratchpad, "Important architecture note");
         // Cancel keeps text
         app.handle_today_click(HomeHit::ScratchClearConfirmCancel);
-        assert!(!app.home_scratch_clear_confirm);
-        assert_eq!(app.vault_data.scratchpad, "Important architecture note");
+        assert!(!app.today.scratch_clear_confirm);
+        assert_eq!(app.vault.data.scratchpad, "Important architecture note");
         // Save pad archives without clearing
         app.handle_today_click(HomeHit::ScratchpadSave);
-        assert_eq!(app.vault_data.scratchpad_notes.len(), 1);
-        assert_eq!(app.vault_data.scratchpad, "Important architecture note");
+        assert_eq!(app.vault.data.scratchpad_notes.len(), 1);
+        assert_eq!(app.vault.data.scratchpad, "Important architecture note");
         assert!(!app.scratchpad_is_dirty());
         // Clear pad when already saved clears immediately without modal
         app.handle_today_click(HomeHit::ScratchpadClear);
-        assert!(!app.home_scratch_clear_confirm);
-        assert!(app.vault_data.scratchpad.is_empty());
+        assert!(!app.today.scratch_clear_confirm);
+        assert!(app.vault.data.scratchpad.is_empty());
         // Save & Clear archives and clears
-        app.vault_data.scratchpad = "Second unsaved note".to_string();
+        app.vault.data.scratchpad = "Second unsaved note".to_string();
         app.handle_today_click(HomeHit::ScratchpadClear);
-        assert!(app.home_scratch_clear_confirm);
+        assert!(app.today.scratch_clear_confirm);
         app.handle_today_click(HomeHit::ScratchClearConfirmSave);
-        assert!(!app.home_scratch_clear_confirm);
-        assert!(app.vault_data.scratchpad.is_empty());
-        assert_eq!(app.vault_data.scratchpad_notes.len(), 2);
+        assert!(!app.today.scratch_clear_confirm);
+        assert!(app.vault.data.scratchpad.is_empty());
+        assert_eq!(app.vault.data.scratchpad_notes.len(), 2);
 
         // 3. Calendar 12-month -> month -> day drill-down on Focus/Scratchpad/Diary
         app.handle_today_click(HomeHit::CardCalendarBtn(1));
-        assert_eq!(app.home_card_modes[1], CardDrillMode::CalendarMonths(y));
+        assert_eq!(app.today.card_modes[1], CardDrillMode::CalendarMonths(y));
         app.handle_today_click(HomeHit::CardSelectMonth(1, m));
-        assert_eq!(app.home_card_modes[1], CardDrillMode::CalendarDays(y, m));
+        assert_eq!(app.today.card_modes[1], CardDrillMode::CalendarDays(y, m));
         app.handle_today_click(HomeHit::CardSelectDay(1, d));
-        assert_eq!(app.home_card_modes[1], CardDrillMode::DayEntries(today));
+        assert_eq!(app.today.card_modes[1], CardDrillMode::DayEntries(today));
 
         // 4. Expand & Collapse toggles
         app.handle_today_click(HomeHit::CardExpandBtn(2));
-        assert_eq!(app.home_expanded_card, Some(2));
+        assert_eq!(app.today.expanded_card, Some(2));
         app.handle_today_click(HomeHit::CardExpandClose);
-        assert_eq!(app.home_expanded_card, None);
+        assert_eq!(app.today.expanded_card, None);
         app.handle_today_click(HomeHit::ToggleCollapse(6));
-        assert!(app.home_collapsed[6]);
+        assert!(app.today.collapsed[6]);
 
         // 5. Log Book 7-field editable modal validation & save
         app.handle_today_click(HomeHit::MarkCurrentEpubFinished);
-        assert!(app.mark_finished_modal.is_some());
+        assert!(app.today.mark_finished_modal.is_some());
         // Saving with empty title shows validation error and keeps modal open
         app.handle_mark_finished_click(MarkFinishedHit::Save);
-        assert!(app.mark_finished_modal.is_some());
-        assert!(app.mark_finished_modal.as_ref().unwrap().error.is_some());
+        assert!(app.today.mark_finished_modal.is_some());
+        assert!(app.today.mark_finished_modal.as_ref().unwrap().error.is_some());
         // Fill all fields + click 4th star + save
-        if let Some(ref mut mf) = app.mark_finished_modal {
+        if let Some(ref mut mf) = app.today.mark_finished_modal {
             mf.title = "Deep Work".into();
             mf.author = "Cal Newport".into();
             mf.genre = "Productivity".into();
@@ -4566,8 +4681,8 @@ mod tests {
         }
         app.handle_mark_finished_click(MarkFinishedHit::Star(4));
         app.handle_mark_finished_click(MarkFinishedHit::Save);
-        assert!(app.mark_finished_modal.is_none());
-        let saved = &app.vault_data.finished_epubs[0];
+        assert!(app.today.mark_finished_modal.is_none());
+        let saved = &app.vault.data.finished_epubs[0];
         assert_eq!(saved.title, "Deep Work");
         assert_eq!(saved.author, "Cal Newport");
         assert_eq!(saved.genre, "Productivity");

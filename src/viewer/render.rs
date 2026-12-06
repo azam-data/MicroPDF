@@ -1893,16 +1893,15 @@ impl<'a> PdfViewerApp<'a> {
             theme.canvas_bg
         });
 
-        if self.showing_today_tab && self.vault_unlocked {
-            self.draw_today_page(
-                buffer, width, height, top_bars_h, status_bar_h, scale_factor,
-            );
-        } else if self.is_showing_landing_page() {
-            if self.should_show_quran_landing() {
-                self.draw_quran_landing(buffer, width, height, top_bars_h, status_bar_h, scale_factor);
-            } else {
-                self.draw_welcome_screen(buffer, width, height, top_bars_h, status_bar_h, scale_factor);
-            }
+        if self.draw_active_non_doc_screen(
+            buffer,
+            width,
+            height,
+            top_bars_h,
+            status_bar_h,
+            scale_factor,
+        ) {
+            // Non-document screen drawn by screen dispatcher.
         } else if self.is_markdown_tab() {
             self.draw_markdown_view(
                 buffer, width, height, sidebar_w, top_bars_h, status_bar_h, scale_factor,
@@ -2430,15 +2429,7 @@ impl<'a> PdfViewerApp<'a> {
             self.draw_about_overlay(buffer, width, height, scale_factor);
         }
 
-        if self.prayer_modal.is_some() {
-            self.draw_prayer_modal(buffer, width, height, scale_factor);
-        }
-        if self.mark_finished_modal.is_some() {
-            self.draw_mark_finished_modal(buffer, width, height, scale_factor);
-        }
-        if self.vault_modal.is_some() {
-            self.draw_vault_modal(buffer, width, height, scale_factor);
-        }
+        self.draw_screen_modals(buffer, width, height, scale_factor);
 
         // Interactive Combine / Insert Multiple PDFs Modal (`Shift+M` / `Page -> Insert PDF(s)...`)
         if self.combine_modal.is_some() {
