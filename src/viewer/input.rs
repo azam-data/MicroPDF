@@ -2314,10 +2314,16 @@ impl<'a> PdfViewerApp<'a> {
                 .and_then(|s| s.to_str())
                 .unwrap_or("file.pdf")
                 .to_string();
-            match self.open_document_in_new_tab(path) {
-                Ok(()) => {
+            match self.open_document_with_outcome(path, true) {
+                Ok(OpenOutcome::Opened) => {
                     self.status_notice = Some(format!(
                         "Opened '{fname}' in Tab {}",
+                        self.active_tab + 1
+                    ));
+                }
+                Ok(OpenOutcome::LoadingInBackground) => {
+                    self.status_notice = Some(format!(
+                        "Opening '{fname}' in Tab {}...",
                         self.active_tab + 1
                     ));
                 }
@@ -4058,7 +4064,7 @@ impl<'a> PdfViewerApp<'a> {
                 password_input.shrink_to_fit();
 
                 match res {
-                    Ok(()) => {
+                    Ok(_) => {
                         self.status_notice = Some(format!("Unlocked and opened '{fname}'"));
                     }
                     Err(e) if PdfEngine::is_password_error(&e) => {
@@ -6461,9 +6467,12 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                         .unwrap_or("document")
                         .to_string();
                     let kind_lbl = super::theme::DocKind::from_path(&dropped_path).label();
-                    match self.open_document_in_new_tab(dropped_path) {
-                        Ok(()) => {
+                    match self.open_document_with_outcome(dropped_path, true) {
+                        Ok(OpenOutcome::Opened) => {
                             self.status_notice = Some(format!("Opened {kind_lbl} '{fname}'"));
+                        }
+                        Ok(OpenOutcome::LoadingInBackground) => {
+                            self.status_notice = Some(format!("Opening {kind_lbl} '{fname}'..."));
                         }
                         Err(e) => {
                             self.status_notice = Some(format!("Error opening '{fname}': {e}"));

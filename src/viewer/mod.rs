@@ -4620,7 +4620,7 @@ By probing image headers during layout and decoding visible figures into a bound
                 result,
             }
         });
-        assert!(app.bg_job_active.is_some());
+        assert!(app.has_active_bg_jobs());
 
         let t0 = std::time::Instant::now();
         let mut completed = false;
@@ -4631,7 +4631,7 @@ By probing image headers during layout and decoding visible figures into a bound
             }
         }
         assert!(completed, "Background export job should complete within 3s");
-        assert!(app.bg_job_active.is_none());
+        assert!(!app.has_active_bg_jobs());
         assert!(out_epub.exists(), "Exported EPUB file must exist on disk");
         assert!(
             app.status_notice
@@ -4776,6 +4776,153 @@ By probing image headers during layout and decoding visible figures into a bound
         let pt_std = crate::prayer_times::compute_prayer_times(2026, 6, 21, &cfg_std);
         let pt_dst = crate::prayer_times::compute_prayer_times(2026, 6, 21, &cfg_dst);
         assert_eq!(pt_dst.dhuhr, pt_std.dhuhr + 60);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn test_r1_background_open_placeholder_tabs_and_concurrency() -> Result<()> {
+        let Ok(engine) = PdfEngine::new() else {
+            return Ok(());
+        };
+        let dir = std::env::temp_dir().join(format!("micropdf_r1_bg_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+
+        let epub_a = dir.join("alpha.epub");
+        let epub_b = dir.join("beta.epub");
+        let pdf_path = dir.join("report.pdf");
+        let docx_path = dir.join("notes.docx");
+        let bad_epub = dir.join("corrupt.epub");
+
+        let md_a = crate::markdown::parse_markdown("# Alpha Book\n\nChapter one text.", "Alpha");
+        let md_b = crate::markdown::parse_markdown("# Beta Book\n\nChapter two text.", "Beta");
+        let md_docx = crate::markdown::parse_markdown("# Notes\n\nWord paragraph.", "Notes");
+        crate::epub_export::export_markdown_doc_to_epub(&md_a, &epub_a)?;
+        crate::epub_export::export_markdown_doc_to_epub(&md_b, &epub_b)?;
+        crate::markdown_docx::export_markdown_to_docx(&md_docx, &docx_path)?;
+        engine.create_sample_pdf(&pdf_path, 2)?;
+        std::fs::write(&bad_epub, b"not a valid epub archive")?;
+
+        let wait_all_bg = |app: &mut PdfViewerApp<'_>| {
+            let t0 = std::time::Instant::now();
+            while app.has_active_bg_jobs() && t0.elapsed() < std::time::Duration::from_secs(5) {
+                if !app.poll_background_jobs() {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+            assert!(!app.has_active_bg_jobs(), "Background jobs must drain within 5s");
+        };
+
+        // 1. Multi-job concurrency: opening two EPUBs back-to-back opens both without dropping either.
+        let mut app = PdfViewerApp::new(&engine, None)?;
+        app.force_bg_open_in_tests = true;
+        assert_eq!(
+            app.open_document_with_outcome(epub_a.clone(), true)?,
+            super::state::OpenOutcome::LoadingInBackground
+        );
+        assert_eq!(
+            app.open_document_with_outcome(epub_b.clone(), true)?,
+            super::state::OpenOutcome::LoadingInBackground
+        );
+        assert_eq!(app.tabs.len(), 2, "Both placeholder tabs must be reserved immediately");
+        assert!(app.active_loading_job_id.is_some());
+
+        // Render active loading placeholder screen in both Light and Dark themes (no panic).
+        let (w, h) = (800u32, 600u32);
+        let mut fb = vec![0u32; (w * h) as usize];
+        app.ui_theme_mode = super::theme::UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = super::theme::UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        wait_all_bg(&mut app);
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.tabs[0].file_path, epub_a);
+        assert_eq!(app.tabs[1].file_path, epub_b);
+        assert!(app.tabs[0].loading_job_id.is_none());
+        assert!(app.tabs[1].loading_job_id.is_none());
+        assert!(app.markdown_doc.is_some(), "Active tab 1 must have parsed EPUB");
+        app.switch_to_tab(0);
+        assert!(app.markdown_doc.is_some(), "Tab 0 must also have parsed EPUB");
+
+        // 2. Session restore [epub, pdf, docx] preserves exact tab order and active tab.
+        let mut app2 = PdfViewerApp::new(&engine, None)?;
+        app2.force_bg_open_in_tests = true;
+        app2.pending_restore_tabs = vec![
+            super::state::SavedSessionTab {
+                path: epub_a.clone(),
+                page_index: 0,
+                view_mode: super::state::ViewMode::FitWidth,
+            },
+            super::state::SavedSessionTab {
+                path: pdf_path.clone(),
+                page_index: 1,
+                view_mode: super::state::ViewMode::FitPage,
+            },
+            super::state::SavedSessionTab {
+                path: docx_path.clone(),
+                page_index: 0,
+                view_mode: super::state::ViewMode::FitWidth,
+            },
+        ];
+        app2.pending_restore_active_tab = 1;
+        app2.restore_pending_session();
+        assert_eq!(app2.tabs.len(), 3, "Session restore must reserve all 3 tabs immediately");
+        assert_eq!(app2.active_tab, 1, "Target active PDF tab must be selected");
+        assert_eq!(app2.file_path, pdf_path);
+        assert_eq!(app2.current_page_index, 1);
+
+        // Simulate unsaved edits on the active PDF before background EPUB/DOCX finish.
+        app2.has_unsaved_edits = true;
+        app2.undo_generation = 42;
+
+        wait_all_bg(&mut app2);
+        assert_eq!(app2.tabs.len(), 3);
+        assert_eq!(app2.tabs[0].file_path, epub_a);
+        assert_eq!(app2.tabs[1].file_path, pdf_path);
+        assert_eq!(app2.tabs[2].file_path, docx_path);
+        assert_eq!(app2.active_tab, 1, "Active PDF tab must remain active");
+        assert!(app2.doc.is_some(), "Active PDF doc must NOT be clobbered");
+        assert!(app2.has_unsaved_edits, "Unsaved edits on active PDF must be preserved");
+        assert_eq!(app2.undo_generation, 42);
+        assert!(app2.tabs[0].markdown_doc.is_some(), "Tab 0 EPUB must be populated in place");
+        assert!(app2.tabs[2].markdown_doc.is_some(), "Tab 2 DOCX must be populated in place");
+
+        // 3. Closing a loading placeholder tab before completion discards the result safely.
+        let mut app3 = PdfViewerApp::new(&engine, None)?;
+        app3.force_bg_open_in_tests = true;
+        app3.load_document(pdf_path.clone())?;
+        app3.has_unsaved_edits = true;
+        assert_eq!(
+            app3.open_document_with_outcome(epub_a.clone(), true)?,
+            super::state::OpenOutcome::LoadingInBackground
+        );
+        assert_eq!(app3.tabs.len(), 2);
+        app3.close_tab(1);
+        assert_eq!(app3.tabs.len(), 1);
+        wait_all_bg(&mut app3);
+        assert_eq!(app3.tabs.len(), 1, "Closed loading tab result must be discarded");
+        assert_eq!(app3.file_path, pdf_path);
+        assert!(app3.doc.is_some());
+        assert!(app3.has_unsaved_edits);
+
+        // 4. Failed background parse removes its placeholder tab and surfaces error notice.
+        assert_eq!(
+            app3.open_document_with_outcome(bad_epub.clone(), true)?,
+            super::state::OpenOutcome::LoadingInBackground
+        );
+        assert_eq!(app3.tabs.len(), 2);
+        wait_all_bg(&mut app3);
+        assert_eq!(app3.tabs.len(), 1, "Failed loading placeholder tab must be removed");
+        assert!(
+            app3.status_notice
+                .as_deref()
+                .is_some_and(|s| s.contains("Failed to open")),
+            "Expected failure notice, got {:?}",
+            app3.status_notice
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())

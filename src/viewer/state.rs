@@ -886,6 +886,12 @@ impl UndoSnapshot {
 
 /// Zero-RAM inactive document tab slot (never stores cached bitmaps or thumbnails).
 pub(super) struct DocumentTab<'a> {
+    /// Stable monotonic identifier for this tab slot so async background opens can target it safely.
+    pub(super) tab_id: u64,
+    /// `Some(job_id)` while this tab is a placeholder waiting for a background EPUB/Word parse.
+    pub(super) loading_job_id: Option<u64>,
+    /// Saved `(page_index, view_mode)` from session restore, applied once background loading completes.
+    pub(super) pending_restore: Option<(u16, ViewMode)>,
     pub(super) doc: Option<PdfDocument<'a>>,
     pub(super) file_path: PathBuf,
     pub(super) current_page_index: u16,
@@ -1702,7 +1708,15 @@ pub(super) struct ActiveOptimizeJob {
     pub(super) redacted: bool,
 }
 
-/// Result produced on a background worker thread and delivered via `EventLoopProxy` wake (M2).
+/// Honest status returned by document-open helpers so callers distinguish immediate opens
+/// from asynchronous background parses (R1).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum OpenOutcome {
+    Opened,
+    LoadingInBackground,
+}
+
+/// Result produced on a background worker thread and delivered via `EventLoopProxy` wake (M2/R1).
 pub(super) enum BackgroundJobResult {
     MarkdownExportDone {
         kind_label: &'static str,
@@ -1718,12 +1732,13 @@ pub(super) enum BackgroundJobResult {
         result: anyhow::Result<()>,
     },
     ParsedDocumentReady {
+        tab_id: u64,
         path: PathBuf,
-        new_tab: bool,
         doc: crate::markdown::MarkdownDoc,
         mtime: Option<std::time::SystemTime>,
     },
     ParsedDocumentFailed {
+        tab_id: u64,
         path: PathBuf,
         error: String,
     },
@@ -2300,8 +2315,15 @@ pub struct PdfViewerApp<'a> {
     pub(super) ipc_wake_rx: Option<std::sync::mpsc::Receiver<PathBuf>>,
     pub(super) ipc_lock_cleanup: Option<(u16, String, PathBuf)>,
     pub(super) event_loop_proxy: Option<winit::event_loop::EventLoopProxy<()>>,
-    pub(super) bg_job_rx: Option<std::sync::mpsc::Receiver<BackgroundJobResult>>,
-    pub(super) bg_job_active: Option<String>,
+    pub(super) bg_job_tx: std::sync::mpsc::Sender<(u64, BackgroundJobResult)>,
+    pub(super) bg_job_rx: std::sync::mpsc::Receiver<(u64, BackgroundJobResult)>,
+    pub(super) bg_jobs_active: Vec<(u64, String)>,
+    pub(super) next_bg_job_id: u64,
+    pub(super) next_tab_id: u64,
+    /// `Some(job_id)` when the currently active tab is a placeholder loading in the background.
+    pub(super) active_loading_job_id: Option<u64>,
+    #[cfg(test)]
+    pub(super) force_bg_open_in_tests: bool,
     pub(super) session_dirty_at: Option<Instant>,
     pub(super) config_fallback_notice_shown: bool,
     /// Declared in strict drop order: `surface` drops first, then `context`, then `window`.
@@ -2535,6 +2557,7 @@ impl<'a> PdfViewerApp<'a> {
     pub fn new(engine: &'a PdfEngine, initial_path: Option<PathBuf>) -> Result<Self> {
         // Print temp files left behind by a previous run that was killed mid-print.
         crate::print::remove_stale_print_temp_files(&std::env::temp_dir());
+        let (bg_job_tx, bg_job_rx) = std::sync::mpsc::channel();
         let mut app = Self {
             engine,
             tabs: Vec::new(),
@@ -2750,8 +2773,14 @@ impl<'a> PdfViewerApp<'a> {
             ipc_wake_rx: None,
             ipc_lock_cleanup: None,
             event_loop_proxy: None,
-            bg_job_rx: None,
-            bg_job_active: None,
+            bg_job_tx,
+            bg_job_rx,
+            bg_jobs_active: Vec::new(),
+            next_bg_job_id: 1,
+            next_tab_id: 1,
+            active_loading_job_id: None,
+            #[cfg(test)]
+            force_bg_open_in_tests: false,
             session_dirty_at: None,
             config_fallback_notice_shown: false,
             surface: None,
@@ -2828,69 +2857,8 @@ impl<'a> PdfViewerApp<'a> {
 
     /// Formats the current local wall-clock time as `HH:MM:SS` using zero extra dependencies.
     fn local_hms_timestamp() -> String {
-        #[cfg(target_os = "windows")]
-        {
-            #[repr(C)]
-            struct SystemTimeWin {
-                w_year: u16,
-                w_month: u16,
-                w_day_of_week: u16,
-                w_day: u16,
-                w_hour: u16,
-                w_minute: u16,
-                w_second: u16,
-                w_milliseconds: u16,
-            }
-            unsafe extern "system" {
-                fn GetLocalTime(lp_system_time: *mut SystemTimeWin);
-            }
-            let mut st = SystemTimeWin {
-                w_year: 0,
-                w_month: 0,
-                w_day_of_week: 0,
-                w_day: 0,
-                w_hour: 0,
-                w_minute: 0,
-                w_second: 0,
-                w_milliseconds: 0,
-            };
-            unsafe { GetLocalTime(&mut st) };
-            return format!("{:02}:{:02}:{:02}", st.w_hour, st.w_minute, st.w_second);
-        }
-        #[cfg(unix)]
-        {
-            unsafe extern "C" {
-                fn time(tloc: *mut i64) -> i64;
-                fn localtime_r(timep: *const i64, result: *mut std::ffi::c_int) -> *mut std::ffi::c_void;
-            }
-            let now = unsafe { time(std::ptr::null_mut()) };
-            // POSIX guarantees tm_sec, tm_min, tm_hour are the first three c_int fields of struct tm;
-            // 16 c_ints (64 bytes) is safely larger than struct tm on Linux and macOS.
-            let mut tm_buf = [0 as std::ffi::c_int; 16];
-            let res = unsafe { localtime_r(&now, tm_buf.as_mut_ptr()) };
-            if !res.is_null() {
-                let s = tm_buf[0].clamp(0, 60);
-                let m = tm_buf[1].clamp(0, 59);
-                let h = tm_buf[2].clamp(0, 23);
-                return format!("{h:02}:{m:02}:{s:02}");
-            }
-            let secs = now.max(0) as u64 % 86_400;
-            format!("{:02}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
-        }
-        #[cfg(not(any(windows, unix)))]
-        {
-            let secs = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs();
-            let day_secs = secs % 86_400;
-            format!(
-                "{:02}:{:02}:{:02}",
-                day_secs / 3600,
-                (day_secs % 3600) / 60,
-                day_secs % 60
-            )
-        }
+        let (_, _, _, h, m, s) = crate::prayer_times::local_now_civil_hms();
+        format!("{h:02}:{m:02}:{s:02}")
     }
 
     /// Captures the current `self.status_notice` into the bounded session Notification Board (max 50).
@@ -3605,38 +3573,51 @@ impl<'a> PdfViewerApp<'a> {
             return;
         }
         let mut restored_count = 0usize;
+        let mut loading_count = 0usize;
         for (idx, saved) in tabs_to_restore.into_iter().enumerate() {
-            let res = if idx == 0 && self.tabs.is_empty() {
-                self.load_document(saved.path)
-            } else {
-                self.open_document_in_new_tab(saved.path)
-            };
-            if res.is_ok() {
-                let total = self.total_pages();
-                if total > 0 {
-                    self.current_page_index = saved.page_index.min(total - 1);
+            let open_in_new = idx > 0 || !self.tabs.is_empty();
+            match self.open_document_with_outcome(saved.path, open_in_new) {
+                Ok(OpenOutcome::Opened) => {
+                    let total = self.total_pages();
+                    if total > 0 {
+                        self.current_page_index = saved.page_index.min(total - 1);
+                    }
+                    self.view_mode = saved.view_mode;
+                    self.last_page_view_mode = if saved.view_mode.is_page_view() {
+                        saved.view_mode
+                    } else {
+                        ViewMode::FitPage
+                    };
+                    if self.active_tab < self.tabs.len() {
+                        self.tabs[self.active_tab].current_page_index = self.current_page_index;
+                        self.tabs[self.active_tab].view_mode = self.view_mode;
+                        self.tabs[self.active_tab].last_page_view_mode = self.last_page_view_mode;
+                    }
+                    restored_count += 1;
                 }
-                self.view_mode = saved.view_mode;
-                self.last_page_view_mode = if saved.view_mode.is_page_view() {
-                    saved.view_mode
-                } else {
-                    ViewMode::FitPage
-                };
-                if self.active_tab < self.tabs.len() {
-                    self.tabs[self.active_tab].current_page_index = self.current_page_index;
-                    self.tabs[self.active_tab].view_mode = self.view_mode;
-                    self.tabs[self.active_tab].last_page_view_mode = self.last_page_view_mode;
+                Ok(OpenOutcome::LoadingInBackground) => {
+                    if self.active_tab < self.tabs.len() {
+                        self.tabs[self.active_tab].pending_restore =
+                            Some((saved.page_index, saved.view_mode));
+                    }
+                    loading_count += 1;
                 }
-                restored_count += 1;
+                Err(_) => {}
             }
         }
         if target_active < self.tabs.len() && target_active != self.active_tab {
             self.switch_to_tab(target_active);
         }
         self.invalidate_page_caches();
-        self.status_notice = Some(format!(
-            "Restored previous session ({restored_count} tab(s))"
-        ));
+        self.status_notice = Some(if loading_count == 0 {
+            format!("Restored previous session ({restored_count} tab(s))")
+        } else if restored_count == 0 {
+            format!("Restoring previous session ({loading_count} tab(s) loading...)")
+        } else {
+            format!(
+                "Restored previous session ({restored_count} ready, {loading_count} loading...)"
+            )
+        });
         self.update_title_bar();
         self.request_redraw();
     }
@@ -3878,134 +3859,161 @@ impl<'a> PdfViewerApp<'a> {
                 .and_then(|s| s.to_str())
                 .unwrap_or("document")
                 .to_string();
-            let res = if !self.has_any_document() {
-                self.load_document(path)
-            } else {
-                self.open_document_in_new_tab(path)
-            };
-            if res.is_ok() {
-                opened += 1;
-                self.status_notice = Some(format!(
-                    "Opened '{fname}' in Tab {} from external launch",
-                    self.active_tab + 1
-                ));
-                if let Some(w) = self.window.as_ref() {
-                    w.focus_window();
+            let open_in_new = self.has_any_document() || !self.tabs.is_empty();
+            match self.open_document_with_outcome(path, open_in_new) {
+                Ok(outcome) => {
+                    opened += 1;
+                    self.status_notice = Some(match outcome {
+                        OpenOutcome::Opened => format!(
+                            "Opened '{fname}' in Tab {} from external launch",
+                            self.active_tab + 1
+                        ),
+                        OpenOutcome::LoadingInBackground => format!(
+                            "Opening '{fname}' in Tab {} from external launch...",
+                            self.active_tab + 1
+                        ),
+                    });
+                    if let Some(w) = self.window.as_ref() {
+                        w.focus_window();
+                    }
+                    self.update_title_bar();
+                    self.request_redraw();
                 }
-                self.update_title_bar();
-                self.request_redraw();
+                Err(_) => {}
             }
         }
         opened
     }
 
+    pub(super) fn alloc_tab_id(&mut self) -> u64 {
+        let id = self.next_tab_id;
+        self.next_tab_id = self.next_tab_id.wrapping_add(1).max(1);
+        id
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_active_bg_jobs(&self) -> bool {
+        !self.bg_jobs_active.is_empty()
+    }
+
+    pub(super) fn bg_job_status_summary(&self) -> Option<String> {
+        let (_, first_label) = self.bg_jobs_active.first()?;
+        let trimmed = first_label.trim_end_matches('.');
+        if self.bg_jobs_active.len() == 1 {
+            Some(format!("{trimmed}..."))
+        } else {
+            Some(format!(
+                "{trimmed}... (+{} more)",
+                self.bg_jobs_active.len() - 1
+            ))
+        }
+    }
+
     /// Spawns a pure-Rust background job on a worker thread and wakes the event loop upon
-    /// completion via `EventLoopProxy` (M2).
-    pub(super) fn spawn_background_job<F>(&mut self, label: impl Into<String>, f: F)
+    /// completion via `EventLoopProxy` (M2/R1). Never drops work when another job is in flight.
+    pub(super) fn spawn_background_job<F>(&mut self, label: impl Into<String>, f: F) -> u64
     where
         F: FnOnce() -> BackgroundJobResult + Send + 'static,
     {
-        if let Some(ref active) = self.bg_job_active {
-            self.status_notice = Some(format!("Please wait: {active}..."));
-            self.request_redraw();
-            return;
-        }
+        let job_id = self.next_bg_job_id;
+        self.next_bg_job_id = self.next_bg_job_id.wrapping_add(1).max(1);
         let label_str = label.into();
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.bg_job_rx = Some(rx);
-        self.bg_job_active = Some(label_str.clone());
-        self.status_notice = Some(format!("{label_str}..."));
+        self.bg_jobs_active.push((job_id, label_str));
+        self.status_notice = self.bg_job_status_summary();
+        let tx = self.bg_job_tx.clone();
         let proxy = self.event_loop_proxy.clone();
         std::thread::spawn(move || {
             let result = f();
-            let _ = tx.send(result);
+            let _ = tx.send((job_id, result));
             if let Some(p) = proxy {
                 let _ = p.send_event(());
             }
         });
         self.request_redraw();
+        job_id
     }
 
-    /// Polls any in-flight background worker job and applies its completed result to UI state.
+    /// Polls all completed background worker jobs and applies their results to UI state.
     pub(super) fn poll_background_jobs(&mut self) -> bool {
-        let outcome = match self.bg_job_rx.as_ref() {
-            Some(rx) => match rx.try_recv() {
-                Ok(res) => Some(Ok(res)),
-                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err(())),
-            },
-            None => return false,
-        };
-        self.bg_job_rx = None;
-        self.bg_job_active = None;
-        match outcome {
-            Some(Ok(BackgroundJobResult::MarkdownExportDone {
-                kind_label,
-                save_path,
-                default_name,
-                result,
-            })) => match result {
-                Ok(()) => {
-                    self.record_recent_file(&save_path);
-                    let display_name = save_path
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or(&default_name);
-                    self.status_notice =
-                        Some(format!("Exported {kind_label} to {display_name}"));
-                }
-                Err(e) => {
-                    self.status_notice = Some(format!("{kind_label} export failed: {e}"));
-                }
-            },
-            Some(Ok(BackgroundJobResult::ExportWriteDone {
-                kind_label,
-                save_path,
-                default_name,
-                byte_len,
-                result,
-            })) => match result {
-                Ok(()) => {
-                    let fname = save_path
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or(&default_name);
-                    if byte_len > 0 {
-                        self.status_notice = Some(format!(
-                            "Exported {kind_label} to '{fname}' ({} KB)",
-                            (byte_len + 1023) / 1024
-                        ));
-                    } else {
-                        self.status_notice = Some(format!("Exported {kind_label} to '{fname}'"));
+        let mut processed_any = false;
+        while let Ok((job_id, result)) = self.bg_job_rx.try_recv() {
+            processed_any = true;
+            if let Some(pos) = self.bg_jobs_active.iter().position(|(id, _)| *id == job_id) {
+                self.bg_jobs_active.remove(pos);
+            }
+            match result {
+                BackgroundJobResult::MarkdownExportDone {
+                    kind_label,
+                    save_path,
+                    default_name,
+                    result,
+                } => match result {
+                    Ok(()) => {
+                        self.record_recent_file(&save_path);
+                        let display_name = save_path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or(&default_name);
+                        self.status_notice =
+                            Some(format!("Exported {kind_label} to {display_name}"));
                     }
-                    self.update_title_bar();
+                    Err(e) => {
+                        self.status_notice = Some(format!("{kind_label} export failed: {e}"));
+                    }
+                },
+                BackgroundJobResult::ExportWriteDone {
+                    kind_label,
+                    save_path,
+                    default_name,
+                    byte_len,
+                    result,
+                } => match result {
+                    Ok(()) => {
+                        let fname = save_path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or(&default_name);
+                        if byte_len > 0 {
+                            self.status_notice = Some(format!(
+                                "Exported {kind_label} to '{fname}' ({} KB)",
+                                (byte_len + 1023) / 1024
+                            ));
+                        } else {
+                            self.status_notice =
+                                Some(format!("Exported {kind_label} to '{fname}'"));
+                        }
+                        self.update_title_bar();
+                    }
+                    Err(e) => {
+                        self.status_notice = Some(format!("{kind_label} export failed: {e}"));
+                    }
+                },
+                BackgroundJobResult::ParsedDocumentReady {
+                    tab_id,
+                    path,
+                    doc,
+                    mtime,
+                } => {
+                    self.complete_loading_markdown_tab(tab_id, path, doc, mtime);
                 }
-                Err(e) => {
-                    self.status_notice = Some(format!("{kind_label} export failed: {e}"));
+                BackgroundJobResult::ParsedDocumentFailed {
+                    tab_id,
+                    path,
+                    error,
+                } => {
+                    self.fail_loading_markdown_tab(tab_id, path, error);
                 }
-            },
-            Some(Ok(BackgroundJobResult::ParsedDocumentReady {
-                path,
-                new_tab,
-                doc,
-                mtime,
-            })) => {
-                self.attach_parsed_markdown_document(path, new_tab, None, doc, mtime);
             }
-            Some(Ok(BackgroundJobResult::ParsedDocumentFailed { path, error })) => {
-                let fname = path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("document");
-                self.status_notice = Some(format!("Failed to open '{fname}': {error}"));
-            }
-            Some(Err(())) => {
-                self.status_notice = Some("Background worker exited unexpectedly".to_string());
-            }
-            None => {}
         }
-        self.request_redraw();
-        true
+        if processed_any {
+            if let Some(summary) = self.bg_job_status_summary() {
+                if self.status_notice.is_none() {
+                    self.status_notice = Some(summary);
+                }
+            }
+            self.request_redraw();
+        }
+        processed_any
     }
 
     pub(super) fn read_file_mtime(path: &std::path::Path) -> Option<std::time::SystemTime> {
@@ -4021,7 +4029,10 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn has_any_document(&self) -> bool {
-        self.doc.is_some() || self.is_markdown_tab() || self.is_comic_tab()
+        self.doc.is_some()
+            || self.is_markdown_tab()
+            || self.is_comic_tab()
+            || self.active_loading_job_id.is_some()
     }
 
     pub(super) fn is_showing_landing_page(&self) -> bool {

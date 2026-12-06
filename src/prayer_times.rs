@@ -121,15 +121,6 @@ pub fn unix_to_civil(unix_secs: i64, tz_offset_min: i32) -> (i32, u8, u8, u8, u8
     (year, m, d, hour, min)
 }
 
-#[allow(dead_code)]
-pub fn now_civil(tz_offset_min: i32) -> (i32, u8, u8, u8, u8) {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    unix_to_civil(secs, tz_offset_min)
-}
-
 pub fn now_civil_hms(tz_offset_min: i32) -> (i32, u8, u8, u8, u8, u8) {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -185,25 +176,50 @@ pub fn local_now_civil_hms() -> (i32, u8, u8, u8, u8, u8) {
 
     #[cfg(unix)]
     {
+        /// Properly aligned POSIX + BSD/glibc `struct tm` layout for `localtime_r` (R2).
+        #[repr(C)]
+        struct LibcTm {
+            tm_sec: std::ffi::c_int,
+            tm_min: std::ffi::c_int,
+            tm_hour: std::ffi::c_int,
+            tm_mday: std::ffi::c_int,
+            tm_mon: std::ffi::c_int,
+            tm_year: std::ffi::c_int,
+            tm_wday: std::ffi::c_int,
+            tm_yday: std::ffi::c_int,
+            tm_isdst: std::ffi::c_int,
+            tm_gmtoff: std::ffi::c_long,
+            tm_zone: *const std::ffi::c_char,
+        }
         unsafe extern "C" {
-            fn localtime_r(timep: *const i64, result: *mut std::ffi::c_int) -> *mut std::ffi::c_void;
+            fn localtime_r(timep: *const std::ffi::c_long, result: *mut LibcTm) -> *mut LibcTm;
         }
         let secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
+            .map(|d| d.as_secs() as std::ffi::c_long)
             .unwrap_or(0);
-        // POSIX `struct tm` begins with 9 `c_int` fields (`sec, min, hour, mday, mon, year, ...`),
-        // followed on Linux/macOS by `tm_gmtoff` + `tm_zone`; 32 `c_int`s safely covers all ABIs.
-        let mut tm = [0 as std::ffi::c_int; 32];
-        let ptr = unsafe { localtime_r(&secs, tm.as_mut_ptr()) };
+        let mut tm = LibcTm {
+            tm_sec: 0,
+            tm_min: 0,
+            tm_hour: 0,
+            tm_mday: 0,
+            tm_mon: 0,
+            tm_year: 0,
+            tm_wday: 0,
+            tm_yday: 0,
+            tm_isdst: 0,
+            tm_gmtoff: 0,
+            tm_zone: std::ptr::null(),
+        };
+        let ptr = unsafe { localtime_r(&secs, &mut tm) };
         if !ptr.is_null() {
             return (
-                tm[5] + 1900,
-                (tm[4] + 1).clamp(1, 12) as u8,
-                tm[3].clamp(1, 31) as u8,
-                tm[2].clamp(0, 23) as u8,
-                tm[1].clamp(0, 59) as u8,
-                tm[0].clamp(0, 59) as u8,
+                tm.tm_year + 1900,
+                (tm.tm_mon + 1).clamp(1, 12) as u8,
+                tm.tm_mday.clamp(1, 31) as u8,
+                tm.tm_hour.clamp(0, 23) as u8,
+                tm.tm_min.clamp(0, 59) as u8,
+                tm.tm_sec.clamp(0, 59) as u8,
             );
         }
         return now_civil_hms(0);
