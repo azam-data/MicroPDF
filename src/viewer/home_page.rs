@@ -4,18 +4,18 @@
 //! adapting to all 6 `ReadingFilter` palettes and persisting inside `micropdf_vault.enc`.
 
 use crate::prayer_times::{
-    cities_for_country, compute_prayer_times, days_in_month, format_hhmm, format_tz_offset,
+    cities_for_country, compute_prayer_times, days_in_month, format_hhmm,
     format_ymd, local_now_civil, local_now_civil_hms, qibla_bearing, unique_countries, weekday_from_ymd,
 };
-use crate::vault::{CalcMethod, DiaryEntry, FinishedEpub, Mazhab, ScratchNote, TodoItem, TodoPriority};
+use crate::vault::{DiaryEntry, FinishedEpub, ScratchNote, TodoItem, TodoPriority};
 
 use super::state::{
-    BooksDrillMode, CardDrillMode, HomeFocusField, HomeHit, MarkFinishedHit, MarkFinishedModal,
-    PdfViewerApp, PomodoroMode, PrayerModalHit, PrayerSettingsModal, TodoSortMode, UiHit,
+    BooksDrillMode, CardDrillMode, HomeFocusField, HomeHit, MarkFinishedModal,
+    PdfViewerApp, PomodoroMode, PrayerSettingsModal, TodoSortMode, UiHit,
 };
 use super::theme::DashboardPalette;
 use super::ui_draw::{
-    blend_pixel, draw_icon, draw_star_icon, draw_text, draw_text_clipped, draw_text_styled_clipped,
+    blend_pixel, draw_icon, draw_star_icon, draw_text_clipped, draw_text_styled_clipped,
     draw_text_vcenter, fill_rounded_rect, fill_rounded_rect_alpha, measure_text,
     measure_text_styled, stroke_rounded_rect, truncate_ellipsis, FontFamily, TextStyle, UiIcon,
 };
@@ -61,7 +61,30 @@ struct TodayLayout {
     clear_confirm_rect: Option<(i32, i32, u32, u32)>,
 }
 
-fn pt_in(px: f64, py: f64, x: i32, y: i32, w: u32, h: u32) -> bool {
+/// Shared card geometry & theme context passed to split `draw_prod_card_*` helpers (R4).
+struct ProdCardCtx {
+    cx: i32,
+    cy: i32,
+    cw: u32,
+    ch: u32,
+    pad: i32,
+    s: f32,
+    dark: bool,
+    accent_col: u32,
+    accent_soft: u32,
+    pal: DashboardPalette,
+}
+
+impl ProdCardCtx {
+    fn contains(&self, hb: &HomeHitBox) -> bool {
+        hb.x >= self.cx - 4
+            && hb.x < self.cx + self.cw as i32 + 4
+            && hb.y >= self.cy - 4
+            && hb.y < self.cy + self.ch as i32 + 4
+    }
+}
+
+pub(super) fn pt_in(px: f64, py: f64, x: i32, y: i32, w: u32, h: u32) -> bool {
     px >= x as f64 && px < (x + w as i32) as f64 && py >= y as f64 && py < (y + h as i32) as f64
 }
 
@@ -301,7 +324,7 @@ fn draw_editable_multiline(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_centered_label(
+pub(super) fn draw_centered_label(
     buffer: &mut [u32],
     buf_w: u32,
     buf_h: u32,
@@ -1885,431 +1908,36 @@ impl<'a> PdfViewerApp<'a> {
         // Header divider
         fill_rect(buffer, buf_w, buf_h, cx + pad, cy + (40.0 * s).round() as i32, cw.saturating_sub((pad * 2) as u32), 1, pal.border);
 
+        let ctx = ProdCardCtx {
+            cx,
+            cy,
+            cw,
+            ch,
+            pad,
+            s,
+            dark,
+            accent_col,
+            accent_soft,
+            pal: *pal,
+        };
+
         match mode {
             CardDrillMode::Default => match card_idx {
-                0 => {
-                    // Today's Focus default mode
-                    if let Some(ib) = lay.hits.iter().find(|h| h.hit == HomeHit::TodoInput && in_card(h)) {
-                        let focused = self.today.focus == HomeFocusField::TodoInput;
-                        fill_rounded_rect(buffer, buf_w, buf_h, ib.x, ib.y, ib.w, ib.h, 9.0 * s, pal.card_inner);
-                        stroke_rounded_rect(buffer, buf_w, buf_h, ib.x, ib.y, ib.w, ib.h, 9.0 * s, if focused { accent_col } else { pal.border });
-                        let show = if self.today.todo_input.is_empty() && !focused {
-                            "Add an intentional task...".to_string()
-                        } else if focused {
-                            format!("{}|", self.today.todo_input)
-                        } else {
-                            self.today.todo_input.clone()
-                        };
-                        let col = if self.today.todo_input.is_empty() && !focused { pal.muted } else { pal.fg };
-                        draw_text_vcenter(buffer, buf_w, buf_h, ib.x + (10.0 * s).round() as i32, ib.y, ib.h, ib.x + ib.w as i32 - 8, &show, (12.0 * s).max(11.0), col, false);
-                    }
-                    if let Some(ab) = lay.hits.iter().find(|h| h.hit == HomeHit::TodoAdd && in_card(h)) {
-                        fill_rounded_rect(buffer, buf_w, buf_h, ab.x, ab.y, ab.w, ab.h, 9.0 * s, accent_col);
-                        draw_centered_label(buffer, buf_w, buf_h, ab.x, ab.y, ab.w, ab.h, "+ Add", (11.5 * s).max(10.5), 0x00FF_FFFF, true);
-                    }
-
-                    let list_y = cy + (90.0 * s).round() as i32;
-                    let list_h = ch.saturating_sub((136.0 * s).round() as u32);
-                    let row_h = (38.0 * s).round() as i32;
-                    let sorted = self.sorted_todo_indices();
-                    let total_list_h = (sorted.len() as i32 * row_h) as f32;
-                    let has_scroll = total_list_h > list_h as f32 + 2.0;
-                    if sorted.is_empty() {
-                        draw_centered_label(buffer, buf_w, buf_h, cx + pad, list_y + 18, cw.saturating_sub((pad * 2) as u32), 24, "No tasks yet — type above and press Enter.", (12.0 * s).max(11.0), pal.muted, false);
-                    } else {
-                        let prio_w = (72.0 * s).round() as u32;
-                        let sb_reserve = if has_scroll { (12.0 * s).round() as i32 } else { 0 };
-                        let mut ry = list_y - self.today.todo_scroll.max(0.0) as i32;
-                        for orig_i in &sorted {
-                            let item = &self.vault.data.todos[*orig_i];
-                            if ry + row_h > list_y && ry < list_y + list_h as i32 {
-                                let row_y = ry.max(list_y);
-                                let row_draw_h = (row_h - 6).max(18) as u32;
-                                let row_w = cw.saturating_sub((pad * 2 + sb_reserve) as u32);
-                                let row_bg = if item.done { pal.card_inner } else { pal.card };
-                                fill_rounded_rect(buffer, buf_w, buf_h, cx + pad, row_y, row_w, row_draw_h, 9.0 * s, row_bg);
-                                stroke_rounded_rect(buffer, buf_w, buf_h, cx + pad, row_y, row_w, row_draw_h, 9.0 * s, pal.border);
-
-                                // Checkbox
-                                let cbx = cx + pad + (10.0 * s).round() as i32;
-                                let cbs = (15.0 * s).round() as u32;
-                                let cby = row_y + ((row_draw_h as i32 - cbs as i32) / 2);
-                                if item.done {
-                                    fill_rounded_rect(buffer, buf_w, buf_h, cbx, cby, cbs, cbs, 4.0 * s, accent_col);
-                                    let chk_sz = (11.0 * s).round() as u32;
-                                    draw_icon(buffer, buf_w, buf_h, UiIcon::Check, cbx + (cbs as i32 - chk_sz as i32) / 2, cby + (cbs as i32 - chk_sz as i32) / 2, chk_sz, 0x00FF_FFFF);
-                                } else {
-                                    fill_rounded_rect(buffer, buf_w, buf_h, cbx, cby, cbs, cbs, 4.0 * s, pal.card);
-                                    stroke_rounded_rect(buffer, buf_w, buf_h, cbx, cby, cbs, cbs, 4.0 * s, pal.border);
-                                }
-
-                                // Soft-tinted priority dropdown badge on right
-                                let prio_x = cx + pad + row_w as i32 - (8.0 * s).round() as i32 - prio_w as i32;
-                                let prio_h = (22.0 * s).round() as u32;
-                                let prio_y = row_y + ((row_draw_h as i32 - prio_h as i32) / 2);
-                                let (p_bg, p_fg, p_bd) = match item.priority {
-                                    TodoPriority::High => (
-                                        if dark { 0x003B_2A16 } else { 0x00FF_FBEB },
-                                        if dark { 0x00FB_BF24 } else { 0x00D9_7706 },
-                                        if dark { 0x006B_481E } else { 0x00FD_E68A },
-                                    ),
-                                    TodoPriority::Medium => (
-                                        if dark { 0x0024_2C38 } else { 0x00F1_F5F9 },
-                                        if dark { 0x0093_C5FD } else { 0x0047_5569 },
-                                        if dark { 0x0037_465C } else { 0x00CB_D5E1 },
-                                    ),
-                                    TodoPriority::Low => (pal.pill, pal.muted, pal.border),
-                                };
-                                fill_rounded_rect(buffer, buf_w, buf_h, prio_x, prio_y, prio_w, prio_h, 6.0 * s, p_bg);
-                                stroke_rounded_rect(buffer, buf_w, buf_h, prio_x, prio_y, prio_w, prio_h, 6.0 * s, p_bd);
-                                let p_sz = (10.0 * s).max(9.0);
-                                let chev_sz = (9.0 * s).round() as u32;
-                                let p_lbl = item.priority.label();
-                                let p_tw = measure_text(p_lbl, p_sz, true).round() as i32;
-                                let p_tot_w = p_tw + (4.0 * s).round() as i32 + chev_sz as i32;
-                                let p_tx = prio_x + ((prio_w as i32 - p_tot_w) / 2).max(4);
-                                draw_text_vcenter(buffer, buf_w, buf_h, p_tx, prio_y, prio_h, prio_x + prio_w as i32 - chev_sz as i32 - 3, p_lbl, p_sz, p_fg, true);
-                                draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronDown, p_tx + p_tw + (3.0 * s).round() as i32, prio_y + ((prio_h as i32 - chev_sz as i32) / 2), chev_sz, p_fg);
-
-                                // Optional time label just left of priority pill for completed tasks
-                                let mut text_max_x = prio_x - (6.0 * s).round() as i32;
-                                if item.done && !item.tag.is_empty() {
-                                    let ts_style = mono_style((10.5 * s).max(9.5), false);
-                                    let tsw = measure_text_styled(&item.tag, ts_style).round() as i32;
-                                    let tsx = prio_x - tsw - (8.0 * s).round() as i32;
-                                    if tsx > cbx + cbs as i32 + 50 {
-                                        let tsy = row_y + ((row_draw_h as i32 - (11.0 * s).round() as i32) / 2);
-                                        draw_text_styled_clipped(buffer, buf_w, buf_h, tsx, tsy, prio_x - 4, &item.tag, ts_style, pal.muted);
-                                        text_max_x = tsx - (6.0 * s).round() as i32;
-                                    }
-                                }
-
-                                let tx_task = cbx + cbs as i32 + (10.0 * s).round() as i32;
-                                let t_col = if item.done { pal.muted } else { pal.fg };
-                                let t_avail = (text_max_x - tx_task).max(20) as f32;
-                                let label = truncate_ellipsis(&item.text, t_avail, (12.0 * s).max(11.0), !item.done);
-                                draw_text_vcenter(buffer, buf_w, buf_h, tx_task, row_y, row_draw_h, text_max_x, &label, (12.0 * s).max(11.0), t_col, !item.done);
-                                if item.done {
-                                    let tw = measure_text(&label, (12.0 * s).max(11.0), false).min(t_avail).round() as u32;
-                                    fill_rect(buffer, buf_w, buf_h, tx_task, row_y + (row_draw_h as i32 / 2), tw, 1, pal.muted);
-                                }
-                            }
-                            ry += row_h;
-                        }
-                    }
-                    draw_scrollbar(buffer, buf_w, buf_h, cx + pad, list_y, cw.saturating_sub((pad * 2) as u32), list_h, self.today.todo_scroll, total_list_h, pal.pill, pal.muted);
-
-                    // Footer divider + Sort cycle button + Clear completed
-                    let foot_div_y = cy + ch as i32 - (42.0 * s).round() as i32;
-                    fill_rect(buffer, buf_w, buf_h, cx + pad, foot_div_y, cw.saturating_sub((pad * 2) as u32), 1, pal.border);
-                    if let Some(sb) = lay.hits.iter().find(|h| h.hit == HomeHit::TodoSortCycle && in_card(h)) {
-                        let s_lbl = format!("Organized by {}", self.today.todo_sort.label());
-                        let hov = self.hovered_widget == Some(UiHit::Home(HomeHit::TodoSortCycle));
-                        draw_text_vcenter(buffer, buf_w, buf_h, sb.x, sb.y, sb.h, sb.x + sb.w as i32, &s_lbl, (11.0 * s).max(10.0), if hov { accent_col } else { pal.muted }, hov);
-                    }
-                    if let Some(cb) = lay.hits.iter().find(|h| h.hit == HomeHit::TodoClearDone && in_card(h)) {
-                        draw_centered_label(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, "Clear completed", (11.0 * s).max(10.0), accent_col, true);
-                    }
-                }
-                1 => {
-                    // Scratchpad default mode (with selection highlight & exact caret)
-                    if let Some(sb) = lay.hits.iter().find(|h| h.hit == HomeHit::Scratchpad && in_card(h)) {
-                        let focused = self.today.focus == HomeFocusField::Scratchpad;
-                        fill_rounded_rect(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, 10.0 * s, pal.card_inner);
-                        stroke_rounded_rect(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, 10.0 * s, if focused { accent_col } else { pal.border });
-                        let style = mono_style((12.0 * s).max(11.0), false);
-                        let lh = (19.0 * s).round() as i32;
-                        let line_cnt = draw_editable_multiline(
-                            buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h,
-                            &self.vault.data.scratchpad,
-                            "Type quick notes, quotes, or snippets...",
-                            focused, self.today.edit_cursor, self.today.edit_anchor,
-                            self.today.scratch_scroll, style, lh, pal.fg, pal.muted, accent_col, s,
-                        );
-                        draw_scrollbar(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, self.today.scratch_scroll, (line_cnt as i32 * lh + 20) as f32, pal.pill, pal.muted);
-                    }
-                    let foot_div_y = cy + ch as i32 - (50.0 * s).round() as i32;
-                    fill_rect(buffer, buf_w, buf_h, cx + pad, foot_div_y, cw.saturating_sub((pad * 2) as u32), 1, pal.border);
-                    let dirty = self.scratchpad_is_dirty();
-                    let status_col = if dirty { 0x00D9_7706 } else { 0x0010_B981 };
-                    let status_txt = if dirty { "Unsaved changes" } else { "Saved locally" };
-                    let sy = cy + ch as i32 - (31.0 * s).round() as i32;
-                    draw_circle_dot(buffer, buf_w, buf_h, cx + pad + 4, sy, 3.0 * s, status_col);
-                    draw_text_vcenter(buffer, buf_w, buf_h, cx + pad + 12, sy - 10, 20, cx + cw as i32 - (170.0 * s).round() as i32, status_txt, (11.0 * s).max(10.0), pal.muted, false);
-                    if let Some(cb) = lay.hits.iter().find(|h| h.hit == HomeHit::ScratchpadClear && in_card(h)) {
-                        fill_rounded_rect(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, 8.0 * s, pal.pill);
-                        stroke_rounded_rect(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, 8.0 * s, pal.border);
-                        draw_centered_label(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, "Clear pad", (11.0 * s).max(10.0), pal.fg, true);
-                    }
-                    if let Some(sb) = lay.hits.iter().find(|h| h.hit == HomeHit::ScratchpadSave && in_card(h)) {
-                        fill_rounded_rect(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, 8.0 * s, accent_col);
-                        draw_centered_label(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, "Save pad", (11.0 * s).max(10.0), 0x00FF_FFFF, true);
-                    }
-                }
-                _ => {
-                    // Work Diary default mode (with selection highlight & exact caret)
-                    if let Some(db) = lay.hits.iter().find(|h| h.hit == HomeHit::DiaryInput && in_card(h)) {
-                        let focused = self.today.focus == HomeFocusField::DiaryInput;
-                        fill_rounded_rect(buffer, buf_w, buf_h, db.x, db.y, db.w, db.h, 10.0 * s, pal.card_inner);
-                        stroke_rounded_rect(buffer, buf_w, buf_h, db.x, db.y, db.w, db.h, 10.0 * s, if focused { accent_col } else { pal.border });
-                        let style = TextStyle::ui((12.0 * s).max(11.0), false);
-                        let lh = (19.0 * s).round() as i32;
-                        let line_cnt = draw_editable_multiline(
-                            buffer, buf_w, buf_h, db.x, db.y, db.w, db.h,
-                            &self.today.diary_input,
-                            "Capture daily takeaways, reading revelations, blockers, and next steps...",
-                            focused, self.today.edit_cursor, self.today.edit_anchor,
-                            self.today.diary_scroll, style, lh, pal.fg, pal.muted, accent_col, s,
-                        );
-                        draw_scrollbar(buffer, buf_w, buf_h, db.x, db.y, db.w, db.h, self.today.diary_scroll, (line_cnt as i32 * lh + 20) as f32, pal.pill, pal.muted);
-                    }
-                    let foot_y = cy + ch as i32 - (44.0 * s).round() as i32;
-                    draw_text_vcenter(buffer, buf_w, buf_h, cx + pad, foot_y, (28.0 * s).round() as u32, cx + cw as i32 - (170.0 * s).round() as i32, "Entries archived to searchable logbook", (11.0 * s).max(10.0), pal.muted, false);
-                    if let Some(cb) = lay.hits.iter().find(|h| h.hit == HomeHit::DiaryClear && in_card(h)) {
-                        fill_rounded_rect(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, 8.0 * s, pal.pill);
-                        draw_centered_label(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, "Clear", (11.0 * s).max(10.0), pal.fg, true);
-                    }
-                    if let Some(sb) = lay.hits.iter().find(|h| h.hit == HomeHit::DiarySave && in_card(h)) {
-                        fill_rounded_rect(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, 8.0 * s, 0x001D_4838);
-                        draw_centered_label(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, "Save Entry", (11.0 * s).max(10.0), 0x00FF_FFFF, true);
-                    }
-                }
+                0 => self.draw_prod_card_todo_body(buffer, buf_w, buf_h, lay, &ctx),
+                1 => self.draw_prod_card_scratchpad_body(buffer, buf_w, buf_h, lay, &ctx),
+                _ => self.draw_prod_card_diary_body(buffer, buf_w, buf_h, lay, &ctx),
             },
             CardDrillMode::CalendarMonths(yr) => {
-                let nav_y = cy + (39.0 * s).round() as i32;
-                let nav_h = (20.0 * s).round() as u32;
-                draw_text_vcenter(buffer, buf_w, buf_h, cx + pad, nav_y, nav_h, cx + cw as i32 - (96.0 * s).round() as i32, &format!("{yr} Monthly Archive"), (11.5 * s).max(10.5), pal.fg, true);
-                for (delta, lbl) in [(-1i8, "<"), (1i8, ">")] {
-                    if let Some(yb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardYearDelta(card_idx, delta) && in_card(h)) {
-                        fill_rounded_rect(buffer, buf_w, buf_h, yb.x, yb.y, yb.w, yb.h, 5.0 * s, pal.pill);
-                        draw_centered_label(buffer, buf_w, buf_h, yb.x, yb.y, yb.w, yb.h, lbl, (10.5 * s).max(9.5), pal.fg, true);
-                    }
-                }
-                let yr_lbl = format!("{yr}");
-                draw_centered_mono(buffer, buf_w, buf_h, cx + cw as i32 - pad - (50.0 * s).round() as i32, nav_y, (28.0 * s).round() as u32, nav_h, &yr_lbl, (10.5 * s).max(9.5), pal.fg, true);
-
-                let mut year_total = 0usize;
-                for mo in 1u8..=12 {
-                    if let Some(mb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardSelectMonth(card_idx, mo) && in_card(h)) {
-                        let cnt = self.card_count_for_month(card_idx, *yr, mo);
-                        year_total += cnt;
-                        let is_cur = *yr == cur_y && mo == cur_m;
-                        let bg = if is_cur { pal.success_soft } else if cnt > 0 { pal.card } else { pal.card_inner };
-                        let bd = if is_cur { 0x0010_B981 } else if cnt > 0 { pal.border } else { pal.pill };
-                        fill_rounded_rect(buffer, buf_w, buf_h, mb.x, mb.y, mb.w, mb.h, 7.0 * s, bg);
-                        stroke_rounded_rect(buffer, buf_w, buf_h, mb.x, mb.y, mb.w, mb.h, 7.0 * s, bd);
-                        let m_col = if is_cur { pal.success } else if cnt > 0 { pal.fg } else { pal.muted };
-                        let cnt_col = if is_cur { pal.success } else if cnt > 0 { accent_col } else { pal.muted };
-                        if mb.h < (34.0 * s).round() as u32 {
-                            // Compact single-line pill when card height is tight (e.g. 720p)
-                            draw_text_vcenter(buffer, buf_w, buf_h, mb.x + (7.0 * s).round() as i32, mb.y, mb.h, mb.x + mb.w as i32 - 20, month_upper(mo), (9.5 * s).max(8.5), m_col, true);
-                            let c_str = cnt.to_string();
-                            let c_w = measure_text(&c_str, (10.5 * s).max(9.5), cnt > 0).round() as i32;
-                            draw_text_vcenter(buffer, buf_w, buf_h, mb.x + mb.w as i32 - c_w - (7.0 * s).round() as i32, mb.y, mb.h, mb.x + mb.w as i32 - 4, &c_str, (10.5 * s).max(9.5), cnt_col, cnt > 0);
-                        } else {
-                            draw_centered_label(buffer, buf_w, buf_h, mb.x, mb.y + 3, mb.w, (15.0 * s).round() as u32, month_upper(mo), (10.0 * s).max(9.0), m_col, true);
-                            if is_cur {
-                                draw_circle_dot(buffer, buf_w, buf_h, mb.x + mb.w as i32 - 7, mb.y + 9, 2.2 * s, 0x0010_B981);
-                            }
-                            draw_centered_mono(buffer, buf_w, buf_h, mb.x, mb.y + mb.h as i32 / 2 - 2, mb.w, (16.0 * s).round() as u32, &cnt.to_string(), (12.0 * s).max(11.0), cnt_col, cnt > 0);
-                        }
-                    }
-                }
-                let foot_div_y = cy + ch as i32 - (32.0 * s).round() as i32;
-                fill_rect(buffer, buf_w, buf_h, cx + pad, foot_div_y, cw.saturating_sub((pad * 2) as u32), 1, pal.border);
-                let link_col = if dark { 0x0060_A5FA } else { 0x0025_63EB };
-                if let Some(bb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardBackBtn(card_idx) && in_card(h)) {
-                    let ic = (10.0 * s).round() as u32;
-                    draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronLeft, bb.x, bb.y + (bb.h as i32 - ic as i32) / 2, ic, link_col);
-                    draw_text_vcenter(buffer, buf_w, buf_h, bb.x + ic as i32 + 3, bb.y, bb.h, bb.x + bb.w as i32, "Back", (10.5 * s).max(9.5), link_col, true);
-                }
-                let summary = format!("{year_total} items recorded in {yr}");
-                let sw = measure_text(&summary, (10.0 * s).max(9.0), false).round() as i32;
-                draw_text_vcenter(buffer, buf_w, buf_h, cx + cw as i32 - pad - sw, foot_div_y + 4, (22.0 * s).round() as u32, cx + cw as i32 - pad, &summary, (10.0 * s).max(9.0), pal.muted, false);
+                self.draw_prod_card_calendar_months(buffer, buf_w, buf_h, lay, card_idx, *yr, cur_y, cur_m, &ctx);
             }
             CardDrillMode::CalendarDays(yr, mo) => {
-                let hdr_y = cy + (39.0 * s).round() as i32;
-                draw_text_vcenter(buffer, buf_w, buf_h, cx + pad, hdr_y, (18.0 * s).round() as u32, cx + cw as i32 - pad, &format!("{} {yr} — Select a day", month_short(*mo)), (11.5 * s).max(10.5), pal.fg, true);
-                let g_gap = (3.0 * s).round() as i32;
-                let cell_w = ((cw as i32 - pad * 2 - g_gap * 6) / 7).max(20) as u32;
-                for (wi, wd) in ["S", "M", "T", "W", "T", "F", "S"].iter().enumerate() {
-                    draw_centered_label(buffer, buf_w, buf_h, cx + pad + (wi as i32) * (cell_w as i32 + g_gap), cy + (57.0 * s).round() as i32, cell_w, 14, wd, (9.5 * s).max(8.5), pal.muted, true);
-                }
-                let days = days_in_month(*yr, *mo);
-                for day in 1u8..=days {
-                    if let Some(db) = lay.hits.iter().find(|h| h.hit == HomeHit::CardSelectDay(card_idx, day) && in_card(h)) {
-                        let cnt = self.card_count_for_day(card_idx, *yr, *mo, day);
-                        let bg = if cnt > 0 { accent_soft } else { pal.card_inner };
-                        fill_rounded_rect(buffer, buf_w, buf_h, db.x, db.y, db.w, db.h, 5.0 * s, bg);
-                        if cnt > 0 {
-                            stroke_rounded_rect(buffer, buf_w, buf_h, db.x, db.y, db.w, db.h, 5.0 * s, accent_col);
-                        }
-                        let lbl = if cnt > 0 { format!("{day} ({cnt})") } else { format!("{day}") };
-                        draw_centered_label(buffer, buf_w, buf_h, db.x, db.y, db.w, db.h, &lbl, (9.5 * s).max(8.5), if cnt > 0 { accent_col } else { pal.muted }, cnt > 0);
-                    }
-                }
-                let foot_div_y = cy + ch as i32 - (32.0 * s).round() as i32;
-                fill_rect(buffer, buf_w, buf_h, cx + pad, foot_div_y, cw.saturating_sub((pad * 2) as u32), 1, pal.border);
-                let link_col = if dark { 0x0060_A5FA } else { 0x0025_63EB };
-                if let Some(bb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardBackBtn(card_idx) && in_card(h)) {
-                    let ic = (10.0 * s).round() as u32;
-                    draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronLeft, bb.x, bb.y + (bb.h as i32 - ic as i32) / 2, ic, link_col);
-                    draw_text_vcenter(buffer, buf_w, buf_h, bb.x + ic as i32 + 3, bb.y, bb.h, bb.x + bb.w as i32, "Months", (10.5 * s).max(9.5), link_col, true);
-                }
+                self.draw_prod_card_calendar_days(buffer, buf_w, buf_h, lay, card_idx, *yr, *mo, &ctx);
             }
             CardDrillMode::DayEntries(ymd) => {
-                let hdr_y = cy + (42.0 * s).round() as i32;
-                draw_text_vcenter(buffer, buf_w, buf_h, cx + pad, hdr_y, (20.0 * s).round() as u32, cx + cw as i32 - pad, &format_pretty_date(ymd), (11.5 * s).max(10.5), pal.fg, true);
-                let mut ey = cy + (66.0 * s).round() as i32;
-                let max_y = cy + ch as i32 - (38.0 * s).round() as i32;
-                let inner_w = cw.saturating_sub((pad * 2) as u32);
-                let mut found = false;
-                match card_idx {
-                    0 => {
-                        for t in self.vault.data.todos.iter().filter(|t| &t.date == ymd) {
-                            found = true;
-                            if ey + 26 > max_y { break; }
-                            fill_rounded_rect(buffer, buf_w, buf_h, cx + pad, ey, inner_w, 24, 6.0 * s, pal.card_inner);
-                            let mark = if t.done { "[x]" } else { "[ ]" };
-                            let line = format!("{mark} {}  ({})", t.text, t.priority.label());
-                            draw_text_vcenter(buffer, buf_w, buf_h, cx + pad + 8, ey, 24, cx + cw as i32 - pad - 8, &line, (11.0 * s).max(10.0), pal.fg, false);
-                            ey += 28;
-                        }
-                    }
-                    1 => {
-                        let notes: Vec<String> = self.vault.data.scratchpad_notes.iter().filter(|n| &n.date == ymd).map(|n| format!("{} — {}", n.time, n.text)).collect();
-                        if !notes.is_empty() {
-                            for note in notes {
-                                found = true;
-                                for ln in wrap_lines(&note, inner_w as f32 - 16.0, (11.5 * s).max(10.5)) {
-                                    if ey + 18 > max_y { break; }
-                                    draw_text_clipped(buffer, buf_w, buf_h, cx + pad + 6, ey, cx + cw as i32 - pad - 6, &ln, (11.5 * s).max(10.5), pal.fg, false);
-                                    ey += 18;
-                                }
-                                ey += 6;
-                            }
-                        } else if let Some(txt) = self.vault.data.scratchpad_history.get(ymd) {
-                            if !txt.trim().is_empty() {
-                                found = true;
-                                for ln in wrap_lines(txt, inner_w as f32 - 16.0, (11.5 * s).max(10.5)) {
-                                    if ey + 18 > max_y { break; }
-                                    draw_text_clipped(buffer, buf_w, buf_h, cx + pad + 6, ey, cx + cw as i32 - pad - 6, &ln, (11.5 * s).max(10.5), pal.fg, false);
-                                    ey += 18;
-                                }
-                            }
-                        }
-                    }
-                    _ => {
-                        for d in self.vault.data.diary.iter().filter(|d| &d.date == ymd) {
-                            found = true;
-                            if ey + 20 > max_y { break; }
-                            draw_text_clipped(buffer, buf_w, buf_h, cx + pad + 4, ey, cx + cw as i32 - pad, &d.time, (10.5 * s).max(9.5), accent_col, true);
-                            ey += 16;
-                            for ln in wrap_lines(&d.text, inner_w as f32 - 12.0, (11.5 * s).max(10.5)) {
-                                if ey + 18 > max_y { break; }
-                                draw_text_clipped(buffer, buf_w, buf_h, cx + pad + 4, ey, cx + cw as i32 - pad - 4, &ln, (11.5 * s).max(10.5), pal.fg, false);
-                                ey += 18;
-                            }
-                            ey += 6;
-                        }
-                    }
-                }
-                if !found {
-                    draw_centered_label(buffer, buf_w, buf_h, cx + pad, ey + 8, inner_w, 22, "No archived entries for this date.", (11.5 * s).max(10.5), pal.muted, false);
-                }
-                let foot_div_y = cy + ch as i32 - (32.0 * s).round() as i32;
-                fill_rect(buffer, buf_w, buf_h, cx + pad, foot_div_y, cw.saturating_sub((pad * 2) as u32), 1, pal.border);
-                let link_col = if dark { 0x0060_A5FA } else { 0x0025_63EB };
-                if let Some(bb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardBackBtn(card_idx) && in_card(h)) {
-                    let ic = (10.0 * s).round() as u32;
-                    draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronLeft, bb.x, bb.y + (bb.h as i32 - ic as i32) / 2, ic, link_col);
-                    draw_text_vcenter(buffer, buf_w, buf_h, bb.x + ic as i32 + 3, bb.y, bb.h, bb.x + bb.w as i32, "Days", (10.5 * s).max(9.5), link_col, true);
-                }
+                self.draw_prod_card_day_entries(buffer, buf_w, buf_h, lay, card_idx, ymd, &ctx);
             }
             CardDrillMode::Finder => {
-                let q = &self.today.finder_queries[card_idx as usize];
-                let focused = self.today.focus == HomeFocusField::Finder(card_idx);
-                if let Some(ib) = lay.hits.iter().find(|h| h.hit == HomeHit::CardFinderInput(card_idx) && in_card(h)) {
-                    let full_w = cw.saturating_sub((pad * 2) as u32);
-                    fill_rounded_rect(buffer, buf_w, buf_h, ib.x, ib.y, full_w, ib.h, 9.0 * s, accent_soft);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, ib.x, ib.y, full_w, ib.h, 9.0 * s, if focused { accent_col } else { pal.border });
-                    draw_icon(buffer, buf_w, buf_h, UiIcon::Search, ib.x + (9.0 * s).round() as i32, ib.y + (7.0 * s).round() as i32, (14.0 * s).round() as u32, accent_col);
-                    let ph = match card_idx {
-                        0 => "Search tasks by title or priority...",
-                        1 => "Search scratch notes, quotes, snippets...",
-                        _ => "Search reflection logbook, takeaways...",
-                    };
-                    let show = if q.is_empty() && !focused {
-                        ph.to_string()
-                    } else if focused {
-                        format!("{q}|")
-                    } else {
-                        q.clone()
-                    };
-                    draw_text_vcenter(buffer, buf_w, buf_h, ib.x + (28.0 * s).round() as i32, ib.y, ib.h, ib.x + full_w as i32 - 28, &show, (11.5 * s).max(10.5), if q.is_empty() && !focused { pal.muted } else { pal.fg }, false);
-                }
-                if let Some(cb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardFinderClear(card_idx) && in_card(h)) {
-                    draw_centered_label(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, "x", (11.0 * s).max(10.0), pal.muted, true);
-                }
-
-                let results = self.finder_results(card_idx);
-                let total_pool = match card_idx {
-                    0 => self.vault.data.todos.len(),
-                    1 => self.scratchpad_total_notes(),
-                    _ => self.vault.data.diary.len(),
-                };
-                let status_y = cy + (77.0 * s).round() as i32;
-                let noun = match card_idx {
-                    0 => "matching tasks",
-                    1 => "matching notes",
-                    _ => "matching log entries",
-                };
-                draw_text_vcenter(buffer, buf_w, buf_h, cx + pad, status_y, 16, cx + cw as i32 - pad, &format!("Found {} {noun}", results.len()), (10.5 * s).max(9.5), pal.muted, true);
-
-                let wide_mode = cw > (520.0 * s).round() as u32;
-                for (idx, (d_ymd, meta, body)) in results.iter().enumerate() {
-                    let Some(rb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardFinderPickDate(card_idx, idx) && in_card(h)) else {
-                        break;
-                    };
-                    let bg = if idx == 0 { accent_soft } else { pal.card };
-                    fill_rounded_rect(buffer, buf_w, buf_h, rb.x, rb.y, rb.w, rb.h, 8.0 * s, bg);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, rb.x, rb.y, rb.w, rb.h, 8.0 * s, if idx == 0 { accent_col } else { pal.border });
-
-                    if wide_mode && rb.h >= (58.0 * s).round() as u32 {
-                        draw_text_clipped(buffer, buf_w, buf_h, rb.x + 10, rb.y + 6, rb.x + rb.w as i32 - 54, &format_pretty_date(d_ymd), (10.5 * s).max(9.5), pal.fg, true);
-                        draw_text_clipped(buffer, buf_w, buf_h, rb.x + rb.w as i32 - 46, rb.y + 6, rb.x + rb.w as i32 - 8, meta, (10.0 * s).max(9.0), pal.muted, false);
-                        fill_rect(buffer, buf_w, buf_h, rb.x + 10, rb.y + 21, rb.w.saturating_sub(20), 1, pal.border);
-                        let lines = wrap_lines(body, (rb.w as f32 - 20.0).max(60.0), (10.5 * s).max(9.5));
-                        let mut ly = rb.y + 26;
-                        for ln in lines.iter().take(2) {
-                            if ly + 14 <= rb.y + rb.h as i32 {
-                                draw_text_clipped(buffer, buf_w, buf_h, rb.x + 10, ly, rb.x + rb.w as i32 - 10, ln, (10.5 * s).max(9.5), pal.fg, false);
-                            }
-                            ly += 15;
-                        }
-                    } else {
-                        let line1 = truncate_ellipsis(body, (rb.w as f32 - 22.0).max(60.0), (11.0 * s).max(10.0), true);
-                        draw_text_clipped(buffer, buf_w, buf_h, rb.x + 10, rb.y + 5, rb.x + rb.w as i32 - 10, &line1, (11.0 * s).max(10.0), pal.fg, true);
-                        let sub = format!("{meta} • {}", format_pretty_date(d_ymd));
-                        let line2 = truncate_ellipsis(&sub, (rb.w as f32 - 22.0).max(60.0), (9.5 * s).max(8.5), false);
-                        draw_text_clipped(buffer, buf_w, buf_h, rb.x + 10, rb.y + rb.h as i32 - 16, rb.x + rb.w as i32 - 10, &line2, (9.5 * s).max(8.5), pal.muted, false);
-                    }
-                }
-                if results.is_empty() {
-                    draw_centered_label(buffer, buf_w, buf_h, cx + pad, cy + (104.0 * s).round() as i32, cw.saturating_sub((pad * 2) as u32), 22, "No matching records found.", (11.0 * s).max(10.0), pal.muted, false);
-                }
-
-                let foot_div_y = cy + ch as i32 - (32.0 * s).round() as i32;
-                fill_rect(buffer, buf_w, buf_h, cx + pad, foot_div_y, cw.saturating_sub((pad * 2) as u32), 1, pal.border);
-                let link_col = if dark { 0x0060_A5FA } else { 0x0025_63EB };
-                if let Some(bb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardBackBtn(card_idx) && in_card(h)) {
-                    let ic = (10.0 * s).round() as u32;
-                    draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronLeft, bb.x, bb.y + (bb.h as i32 - ic as i32) / 2, ic, link_col);
-                    draw_text_vcenter(buffer, buf_w, buf_h, bb.x + ic as i32 + 3, bb.y, bb.h, bb.x + bb.w as i32, "Close Search", (10.5 * s).max(9.5), link_col, true);
-                }
-                let foot_r = format!("{} of {total_pool} matching", results.len());
-                let frw = measure_text(&foot_r, (10.0 * s).max(9.0), false).round() as i32;
-                draw_text_vcenter(buffer, buf_w, buf_h, cx + cw as i32 - pad - frw, foot_div_y + 4, (22.0 * s).round() as u32, cx + cw as i32 - pad, &foot_r, (10.0 * s).max(9.0), pal.muted, false);
+                self.draw_prod_card_finder(buffer, buf_w, buf_h, lay, card_idx, &ctx);
             }
         }
 
@@ -2318,6 +1946,497 @@ impl<'a> PdfViewerApp<'a> {
                 || self.hovered_widget == Some(UiHit::Home(HomeHit::ResizeCard(resize_idx)));
             draw_resize_grip(buffer, buf_w, buf_h, cx, cy + ch as i32 - (10.0 * s).round() as i32, cw, (10.0 * s).round() as u32, active, pal);
         }
+    }
+
+    fn draw_prod_card_todo_body(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        lay: &TodayLayout,
+        ctx: &ProdCardCtx,
+    ) {
+        let &ProdCardCtx { cx, cy, cw, ch, pad, s, dark, accent_col, pal, .. } = ctx;
+        if let Some(ib) = lay.hits.iter().find(|h| h.hit == HomeHit::TodoInput && ctx.contains(h)) {
+            let focused = self.today.focus == HomeFocusField::TodoInput;
+            fill_rounded_rect(buffer, buf_w, buf_h, ib.x, ib.y, ib.w, ib.h, 9.0 * s, pal.card_inner);
+            stroke_rounded_rect(buffer, buf_w, buf_h, ib.x, ib.y, ib.w, ib.h, 9.0 * s, if focused { accent_col } else { pal.border });
+            let show = if self.today.todo_input.is_empty() && !focused {
+                "Add an intentional task...".to_string()
+            } else if focused {
+                format!("{}|", self.today.todo_input)
+            } else {
+                self.today.todo_input.clone()
+            };
+            let col = if self.today.todo_input.is_empty() && !focused { pal.muted } else { pal.fg };
+            draw_text_vcenter(buffer, buf_w, buf_h, ib.x + (10.0 * s).round() as i32, ib.y, ib.h, ib.x + ib.w as i32 - 8, &show, (12.0 * s).max(11.0), col, false);
+        }
+        if let Some(ab) = lay.hits.iter().find(|h| h.hit == HomeHit::TodoAdd && ctx.contains(h)) {
+            fill_rounded_rect(buffer, buf_w, buf_h, ab.x, ab.y, ab.w, ab.h, 9.0 * s, accent_col);
+            draw_centered_label(buffer, buf_w, buf_h, ab.x, ab.y, ab.w, ab.h, "+ Add", (11.5 * s).max(10.5), 0x00FF_FFFF, true);
+        }
+
+        let list_y = cy + (90.0 * s).round() as i32;
+        let list_h = ch.saturating_sub((136.0 * s).round() as u32);
+        let row_h = (38.0 * s).round() as i32;
+        let sorted = self.sorted_todo_indices();
+        let total_list_h = (sorted.len() as i32 * row_h) as f32;
+        let has_scroll = total_list_h > list_h as f32 + 2.0;
+        if sorted.is_empty() {
+            draw_centered_label(buffer, buf_w, buf_h, cx + pad, list_y + 18, cw.saturating_sub((pad * 2) as u32), 24, "No tasks yet — type above and press Enter.", (12.0 * s).max(11.0), pal.muted, false);
+        } else {
+            let prio_w = (72.0 * s).round() as u32;
+            let sb_reserve = if has_scroll { (12.0 * s).round() as i32 } else { 0 };
+            let mut ry = list_y - self.today.todo_scroll.max(0.0) as i32;
+            for orig_i in &sorted {
+                let item = &self.vault.data.todos[*orig_i];
+                if ry + row_h > list_y && ry < list_y + list_h as i32 {
+                    let row_y = ry.max(list_y);
+                    let row_draw_h = (row_h - 6).max(18) as u32;
+                    let row_w = cw.saturating_sub((pad * 2 + sb_reserve) as u32);
+                    let row_bg = if item.done { pal.card_inner } else { pal.card };
+                    fill_rounded_rect(buffer, buf_w, buf_h, cx + pad, row_y, row_w, row_draw_h, 9.0 * s, row_bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, cx + pad, row_y, row_w, row_draw_h, 9.0 * s, pal.border);
+
+                    let cbx = cx + pad + (10.0 * s).round() as i32;
+                    let cbs = (15.0 * s).round() as u32;
+                    let cby = row_y + ((row_draw_h as i32 - cbs as i32) / 2);
+                    if item.done {
+                        fill_rounded_rect(buffer, buf_w, buf_h, cbx, cby, cbs, cbs, 4.0 * s, accent_col);
+                        let chk_sz = (11.0 * s).round() as u32;
+                        draw_icon(buffer, buf_w, buf_h, UiIcon::Check, cbx + (cbs as i32 - chk_sz as i32) / 2, cby + (cbs as i32 - chk_sz as i32) / 2, chk_sz, 0x00FF_FFFF);
+                    } else {
+                        fill_rounded_rect(buffer, buf_w, buf_h, cbx, cby, cbs, cbs, 4.0 * s, pal.card);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, cbx, cby, cbs, cbs, 4.0 * s, pal.border);
+                    }
+
+                    let prio_x = cx + pad + row_w as i32 - (8.0 * s).round() as i32 - prio_w as i32;
+                    let prio_h = (22.0 * s).round() as u32;
+                    let prio_y = row_y + ((row_draw_h as i32 - prio_h as i32) / 2);
+                    let (p_bg, p_fg, p_bd) = match item.priority {
+                        TodoPriority::High => (
+                            if dark { 0x003B_2A16 } else { 0x00FF_FBEB },
+                            if dark { 0x00FB_BF24 } else { 0x00D9_7706 },
+                            if dark { 0x006B_481E } else { 0x00FD_E68A },
+                        ),
+                        TodoPriority::Medium => (
+                            if dark { 0x0024_2C38 } else { 0x00F1_F5F9 },
+                            if dark { 0x0093_C5FD } else { 0x0047_5569 },
+                            if dark { 0x0037_465C } else { 0x00CB_D5E1 },
+                        ),
+                        TodoPriority::Low => (pal.pill, pal.muted, pal.border),
+                    };
+                    fill_rounded_rect(buffer, buf_w, buf_h, prio_x, prio_y, prio_w, prio_h, 6.0 * s, p_bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, prio_x, prio_y, prio_w, prio_h, 6.0 * s, p_bd);
+                    let p_sz = (10.0 * s).max(9.0);
+                    let chev_sz = (9.0 * s).round() as u32;
+                    let p_lbl = item.priority.label();
+                    let p_tw = measure_text(p_lbl, p_sz, true).round() as i32;
+                    let p_tot_w = p_tw + (4.0 * s).round() as i32 + chev_sz as i32;
+                    let p_tx = prio_x + ((prio_w as i32 - p_tot_w) / 2).max(4);
+                    draw_text_vcenter(buffer, buf_w, buf_h, p_tx, prio_y, prio_h, prio_x + prio_w as i32 - chev_sz as i32 - 3, p_lbl, p_sz, p_fg, true);
+                    draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronDown, p_tx + p_tw + (3.0 * s).round() as i32, prio_y + ((prio_h as i32 - chev_sz as i32) / 2), chev_sz, p_fg);
+
+                    let mut text_max_x = prio_x - (6.0 * s).round() as i32;
+                    if item.done && !item.tag.is_empty() {
+                        let ts_style = mono_style((10.5 * s).max(9.5), false);
+                        let tsw = measure_text_styled(&item.tag, ts_style).round() as i32;
+                        let tsx = prio_x - tsw - (8.0 * s).round() as i32;
+                        if tsx > cbx + cbs as i32 + 50 {
+                            let tsy = row_y + ((row_draw_h as i32 - (11.0 * s).round() as i32) / 2);
+                            draw_text_styled_clipped(buffer, buf_w, buf_h, tsx, tsy, prio_x - 4, &item.tag, ts_style, pal.muted);
+                            text_max_x = tsx - (6.0 * s).round() as i32;
+                        }
+                    }
+
+                    let tx_task = cbx + cbs as i32 + (10.0 * s).round() as i32;
+                    let t_col = if item.done { pal.muted } else { pal.fg };
+                    let t_avail = (text_max_x - tx_task).max(20) as f32;
+                    let label = truncate_ellipsis(&item.text, t_avail, (12.0 * s).max(11.0), !item.done);
+                    draw_text_vcenter(buffer, buf_w, buf_h, tx_task, row_y, row_draw_h, text_max_x, &label, (12.0 * s).max(11.0), t_col, !item.done);
+                    if item.done {
+                        let tw = measure_text(&label, (12.0 * s).max(11.0), false).min(t_avail).round() as u32;
+                        fill_rect(buffer, buf_w, buf_h, tx_task, row_y + (row_draw_h as i32 / 2), tw, 1, pal.muted);
+                    }
+                }
+                ry += row_h;
+            }
+        }
+        draw_scrollbar(buffer, buf_w, buf_h, cx + pad, list_y, cw.saturating_sub((pad * 2) as u32), list_h, self.today.todo_scroll, total_list_h, pal.pill, pal.muted);
+
+        let foot_div_y = cy + ch as i32 - (42.0 * s).round() as i32;
+        fill_rect(buffer, buf_w, buf_h, cx + pad, foot_div_y, cw.saturating_sub((pad * 2) as u32), 1, pal.border);
+        if let Some(sb) = lay.hits.iter().find(|h| h.hit == HomeHit::TodoSortCycle && ctx.contains(h)) {
+            let s_lbl = format!("Organized by {}", self.today.todo_sort.label());
+            let hov = self.hovered_widget == Some(UiHit::Home(HomeHit::TodoSortCycle));
+            draw_text_vcenter(buffer, buf_w, buf_h, sb.x, sb.y, sb.h, sb.x + sb.w as i32, &s_lbl, (11.0 * s).max(10.0), if hov { accent_col } else { pal.muted }, hov);
+        }
+        if let Some(cb) = lay.hits.iter().find(|h| h.hit == HomeHit::TodoClearDone && ctx.contains(h)) {
+            draw_centered_label(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, "Clear completed", (11.0 * s).max(10.0), accent_col, true);
+        }
+    }
+
+    fn draw_prod_card_scratchpad_body(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        lay: &TodayLayout,
+        ctx: &ProdCardCtx,
+    ) {
+        let &ProdCardCtx { cx, cy, cw, ch, pad, s, accent_col, pal, .. } = ctx;
+        if let Some(sb) = lay.hits.iter().find(|h| h.hit == HomeHit::Scratchpad && ctx.contains(h)) {
+            let focused = self.today.focus == HomeFocusField::Scratchpad;
+            fill_rounded_rect(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, 10.0 * s, pal.card_inner);
+            stroke_rounded_rect(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, 10.0 * s, if focused { accent_col } else { pal.border });
+            let style = mono_style((12.0 * s).max(11.0), false);
+            let lh = (19.0 * s).round() as i32;
+            let line_cnt = draw_editable_multiline(
+                buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h,
+                &self.vault.data.scratchpad,
+                "Type quick notes, quotes, or snippets...",
+                focused, self.today.edit_cursor, self.today.edit_anchor,
+                self.today.scratch_scroll, style, lh, pal.fg, pal.muted, accent_col, s,
+            );
+            draw_scrollbar(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, self.today.scratch_scroll, (line_cnt as i32 * lh + 20) as f32, pal.pill, pal.muted);
+        }
+        let foot_div_y = cy + ch as i32 - (50.0 * s).round() as i32;
+        fill_rect(buffer, buf_w, buf_h, cx + pad, foot_div_y, cw.saturating_sub((pad * 2) as u32), 1, pal.border);
+        let dirty = self.scratchpad_is_dirty();
+        let status_col = if dirty { 0x00D9_7706 } else { 0x0010_B981 };
+        let status_txt = if dirty { "Unsaved changes" } else { "Saved locally" };
+        let sy = cy + ch as i32 - (31.0 * s).round() as i32;
+        draw_circle_dot(buffer, buf_w, buf_h, cx + pad + 4, sy, 3.0 * s, status_col);
+        draw_text_vcenter(buffer, buf_w, buf_h, cx + pad + 12, sy - 10, 20, cx + cw as i32 - (170.0 * s).round() as i32, status_txt, (11.0 * s).max(10.0), pal.muted, false);
+        if let Some(cb) = lay.hits.iter().find(|h| h.hit == HomeHit::ScratchpadClear && ctx.contains(h)) {
+            fill_rounded_rect(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, 8.0 * s, pal.pill);
+            stroke_rounded_rect(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, 8.0 * s, pal.border);
+            draw_centered_label(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, "Clear pad", (11.0 * s).max(10.0), pal.fg, true);
+        }
+        if let Some(sb) = lay.hits.iter().find(|h| h.hit == HomeHit::ScratchpadSave && ctx.contains(h)) {
+            fill_rounded_rect(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, 8.0 * s, accent_col);
+            draw_centered_label(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, "Save pad", (11.0 * s).max(10.0), 0x00FF_FFFF, true);
+        }
+    }
+
+    fn draw_prod_card_diary_body(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        lay: &TodayLayout,
+        ctx: &ProdCardCtx,
+    ) {
+        let &ProdCardCtx { cx, cy, cw, ch, pad, s, accent_col, pal, .. } = ctx;
+        if let Some(db) = lay.hits.iter().find(|h| h.hit == HomeHit::DiaryInput && ctx.contains(h)) {
+            let focused = self.today.focus == HomeFocusField::DiaryInput;
+            fill_rounded_rect(buffer, buf_w, buf_h, db.x, db.y, db.w, db.h, 10.0 * s, pal.card_inner);
+            stroke_rounded_rect(buffer, buf_w, buf_h, db.x, db.y, db.w, db.h, 10.0 * s, if focused { accent_col } else { pal.border });
+            let style = TextStyle::ui((12.0 * s).max(11.0), false);
+            let lh = (19.0 * s).round() as i32;
+            let line_cnt = draw_editable_multiline(
+                buffer, buf_w, buf_h, db.x, db.y, db.w, db.h,
+                &self.today.diary_input,
+                "Capture daily takeaways, reading revelations, blockers, and next steps...",
+                focused, self.today.edit_cursor, self.today.edit_anchor,
+                self.today.diary_scroll, style, lh, pal.fg, pal.muted, accent_col, s,
+            );
+            draw_scrollbar(buffer, buf_w, buf_h, db.x, db.y, db.w, db.h, self.today.diary_scroll, (line_cnt as i32 * lh + 20) as f32, pal.pill, pal.muted);
+        }
+        let foot_y = cy + ch as i32 - (44.0 * s).round() as i32;
+        draw_text_vcenter(buffer, buf_w, buf_h, cx + pad, foot_y, (28.0 * s).round() as u32, cx + cw as i32 - (170.0 * s).round() as i32, "Entries archived to searchable logbook", (11.0 * s).max(10.0), pal.muted, false);
+        if let Some(cb) = lay.hits.iter().find(|h| h.hit == HomeHit::DiaryClear && ctx.contains(h)) {
+            fill_rounded_rect(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, 8.0 * s, pal.pill);
+            draw_centered_label(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, "Clear", (11.0 * s).max(10.0), pal.fg, true);
+        }
+        if let Some(sb) = lay.hits.iter().find(|h| h.hit == HomeHit::DiarySave && ctx.contains(h)) {
+            fill_rounded_rect(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, 8.0 * s, 0x001D_4838);
+            draw_centered_label(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, "Save Entry", (11.0 * s).max(10.0), 0x00FF_FFFF, true);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_prod_card_calendar_months(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        lay: &TodayLayout,
+        card_idx: u8,
+        yr: i32,
+        cur_y: i32,
+        cur_m: u8,
+        ctx: &ProdCardCtx,
+    ) {
+        let &ProdCardCtx { cx, cy, cw, ch, pad, s, dark, accent_col, pal, .. } = ctx;
+        let nav_y = cy + (39.0 * s).round() as i32;
+        let nav_h = (20.0 * s).round() as u32;
+        draw_text_vcenter(buffer, buf_w, buf_h, cx + pad, nav_y, nav_h, cx + cw as i32 - (96.0 * s).round() as i32, &format!("{yr} Monthly Archive"), (11.5 * s).max(10.5), pal.fg, true);
+        for (delta, lbl) in [(-1i8, "<"), (1i8, ">")] {
+            if let Some(yb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardYearDelta(card_idx, delta) && ctx.contains(h)) {
+                fill_rounded_rect(buffer, buf_w, buf_h, yb.x, yb.y, yb.w, yb.h, 5.0 * s, pal.pill);
+                draw_centered_label(buffer, buf_w, buf_h, yb.x, yb.y, yb.w, yb.h, lbl, (10.5 * s).max(9.5), pal.fg, true);
+            }
+        }
+        let yr_lbl = format!("{yr}");
+        draw_centered_mono(buffer, buf_w, buf_h, cx + cw as i32 - pad - (50.0 * s).round() as i32, nav_y, (28.0 * s).round() as u32, nav_h, &yr_lbl, (10.5 * s).max(9.5), pal.fg, true);
+
+        let mut year_total = 0usize;
+        for mo in 1u8..=12 {
+            if let Some(mb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardSelectMonth(card_idx, mo) && ctx.contains(h)) {
+                let cnt = self.card_count_for_month(card_idx, yr, mo);
+                year_total += cnt;
+                let is_cur = yr == cur_y && mo == cur_m;
+                let bg = if is_cur { pal.success_soft } else if cnt > 0 { pal.card } else { pal.card_inner };
+                let bd = if is_cur { 0x0010_B981 } else if cnt > 0 { pal.border } else { pal.pill };
+                fill_rounded_rect(buffer, buf_w, buf_h, mb.x, mb.y, mb.w, mb.h, 7.0 * s, bg);
+                stroke_rounded_rect(buffer, buf_w, buf_h, mb.x, mb.y, mb.w, mb.h, 7.0 * s, bd);
+                let m_col = if is_cur { pal.success } else if cnt > 0 { pal.fg } else { pal.muted };
+                let cnt_col = if is_cur { pal.success } else if cnt > 0 { accent_col } else { pal.muted };
+                if mb.h < (34.0 * s).round() as u32 {
+                    draw_text_vcenter(buffer, buf_w, buf_h, mb.x + (7.0 * s).round() as i32, mb.y, mb.h, mb.x + mb.w as i32 - 20, month_upper(mo), (9.5 * s).max(8.5), m_col, true);
+                    let c_str = cnt.to_string();
+                    let c_w = measure_text(&c_str, (10.5 * s).max(9.5), cnt > 0).round() as i32;
+                    draw_text_vcenter(buffer, buf_w, buf_h, mb.x + mb.w as i32 - c_w - (7.0 * s).round() as i32, mb.y, mb.h, mb.x + mb.w as i32 - 4, &c_str, (10.5 * s).max(9.5), cnt_col, cnt > 0);
+                } else {
+                    draw_centered_label(buffer, buf_w, buf_h, mb.x, mb.y + 3, mb.w, (15.0 * s).round() as u32, month_upper(mo), (10.0 * s).max(9.0), m_col, true);
+                    if is_cur {
+                        draw_circle_dot(buffer, buf_w, buf_h, mb.x + mb.w as i32 - 7, mb.y + 9, 2.2 * s, 0x0010_B981);
+                    }
+                    draw_centered_mono(buffer, buf_w, buf_h, mb.x, mb.y + mb.h as i32 / 2 - 2, mb.w, (16.0 * s).round() as u32, &cnt.to_string(), (12.0 * s).max(11.0), cnt_col, cnt > 0);
+                }
+            }
+        }
+        let foot_div_y = cy + ch as i32 - (32.0 * s).round() as i32;
+        fill_rect(buffer, buf_w, buf_h, cx + pad, foot_div_y, cw.saturating_sub((pad * 2) as u32), 1, pal.border);
+        let link_col = if dark { 0x0060_A5FA } else { 0x0025_63EB };
+        if let Some(bb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardBackBtn(card_idx) && ctx.contains(h)) {
+            let ic = (10.0 * s).round() as u32;
+            draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronLeft, bb.x, bb.y + (bb.h as i32 - ic as i32) / 2, ic, link_col);
+            draw_text_vcenter(buffer, buf_w, buf_h, bb.x + ic as i32 + 3, bb.y, bb.h, bb.x + bb.w as i32, "Back", (10.5 * s).max(9.5), link_col, true);
+        }
+        let summary = format!("{year_total} items recorded in {yr}");
+        let sw = measure_text(&summary, (10.0 * s).max(9.0), false).round() as i32;
+        draw_text_vcenter(buffer, buf_w, buf_h, cx + cw as i32 - pad - sw, foot_div_y + 4, (22.0 * s).round() as u32, cx + cw as i32 - pad, &summary, (10.0 * s).max(9.0), pal.muted, false);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_prod_card_calendar_days(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        lay: &TodayLayout,
+        card_idx: u8,
+        yr: i32,
+        mo: u8,
+        ctx: &ProdCardCtx,
+    ) {
+        let &ProdCardCtx { cx, cy, cw, ch, pad, s, dark, accent_col, accent_soft, pal } = ctx;
+        let hdr_y = cy + (39.0 * s).round() as i32;
+        draw_text_vcenter(buffer, buf_w, buf_h, cx + pad, hdr_y, (18.0 * s).round() as u32, cx + cw as i32 - pad, &format!("{} {yr} — Select a day", month_short(mo)), (11.5 * s).max(10.5), pal.fg, true);
+        let g_gap = (3.0 * s).round() as i32;
+        let cell_w = ((cw as i32 - pad * 2 - g_gap * 6) / 7).max(20) as u32;
+        for (wi, wd) in ["S", "M", "T", "W", "T", "F", "S"].iter().enumerate() {
+            draw_centered_label(buffer, buf_w, buf_h, cx + pad + (wi as i32) * (cell_w as i32 + g_gap), cy + (57.0 * s).round() as i32, cell_w, 14, wd, (9.5 * s).max(8.5), pal.muted, true);
+        }
+        let days = days_in_month(yr, mo);
+        for day in 1u8..=days {
+            if let Some(db) = lay.hits.iter().find(|h| h.hit == HomeHit::CardSelectDay(card_idx, day) && ctx.contains(h)) {
+                let cnt = self.card_count_for_day(card_idx, yr, mo, day);
+                let bg = if cnt > 0 { accent_soft } else { pal.card_inner };
+                fill_rounded_rect(buffer, buf_w, buf_h, db.x, db.y, db.w, db.h, 5.0 * s, bg);
+                if cnt > 0 {
+                    stroke_rounded_rect(buffer, buf_w, buf_h, db.x, db.y, db.w, db.h, 5.0 * s, accent_col);
+                }
+                let lbl = if cnt > 0 { format!("{day} ({cnt})") } else { format!("{day}") };
+                draw_centered_label(buffer, buf_w, buf_h, db.x, db.y, db.w, db.h, &lbl, (9.5 * s).max(8.5), if cnt > 0 { accent_col } else { pal.muted }, cnt > 0);
+            }
+        }
+        let foot_div_y = cy + ch as i32 - (32.0 * s).round() as i32;
+        fill_rect(buffer, buf_w, buf_h, cx + pad, foot_div_y, cw.saturating_sub((pad * 2) as u32), 1, pal.border);
+        let link_col = if dark { 0x0060_A5FA } else { 0x0025_63EB };
+        if let Some(bb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardBackBtn(card_idx) && ctx.contains(h)) {
+            let ic = (10.0 * s).round() as u32;
+            draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronLeft, bb.x, bb.y + (bb.h as i32 - ic as i32) / 2, ic, link_col);
+            draw_text_vcenter(buffer, buf_w, buf_h, bb.x + ic as i32 + 3, bb.y, bb.h, bb.x + bb.w as i32, "Months", (10.5 * s).max(9.5), link_col, true);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_prod_card_day_entries(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        lay: &TodayLayout,
+        card_idx: u8,
+        ymd: &str,
+        ctx: &ProdCardCtx,
+    ) {
+        let &ProdCardCtx { cx, cy, cw, ch, pad, s, dark, accent_col, pal, .. } = ctx;
+        let hdr_y = cy + (42.0 * s).round() as i32;
+        draw_text_vcenter(buffer, buf_w, buf_h, cx + pad, hdr_y, (20.0 * s).round() as u32, cx + cw as i32 - pad, &format_pretty_date(ymd), (11.5 * s).max(10.5), pal.fg, true);
+        let mut ey = cy + (66.0 * s).round() as i32;
+        let max_y = cy + ch as i32 - (38.0 * s).round() as i32;
+        let inner_w = cw.saturating_sub((pad * 2) as u32);
+        let mut found = false;
+        match card_idx {
+            0 => {
+                for t in self.vault.data.todos.iter().filter(|t| t.date == ymd) {
+                    found = true;
+                    if ey + 26 > max_y { break; }
+                    fill_rounded_rect(buffer, buf_w, buf_h, cx + pad, ey, inner_w, 24, 6.0 * s, pal.card_inner);
+                    let mark = if t.done { "[x]" } else { "[ ]" };
+                    let line = format!("{mark} {}  ({})", t.text, t.priority.label());
+                    draw_text_vcenter(buffer, buf_w, buf_h, cx + pad + 8, ey, 24, cx + cw as i32 - pad - 8, &line, (11.0 * s).max(10.0), pal.fg, false);
+                    ey += 28;
+                }
+            }
+            1 => {
+                let notes: Vec<String> = self.vault.data.scratchpad_notes.iter().filter(|n| n.date == ymd).map(|n| format!("{} — {}", n.time, n.text)).collect();
+                if !notes.is_empty() {
+                    for note in notes {
+                        found = true;
+                        for ln in wrap_lines(&note, inner_w as f32 - 16.0, (11.5 * s).max(10.5)) {
+                            if ey + 18 > max_y { break; }
+                            draw_text_clipped(buffer, buf_w, buf_h, cx + pad + 6, ey, cx + cw as i32 - pad - 6, &ln, (11.5 * s).max(10.5), pal.fg, false);
+                            ey += 18;
+                        }
+                        ey += 6;
+                    }
+                } else if let Some(txt) = self.vault.data.scratchpad_history.get(ymd) {
+                    if !txt.trim().is_empty() {
+                        found = true;
+                        for ln in wrap_lines(txt, inner_w as f32 - 16.0, (11.5 * s).max(10.5)) {
+                            if ey + 18 > max_y { break; }
+                            draw_text_clipped(buffer, buf_w, buf_h, cx + pad + 6, ey, cx + cw as i32 - pad - 6, &ln, (11.5 * s).max(10.5), pal.fg, false);
+                            ey += 18;
+                        }
+                    }
+                }
+            }
+            _ => {
+                for d in self.vault.data.diary.iter().filter(|d| d.date == ymd) {
+                    found = true;
+                    if ey + 20 > max_y { break; }
+                    draw_text_clipped(buffer, buf_w, buf_h, cx + pad + 4, ey, cx + cw as i32 - pad, &d.time, (10.5 * s).max(9.5), accent_col, true);
+                    ey += 16;
+                    for ln in wrap_lines(&d.text, inner_w as f32 - 12.0, (11.5 * s).max(10.5)) {
+                        if ey + 18 > max_y { break; }
+                        draw_text_clipped(buffer, buf_w, buf_h, cx + pad + 4, ey, cx + cw as i32 - pad - 4, &ln, (11.5 * s).max(10.5), pal.fg, false);
+                        ey += 18;
+                    }
+                    ey += 6;
+                }
+            }
+        }
+        if !found {
+            draw_centered_label(buffer, buf_w, buf_h, cx + pad, ey + 8, inner_w, 22, "No archived entries for this date.", (11.5 * s).max(10.5), pal.muted, false);
+        }
+        let foot_div_y = cy + ch as i32 - (32.0 * s).round() as i32;
+        fill_rect(buffer, buf_w, buf_h, cx + pad, foot_div_y, cw.saturating_sub((pad * 2) as u32), 1, pal.border);
+        let link_col = if dark { 0x0060_A5FA } else { 0x0025_63EB };
+        if let Some(bb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardBackBtn(card_idx) && ctx.contains(h)) {
+            let ic = (10.0 * s).round() as u32;
+            draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronLeft, bb.x, bb.y + (bb.h as i32 - ic as i32) / 2, ic, link_col);
+            draw_text_vcenter(buffer, buf_w, buf_h, bb.x + ic as i32 + 3, bb.y, bb.h, bb.x + bb.w as i32, "Days", (10.5 * s).max(9.5), link_col, true);
+        }
+    }
+
+    fn draw_prod_card_finder(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        lay: &TodayLayout,
+        card_idx: u8,
+        ctx: &ProdCardCtx,
+    ) {
+        let &ProdCardCtx { cx, cy, cw, ch, pad, s, dark, accent_col, accent_soft, pal } = ctx;
+        let q = &self.today.finder_queries[card_idx as usize];
+        let focused = self.today.focus == HomeFocusField::Finder(card_idx);
+        if let Some(ib) = lay.hits.iter().find(|h| h.hit == HomeHit::CardFinderInput(card_idx) && ctx.contains(h)) {
+            let full_w = cw.saturating_sub((pad * 2) as u32);
+            fill_rounded_rect(buffer, buf_w, buf_h, ib.x, ib.y, full_w, ib.h, 9.0 * s, accent_soft);
+            stroke_rounded_rect(buffer, buf_w, buf_h, ib.x, ib.y, full_w, ib.h, 9.0 * s, if focused { accent_col } else { pal.border });
+            draw_icon(buffer, buf_w, buf_h, UiIcon::Search, ib.x + (9.0 * s).round() as i32, ib.y + (7.0 * s).round() as i32, (14.0 * s).round() as u32, accent_col);
+            let ph = match card_idx {
+                0 => "Search tasks by title or priority...",
+                1 => "Search scratch notes, quotes, snippets...",
+                _ => "Search reflection logbook, takeaways...",
+            };
+            let show = if q.is_empty() && !focused {
+                ph.to_string()
+            } else if focused {
+                format!("{q}|")
+            } else {
+                q.clone()
+            };
+            draw_text_vcenter(buffer, buf_w, buf_h, ib.x + (28.0 * s).round() as i32, ib.y, ib.h, ib.x + full_w as i32 - 28, &show, (11.5 * s).max(10.5), if q.is_empty() && !focused { pal.muted } else { pal.fg }, false);
+        }
+        if let Some(cb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardFinderClear(card_idx) && ctx.contains(h)) {
+            draw_centered_label(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, "x", (11.0 * s).max(10.0), pal.muted, true);
+        }
+
+        let results = self.finder_results(card_idx);
+        let total_pool = match card_idx {
+            0 => self.vault.data.todos.len(),
+            1 => self.scratchpad_total_notes(),
+            _ => self.vault.data.diary.len(),
+        };
+        let status_y = cy + (77.0 * s).round() as i32;
+        let noun = match card_idx {
+            0 => "matching tasks",
+            1 => "matching notes",
+            _ => "matching log entries",
+        };
+        draw_text_vcenter(buffer, buf_w, buf_h, cx + pad, status_y, 16, cx + cw as i32 - pad, &format!("Found {} {noun}", results.len()), (10.5 * s).max(9.5), pal.muted, true);
+
+        let wide_mode = cw > (520.0 * s).round() as u32;
+        for (idx, (d_ymd, meta, body)) in results.iter().enumerate() {
+            let Some(rb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardFinderPickDate(card_idx, idx) && ctx.contains(h)) else {
+                break;
+            };
+            let bg = if idx == 0 { accent_soft } else { pal.card };
+            fill_rounded_rect(buffer, buf_w, buf_h, rb.x, rb.y, rb.w, rb.h, 8.0 * s, bg);
+            stroke_rounded_rect(buffer, buf_w, buf_h, rb.x, rb.y, rb.w, rb.h, 8.0 * s, if idx == 0 { accent_col } else { pal.border });
+
+            if wide_mode && rb.h >= (58.0 * s).round() as u32 {
+                draw_text_clipped(buffer, buf_w, buf_h, rb.x + 10, rb.y + 6, rb.x + rb.w as i32 - 54, &format_pretty_date(d_ymd), (10.5 * s).max(9.5), pal.fg, true);
+                draw_text_clipped(buffer, buf_w, buf_h, rb.x + rb.w as i32 - 46, rb.y + 6, rb.x + rb.w as i32 - 8, meta, (10.0 * s).max(9.0), pal.muted, false);
+                fill_rect(buffer, buf_w, buf_h, rb.x + 10, rb.y + 21, rb.w.saturating_sub(20), 1, pal.border);
+                let lines = wrap_lines(body, (rb.w as f32 - 20.0).max(60.0), (10.5 * s).max(9.5));
+                let mut ly = rb.y + 26;
+                for ln in lines.iter().take(2) {
+                    if ly + 14 <= rb.y + rb.h as i32 {
+                        draw_text_clipped(buffer, buf_w, buf_h, rb.x + 10, ly, rb.x + rb.w as i32 - 10, ln, (10.5 * s).max(9.5), pal.fg, false);
+                    }
+                    ly += 15;
+                }
+            } else {
+                let line1 = truncate_ellipsis(body, (rb.w as f32 - 22.0).max(60.0), (11.0 * s).max(10.0), true);
+                draw_text_clipped(buffer, buf_w, buf_h, rb.x + 10, rb.y + 5, rb.x + rb.w as i32 - 10, &line1, (11.0 * s).max(10.0), pal.fg, true);
+                let sub = format!("{meta} • {}", format_pretty_date(d_ymd));
+                let line2 = truncate_ellipsis(&sub, (rb.w as f32 - 22.0).max(60.0), (9.5 * s).max(8.5), false);
+                draw_text_clipped(buffer, buf_w, buf_h, rb.x + 10, rb.y + rb.h as i32 - 16, rb.x + rb.w as i32 - 10, &line2, (9.5 * s).max(8.5), pal.muted, false);
+            }
+        }
+        if results.is_empty() {
+            draw_centered_label(buffer, buf_w, buf_h, cx + pad, cy + (104.0 * s).round() as i32, cw.saturating_sub((pad * 2) as u32), 22, "No matching records found.", (11.0 * s).max(10.0), pal.muted, false);
+        }
+
+        let foot_div_y = cy + ch as i32 - (32.0 * s).round() as i32;
+        fill_rect(buffer, buf_w, buf_h, cx + pad, foot_div_y, cw.saturating_sub((pad * 2) as u32), 1, pal.border);
+        let link_col = if dark { 0x0060_A5FA } else { 0x0025_63EB };
+        if let Some(bb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardBackBtn(card_idx) && ctx.contains(h)) {
+            let ic = (10.0 * s).round() as u32;
+            draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronLeft, bb.x, bb.y + (bb.h as i32 - ic as i32) / 2, ic, link_col);
+            draw_text_vcenter(buffer, buf_w, buf_h, bb.x + ic as i32 + 3, bb.y, bb.h, bb.x + bb.w as i32, "Close Search", (10.5 * s).max(9.5), link_col, true);
+        }
+        let foot_r = format!("{} of {total_pool} matching", results.len());
+        let frw = measure_text(&foot_r, (10.0 * s).max(9.0), false).round() as i32;
+        draw_text_vcenter(buffer, buf_w, buf_h, cx + cw as i32 - pad - frw, foot_div_y + 4, (22.0 * s).round() as u32, cx + cw as i32 - pad, &foot_r, (10.0 * s).max(9.0), pal.muted, false);
     }
 
     pub(super) fn draw_today_page(
@@ -3943,503 +4062,9 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
     }
-
-    // --- Prayer Location & Mazhab Modal ---
-
-    fn layout_prayer_modal(&self, buf_w: u32, buf_h: u32, sf: f64) -> ((i32, i32, u32, u32), Vec<(i32, i32, u32, u32, PrayerModalHit)>) {
-        let s = sf as f32;
-        let mw = ((470.0 * s).round() as u32).min(buf_w.saturating_sub(32));
-        let mh = (340.0 * s).round() as u32;
-        let mx = ((buf_w.saturating_sub(mw)) / 2) as i32;
-        let my = ((buf_h.saturating_sub(mh)) / 2) as i32;
-        let pad = (20.0 * s).round() as i32;
-        let arrow_w = (28.0 * s).round() as u32;
-        let row_h = (28.0 * s).round() as u32;
-
-        let mut hits = Vec::new();
-        let y_country = my + (56.0 * s).round() as i32;
-        let y_city = y_country + (40.0 * s).round() as i32;
-        let y_mazhab = y_city + (44.0 * s).round() as i32;
-        let y_method = y_mazhab + (42.0 * s).round() as i32;
-        let y_dst = y_method + (38.0 * s).round() as i32;
-
-        let right_edge = mx + mw as i32 - pad;
-        hits.push((right_edge - arrow_w as i32 * 2 - 6, y_country, arrow_w, row_h, PrayerModalHit::CountryPrev));
-        hits.push((right_edge - arrow_w as i32, y_country, arrow_w, row_h, PrayerModalHit::CountryNext));
-        hits.push((right_edge - arrow_w as i32 * 2 - 6, y_city, arrow_w, row_h, PrayerModalHit::CityPrev));
-        hits.push((right_edge - arrow_w as i32, y_city, arrow_w, row_h, PrayerModalHit::CityNext));
-
-        let mz_w = ((mw as i32 - pad * 2 - 8) / 2).max(100) as u32;
-        hits.push((mx + pad, y_mazhab, mz_w, row_h, PrayerModalHit::MazhabShafi));
-        hits.push((mx + pad + mz_w as i32 + 8, y_mazhab, mz_w, row_h, PrayerModalHit::MazhabHanafi));
-
-        hits.push((right_edge - arrow_w as i32 * 2 - 6, y_method, arrow_w, row_h, PrayerModalHit::MethodPrev));
-        hits.push((right_edge - arrow_w as i32, y_method, arrow_w, row_h, PrayerModalHit::MethodNext));
-
-        let dst_w = (mw as i32 - pad * 2).max(120) as u32;
-        hits.push((mx + pad, y_dst, dst_w, row_h, PrayerModalHit::ToggleDst));
-
-        let btn_y = my + mh as i32 - pad - (30.0 * s).round() as i32;
-        hits.push((mx + pad, btn_y, (90.0 * s).round() as u32, (30.0 * s).round() as u32, PrayerModalHit::Close));
-        hits.push((right_edge - (100.0 * s).round() as i32, btn_y, (100.0 * s).round() as u32, (30.0 * s).round() as u32, PrayerModalHit::Save));
-
-        ((mx, my, mw, mh), hits)
-    }
-
-    pub(super) fn draw_prayer_modal(&self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sf: f64) {
-        let Some(ref pm) = self.today.prayer_modal else {
-            return;
-        };
-        let theme = self.ui_theme();
-        let s = sf as f32;
-        let scrim_rgb = (theme.modal_scrim.0 << 16) | (theme.modal_scrim.1 << 8) | theme.modal_scrim.2;
-        fill_rounded_rect_alpha(buffer, buf_w, buf_h, 0, 0, buf_w, buf_h, 0.0, scrim_rgb, theme.modal_scrim.3);
-        let ((mx, my, mw, mh), hits) = self.layout_prayer_modal(buf_w, buf_h, sf);
-        let rad = (12.0 * s).clamp(8.0, 16.0);
-        fill_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, rad, theme.surface_bg);
-        stroke_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, rad, theme.border_subtle);
-
-        let pad = (20.0 * s).round() as i32;
-        let sub_sz = (11.5 * s).clamp(10.0, 20.0);
-        draw_text(buffer, buf_w, buf_h, mx + pad, my + (16.0 * s).round() as i32, "Prayer Location & Mazhab", (15.0 * s).clamp(12.0, 24.0), theme.text_primary, true);
-
-        let countries = unique_countries();
-        let country = countries[pm.country_idx % countries.len()];
-        let cities = cities_for_country(country);
-        let preset = cities[pm.city_idx % cities.len()];
-
-        let y_country = my + (56.0 * s).round() as i32;
-        let y_city = y_country + (40.0 * s).round() as i32;
-        let y_mazhab = y_city + (44.0 * s).round() as i32;
-        let y_method = y_mazhab + (42.0 * s).round() as i32;
-        let y_dst = y_method + (38.0 * s).round() as i32;
-
-        draw_text(buffer, buf_w, buf_h, mx + pad, y_country + (6.0 * s).round() as i32, &format!("Country: {country}"), sub_sz, theme.text_primary, false);
-        draw_text(buffer, buf_w, buf_h, mx + pad, y_city + (6.0 * s).round() as i32, &format!("City: {}", preset.city), sub_sz, theme.text_primary, false);
-        draw_text(buffer, buf_w, buf_h, mx + pad, y_method + (6.0 * s).round() as i32, &format!("Method: {}", pm.method.label()), sub_sz, theme.text_primary, false);
-
-        let dst_on = crate::prayer_times::effective_dst_active(preset.tz_offset_min, pm.dst_mode);
-        let eff_tz = preset.tz_offset_min + if dst_on { 60 } else { 0 };
-        let confirm = format!(
-            "Location: {}, {} ({:.2}°, {:.2}° · {}{})",
-            preset.city,
-            preset.country,
-            preset.lat,
-            preset.lon,
-            format_tz_offset(eff_tz),
-            if dst_on { " DST" } else { "" },
-        );
-        draw_text_clipped(buffer, buf_w, buf_h, mx + pad, y_dst + (36.0 * s).round() as i32, mx + mw as i32 - pad, &confirm, (10.5 * s).max(9.5), theme.accent, true);
-
-        let ic_sz = (12.0 * s).round() as u32;
-        for &(rx, ry, rw, rh, hit) in &hits {
-            let active = matches!(
-                (hit, pm.mazhab),
-                (PrayerModalHit::MazhabShafi, Mazhab::Shafi) | (PrayerModalHit::MazhabHanafi, Mazhab::Hanafi)
-            ) || (hit == PrayerModalHit::ToggleDst && dst_on);
-            let is_save = hit == PrayerModalHit::Save;
-            let bg = if is_save || active { theme.accent } else { theme.surface_elevated };
-            let fg = if is_save || active { theme.text_on_accent } else { theme.text_primary };
-            fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0, bg);
-            stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0, if is_save || active { theme.accent } else { theme.border_subtle });
-            match hit {
-                PrayerModalHit::CountryPrev | PrayerModalHit::CityPrev | PrayerModalHit::MethodPrev => {
-                    draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronLeft, rx + ((rw - ic_sz) / 2) as i32, ry + ((rh - ic_sz) / 2) as i32, ic_sz, fg);
-                }
-                PrayerModalHit::CountryNext | PrayerModalHit::CityNext | PrayerModalHit::MethodNext => {
-                    draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronRight, rx + ((rw - ic_sz) / 2) as i32, ry + ((rh - ic_sz) / 2) as i32, ic_sz, fg);
-                }
-                _ => {
-                    let lbl = match hit {
-                        PrayerModalHit::MazhabShafi => "Shafi / Standard",
-                        PrayerModalHit::MazhabHanafi => "Hanafi",
-                        PrayerModalHit::ToggleDst => match pm.dst_mode {
-                            crate::vault::DstMode::Auto => {
-                                if dst_on {
-                                    "Daylight Saving: Auto (OS · +1h)"
-                                } else {
-                                    "Daylight Saving: Auto (OS · OFF)"
-                                }
-                            }
-                            crate::vault::DstMode::On => "Daylight Saving: Manual ON (+1h)",
-                            crate::vault::DstMode::Off => "Daylight Saving: Manual OFF",
-                        },
-                        PrayerModalHit::Save => "Save",
-                        _ => "Cancel",
-                    };
-                    let lw = measure_text(lbl, sub_sz, is_save || active);
-                    draw_text_vcenter(buffer, buf_w, buf_h, rx + ((rw as f32 - lw) * 0.5).round() as i32, ry, rh, rx + rw as i32, lbl, sub_sz, fg, is_save || active);
-                }
-            }
-        }
-    }
-
-    pub(super) fn hit_test_prayer_modal(&self, mx: f64, my: f64, buf_w: u32, buf_h: u32, sf: f64) -> Option<PrayerModalHit> {
-        if self.today.prayer_modal.is_none() {
-            return None;
-        }
-        let (_, hits) = self.layout_prayer_modal(buf_w, buf_h, sf);
-        hits.into_iter().find_map(|(x, y, w, h, hit)| {
-            if pt_in(mx, my, x, y, w, h) { Some(hit) } else { None }
-        })
-    }
-
-    pub(super) fn handle_prayer_modal_click(&mut self, hit: PrayerModalHit) {
-        let Some(ref mut pm) = self.today.prayer_modal else {
-            return;
-        };
-        let countries = unique_countries();
-        match hit {
-            PrayerModalHit::CountryPrev => {
-                pm.country_idx = if pm.country_idx == 0 { countries.len() - 1 } else { pm.country_idx - 1 };
-                pm.city_idx = 0;
-                pm.method = cities_for_country(countries[pm.country_idx])[0].default_method;
-            }
-            PrayerModalHit::CountryNext => {
-                pm.country_idx = (pm.country_idx + 1) % countries.len();
-                pm.city_idx = 0;
-                pm.method = cities_for_country(countries[pm.country_idx])[0].default_method;
-            }
-            PrayerModalHit::CityPrev => {
-                let cities = cities_for_country(countries[pm.country_idx]);
-                pm.city_idx = if pm.city_idx == 0 { cities.len() - 1 } else { pm.city_idx - 1 };
-            }
-            PrayerModalHit::CityNext => {
-                let cities = cities_for_country(countries[pm.country_idx]);
-                pm.city_idx = (pm.city_idx + 1) % cities.len();
-            }
-            PrayerModalHit::MazhabShafi => pm.mazhab = Mazhab::Shafi,
-            PrayerModalHit::MazhabHanafi => pm.mazhab = Mazhab::Hanafi,
-            PrayerModalHit::MethodPrev => {
-                let idx = CalcMethod::ALL.iter().position(|&m| m == pm.method).unwrap_or(0);
-                pm.method = CalcMethod::ALL[if idx == 0 { CalcMethod::ALL.len() - 1 } else { idx - 1 }];
-            }
-            PrayerModalHit::MethodNext => {
-                let idx = CalcMethod::ALL.iter().position(|&m| m == pm.method).unwrap_or(0);
-                pm.method = CalcMethod::ALL[(idx + 1) % CalcMethod::ALL.len()];
-            }
-            PrayerModalHit::ToggleDst => {
-                pm.dst_mode = pm.dst_mode.next();
-            }
-            PrayerModalHit::Save => {
-                let cities = cities_for_country(countries[pm.country_idx]);
-                let preset = cities[pm.city_idx % cities.len()];
-                self.vault.data.prayer.country = preset.country.to_string();
-                self.vault.data.prayer.city = preset.city.to_string();
-                self.vault.data.prayer.lat = preset.lat;
-                self.vault.data.prayer.lon = preset.lon;
-                self.vault.data.prayer.tz_offset_min = preset.tz_offset_min;
-                self.vault.data.prayer.dst_mode = pm.dst_mode;
-                self.vault.data.prayer.mazhab = pm.mazhab;
-                self.vault.data.prayer.method = pm.method;
-                self.today.prayer_modal = None;
-                self.save_vault();
-                self.request_redraw();
-                return;
-            }
-            PrayerModalHit::Close => {
-                self.today.prayer_modal = None;
-            }
-        }
-        self.request_redraw();
-    }
-
-    // --- Log Finished Book Modal (7 Editable Fields + Clickable 1-5 Star Rating) ---
-
-    fn layout_mark_finished_modal(&self, buf_w: u32, buf_h: u32, sf: f64) -> ((i32, i32, u32, u32), Vec<(i32, i32, u32, u32, MarkFinishedHit)>) {
-        let s = sf as f32;
-        let rail_w = self.format_rail_width_px(sf);
-        let avail_w = buf_w.saturating_sub(rail_w);
-        let mw = ((480.0 * s).round() as u32).min(avail_w.saturating_sub(32));
-        let mh = (348.0 * s).round() as u32;
-        let mx = rail_w as i32 + ((avail_w.saturating_sub(mw)) / 2) as i32;
-        let my = ((buf_h.saturating_sub(mh)) / 2) as i32;
-        let pad = (20.0 * s).round() as i32;
-        let inner_w = mw.saturating_sub((pad * 2) as u32);
-        let fh = (28.0 * s).round() as u32;
-        let gap = (10.0 * s).round() as i32;
-
-        // Row 1: Book Name (full width)
-        let y_title = my + (66.0 * s).round() as i32;
-        // Row 2: Author + Genre (2 cols)
-        let y_ag = my + (124.0 * s).round() as i32;
-        let half_w = ((inner_w as i32 - gap) / 2).max(80) as u32;
-        // Row 3: Total Pages + Finished Date + Finished Time (3 cols)
-        let y_pdt = my + (182.0 * s).round() as i32;
-        let third_w = ((inner_w as i32 - gap * 2) / 3).max(60) as u32;
-        // Row 4: Clickable 1-5 Stars
-        let y_stars = my + (238.0 * s).round() as i32;
-        let star_box = (26.0 * s).round() as u32;
-        let sx0 = mx + pad + (62.0 * s).round() as i32;
-        // Bottom action buttons
-        let by = my + mh as i32 - pad - (30.0 * s).round() as i32;
-
-        let mut hits = vec![
-            (mx + pad, y_title, inner_w, fh, MarkFinishedHit::TitleField),
-            (mx + pad, y_ag, half_w, fh, MarkFinishedHit::AuthorField),
-            (mx + pad + half_w as i32 + gap, y_ag, inner_w.saturating_sub(half_w + gap as u32), fh, MarkFinishedHit::GenreField),
-            (mx + pad, y_pdt, third_w, fh, MarkFinishedHit::PagesField),
-            (mx + pad + third_w as i32 + gap, y_pdt, third_w, fh, MarkFinishedHit::DateField),
-            (mx + pad + (third_w as i32 + gap) * 2, y_pdt, inner_w.saturating_sub(third_w * 2 + (gap * 2) as u32), fh, MarkFinishedHit::TimeField),
-            (mx + pad, by, (92.0 * s).round() as u32, (30.0 * s).round() as u32, MarkFinishedHit::Cancel),
-            (mx + mw as i32 - pad - (116.0 * s).round() as i32, by, (116.0 * s).round() as u32, (30.0 * s).round() as u32, MarkFinishedHit::Save),
-        ];
-        for si in 1u8..=5 {
-            hits.push((sx0 + ((si - 1) as i32) * (star_box as i32 + 2), y_stars - 3, star_box, star_box, MarkFinishedHit::Star(si)));
-        }
-        ((mx, my, mw, mh), hits)
-    }
-
-    pub(super) fn draw_mark_finished_modal(&self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sf: f64) {
-        let Some(ref mf) = self.today.mark_finished_modal else {
-            return;
-        };
-        let theme = self.ui_theme();
-        let s = sf as f32;
-        let scrim_rgb = (theme.modal_scrim.0 << 16) | (theme.modal_scrim.1 << 8) | theme.modal_scrim.2;
-        fill_rounded_rect_alpha(buffer, buf_w, buf_h, 0, 0, buf_w, buf_h, 0.0, scrim_rgb, theme.modal_scrim.3);
-        let ((mx, my, mw, mh), hits) = self.layout_mark_finished_modal(buf_w, buf_h, sf);
-        fill_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, 12.0, theme.surface_bg);
-        stroke_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, 12.0, theme.border_subtle);
-
-        let pad = (20.0 * s).round() as i32;
-        let lbl_sz = (10.5 * s).clamp(9.5, 16.0);
-        let val_sz = (11.5 * s).clamp(10.0, 18.0);
-        draw_text(buffer, buf_w, buf_h, mx + pad, my + (16.0 * s).round() as i32, "Log Finished Book", (15.5 * s).clamp(13.0, 24.0), theme.text_primary, true);
-        draw_text_clipped(buffer, buf_w, buf_h, mx + pad, my + (37.0 * s).round() as i32, mx + mw as i32 - pad, "Record a completed book into your encrypted reading logbook.", (10.5 * s).clamp(9.5, 16.0), theme.text_muted, false);
-
-        let draw_field = |buffer: &mut [u32], rx: i32, ry: i32, rw: u32, rh: u32, label: &str, val: &str, placeholder: &str, active: bool| {
-            draw_text(buffer, buf_w, buf_h, rx, ry - (16.0 * s).round() as i32, label, lbl_sz, theme.text_muted, true);
-            fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0, theme.input_bg);
-            stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0, if active { theme.input_focus_border } else { theme.border_subtle });
-            let (show, col) = if val.is_empty() && !active {
-                (placeholder.to_string(), theme.text_muted)
-            } else if active {
-                (format!("{val}|"), theme.text_primary)
-            } else {
-                (val.to_string(), theme.text_primary)
-            };
-            draw_text_vcenter(buffer, buf_w, buf_h, rx + 8, ry, rh, rx + rw as i32 - 8, &show, val_sz, col, false);
-        };
-
-        let y_stars = my + (238.0 * s).round() as i32;
-        draw_text(buffer, buf_w, buf_h, mx + pad, y_stars + (3.0 * s).round() as i32, "Rating:", lbl_sz, theme.text_muted, true);
-
-        for (rx, ry, rw, rh, hit) in hits {
-            match hit {
-                MarkFinishedHit::TitleField => {
-                    draw_field(buffer, rx, ry, rw, rh, "Book Name *", &mf.title, "e.g. Clean Architecture", mf.active_field == 0);
-                }
-                MarkFinishedHit::AuthorField => {
-                    draw_field(buffer, rx, ry, rw, rh, "Author", &mf.author, "e.g. Robert C. Martin", mf.active_field == 1);
-                }
-                MarkFinishedHit::GenreField => {
-                    draw_field(buffer, rx, ry, rw, rh, "Genre", &mf.genre, "e.g. Engineering, Fiction", mf.active_field == 2);
-                }
-                MarkFinishedHit::PagesField => {
-                    draw_field(buffer, rx, ry, rw, rh, "Total Pages", &mf.pages, "e.g. 320", mf.active_field == 3);
-                }
-                MarkFinishedHit::DateField => {
-                    draw_field(buffer, rx, ry, rw, rh, "Finished Date", &mf.finish_date, "YYYY-MM-DD", mf.active_field == 4);
-                }
-                MarkFinishedHit::TimeField => {
-                    draw_field(buffer, rx, ry, rw, rh, "Finished Time", &mf.finish_time, "HH:MM", mf.active_field == 5);
-                }
-                MarkFinishedHit::Star(si) => {
-                    let filled = si <= mf.rating;
-                    let star_sz = (18.0 * s).round() as u32;
-                    let sx = rx + ((rw as i32 - star_sz as i32) / 2);
-                    let sy = ry + ((rh as i32 - star_sz as i32) / 2);
-                    draw_star_icon(
-                        buffer,
-                        buf_w,
-                        buf_h,
-                        sx,
-                        sy,
-                        star_sz,
-                        if filled { Some(0x00F5_9E0B) } else { None },
-                        if filled { 0x00D9_7706 } else { theme.border_subtle },
-                    );
-                }
-                MarkFinishedHit::Cancel => {
-                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 7.0, theme.surface_elevated);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 7.0, theme.border_subtle);
-                    draw_centered_label(buffer, buf_w, buf_h, rx, ry, rw, rh, "Cancel", val_sz, theme.text_primary, false);
-                }
-                MarkFinishedHit::Save => {
-                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 7.0, 0x0025_63EB);
-                    draw_centered_label(buffer, buf_w, buf_h, rx, ry, rw, rh, "Save Book", val_sz, 0x00FF_FFFF, true);
-                }
-            }
-        }
-
-        let rating_txt = format!("{} / 5 stars  (click star or Tab between fields)", mf.rating);
-        draw_text_clipped(buffer, buf_w, buf_h, mx + pad + (208.0 * s).round() as i32, y_stars + (4.0 * s).round() as i32, mx + mw as i32 - pad, &rating_txt, (10.0 * s).clamp(9.0, 15.0), theme.text_muted, false);
-
-        if let Some(ref err) = mf.error {
-            draw_text_clipped(buffer, buf_w, buf_h, mx + pad, my + (274.0 * s).round() as i32, mx + mw as i32 - pad, err, lbl_sz, 0x00DC_2626, true);
-        }
-    }
-
-    pub(super) fn hit_test_mark_finished_modal(&self, mx: f64, my: f64, buf_w: u32, buf_h: u32, sf: f64) -> Option<MarkFinishedHit> {
-        if self.today.mark_finished_modal.is_none() {
-            return None;
-        }
-        let (_, hits) = self.layout_mark_finished_modal(buf_w, buf_h, sf);
-        hits.into_iter().find_map(|(x, y, w, h, hit)| {
-            if pt_in(mx, my, x, y, w, h) { Some(hit) } else { None }
-        })
-    }
-
-    pub(super) fn handle_mark_finished_click(&mut self, hit: MarkFinishedHit) {
-        match hit {
-            MarkFinishedHit::TitleField => {
-                if let Some(ref mut mf) = self.today.mark_finished_modal { mf.active_field = 0; mf.error = None; }
-            }
-            MarkFinishedHit::AuthorField => {
-                if let Some(ref mut mf) = self.today.mark_finished_modal { mf.active_field = 1; }
-            }
-            MarkFinishedHit::GenreField => {
-                if let Some(ref mut mf) = self.today.mark_finished_modal { mf.active_field = 2; }
-            }
-            MarkFinishedHit::PagesField => {
-                if let Some(ref mut mf) = self.today.mark_finished_modal { mf.active_field = 3; }
-            }
-            MarkFinishedHit::DateField => {
-                if let Some(ref mut mf) = self.today.mark_finished_modal { mf.active_field = 4; }
-            }
-            MarkFinishedHit::TimeField => {
-                if let Some(ref mut mf) = self.today.mark_finished_modal { mf.active_field = 5; }
-            }
-            MarkFinishedHit::Star(r) => {
-                if let Some(ref mut mf) = self.today.mark_finished_modal { mf.rating = r.clamp(1, 5); }
-            }
-            MarkFinishedHit::Cancel => {
-                self.today.mark_finished_modal = None;
-            }
-            MarkFinishedHit::Save => {
-                let valid = self
-                    .today
-                    .mark_finished_modal
-                    .as_ref()
-                    .map(|mf| !mf.title.trim().is_empty())
-                    .unwrap_or(false);
-                if !valid {
-                    if let Some(ref mut mf) = self.today.mark_finished_modal {
-                        mf.active_field = 0;
-                        mf.error = Some("Please enter a book name before saving.".to_string());
-                    }
-                    self.request_redraw();
-                    return;
-                }
-                if let Some(mf) = self.today.mark_finished_modal.take() {
-                    let (y, m, d, hr, mn) = local_now_civil();
-                    let f_date = if parse_ymd(mf.finish_date.trim()).is_some() {
-                        mf.finish_date.trim().to_string()
-                    } else {
-                        format_ymd(y, m, d)
-                    };
-                    let f_time = if !mf.finish_time.trim().is_empty() {
-                        mf.finish_time.trim().to_string()
-                    } else {
-                        format!("{hr:02}:{mn:02}")
-                    };
-                    let pages = mf.pages.trim().parse::<u32>().unwrap_or(0);
-                    self.vault.data.finished_epubs.insert(
-                        0,
-                        FinishedEpub {
-                            title: mf.title.trim().to_string(),
-                            author: if mf.author.trim().is_empty() { "Unknown Author".to_string() } else { mf.author.trim().to_string() },
-                            genre: if mf.genre.trim().is_empty() { "General".to_string() } else { mf.genre.trim().to_string() },
-                            finish_date: f_date,
-                            finish_time: f_time,
-                            pages,
-                            rating: mf.rating.clamp(1, 5),
-                        },
-                    );
-                    self.save_vault();
-                    self.status_notice = Some("Added to Finished Books".to_string());
-                }
-            }
-        }
-        self.request_redraw();
-    }
-
-    pub(super) fn handle_mark_finished_key(&mut self, event: &winit::event::KeyEvent) -> bool {
-        use winit::keyboard::{Key, NamedKey};
-        if self.today.mark_finished_modal.is_none() {
-            return false;
-        }
-        if event.state != winit::event::ElementState::Pressed {
-            return true;
-        }
-        match &event.logical_key {
-            Key::Named(NamedKey::Escape) => {
-                self.today.mark_finished_modal = None;
-                self.request_redraw();
-            }
-            Key::Named(NamedKey::Tab) => {
-                if let Some(ref mut mf) = self.today.mark_finished_modal {
-                    mf.active_field = (mf.active_field + 1) % 6;
-                }
-                self.request_redraw();
-            }
-            Key::Named(NamedKey::Enter) => {
-                self.handle_mark_finished_click(MarkFinishedHit::Save);
-            }
-            Key::Named(NamedKey::Backspace) => {
-                if let Some(ref mut mf) = self.today.mark_finished_modal {
-                    match mf.active_field {
-                        0 => { mf.title.pop(); }
-                        1 => { mf.author.pop(); }
-                        2 => { mf.genre.pop(); }
-                        3 => { mf.pages.pop(); }
-                        4 => { mf.finish_date.pop(); }
-                        _ => { mf.finish_time.pop(); }
-                    }
-                }
-                self.request_redraw();
-            }
-            _ => {
-                if let Some(txt) = &event.text {
-                    let clean: String = txt.chars().filter(|c| !c.is_control()).collect();
-                    if !clean.is_empty() {
-                        if let Some(ref mut mf) = self.today.mark_finished_modal {
-                            match mf.active_field {
-                                0 if mf.title.len() < 120 => {
-                                    mf.title.push_str(&clean);
-                                    mf.error = None;
-                                }
-                                1 if mf.author.len() < 80 => mf.author.push_str(&clean),
-                                2 if mf.genre.len() < 48 => mf.genre.push_str(&clean),
-                                3 => {
-                                    for ch in clean.chars().filter(|c| c.is_ascii_digit()) {
-                                        if mf.pages.len() < 6 { mf.pages.push(ch); }
-                                    }
-                                }
-                                4 => {
-                                    for ch in clean.chars().filter(|c| c.is_ascii_digit() || *c == '-') {
-                                        if mf.finish_date.len() < 10 { mf.finish_date.push(ch); }
-                                    }
-                                }
-                                5 => {
-                                    for ch in clean.chars().filter(|c| c.is_ascii_digit() || *c == ':') {
-                                        if mf.finish_time.len() < 5 { mf.finish_time.push(ch); }
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                        self.request_redraw();
-                    }
-                }
-            }
-        }
-        true
-    }
 }
 
-fn parse_ymd(s: &str) -> Option<(i32, u8, u8)> {
+pub(super) fn parse_ymd(s: &str) -> Option<(i32, u8, u8)> {
     let mut parts = s.split('-');
     let y = parts.next()?.parse::<i32>().ok()?;
     let m = parts.next()?.parse::<u8>().ok()?;
@@ -4455,7 +4080,7 @@ fn parse_ymd(s: &str) -> Option<(i32, u8, u8)> {
 mod tests {
     use super::*;
     use crate::engine::PdfEngine;
-    use crate::viewer::state::ReadingFilter;
+    use crate::viewer::state::{MarkFinishedHit, ReadingFilter};
     use std::path::PathBuf;
 
     fn save_argb_png(buf: &[u32], w: u32, h: u32, path: &std::path::Path) {
