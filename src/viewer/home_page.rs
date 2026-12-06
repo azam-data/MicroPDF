@@ -3214,7 +3214,7 @@ impl<'a> PdfViewerApp<'a> {
                     city_idx: ci_idx,
                     mazhab: self.vault.data.prayer.mazhab,
                     method: self.vault.data.prayer.method,
-                    dst_active: self.vault.data.prayer.dst_active,
+                    dst_mode: self.vault.data.prayer.dst_mode,
                 });
             }
             HomeHit::WaterDelta(delta) => {
@@ -4018,7 +4018,8 @@ impl<'a> PdfViewerApp<'a> {
         draw_text(buffer, buf_w, buf_h, mx + pad, y_city + (6.0 * s).round() as i32, &format!("City: {}", preset.city), sub_sz, theme.text_primary, false);
         draw_text(buffer, buf_w, buf_h, mx + pad, y_method + (6.0 * s).round() as i32, &format!("Method: {}", pm.method.label()), sub_sz, theme.text_primary, false);
 
-        let eff_tz = preset.tz_offset_min + if pm.dst_active { 60 } else { 0 };
+        let dst_on = crate::prayer_times::effective_dst_active(preset.tz_offset_min, pm.dst_mode);
+        let eff_tz = preset.tz_offset_min + if dst_on { 60 } else { 0 };
         let confirm = format!(
             "Location: {}, {} ({:.2}°, {:.2}° · {}{})",
             preset.city,
@@ -4026,7 +4027,7 @@ impl<'a> PdfViewerApp<'a> {
             preset.lat,
             preset.lon,
             format_tz_offset(eff_tz),
-            if pm.dst_active { " DST" } else { "" },
+            if dst_on { " DST" } else { "" },
         );
         draw_text_clipped(buffer, buf_w, buf_h, mx + pad, y_dst + (36.0 * s).round() as i32, mx + mw as i32 - pad, &confirm, (10.5 * s).max(9.5), theme.accent, true);
 
@@ -4035,7 +4036,7 @@ impl<'a> PdfViewerApp<'a> {
             let active = matches!(
                 (hit, pm.mazhab),
                 (PrayerModalHit::MazhabShafi, Mazhab::Shafi) | (PrayerModalHit::MazhabHanafi, Mazhab::Hanafi)
-            ) || (hit == PrayerModalHit::ToggleDst && pm.dst_active);
+            ) || (hit == PrayerModalHit::ToggleDst && dst_on);
             let is_save = hit == PrayerModalHit::Save;
             let bg = if is_save || active { theme.accent } else { theme.surface_elevated };
             let fg = if is_save || active { theme.text_on_accent } else { theme.text_primary };
@@ -4052,13 +4053,17 @@ impl<'a> PdfViewerApp<'a> {
                     let lbl = match hit {
                         PrayerModalHit::MazhabShafi => "Shafi / Standard",
                         PrayerModalHit::MazhabHanafi => "Hanafi",
-                        PrayerModalHit::ToggleDst => {
-                            if pm.dst_active {
-                                "Daylight Saving (DST +1h): ON"
-                            } else {
-                                "Daylight Saving (DST +1h): OFF"
+                        PrayerModalHit::ToggleDst => match pm.dst_mode {
+                            crate::vault::DstMode::Auto => {
+                                if dst_on {
+                                    "Daylight Saving: Auto (OS · +1h)"
+                                } else {
+                                    "Daylight Saving: Auto (OS · OFF)"
+                                }
                             }
-                        }
+                            crate::vault::DstMode::On => "Daylight Saving: Manual ON (+1h)",
+                            crate::vault::DstMode::Off => "Daylight Saving: Manual OFF",
+                        },
                         PrayerModalHit::Save => "Save",
                         _ => "Cancel",
                     };
@@ -4114,7 +4119,7 @@ impl<'a> PdfViewerApp<'a> {
                 pm.method = CalcMethod::ALL[(idx + 1) % CalcMethod::ALL.len()];
             }
             PrayerModalHit::ToggleDst => {
-                pm.dst_active = !pm.dst_active;
+                pm.dst_mode = pm.dst_mode.next();
             }
             PrayerModalHit::Save => {
                 let cities = cities_for_country(countries[pm.country_idx]);
@@ -4124,7 +4129,7 @@ impl<'a> PdfViewerApp<'a> {
                 self.vault.data.prayer.lat = preset.lat;
                 self.vault.data.prayer.lon = preset.lon;
                 self.vault.data.prayer.tz_offset_min = preset.tz_offset_min;
-                self.vault.data.prayer.dst_active = pm.dst_active;
+                self.vault.data.prayer.dst_mode = pm.dst_mode;
                 self.vault.data.prayer.mazhab = pm.mazhab;
                 self.vault.data.prayer.method = pm.method;
                 self.today.prayer_modal = None;
