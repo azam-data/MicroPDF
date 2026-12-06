@@ -1158,13 +1158,13 @@ impl<'a> PdfViewerApp<'a> {
                 rx -= b_sz as i32 + (4.0 * s).round() as i32;
                 hits.push(HomeHitBox { x: rx, y: by, w: b_sz, h: b_sz, hit: HomeHit::CardExpandBtn(card_idx) });
 
-                // Two compact slot-swap pills (mirrors Quran landing page 3-card swapping)
+                // Two compact slot-swap pills (Tall Left / Middle Top / Middle Bottom)
                 let sw_h = (20.0 * s).round() as u32;
                 let sw_y = by + ((b_sz as i32 - sw_h as i32) / 2);
                 let targets: [(u8, f32); 2] = match slot_idx {
-                    0 => [(2, 36.0), (1, 26.0)], // Wide, Right
-                    1 => [(2, 36.0), (0, 26.0)], // Wide, Left
-                    _ => [(1, 38.0), (0, 34.0)], // Right, Left
+                    0 => [(2, 28.0), (1, 28.0)], // Bot, Top
+                    1 => [(2, 28.0), (0, 30.0)], // Bot, Tall
+                    _ => [(1, 28.0), (0, 30.0)], // Top, Tall
                 };
                 for (target_slot, base_w) in targets {
                     let sw_w = (base_w * s).round() as u32;
@@ -1486,41 +1486,53 @@ impl<'a> PdfViewerApp<'a> {
         let right_w = content_w.saturating_sub(left_w + gap as u32);
 
         let rem_h = avail_h.saturating_sub(top_row_h + (pad_y * 2 + gap) as u32);
-        let fit_focus_h = ((rem_h.saturating_sub(gap as u32) as f32) * 0.54)
+        let fit_mid_total_h = rem_h.clamp((310.0 * s).round() as u32, (620.0 * s).round() as u32);
+        let fit_top_h = ((fit_mid_total_h.saturating_sub(gap as u32) as f32) * 0.52)
             .round()
-            .clamp(172.0 * s, 320.0 * s) as u32;
-        let fit_diary_h = rem_h
-            .saturating_sub(gap as u32 + fit_focus_h)
-            .clamp((138.0 * s).round() as u32, (260.0 * s).round() as u32);
+            .clamp(150.0 * s, 320.0 * s) as u32;
+        let fit_bot_h = fit_mid_total_h
+            .saturating_sub(gap as u32 + fit_top_h)
+            .clamp((146.0 * s).round() as u32, (300.0 * s).round() as u32);
 
         let is_default_h = |val: f32, def: f32| (val - def).abs() < 1.0;
 
-        // Left/Center Row 1: Slot 0 (Top-Left) + Slot 1 (Top-Right)
+        // Left/Center 8-col area:
+        //   Slot 0 = Full-Height Left Column
+        //   Slot 1 = Middle-Top Card
+        //   Slot 2 = Middle-Bottom Card
         let c0 = self.home_card_slots[0].min(2);
         let c1 = self.home_card_slots[1].min(2);
         let c2 = self.home_card_slots[2].min(2);
 
-        let mut ly = mid_y;
         let half_w = ((left_w as i32 - gap) / 2).max(200) as u32;
-        let scratch_x = x0 + half_w as i32 + gap;
-        let scratch_w = left_w.saturating_sub(half_w + gap as u32);
+        let col2_x = x0 + half_w as i32 + gap;
+        let col2_w = left_w.saturating_sub(half_w + gap as u32);
 
-        let focus_h = if self.home_collapsed[(c0 + 1) as usize] {
+        let slot0_h = if self.home_collapsed[(c0 + 1) as usize] {
             collapsed_h
         } else if is_default_h(self.vault_data.card_heights[0], 310.0) {
-            fit_focus_h
+            fit_mid_total_h
         } else {
-            (self.vault_data.card_heights[0] * s).clamp(160.0 * s, 820.0 * s).round() as u32
+            (self.vault_data.card_heights[0] * s).clamp(220.0 * s, 860.0 * s).round() as u32
         };
-        let scratch_h = if self.home_collapsed[(c1 + 1) as usize] {
+        let slot1_h = if self.home_collapsed[(c1 + 1) as usize] {
             collapsed_h
         } else if is_default_h(self.vault_data.card_heights[1], 310.0) {
-            fit_focus_h
+            fit_top_h
         } else {
-            (self.vault_data.card_heights[1] * s).clamp(160.0 * s, 820.0 * s).round() as u32
+            (self.vault_data.card_heights[1] * s).clamp(146.0 * s, 820.0 * s).round() as u32
         };
-        let focus_rect = (x0, ly, half_w, focus_h);
-        let scratch_rect = (scratch_x, ly, scratch_w, scratch_h);
+        let slot2_h = if self.home_collapsed[(c2 + 1) as usize] {
+            collapsed_h
+        } else if is_default_h(self.vault_data.card_heights[2], 240.0) {
+            fit_bot_h
+        } else {
+            (self.vault_data.card_heights[2] * s).clamp(140.0 * s, 820.0 * s).round() as u32
+        };
+
+        let focus_rect = (x0, mid_y, half_w, slot0_h);
+        let scratch_rect = (col2_x, mid_y, col2_w, slot1_h);
+        let diary_rect = (col2_x, mid_y + slot1_h as i32 + gap, col2_w, slot2_h);
 
         if self.home_expanded_card != Some(c0) {
             self.push_prod_card_hits(&mut hits, focus_rect, c0, 0, c0 + 1, 0, &self.home_card_modes[c0 as usize], false, s, &mut priority_menu_rect);
@@ -1528,21 +1540,11 @@ impl<'a> PdfViewerApp<'a> {
         if self.home_expanded_card != Some(c1) {
             self.push_prod_card_hits(&mut hits, scratch_rect, c1, 1, c1 + 1, 1, &self.home_card_modes[c1 as usize], false, s, &mut priority_menu_rect);
         }
-        ly += focus_h.max(scratch_h) as i32 + gap;
-
-        // Left/Center Row 2: Slot 2 (Bottom-Wide)
-        let diary_h = if self.home_collapsed[(c2 + 1) as usize] {
-            collapsed_h
-        } else if is_default_h(self.vault_data.card_heights[2], 240.0) {
-            fit_diary_h
-        } else {
-            (self.vault_data.card_heights[2] * s).clamp(132.0 * s, 820.0 * s).round() as u32
-        };
-        let diary_rect = (x0, ly, left_w, diary_h);
         if self.home_expanded_card != Some(c2) {
             self.push_prod_card_hits(&mut hits, diary_rect, c2, 2, c2 + 1, 2, &self.home_card_modes[c2 as usize], false, s, &mut priority_menu_rect);
         }
-        ly += diary_h as i32 + gap;
+        let col2_total_h = slot1_h + gap as u32 + slot2_h;
+        let ly = mid_y + slot0_h.max(col2_total_h) as i32 + gap;
 
         // Right Column: Single-row Reading Momentum (4x1) + expanded 2026 Finished Books
         let mut ry = mid_y;
@@ -1788,7 +1790,7 @@ impl<'a> PdfViewerApp<'a> {
                 };
                 (
                     0x0063_66F1,
-                    "WORK DIARY & EVENING REFLECTION",
+                    if cw < (500.0 * s).round() as u32 { "WORK DIARY" } else { "WORK DIARY & EVENING REFLECTION" },
                     b,
                     if dark { 0x0027_294D } else { 0x00EE_F2FF },
                     if dark { 0x00A5_B4FC } else { 0x0043_38CA },
@@ -1803,11 +1805,11 @@ impl<'a> PdfViewerApp<'a> {
         draw_circle_dot(buffer, buf_w, buf_h, cx + pad + 4, cy + (22.0 * s).round() as i32, 4.0 * s, dot_col);
         let t_sz = (12.0 * s).max(11.0);
         let tx = cx + pad + (14.0 * s).round() as i32;
-        draw_text_vcenter(buffer, buf_w, buf_h, tx, cy + (10.0 * s).round() as i32, (24.0 * s).round() as u32, cx + cw as i32 - (120.0 * s).round() as i32, title, t_sz, pal.fg, true);
+        draw_text_vcenter(buffer, buf_w, buf_h, tx, cy + (10.0 * s).round() as i32, (24.0 * s).round() as u32, cx + cw as i32 - (170.0 * s).round() as i32, title, t_sz, pal.fg, true);
         if !badge_txt.is_empty() {
             let bx = tx + measure_text(title, t_sz, true).round() as i32 + (8.0 * s).round() as i32;
             let bw = (measure_text(&badge_txt, (10.5 * s).max(9.5), true) + 14.0 * s).round() as u32;
-            if bx + (bw as i32) < cx + cw as i32 - (110.0 * s).round() as i32 {
+            if bx + (bw as i32) < cx + cw as i32 - (175.0 * s).round() as i32 {
                 fill_rounded_rect(buffer, buf_w, buf_h, bx, cy + (13.0 * s).round() as i32, bw, (18.0 * s).round() as u32, 9.0 * s, badge_bg);
                 draw_centered_label(buffer, buf_w, buf_h, bx, cy + (13.0 * s).round() as i32, bw, (18.0 * s).round() as u32, &badge_txt, (10.5 * s).max(9.5), badge_fg, true);
             }
@@ -1831,9 +1833,9 @@ impl<'a> PdfViewerApp<'a> {
                 fill_rounded_rect(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, 5.0 * s, if hov { accent_soft } else { pal.card_inner });
                 stroke_rounded_rect(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, 5.0 * s, if hov { accent_col } else { pal.border });
                 let lbl = match target_slot {
-                    0 => if sb.w >= (32.0 * s).round() as u32 { "Left" } else { "L" },
-                    1 => if sb.w >= (34.0 * s).round() as u32 { "Right" } else { "R" },
-                    _ => "Wide",
+                    0 => "Tall",
+                    1 => "Top",
+                    _ => "Bot",
                 };
                 draw_centered_label(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, lbl, (9.5 * s).max(8.5), if hov { accent_col } else { pal.muted }, true);
             }
