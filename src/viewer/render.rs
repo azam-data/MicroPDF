@@ -1835,6 +1835,82 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    /// Draws a lightweight, theme-aware placeholder screen when the active tab is parsing in the background (R1).
+    fn draw_loading_tab_screen(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        top_bars_h: u32,
+        status_bar_h: u32,
+        scale_factor: f64,
+    ) {
+        let theme = self.ui_theme();
+        let s = scale_factor as f32;
+        let area_h = buf_h.saturating_sub(top_bars_h + status_bar_h);
+        let card_w = (440.0 * s).round().min(buf_w.saturating_sub(32) as f32).max(200.0) as u32;
+        let card_h = (116.0 * s).round().min(area_h.saturating_sub(24) as f32).max(76.0) as u32;
+        let card_x = (buf_w.saturating_sub(card_w) / 2) as i32;
+        let card_y = top_bars_h as i32 + (area_h.saturating_sub(card_h) / 2) as i32;
+
+        super::ui_draw::fill_rounded_rect(
+            buffer,
+            buf_w,
+            buf_h,
+            card_x,
+            card_y,
+            card_w,
+            card_h,
+            (10.0 * s).round(),
+            theme.surface_elevated,
+        );
+        super::ui_draw::stroke_rounded_rect(
+            buffer,
+            buf_w,
+            buf_h,
+            card_x,
+            card_y,
+            card_w,
+            card_h,
+            (10.0 * s).round(),
+            theme.border_subtle,
+        );
+
+        let fname = self.filename_display();
+        let kind_lbl = self.active_doc_kind().label();
+        let title = format!("Opening {kind_lbl} '{fname}'...");
+        let subtitle = "Parsing in the background. You can switch tabs or keep working.";
+        let title_sz = (14.5 * s).clamp(12.0, 26.0);
+        let sub_sz = (11.5 * s).clamp(10.0, 20.0);
+        let pad = (22.0 * s).round() as i32;
+        let max_x = card_x + card_w as i32 - pad;
+
+        super::ui_draw::draw_text_clipped(
+            buffer,
+            buf_w,
+            buf_h,
+            card_x + pad,
+            card_y + (28.0 * s).round() as i32,
+            max_x,
+            &title,
+            title_sz,
+            theme.text_primary,
+            true,
+        );
+        super::ui_draw::draw_text_clipped(
+            buffer,
+            buf_w,
+            buf_h,
+            card_x + pad,
+            card_y + (64.0 * s).round() as i32,
+            max_x,
+            subtitle,
+            sub_sz,
+            theme.text_secondary,
+            false,
+        );
+    }
+
     /// Renders the complete UI and active PDF content into `buffer` (`width * height` `0x00RRGGBB`).
     /// Shared by `render_to_window` and headless verification tests.
     pub(super) fn render_frame_into_buffer(
@@ -1910,6 +1986,8 @@ impl<'a> PdfViewerApp<'a> {
             self.draw_comic_view(
                 buffer, width, height, sidebar_w, top_bars_h, status_bar_h, scale_factor,
             );
+        } else if self.active_loading_job_id.is_some() {
+            self.draw_loading_tab_screen(buffer, width, height, top_bars_h, status_bar_h, scale_factor);
         } else if self.doc.is_none() {
             self.draw_welcome_screen(buffer, width, height, top_bars_h, status_bar_h, scale_factor);
         } else if self.compare_mode.is_some() {

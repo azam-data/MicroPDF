@@ -11,6 +11,7 @@ impl<'a> PdfViewerApp<'a> {
     pub(super) fn sync_active_tab_to_slot(&mut self) {
         if self.active_tab < self.tabs.len() {
             let slot = &mut self.tabs[self.active_tab];
+            slot.loading_job_id = self.active_loading_job_id;
             slot.doc = self.doc.take();
             slot.file_path = self.file_path.clone();
             slot.current_page_index = self.current_page_index;
@@ -50,7 +51,7 @@ impl<'a> PdfViewerApp<'a> {
             self.epub_selection_pill_rect = None;
             self.comic_scrubber_drag = false;
         }
-        if !self.file_path.as_os_str().is_empty() {
+        if !self.file_path.as_os_str().is_empty() && self.active_loading_job_id.is_none() {
             let path = self.file_path.clone();
             let pos = if self.is_markdown_tab() {
                 self.scroll_y.round().clamp(0.0, 65535.0) as u16
@@ -129,6 +130,7 @@ impl<'a> PdfViewerApp<'a> {
         if index < self.tabs.len() {
             self.active_tab = index;
             let slot = &mut self.tabs[index];
+            self.active_loading_job_id = slot.loading_job_id;
             self.doc = slot.doc.take();
             self.markdown_doc = slot.markdown_doc.take();
             self.md_source = slot.md_source.take();
@@ -179,14 +181,23 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
-    /// Loads `path` into the current tab (or creates the first tab on startup).
-    /// If `path` is encrypted and requires a password, enters `InputMode::PasswordPrompt` (3 attempts) instead of failing.
-    pub fn load_document(&mut self, path: PathBuf) -> Result<()> {
+    /// Opens `path` (in the current tab or a new tab) and returns whether it opened immediately
+    /// or started parsing in a background placeholder tab (R1).
+    pub(super) fn open_document_with_outcome(
+        &mut self,
+        path: PathBuf,
+        open_in_new_tab: bool,
+    ) -> Result<OpenOutcome> {
         self.showing_today_tab = false;
         self.showing_landing_tab = false;
         self.drop_quran_if_unused();
-        match self.load_document_with_password(path.clone(), None) {
-            Ok(()) => Ok(()),
+        let res = if open_in_new_tab && !self.tabs.is_empty() {
+            self.open_document_in_new_tab_with_password(path.clone(), None)
+        } else {
+            self.load_document_with_password(path.clone(), None)
+        };
+        match res {
+            Ok(outcome) => Ok(outcome),
             Err(e) if PdfEngine::is_password_error(&e) => {
                 let fname = path
                     .file_name()
@@ -197,17 +208,23 @@ impl<'a> PdfViewerApp<'a> {
                     path,
                     password_input: String::new(),
                     attempts_left: 3,
-                    open_in_new_tab: false,
+                    open_in_new_tab: open_in_new_tab && !self.tabs.is_empty(),
                 };
                 self.status_notice = Some(format!(
                     "Password required to open '{fname}' (3 attempts left)"
                 ));
                 self.update_title_bar();
                 self.request_redraw();
-                Ok(())
+                Ok(OpenOutcome::Opened)
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// Loads `path` into the current tab (or creates the first tab on startup).
+    /// If `path` is encrypted and requires a password, enters `InputMode::PasswordPrompt` (3 attempts) instead of failing.
+    pub fn load_document(&mut self, path: PathBuf) -> Result<()> {
+        self.open_document_with_outcome(path, false).map(|_| ())
     }
 
     #[allow(dead_code)]
@@ -411,7 +428,18 @@ impl<'a> PdfViewerApp<'a> {
         true
     }
 
-    fn load_markdown_document(&mut self, path: PathBuf, new_tab: bool) -> Result<()> {
+    fn should_use_bg_open(&self, is_epub: bool, is_word: bool) -> bool {
+        if !(is_epub || is_word) {
+            return false;
+        }
+        #[cfg(test)]
+        if self.force_bg_open_in_tests {
+            return true;
+        }
+        self.event_loop_proxy.is_some()
+    }
+
+    fn load_markdown_document(&mut self, path: PathBuf, new_tab: bool) -> Result<OpenOutcome> {
         let fallback = path
             .file_name()
             .and_then(|s| s.to_str())
@@ -421,14 +449,15 @@ impl<'a> PdfViewerApp<'a> {
         let is_word = Self::is_word_path(&path);
         let is_tex = Self::is_latex_path(&path);
 
-        if (is_epub || is_word) && self.event_loop_proxy.is_some() {
+        if self.should_use_bg_open(is_epub, is_word) {
+            let tab_id = self.alloc_tab_id();
             let path_bg = path.clone();
             let label = if is_epub {
                 format!("Opening EPUB '{fallback}'")
             } else {
                 format!("Opening Word '{fallback}'")
             };
-            self.spawn_background_job(label, move || {
+            let job_id = self.spawn_background_job(label, move || {
                 let mtime = Self::read_file_mtime(&path_bg);
                 let parsed = std::fs::read(&path_bg)
                     .map_err(anyhow::Error::from)
@@ -441,18 +470,21 @@ impl<'a> PdfViewerApp<'a> {
                     });
                 match parsed {
                     Ok(doc) => BackgroundJobResult::ParsedDocumentReady {
+                        tab_id,
                         path: path_bg,
-                        new_tab,
                         doc,
                         mtime,
                     },
                     Err(e) => BackgroundJobResult::ParsedDocumentFailed {
+                        tab_id,
                         path: path_bg,
                         error: e.to_string(),
                     },
                 }
             });
-            return Ok(());
+            // Never overwrite an existing tab asynchronously (R1): reserve a dedicated placeholder tab.
+            self.reserve_loading_markdown_tab(tab_id, job_id, path);
+            return Ok(OpenOutcome::LoadingInBackground);
         }
 
         let (raw_opt, parsed) = if is_epub {
@@ -481,7 +513,242 @@ impl<'a> PdfViewerApp<'a> {
         };
         let file_mtime = Self::read_file_mtime(&path);
         self.attach_parsed_markdown_document(path, new_tab, raw_opt, parsed, file_mtime);
-        Ok(())
+        Ok(OpenOutcome::Opened)
+    }
+
+    /// Immediately reserves a placeholder `DocumentTab` for an asynchronous EPUB/Word open so
+    /// tab order is preserved and concurrent opens never clobber an active document (R1).
+    fn reserve_loading_markdown_tab(&mut self, tab_id: u64, job_id: u64, path: PathBuf) {
+        if !self.tabs.is_empty() {
+            self.sync_active_tab_to_slot();
+        }
+        self.invalidate_page_caches();
+        self.thumbnail_cache.clear();
+        self.thumbnail_cache.shrink_to_fit();
+        self.doc = None;
+        self.markdown_doc = None;
+        self.md_source = None;
+        self.md_editor = None;
+        self.md_layout = None;
+        self.md_active_hits.clear();
+        self.comic_doc = None;
+        self.active_loading_job_id = Some(job_id);
+        self.file_path = path.clone();
+        self.current_page_index = 0;
+        self.view_mode = ViewMode::FitWidth;
+        self.last_page_view_mode = ViewMode::FitWidth;
+        self.zoom_level = 1.0;
+        self.pan_x = 0.0;
+        self.scroll_y = 0.0;
+        self.scroll_x = 0.0;
+        self.nav_back_stack.clear();
+        self.nav_forward_stack.clear();
+        self.hovered_link = None;
+        self.hovered_form_field = None;
+        self.last_measurement = None;
+        self.compare_mode = None;
+        self.deskew_bar = None;
+        self.roman_end = 0;
+        self.skip_pages = 0;
+        self.bw_pages.clear();
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.undo_generation = 0;
+        self.saved_undo_generation = 0;
+        self.redacted = false;
+        self.has_unsaved_edits = false;
+        self.last_file_mtime = None;
+        self.flatten_confirm_at = None;
+        self.input_mode = InputMode::Normal;
+        self.drag_start = None;
+        self.grid_drag_page = None;
+        self.selected_thumbs.clear();
+        self.last_thumb_anchor = None;
+        self.grid_scroll_y = 0.0;
+        self.search_query.clear();
+        self.search_matches.clear();
+        self.current_search_match = 0;
+        self.incremental_search = None;
+        self.bookmarks.clear();
+        self.selected_bookmark = None;
+        self.bookmark_scroll_y = 0;
+        self.md_editor_mode = super::text_editor::MdEditorMode::Preview;
+
+        let slot = DocumentTab {
+            tab_id,
+            loading_job_id: Some(job_id),
+            pending_restore: None,
+            doc: None,
+            file_path: path,
+            current_page_index: 0,
+            view_mode: ViewMode::FitWidth,
+            last_page_view_mode: ViewMode::FitWidth,
+            scroll_mode: self.scroll_mode,
+            zoom_level: 1.0,
+            pan_x: 0.0,
+            scroll_y: 0.0,
+            scroll_x: 0.0,
+            nav_back_stack: VecDeque::new(),
+            nav_forward_stack: Vec::new(),
+            roman_end: 0,
+            skip_pages: 0,
+            bookmarks: Vec::new(),
+            selected_bookmark: None,
+            bookmark_scroll_y: 0,
+            grid_scroll_y: 0.0,
+            bw_pages: HashSet::new(),
+            undo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
+            redo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
+            undo_generation: 0,
+            saved_undo_generation: 0,
+            redacted: false,
+            has_unsaved_edits: false,
+            last_file_mtime: None,
+            markdown_doc: None,
+            md_source: None,
+            md_editor_mode: super::text_editor::MdEditorMode::Preview,
+            comic_doc: None,
+        };
+        self.tabs.push(slot);
+        self.active_tab = self.tabs.len() - 1;
+        self.ensure_active_tab_scrolled_into_view();
+        self.update_title_bar();
+        self.request_redraw();
+    }
+
+    /// Populates a reserved loading tab once its background EPUB/Word parse completes (R1).
+    /// If the user closed the tab while loading, the result is discarded safely.
+    /// If another tab is currently active, only the target slot is populated — active edits are untouched.
+    pub(super) fn complete_loading_markdown_tab(
+        &mut self,
+        tab_id: u64,
+        path: PathBuf,
+        parsed: crate::markdown::MarkdownDoc,
+        file_mtime: Option<std::time::SystemTime>,
+    ) {
+        let Some(idx) = self.tabs.iter().position(|t| t.tab_id == tab_id) else {
+            // User closed the placeholder tab while parsing was in flight; discard safely.
+            return;
+        };
+
+        let fname = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("document")
+            .to_string();
+        let kind_lbl = super::theme::DocKind::from_path(&path).label();
+        let loaded_bookmarks = Self::markdown_headings_to_bookmarks(&parsed);
+        let selected_bm = if loaded_bookmarks.is_empty() { None } else { Some(0) };
+        let restored = self.lookup_last_position(&path);
+        let restored_zoom = restored.map(|(_, z)| z.clamp(0.6, 3.0)).unwrap_or(1.0);
+        let restored_scroll = restored.map(|(p, _)| p as f32).unwrap_or(0.0);
+        let pending_restore = self.tabs[idx].pending_restore.take();
+        let (restored_page, restored_view_mode) = match pending_restore {
+            Some((pg, vm)) => (pg, vm),
+            None => (0, ViewMode::FitWidth),
+        };
+        let restored_last_page_vm = if restored_view_mode.is_page_view() {
+            restored_view_mode
+        } else {
+            ViewMode::FitWidth
+        };
+
+        self.record_recent_file(&path);
+
+        if idx == self.active_tab {
+            self.active_loading_job_id = None;
+            self.file_path = path.clone();
+            self.current_page_index = restored_page;
+            self.view_mode = restored_view_mode;
+            self.last_page_view_mode = restored_last_page_vm;
+            self.zoom_level = restored_zoom;
+            self.pan_x = 0.0;
+            self.scroll_y = restored_scroll;
+            self.scroll_x = 0.0;
+            self.last_file_mtime = file_mtime;
+            self.bookmarks = loaded_bookmarks.clone();
+            self.selected_bookmark = selected_bm;
+            self.bookmark_scroll_y = 0;
+            self.markdown_doc = Some(parsed);
+            self.md_source = Some(String::new());
+            self.md_editor = None;
+            self.md_editor_mode = super::text_editor::MdEditorMode::Preview;
+            self.md_doc_gen = self.md_doc_gen.wrapping_add(1);
+            self.md_layout = None;
+            self.md_active_hits.clear();
+            self.epub_finish_saved_key = None;
+            self.epub_finish_rating = self
+                .markdown_doc
+                .as_ref()
+                .and_then(|d| d.book_meta.as_ref().map(|m| m.title.trim()))
+                .filter(|t| !t.is_empty())
+                .and_then(|title| {
+                    if self.vault.unlocked {
+                        self.vault
+                            .data
+                            .finished_epubs
+                            .iter()
+                            .find(|b| b.title.eq_ignore_ascii_case(title))
+                            .map(|b| b.rating.clamp(1, 5))
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(5);
+
+            let slot = &mut self.tabs[idx];
+            slot.loading_job_id = None;
+            slot.file_path = path;
+            slot.current_page_index = restored_page;
+            slot.view_mode = restored_view_mode;
+            slot.last_page_view_mode = restored_last_page_vm;
+            slot.zoom_level = restored_zoom;
+            slot.scroll_y = restored_scroll;
+            slot.bookmarks = loaded_bookmarks;
+            slot.selected_bookmark = selected_bm;
+            slot.last_file_mtime = file_mtime;
+            slot.markdown_doc = None;
+            slot.md_source = None;
+            slot.md_editor_mode = super::text_editor::MdEditorMode::Preview;
+
+            self.sync_epub_tab_resources();
+        } else {
+            // Background tab finished while user is working in a different tab:
+            // populate only the target slot in place without touching active state or unsaved edits.
+            let slot = &mut self.tabs[idx];
+            slot.loading_job_id = None;
+            slot.file_path = path;
+            slot.current_page_index = restored_page;
+            slot.view_mode = restored_view_mode;
+            slot.last_page_view_mode = restored_last_page_vm;
+            slot.zoom_level = restored_zoom;
+            slot.scroll_y = restored_scroll;
+            slot.bookmarks = loaded_bookmarks;
+            slot.selected_bookmark = selected_bm;
+            slot.last_file_mtime = file_mtime;
+            slot.markdown_doc = Some(parsed);
+            slot.md_source = Some(String::new());
+            slot.md_editor_mode = super::text_editor::MdEditorMode::Preview;
+        }
+
+        self.status_notice = Some(format!("Opened {kind_lbl} '{fname}'"));
+        self.update_title_bar();
+        self.request_redraw();
+    }
+
+    /// Removes the placeholder tab and reports the error when a background EPUB/Word open fails (R1).
+    pub(super) fn fail_loading_markdown_tab(&mut self, tab_id: u64, path: PathBuf, error: String) {
+        let fname = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("document")
+            .to_string();
+        if let Some(idx) = self.tabs.iter().position(|t| t.tab_id == tab_id) {
+            self.close_tab(idx);
+        }
+        self.status_notice = Some(format!("Failed to open '{fname}': {error}"));
+        self.update_title_bar();
+        self.request_redraw();
     }
 
     pub(super) fn attach_parsed_markdown_document(
@@ -505,6 +772,7 @@ impl<'a> PdfViewerApp<'a> {
         self.thumbnail_cache.shrink_to_fit();
         self.doc = None;
         self.comic_doc = None;
+        self.active_loading_job_id = None;
 
         let restored = self.lookup_last_position(&path);
         let restored_zoom = restored.map(|(_, z)| z.clamp(0.6, 3.0)).unwrap_or(1.0);
@@ -582,7 +850,11 @@ impl<'a> PdfViewerApp<'a> {
 
         self.record_recent_file(&path);
 
+        let tab_id = self.alloc_tab_id();
         let slot = DocumentTab {
+            tab_id,
+            loading_job_id: None,
+            pending_restore: None,
             doc: None,
             file_path: path,
             current_page_index: 0,
@@ -744,10 +1016,15 @@ impl<'a> PdfViewerApp<'a> {
         self.comic_scrubber_drag = false;
         self.comic_sidebar_scroll = 0;
         self.comic_doc = Some(archive);
+        self.active_loading_job_id = None;
 
         self.record_recent_file(&path);
 
+        let tab_id = self.alloc_tab_id();
         let slot = DocumentTab {
+            tab_id,
+            loading_job_id: None,
+            pending_restore: None,
             doc: None,
             file_path: path,
             current_page_index: restored_page,
@@ -798,12 +1075,13 @@ impl<'a> PdfViewerApp<'a> {
         &mut self,
         path: PathBuf,
         password: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<OpenOutcome> {
         if Self::is_doc_reader_path(&path) {
             return self.load_markdown_document(path, false);
         }
         if Self::is_comic_path(&path) {
-            return self.load_comic_document(path, false);
+            self.load_comic_document(path, false)?;
+            return Ok(OpenOutcome::Opened);
         }
         let loaded = self.engine.load_pdf_with_password(&path, password)?;
         let (skip_pages, roman_end) = PdfEngine::read_page_labels_skip_and_roman_from_doc(&loaded);
@@ -817,6 +1095,7 @@ impl<'a> PdfViewerApp<'a> {
         self.doc = None;
         self.markdown_doc = None;
         self.comic_doc = None;
+        self.active_loading_job_id = None;
         self.md_layout = None;
         self.md_active_hits.clear();
 
@@ -878,7 +1157,11 @@ impl<'a> PdfViewerApp<'a> {
         self.record_recent_file(&path);
 
         if self.tabs.is_empty() {
+            let tab_id = self.alloc_tab_id();
             self.tabs.push(DocumentTab {
+                tab_id,
+                loading_job_id: None,
+                pending_restore: None,
                 doc: None,
                 file_path: path,
                 current_page_index: restored_page,
@@ -906,13 +1189,15 @@ impl<'a> PdfViewerApp<'a> {
                 has_unsaved_edits: false,
                 last_file_mtime: file_mtime,
                 markdown_doc: None,
-            md_source: None,
-            md_editor_mode: super::text_editor::MdEditorMode::Preview,
-            comic_doc: None,
+                md_source: None,
+                md_editor_mode: super::text_editor::MdEditorMode::Preview,
+                comic_doc: None,
             });
             self.active_tab = 0;
             self.tab_scroll_offset = 0;
         } else if self.active_tab < self.tabs.len() {
+            self.tabs[self.active_tab].loading_job_id = None;
+            self.tabs[self.active_tab].pending_restore = None;
             self.tabs[self.active_tab].file_path = path;
             self.tabs[self.active_tab].current_page_index = restored_page;
             self.tabs[self.active_tab].zoom_level = restored_zoom;
@@ -939,53 +1224,26 @@ impl<'a> PdfViewerApp<'a> {
 
         self.update_title_bar();
         self.request_redraw();
-        Ok(())
+        Ok(OpenOutcome::Opened)
     }
 
     /// Opens `path` in a brand-new tab and switches to it immediately, freeing the previous tab's bitmaps.
     /// If `path` is encrypted and requires a password, enters `InputMode::PasswordPrompt` (3 attempts).
     pub fn open_document_in_new_tab(&mut self, path: PathBuf) -> Result<()> {
-        self.showing_today_tab = false;
-        self.showing_landing_tab = false;
-        self.drop_quran_if_unused();
-        if self.tabs.is_empty() {
-            return self.load_document(path);
-        }
-        match self.open_document_in_new_tab_with_password(path.clone(), None) {
-            Ok(()) => Ok(()),
-            Err(e) if PdfEngine::is_password_error(&e) => {
-                let fname = path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("document.pdf")
-                    .to_string();
-                self.input_mode = InputMode::PasswordPrompt {
-                    path,
-                    password_input: String::new(),
-                    attempts_left: 3,
-                    open_in_new_tab: true,
-                };
-                self.status_notice = Some(format!(
-                    "Password required to open '{fname}' (3 attempts left)"
-                ));
-                self.update_title_bar();
-                self.request_redraw();
-                Ok(())
-            }
-            Err(e) => Err(e),
-        }
+        self.open_document_with_outcome(path, true).map(|_| ())
     }
 
     pub(super) fn open_document_in_new_tab_with_password(
         &mut self,
         path: PathBuf,
         password: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<OpenOutcome> {
         if Self::is_doc_reader_path(&path) {
             return self.load_markdown_document(path, true);
         }
         if Self::is_comic_path(&path) {
-            return self.load_comic_document(path, true);
+            self.load_comic_document(path, true)?;
+            return Ok(OpenOutcome::Opened);
         }
         if self.tabs.is_empty() {
             return self.load_document_with_password(path, password);
@@ -1020,7 +1278,11 @@ impl<'a> PdfViewerApp<'a> {
             })
             .unwrap_or((0, 1.0));
         let new_idx = self.tabs.len();
+        let tab_id = self.alloc_tab_id();
         self.tabs.push(DocumentTab {
+            tab_id,
+            loading_job_id: None,
+            pending_restore: None,
             doc: None,
             file_path: path.clone(),
             current_page_index: restored_page,
@@ -1054,6 +1316,7 @@ impl<'a> PdfViewerApp<'a> {
         });
 
         self.active_tab = new_idx;
+        self.active_loading_job_id = None;
         self.doc = Some(loaded);
         self.markdown_doc = None;
         self.comic_doc = None;
@@ -1102,7 +1365,7 @@ impl<'a> PdfViewerApp<'a> {
 
         self.update_title_bar();
         self.request_redraw();
-        Ok(())
+        Ok(OpenOutcome::Opened)
     }
 
     /// Opens an in-memory PDF byte vector in a brand-new tab named `virtual_path` (used by Combine Multiple PDFs & Create PDF from Images).
@@ -1114,7 +1377,11 @@ impl<'a> PdfViewerApp<'a> {
         self.thumbnail_cache.shrink_to_fit();
 
         let new_idx = self.tabs.len();
+        let tab_id = self.alloc_tab_id();
         self.tabs.push(DocumentTab {
+            tab_id,
+            loading_job_id: None,
+            pending_restore: None,
             doc: None,
             file_path: virtual_path.clone(),
             current_page_index: 0,
@@ -1148,6 +1415,7 @@ impl<'a> PdfViewerApp<'a> {
         });
 
         self.active_tab = new_idx;
+        self.active_loading_job_id = None;
         self.doc = Some(loaded);
         self.markdown_doc = None;
         self.comic_doc = None;
@@ -1256,6 +1524,7 @@ impl<'a> PdfViewerApp<'a> {
     /// Resets active document fields back to the clean Welcome Screen state (0 MB document RAM).
     fn reset_to_welcome_screen(&mut self, notice: String) {
         self.doc = None;
+        self.active_loading_job_id = None;
         self.tabs.clear();
         self.active_tab = 0;
         self.tab_scroll_offset = 0;
@@ -1740,7 +2009,15 @@ impl<'a> PdfViewerApp<'a> {
             };
             let is_starred = !tab_path.as_os_str().is_empty() && self.favorites.is_starred(tab_path);
 
-            let fname = if is_active {
+            let is_loading = if is_active {
+                self.active_loading_job_id.is_some()
+            } else {
+                self.tabs
+                    .get(idx)
+                    .map(|t| t.loading_job_id.is_some())
+                    .unwrap_or(false)
+            };
+            let base_fname = if is_active {
                 self.filename_display()
             } else if let Some(slot) = self.tabs.get(idx) {
                 slot.file_path
@@ -1750,6 +2027,11 @@ impl<'a> PdfViewerApp<'a> {
                     .to_string()
             } else {
                 "No PDF Open".to_string()
+            };
+            let fname = if is_loading {
+                format!("Loading {base_fname}...")
+            } else {
+                base_fname
             };
 
             let is_dark = self.ui_theme_mode == super::theme::UiThemeMode::Dark;

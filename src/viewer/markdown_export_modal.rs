@@ -244,11 +244,6 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn run_markdown_epub_export(&mut self) {
-        if self.bg_job_active.is_some() {
-            self.status_notice = Some("Another background export is already running".to_string());
-            self.request_redraw();
-            return;
-        }
         let Some(ref md) = self.markdown_doc else { return };
         let md_clone = md.clone();
         let stem = self.file_path.file_stem().and_then(|s| s.to_str()).unwrap_or("document");
@@ -282,11 +277,6 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn run_markdown_docx_export(&mut self) {
-        if self.bg_job_active.is_some() {
-            self.status_notice = Some("Another background export is already running".to_string());
-            self.request_redraw();
-            return;
-        }
         let Some(ref md) = self.markdown_doc else { return };
         let md_clone = md.clone();
         let stem = self.file_path.file_stem().and_then(|s| s.to_str()).unwrap_or("document");
