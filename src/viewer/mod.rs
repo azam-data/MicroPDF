@@ -33,6 +33,7 @@ mod tabs;
 mod text_editor;
 mod text_view;
 mod theme;
+mod today_modals;
 mod toolbar;
 pub(crate) mod ui_draw;
 mod user_guide;
