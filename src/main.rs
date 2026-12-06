@@ -143,22 +143,43 @@ fn main() -> Result<()> {
         }
     }
 
-    let engine = match PdfEngine::new() {
-        Ok(e) => e,
-        Err(e) => {
+    let engine = PdfEngine::new_optional();
+    let (startup_pdf, run_self_test) = resolve_startup_pdf(&engine).or_else(|e| {
+        if !engine.has_pdfium() {
             #[cfg(not(test))]
             rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Error)
                 .set_title("MicroPDF — Missing PDF Engine")
                 .set_description(format!(
-                    "MicroPDF could not load the PDFium library.\n\n\
+                    "MicroPDF could not load the PDFium library required for --self-test.\n\n\
                      Make sure pdfium.dll (Windows) or libpdfium.dylib/.so is placed next to the MicroPDF executable.\n\n{e}"
                 ))
                 .show();
-            return Err(e);
         }
-    };
-    let (startup_pdf, run_self_test) = resolve_startup_pdf(&engine)?;
+        Err(e)
+    })?;
+
+    if !engine.has_pdfium() {
+        let is_pdf_cli = startup_pdf
+            .as_ref()
+            .and_then(|p| p.extension())
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+        if is_pdf_cli {
+            let detail = engine.pdfium_error().unwrap_or("PDFium library not found.");
+            #[cfg(not(test))]
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("MicroPDF — Missing PDF Engine")
+                .set_description(format!(
+                    "MicroPDF could not load the PDFium library required to open PDF files.\n\n\
+                     Make sure pdfium.dll (Windows) or libpdfium.dylib/.so is placed next to the MicroPDF executable.\n\n\
+                     Note: Markdown, LaTeX, EPUB, Word, CBZ, Today, and Quran still work without PDFium.\n\n{detail}"
+                ))
+                .show();
+            return Err(anyhow::anyhow!("{detail}"));
+        }
+    }
 
     if run_self_test {
         verify_external_pdfs_with_load_pdf_safe(&engine);

@@ -23,7 +23,7 @@ impl<'a> PdfViewerApp<'a> {
             pixels.shrink_to_fit();
         }
 
-        let bindings = self.engine.pdfium.bindings();
+        let bindings = self.engine.pdfium()?.bindings();
         let config = PdfRenderConfig::new()
             .set_fixed_width(target_w)
             .set_fixed_height(target_h)
@@ -162,7 +162,7 @@ impl<'a> PdfViewerApp<'a> {
             reused_pixels.shrink_to_fit();
         }
 
-        let bindings = self.engine.pdfium.bindings();
+        let bindings = self.engine.pdfium()?.bindings();
         let config = PdfRenderConfig::new()
             .set_fixed_width(tile_w)
             .set_fixed_height(tile_h)

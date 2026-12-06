@@ -330,7 +330,11 @@ impl<'a> PdfViewerApp<'a> {
             return;
         };
 
-        match export_markdown_to_pdf(&self.engine.pdfium, md, &save_path, page_size) {
+        let pdf_res = self
+            .engine
+            .pdfium()
+            .and_then(|pdfium| export_markdown_to_pdf(pdfium, md, &save_path, page_size));
+        match pdf_res {
             Ok(()) => {
                 self.markdown_export_modal = None;
                 let fname = save_path.file_name().and_then(|s| s.to_str()).unwrap_or(&default_name).to_string();

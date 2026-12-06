@@ -2793,6 +2793,12 @@ impl<'a> PdfViewerApp<'a> {
         if let Some(path) = initial_path {
             app.load_document(path)?;
         }
+        if !engine.has_pdfium() {
+            app.status_notice = Some(
+                "PDF engine (PDFium) not found — Markdown, LaTeX, EPUB, Word, CBZ, Today & Quran remain available."
+                    .to_string(),
+            );
+        }
         Ok(app)
     }
 
