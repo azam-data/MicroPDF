@@ -1268,6 +1268,7 @@ pub(super) enum HomeHit {
     CardSelectDay(u8, u8),
     CardFinderInput(u8),
     CardFinderPickDate(u8, usize),
+    CardSwapSlot(u8, u8),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -2102,6 +2103,9 @@ pub struct PdfViewerApp<'a> {
     pub(super) home_expanded_card: Option<u8>,
     pub(super) home_scratch_last_saved: String,
     pub(super) home_scratch_clear_confirm: bool,
+    pub(super) home_card_slots: [u8; 3],
+    pub(super) home_edit_cursor: usize,
+    pub(super) home_edit_anchor: Option<usize>,
     pub(super) home_drag_resize: Option<u8>,
     pub(super) home_clock_last_sec: u8,
     pub(super) pomodoro_mode: PomodoroMode,
@@ -2608,6 +2612,9 @@ impl<'a> PdfViewerApp<'a> {
             home_expanded_card: None,
             home_scratch_last_saved: String::new(),
             home_scratch_clear_confirm: false,
+            home_card_slots: [0, 1, 2],
+            home_edit_cursor: 0,
+            home_edit_anchor: None,
             home_drag_resize: None,
             home_clock_last_sec: 255,
             pomodoro_mode: PomodoroMode::Focus,
