@@ -286,7 +286,7 @@ pub fn measure_shaped_text(text: &str, size_px: f32) -> f32 {
     if text.len() <= 96 {
         let cache = MEASURE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
         if let Ok(mut guard) = cache.lock() {
-            if guard.len() >= 8192 {
+            if guard.len() >= 4096 {
                 guard.clear();
             }
             guard.insert((script, size_q4, text.to_string()), measured);
@@ -387,10 +387,10 @@ pub fn draw_shaped_text_clipped(
                 let slice = &run_slice[run.clone()];
                 let rtl = levels[run.start].is_rtl();
                 let shaped = shape_run(slice, script, snapped_px, rtl);
-            for (gid, adv, x_off, y_off) in shaped {
-                let key = ShapedGlyphKey { script, gid, size_q4 };
                 let mut guard = cache_lock.lock().unwrap();
-                if !guard.map.contains_key(&key) {
+                for (gid, adv, x_off, y_off) in shaped {
+                    let key = ShapedGlyphKey { script, gid, size_q4 };
+                    if !guard.map.contains_key(&key) {
                     if guard.bytes > 2 * 1024 * 1024 {
                         guard.map.clear();
                         guard.bytes = 0;

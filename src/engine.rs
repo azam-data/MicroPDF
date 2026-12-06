@@ -887,15 +887,26 @@ impl PdfEngine {
     }
 
     /// The temporary file a save of `path` is written to before it replaces `path`:
-    /// `<stem>.micropdf-save.pdf` in the same folder (same drive, so the rename is atomic).
-    /// Visible and ending in `.pdf`, because when the final rename fails it is left in place as
-    /// the user's saved copy.
+    /// `<stem>.micropdf-save.pdf` for PDFs (so a leftover file on rename failure stays a valid PDF)
+    /// and `<name>.micropdf-save.tmp` for all other formats (Markdown, LaTeX, vault, exports).
     pub fn save_temp_path(path: &Path) -> PathBuf {
-        let stem = path
-            .file_stem()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "output".to_string());
-        path.with_file_name(format!("{stem}.micropdf-save.pdf"))
+        let is_pdf = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+        if is_pdf {
+            let stem = path
+                .file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "output".to_string());
+            path.with_file_name(format!("{stem}.micropdf-save.pdf"))
+        } else {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "output".to_string());
+            path.with_file_name(format!("{name}.micropdf-save.tmp"))
+        }
     }
 
     /// Writes `bytes` to `save_temp_path(path)` and flushes it to disk. On failure the partial

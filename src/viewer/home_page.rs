@@ -5,7 +5,7 @@
 
 use crate::prayer_times::{
     cities_for_country, compute_prayer_times, days_in_month, format_hhmm, format_tz_offset,
-    format_ymd, now_civil, now_civil_hms, qibla_bearing, unique_countries, weekday_from_ymd,
+    format_ymd, local_now_civil, local_now_civil_hms, qibla_bearing, unique_countries, weekday_from_ymd,
 };
 use crate::vault::{CalcMethod, DiaryEntry, FinishedEpub, Mazhab, ScratchNote, TodoItem, TodoPriority};
 
@@ -730,7 +730,7 @@ fn draw_resize_grip(
 impl<'a> PdfViewerApp<'a> {
     pub(super) fn tick_today_timers(&mut self) {
         let now = std::time::Instant::now();
-        let (y, m, d, _, _, sec) = now_civil_hms(self.vault_data.prayer.tz_offset_min);
+        let (y, m, d, _, _, sec) = local_now_civil_hms();
         let today_ymd = format_ymd(y, m, d);
 
         if self.pomodoro_running {
@@ -814,7 +814,7 @@ impl<'a> PdfViewerApp<'a> {
         if !self.vault_unlocked || self.active_doc_kind() != super::theme::DocKind::Epub {
             return;
         }
-        let (y, m, d, _, _) = now_civil(self.vault_data.prayer.tz_offset_min);
+        let (y, m, d, _, _) = local_now_civil();
         let ymd = format_ymd(y, m, d);
         let book_key = self
             .file_path
@@ -869,7 +869,7 @@ impl<'a> PdfViewerApp<'a> {
             .and_then(|m| m.genre.clone())
             .filter(|g| !g.trim().is_empty())
             .unwrap_or_default();
-        let (y, m, d, hr, mn) = now_civil(self.vault_data.prayer.tz_offset_min);
+        let (y, m, d, hr, mn) = local_now_civil();
         self.mark_finished_modal = Some(MarkFinishedModal {
             title,
             author,
@@ -885,7 +885,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     fn compute_epub_momentum(&self) -> (u32, f32, u32, u32) {
-        let (y, m, d, _, _) = now_civil(self.vault_data.prayer.tz_offset_min);
+        let (y, m, d, _, _) = local_now_civil();
         let today_str = format_ymd(y, m, d);
         let month_prefix = format!("{y:04}-{m:02}-");
         let year_prefix = format!("{y:04}-");
@@ -2344,7 +2344,7 @@ impl<'a> PdfViewerApp<'a> {
 
         fill_rect(buffer, buf_w, buf_h, rail_w as i32, clip_top, buf_w.saturating_sub(rail_w), avail_h, pal.bg);
 
-        let (y, m, d, hr, mn, sec) = now_civil_hms(self.vault_data.prayer.tz_offset_min);
+        let (y, m, d, hr, mn, sec) = local_now_civil_hms();
         let wd = weekday_from_ymd(y, m, d);
         let today = format_ymd(y, m, d);
         let now_min = hr as u16 * 60 + mn as u16;
@@ -3082,7 +3082,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn handle_today_click(&mut self, hit: HomeHit) {
-        let (y, m, d, hr, mn) = now_civil(self.vault_data.prayer.tz_offset_min);
+        let (y, m, d, hr, mn) = local_now_civil();
         let today = format_ymd(y, m, d);
 
         if !matches!(hit, HomeHit::TodoPriorityToggle(_) | HomeHit::TodoSetPriority(_, _)) {
@@ -3100,6 +3100,7 @@ impl<'a> PdfViewerApp<'a> {
                     city_idx: ci_idx,
                     mazhab: self.vault_data.prayer.mazhab,
                     method: self.vault_data.prayer.method,
+                    dst_active: self.vault_data.prayer.dst_active,
                 });
             }
             HomeHit::WaterDelta(delta) => {
@@ -3834,7 +3835,7 @@ impl<'a> PdfViewerApp<'a> {
     fn layout_prayer_modal(&self, buf_w: u32, buf_h: u32, sf: f64) -> ((i32, i32, u32, u32), Vec<(i32, i32, u32, u32, PrayerModalHit)>) {
         let s = sf as f32;
         let mw = ((470.0 * s).round() as u32).min(buf_w.saturating_sub(32));
-        let mh = (300.0 * s).round() as u32;
+        let mh = (340.0 * s).round() as u32;
         let mx = ((buf_w.saturating_sub(mw)) / 2) as i32;
         let my = ((buf_h.saturating_sub(mh)) / 2) as i32;
         let pad = (20.0 * s).round() as i32;
@@ -3846,6 +3847,7 @@ impl<'a> PdfViewerApp<'a> {
         let y_city = y_country + (40.0 * s).round() as i32;
         let y_mazhab = y_city + (44.0 * s).round() as i32;
         let y_method = y_mazhab + (42.0 * s).round() as i32;
+        let y_dst = y_method + (38.0 * s).round() as i32;
 
         let right_edge = mx + mw as i32 - pad;
         hits.push((right_edge - arrow_w as i32 * 2 - 6, y_country, arrow_w, row_h, PrayerModalHit::CountryPrev));
@@ -3859,6 +3861,9 @@ impl<'a> PdfViewerApp<'a> {
 
         hits.push((right_edge - arrow_w as i32 * 2 - 6, y_method, arrow_w, row_h, PrayerModalHit::MethodPrev));
         hits.push((right_edge - arrow_w as i32, y_method, arrow_w, row_h, PrayerModalHit::MethodNext));
+
+        let dst_w = (mw as i32 - pad * 2).max(120) as u32;
+        hits.push((mx + pad, y_dst, dst_w, row_h, PrayerModalHit::ToggleDst));
 
         let btn_y = my + mh as i32 - pad - (30.0 * s).round() as i32;
         hits.push((mx + pad, btn_y, (90.0 * s).round() as u32, (30.0 * s).round() as u32, PrayerModalHit::Close));
@@ -3893,27 +3898,30 @@ impl<'a> PdfViewerApp<'a> {
         let y_city = y_country + (40.0 * s).round() as i32;
         let y_mazhab = y_city + (44.0 * s).round() as i32;
         let y_method = y_mazhab + (42.0 * s).round() as i32;
+        let y_dst = y_method + (38.0 * s).round() as i32;
 
         draw_text(buffer, buf_w, buf_h, mx + pad, y_country + (6.0 * s).round() as i32, &format!("Country: {country}"), sub_sz, theme.text_primary, false);
         draw_text(buffer, buf_w, buf_h, mx + pad, y_city + (6.0 * s).round() as i32, &format!("City: {}", preset.city), sub_sz, theme.text_primary, false);
         draw_text(buffer, buf_w, buf_h, mx + pad, y_method + (6.0 * s).round() as i32, &format!("Method: {}", pm.method.label()), sub_sz, theme.text_primary, false);
 
+        let eff_tz = preset.tz_offset_min + if pm.dst_active { 60 } else { 0 };
         let confirm = format!(
-            "Location: {}, {} ({:.2}°, {:.2}° · {})",
+            "Location: {}, {} ({:.2}°, {:.2}° · {}{})",
             preset.city,
             preset.country,
             preset.lat,
             preset.lon,
-            format_tz_offset(preset.tz_offset_min)
+            format_tz_offset(eff_tz),
+            if pm.dst_active { " DST" } else { "" },
         );
-        draw_text_clipped(buffer, buf_w, buf_h, mx + pad, y_method + (36.0 * s).round() as i32, mx + mw as i32 - pad, &confirm, (10.5 * s).max(9.5), theme.accent, true);
+        draw_text_clipped(buffer, buf_w, buf_h, mx + pad, y_dst + (36.0 * s).round() as i32, mx + mw as i32 - pad, &confirm, (10.5 * s).max(9.5), theme.accent, true);
 
         let ic_sz = (12.0 * s).round() as u32;
         for &(rx, ry, rw, rh, hit) in &hits {
             let active = matches!(
                 (hit, pm.mazhab),
                 (PrayerModalHit::MazhabShafi, Mazhab::Shafi) | (PrayerModalHit::MazhabHanafi, Mazhab::Hanafi)
-            );
+            ) || (hit == PrayerModalHit::ToggleDst && pm.dst_active);
             let is_save = hit == PrayerModalHit::Save;
             let bg = if is_save || active { theme.accent } else { theme.surface_elevated };
             let fg = if is_save || active { theme.text_on_accent } else { theme.text_primary };
@@ -3930,6 +3938,13 @@ impl<'a> PdfViewerApp<'a> {
                     let lbl = match hit {
                         PrayerModalHit::MazhabShafi => "Shafi / Standard",
                         PrayerModalHit::MazhabHanafi => "Hanafi",
+                        PrayerModalHit::ToggleDst => {
+                            if pm.dst_active {
+                                "Daylight Saving (DST +1h): ON"
+                            } else {
+                                "Daylight Saving (DST +1h): OFF"
+                            }
+                        }
                         PrayerModalHit::Save => "Save",
                         _ => "Cancel",
                     };
@@ -3984,6 +3999,9 @@ impl<'a> PdfViewerApp<'a> {
                 let idx = CalcMethod::ALL.iter().position(|&m| m == pm.method).unwrap_or(0);
                 pm.method = CalcMethod::ALL[(idx + 1) % CalcMethod::ALL.len()];
             }
+            PrayerModalHit::ToggleDst => {
+                pm.dst_active = !pm.dst_active;
+            }
             PrayerModalHit::Save => {
                 let cities = cities_for_country(countries[pm.country_idx]);
                 let preset = cities[pm.city_idx % cities.len()];
@@ -3992,6 +4010,7 @@ impl<'a> PdfViewerApp<'a> {
                 self.vault_data.prayer.lat = preset.lat;
                 self.vault_data.prayer.lon = preset.lon;
                 self.vault_data.prayer.tz_offset_min = preset.tz_offset_min;
+                self.vault_data.prayer.dst_active = pm.dst_active;
                 self.vault_data.prayer.mazhab = pm.mazhab;
                 self.vault_data.prayer.method = pm.method;
                 self.prayer_modal = None;
@@ -4194,7 +4213,7 @@ impl<'a> PdfViewerApp<'a> {
                     return;
                 }
                 if let Some(mf) = self.mark_finished_modal.take() {
-                    let (y, m, d, hr, mn) = now_civil(self.vault_data.prayer.tz_offset_min);
+                    let (y, m, d, hr, mn) = local_now_civil();
                     let f_date = if parse_ymd(mf.finish_date.trim()).is_some() {
                         mf.finish_date.trim().to_string()
                     } else {
@@ -4343,7 +4362,7 @@ mod tests {
         app.showing_today_tab = true;
         app.vault_unlocked = true;
         app.vault_stealth_hidden = false;
-        let (y, m, d, _, _) = now_civil(app.vault_data.prayer.tz_offset_min);
+        let (y, m, d, _, _) = local_now_civil();
         let today = format_ymd(y, m, d);
 
         app.vault_data.todos = vec![
@@ -4423,7 +4442,7 @@ mod tests {
         let mut app = PdfViewerApp::new(&engine, None).expect("app");
         app.showing_today_tab = true;
         app.vault_unlocked = true;
-        let (y, m, d, _, _) = now_civil(app.vault_data.prayer.tz_offset_min);
+        let (y, m, d, _, _) = local_now_civil();
         let today = format_ymd(y, m, d);
 
         // 0. 720p @ 100% zoom fits without vertical scrolling & Calendar tiles never overlap footer

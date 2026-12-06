@@ -16,6 +16,7 @@ pub(super) enum PendingCloseAction {
     CloseTabsToRight(usize),
     CloseAllTabs,
     ExitApp,
+    ReloadActiveMarkdown { external_change: bool },
 }
 
 #[derive(Clone, Debug)]
@@ -101,6 +102,13 @@ impl<'a> PdfViewerApp<'a> {
             PendingCloseAction::CloseOtherTabs(keep) => (0..tab_count).filter(|&i| i != keep).collect(),
             PendingCloseAction::CloseTabsToRight(anchor) => ((anchor + 1)..tab_count).collect(),
             PendingCloseAction::CloseAllTabs | PendingCloseAction::ExitApp => (0..tab_count).collect(),
+            PendingCloseAction::ReloadActiveMarkdown { .. } => {
+                if self.active_tab < tab_count {
+                    vec![self.active_tab]
+                } else {
+                    vec![]
+                }
+            }
         };
         for idx in check_indices {
             let is_dirty = if idx == self.active_tab {
@@ -162,6 +170,9 @@ impl<'a> PdfViewerApp<'a> {
                 self.stop_single_instance_listener();
                 self.pending_app_exit = true;
                 self.request_redraw();
+            }
+            PendingCloseAction::ReloadActiveMarkdown { .. } => {
+                self.reload_active_markdown(true);
             }
         }
     }
@@ -229,18 +240,37 @@ impl<'a> PdfViewerApp<'a> {
         fill_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, rad, theme.surface_bg);
         stroke_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, rad, theme.border_subtle);
 
-        let title = if st.dirty_titles.len() == 1 {
-            "Save changes before closing?"
-        } else {
-            "Save changes to modified tabs?"
+        let (title, subtitle, cancel_lbl, discard_lbl, save_lbl) = match st.action {
+            PendingCloseAction::ReloadActiveMarkdown { external_change: false } => (
+                "Reload file from disk?",
+                "Reloading will discard your unsaved edits:",
+                "Cancel",
+                "Reload",
+                "Save First",
+            ),
+            PendingCloseAction::ReloadActiveMarkdown { external_change: true } => (
+                "File changed on disk",
+                "Modified externally while you have unsaved edits:",
+                "Keep Mine",
+                "Reload Disk",
+                "Save Mine",
+            ),
+            _ if st.dirty_titles.len() == 1 => (
+                "Save changes before closing?",
+                "Your edits will be lost if you close without saving:",
+                "Cancel",
+                "Discard",
+                "Save",
+            ),
+            _ => (
+                "Save changes to modified tabs?",
+                "The following tabs have unsaved changes:",
+                "Cancel",
+                "Discard",
+                "Save All",
+            ),
         };
         draw_text(buffer, buf_w, buf_h, mx + pad, my + pad, title, title_sz, theme.text_primary, true);
-
-        let subtitle = if st.dirty_titles.len() == 1 {
-            "Your edits will be lost if you close without saving:"
-        } else {
-            "The following tabs have unsaved changes:"
-        };
         draw_text(buffer, buf_w, buf_h, mx + pad, my + pad + (26.0 * s).round() as i32, subtitle, body_sz, theme.text_secondary, false);
 
         let mut ly = my + pad + (50.0 * s).round() as i32;
@@ -262,22 +292,21 @@ impl<'a> PdfViewerApp<'a> {
                 UnsavedChangesHit::Cancel => {
                     fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, btn_rad, if hov { theme.hover_bg } else { theme.surface_elevated });
                     stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, btn_rad, theme.border_subtle);
-                    let tw = measure_text("Cancel", body_sz, false);
-                    draw_text_vcenter(buffer, buf_w, buf_h, bx + ((bw as f32 - tw) * 0.5).round() as i32, by, bh, bx + bw as i32, "Cancel", body_sz, theme.text_primary, false);
+                    let tw = measure_text(cancel_lbl, body_sz, false);
+                    draw_text_vcenter(buffer, buf_w, buf_h, bx + ((bw as f32 - tw) * 0.5).round() as i32, by, bh, bx + bw as i32, cancel_lbl, body_sz, theme.text_primary, false);
                 }
                 UnsavedChangesHit::Discard => {
                     let bg = if hov { theme.danger } else { theme.danger_soft_bg };
                     let fg = if hov { theme.text_on_accent } else { theme.danger };
                     fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, btn_rad, bg);
                     stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, btn_rad, theme.danger);
-                    let tw = measure_text("Discard", body_sz, true);
-                    draw_text_vcenter(buffer, buf_w, buf_h, bx + ((bw as f32 - tw) * 0.5).round() as i32, by, bh, bx + bw as i32, "Discard", body_sz, fg, true);
+                    let tw = measure_text(discard_lbl, body_sz, true);
+                    draw_text_vcenter(buffer, buf_w, buf_h, bx + ((bw as f32 - tw) * 0.5).round() as i32, by, bh, bx + bw as i32, discard_lbl, body_sz, fg, true);
                 }
                 UnsavedChangesHit::Save => {
-                    let lbl = if st.dirty_titles.len() > 1 { "Save All" } else { "Save" };
                     fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, btn_rad, if hov { theme.accent_hover } else { theme.accent });
-                    let tw = measure_text(lbl, body_sz, true);
-                    draw_text_vcenter(buffer, buf_w, buf_h, bx + ((bw as f32 - tw) * 0.5).round() as i32, by, bh, bx + bw as i32, lbl, body_sz, theme.text_on_accent, true);
+                    let tw = measure_text(save_lbl, body_sz, true);
+                    draw_text_vcenter(buffer, buf_w, buf_h, bx + ((bw as f32 - tw) * 0.5).round() as i32, by, bh, bx + bw as i32, save_lbl, body_sz, theme.text_on_accent, true);
                 }
                 UnsavedChangesHit::InsideModal => {}
             }
@@ -330,20 +359,25 @@ impl<'a> PdfViewerApp<'a> {
                     if idx != self.active_tab {
                         self.switch_to_tab(idx);
                     }
-                    let target = self.file_path.clone();
-                    let ok = if target.as_os_str().is_empty() || !target.exists() {
-                        if let Some(save_path) = rfd::FileDialog::new()
-                            .set_title("Save Modified PDF")
-                            .add_filter("PDF Document", &["pdf"])
-                            .set_file_name(self.filename_display())
-                            .save_file()
-                        {
-                            self.save_active_doc_to(save_path)
-                        } else {
-                            false
-                        }
+                    let ok = if self.is_markdown_tab() {
+                        self.save_active_markdown();
+                        !self.has_unsaved_edits
                     } else {
-                        self.save_active_doc_to(target)
+                        let target = self.file_path.clone();
+                        if target.as_os_str().is_empty() || !target.exists() {
+                            if let Some(save_path) = rfd::FileDialog::new()
+                                .set_title("Save Modified PDF")
+                                .add_filter("PDF Document", &["pdf"])
+                                .set_file_name(self.filename_display())
+                                .save_file()
+                            {
+                                self.save_active_doc_to(save_path)
+                            } else {
+                                false
+                            }
+                        } else {
+                            self.save_active_doc_to(target)
+                        }
                     };
                     if !ok {
                         all_saved = false;
@@ -354,9 +388,14 @@ impl<'a> PdfViewerApp<'a> {
                     if prev_active < self.tabs.len() && prev_active != self.active_tab {
                         self.switch_to_tab(prev_active);
                     }
-                    self.execute_close_action_confirmed(st.action);
+                    if !matches!(
+                        st.action,
+                        PendingCloseAction::ReloadActiveMarkdown { external_change: true }
+                    ) {
+                        self.execute_close_action_confirmed(st.action);
+                    }
                 } else {
-                    self.status_notice = Some("Close cancelled — unsaved changes were kept open".to_string());
+                    self.status_notice = Some("Action cancelled — unsaved changes were kept open".to_string());
                     self.update_title_bar();
                     self.request_redraw();
                 }

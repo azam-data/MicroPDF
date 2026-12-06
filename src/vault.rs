@@ -123,6 +123,7 @@ pub struct PrayerConfig {
     pub lat: f64,
     pub lon: f64,
     pub tz_offset_min: i32,
+    pub dst_active: bool,
     pub method: CalcMethod,
     pub mazhab: Mazhab,
 }
@@ -135,6 +136,7 @@ impl Default for PrayerConfig {
             lat: 23.8103,
             lon: 90.4125,
             tz_offset_min: 360,
+            dst_active: false,
             method: CalcMethod::Karachi,
             mazhab: Mazhab::Hanafi,
         }
@@ -213,6 +215,7 @@ pub struct FinishedEpub {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct VaultData {
+    pub revision: u64,
     pub todos: Vec<TodoItem>,
     pub scratchpad: String,
     pub scratchpad_history: BTreeMap<String, String>,
@@ -235,6 +238,7 @@ pub struct VaultData {
 impl Default for VaultData {
     fn default() -> Self {
         Self {
+            revision: 0,
             todos: Vec::new(),
             scratchpad: String::new(),
             scratchpad_history: BTreeMap::new(),
@@ -373,7 +377,7 @@ pub fn decrypt_vault(raw: &[u8], password: &str) -> Result<(VaultData, VaultKey)
     let m_cost_kib = u32::from_le_bytes(raw[9..13].try_into().unwrap());
     let t_cost = u32::from_le_bytes(raw[13..17].try_into().unwrap());
     let p_cost = u32::from_le_bytes(raw[17..21].try_into().unwrap());
-    if !(4096..=524_288).contains(&m_cost_kib) || !(1..=16).contains(&t_cost) || !(1..=16).contains(&p_cost) {
+    if !(4096..=131_072).contains(&m_cost_kib) || !(1..=4).contains(&t_cost) || !(1..=4).contains(&p_cost) {
         bail!("Vault Argon2id parameters out of safe bounds");
     }
     let salt: [u8; SALT_LEN] = raw[21..37].try_into().unwrap();
@@ -415,12 +419,8 @@ pub fn save_vault_to_path(path: &Path, data: &VaultData, key: &VaultKey) -> Resu
         }
     }
     let bytes = encrypt_vault(data, key)?;
-    let tmp = path.with_extension("enc.tmp");
-    std::fs::write(&tmp, &bytes).with_context(|| format!("Failed to write temp vault {:?}", tmp))?;
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("Failed to replace vault {:?}", path));
-    }
+    crate::engine::PdfEngine::write_atomic(path, &bytes)
+        .with_context(|| format!("Failed to save vault {:?}", path))?;
     Ok(())
 }
 
@@ -467,10 +467,11 @@ fn unesc(s: &str) -> String {
 
 fn serialize_vault(data: &VaultData) -> String {
     let mut out = String::new();
+    out.push_str(&format!("revision={}\n", data.revision));
     out.push_str(&format!("water_goal={}\n", data.water_goal));
     out.push_str(&format!("yearly_book_target={}\n", data.yearly_book_target));
     out.push_str(&format!(
-        "prayer={}|{}|{:.6}|{:.6}|{}|{}|{}\n",
+        "prayer={}|{}|{:.6}|{:.6}|{}|{}|{}|{}\n",
         esc(&data.prayer.country),
         esc(&data.prayer.city),
         data.prayer.lat,
@@ -478,6 +479,7 @@ fn serialize_vault(data: &VaultData) -> String {
         data.prayer.tz_offset_min,
         data.prayer.method.to_code(),
         data.prayer.mazhab.to_code(),
+        u8::from(data.prayer.dst_active),
     ));
     out.push_str(&format!("scratchpad={}\n", esc(&data.scratchpad)));
     out.push_str(&format!("pomodoro={}|{}\n", esc(&data.pomodoro_day), data.pomodoro_mins));
@@ -545,6 +547,11 @@ fn parse_vault(raw: &str) -> VaultData {
             continue;
         };
         match key {
+            "revision" => {
+                if let Ok(r) = val.trim().parse::<u64>() {
+                    data.revision = r;
+                }
+            }
             "water_goal" => {
                 if let Ok(g) = val.trim().parse::<u8>() {
                     data.water_goal = g.clamp(1, 24);
@@ -571,6 +578,7 @@ fn parse_vault(raw: &str) -> VaultData {
                     }
                     data.prayer.method = CalcMethod::from_code(parts[5]);
                     data.prayer.mazhab = Mazhab::from_code(parts[6]);
+                    data.prayer.dst_active = parts.get(7).is_some_and(|v| v.trim() == "1");
                 }
             }
             "scratchpad" => {

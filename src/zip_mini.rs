@@ -230,15 +230,21 @@ impl<'a> ZipReader<'a> {
         let (cd_size, cd_off) = if eocd >= 20
             && read_u32_le(data, eocd - 20)? == ZIP64_EOCD_LOCATOR_SIG
         {
-            let zip64_eocd_off = read_u64_le(data, eocd - 12)? as usize;
-            if zip64_eocd_off + 56 > data.len()
+            let zip64_eocd_off = usize::try_from(read_u64_le(data, eocd - 12)?)
+                .map_err(|_| anyhow::anyhow!("ZIP64 EOCD offset out of address range"))?;
+            let zip64_end = zip64_eocd_off
+                .checked_add(56)
+                .ok_or_else(|| anyhow::anyhow!("Invalid ZIP64 EOCD offset"))?;
+            if zip64_end > data.len()
                 || read_u32_le(data, zip64_eocd_off)? != ZIP64_EOCD_RECORD_SIG
             {
                 bail!("Invalid ZIP64 EOCD record");
             }
             (
-                read_u64_le(data, zip64_eocd_off + 40)? as usize,
-                read_u64_le(data, zip64_eocd_off + 48)? as usize,
+                usize::try_from(read_u64_le(data, zip64_eocd_off + 40)?)
+                    .map_err(|_| anyhow::anyhow!("ZIP64 CD size out of address range"))?,
+                usize::try_from(read_u64_le(data, zip64_eocd_off + 48)?)
+                    .map_err(|_| anyhow::anyhow!("ZIP64 CD offset out of address range"))?,
             )
         } else if cd_size_32 == u32::MAX || cd_off_32 == u32::MAX {
             bail!("ZIP64 sentinel without ZIP64 EOCD locator");
@@ -280,12 +286,18 @@ impl<'a> ZipReader<'a> {
 
         let lh = usize::try_from(meta.local_header_offset)
             .map_err(|_| anyhow::anyhow!("ZIP offset out of address range for {norm}"))?;
-        if lh + 30 > self.data.len() || read_u32_le(self.data, lh)? != LOCAL_FILE_HEADER_SIG {
+        let lh_end = lh
+            .checked_add(30)
+            .ok_or_else(|| anyhow::anyhow!("ZIP local header offset overflow for {norm}"))?;
+        if lh_end > self.data.len() || read_u32_le(self.data, lh)? != LOCAL_FILE_HEADER_SIG {
             bail!("Invalid ZIP local file header for {norm}");
         }
         let name_len = read_u16_le(self.data, lh + 26)? as usize;
         let extra_len = read_u16_le(self.data, lh + 28)? as usize;
-        let data_start = lh + 30 + name_len + extra_len;
+        let data_start = lh_end
+            .checked_add(name_len)
+            .and_then(|v| v.checked_add(extra_len))
+            .ok_or_else(|| anyhow::anyhow!("ZIP header offset overflow for {norm}"))?;
         let comp_sz = usize::try_from(meta.comp_size)
             .map_err(|_| anyhow::anyhow!("ZIP entry compressed size too large for {norm}"))?;
         let data_end = data_start
@@ -341,7 +353,10 @@ impl ZipFileReader {
             && read_u32_le(&tail, eocd - 20)? == ZIP64_EOCD_LOCATOR_SIG
         {
             let zip64_eocd_off = read_u64_le(&tail, eocd - 12)?;
-            if zip64_eocd_off + 56 > file_len {
+            let zip64_end = zip64_eocd_off
+                .checked_add(56)
+                .ok_or_else(|| anyhow::anyhow!("Invalid ZIP64 EOCD offset"))?;
+            if zip64_end > file_len {
                 bail!("ZIP64 EOCD record extends past end of file");
             }
             file.seek(SeekFrom::Start(zip64_eocd_off))?;
@@ -398,7 +413,10 @@ impl ZipFileReader {
             .ok_or_else(|| anyhow::anyhow!("ZIP entry not found: {norm}"))?;
 
         let lh = meta.local_header_offset;
-        if lh + 30 > self.file_len {
+        let lh_end = lh
+            .checked_add(30)
+            .ok_or_else(|| anyhow::anyhow!("ZIP local header offset overflow for {norm}"))?;
+        if lh_end > self.file_len {
             bail!("ZIP local file header truncated for {norm}");
         }
         self.file.seek(SeekFrom::Start(lh))?;

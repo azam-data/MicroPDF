@@ -679,7 +679,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             ),
             GuideBlock::Step {
                 number: 1,
-                text: "Whenever you want to open Today, choose Help -> Open Today View / Password... (create a password on first use, or enter your password later). If a wrong password is entered or cancelled, MicroPDF silently keeps the Today tab hidden.",
+                text: "Whenever you want to open Today, choose Help -> Open Today View / Password... (create a password of at least 6 characters on first use — forgotten passwords cannot be recovered). By default, an incorrect password shows an error so you can retry; turn on the optional 'Stealth mode' checkbox in Setup or Manage Password if you prefer MicroPDF to silently close and keep Today hidden on a wrong password.",
             },
             GuideBlock::Step {
                 number: 2,
@@ -687,7 +687,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 3,
-                text: "Click the gear button on the Prayer & Sun strip to choose your Country, City, Calculation Method, and Mazhab (Shafi / Standard or Hanafi) for offline 5-time Salah and Sunrise/Sunset times.",
+                text: "Click the gear button on the Prayer & Sun strip to choose your Country, City, Calculation Method, Mazhab (Shafi / Standard or Hanafi), and Daylight Saving (DST +1h) toggle for offline 5-time Salah and Sunrise/Sunset times.",
             },
             GuideBlock::Heading("2. Dual Landing Page & Ampara Reader"),
             GuideBlock::Step {

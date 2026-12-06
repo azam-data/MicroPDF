@@ -3,7 +3,7 @@
 //! (Unified top control bar, collapsible/resizable Arabic Mushaf hero card,
 //! side-by-side resizable Translation & Tafsir panes with per-ayah cards, and Bookmark Library).
 
-use crate::prayer_times::now_civil;
+use crate::prayer_times::local_now_civil;
 use crate::quran_data::{
     daily_surah_num, load_ampara_surahs, surah_revelation_and_page, to_arabic_digits, QuranSurah,
 };
@@ -412,7 +412,7 @@ impl<'a> PdfViewerApp<'a> {
         }
         self.quran_surahs = load_ampara_surahs();
         if self.quran_active_surah == 0 {
-            let (y, m, d, _, _) = now_civil(self.vault_data.prayer.tz_offset_min);
+            let (y, m, d, _, _) = local_now_civil();
             self.quran_active_surah = daily_surah_num(y, m, d, &self.quran_surahs);
         }
     }
@@ -435,7 +435,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     fn daily_pick_num(&self) -> u8 {
-        let (y, m, d, _, _) = now_civil(self.vault_data.prayer.tz_offset_min);
+        let (y, m, d, _, _) = local_now_civil();
         daily_surah_num(y, m, d, &self.quran_surahs)
     }
 
