@@ -560,7 +560,8 @@ impl std::fmt::Display for PasswordRequiredError {
 impl std::error::Error for PasswordRequiredError {}
 
 pub struct PdfEngine {
-    pub pdfium: Pdfium,
+    pdfium: Option<Pdfium>,
+    init_error: Option<String>,
 }
 
 /// The open PDF file that PDFium reads blocks from on demand (see `load_pdf_with_password`).
@@ -680,7 +681,50 @@ impl PdfEngine {
     pub fn new() -> Result<Self> {
         let bindings = Self::bind_pdfium()?;
         Ok(Self {
-            pdfium: Pdfium::new(bindings),
+            pdfium: Some(Pdfium::new(bindings)),
+            init_error: None,
+        })
+    }
+
+    /// Initializes PDFium if available, or returns a degraded engine that still allows opening
+    /// Markdown, LaTeX, EPUB, Word, CBZ, Today, and Quran without PDFium (M5).
+    pub fn new_optional() -> Self {
+        match Self::bind_pdfium() {
+            Ok(bindings) => Self {
+                pdfium: Some(Pdfium::new(bindings)),
+                init_error: None,
+            },
+            Err(e) => Self {
+                pdfium: None,
+                init_error: Some(e.to_string()),
+            },
+        }
+    }
+
+    /// Creates a `PdfEngine` without loading PDFium (used for degraded mode and unit tests).
+    #[cfg(test)]
+    pub fn new_without_pdfium(reason: impl Into<String>) -> Self {
+        Self {
+            pdfium: None,
+            init_error: Some(reason.into()),
+        }
+    }
+
+    pub fn has_pdfium(&self) -> bool {
+        self.pdfium.is_some()
+    }
+
+    pub fn pdfium_error(&self) -> Option<&str> {
+        self.init_error.as_deref()
+    }
+
+    pub fn pdfium(&self) -> Result<&Pdfium> {
+        self.pdfium.as_ref().ok_or_else(|| {
+            let detail = self
+                .init_error
+                .as_deref()
+                .unwrap_or("Place pdfium.dll (Windows) or libpdfium.dylib/.so next to MicroPDF.");
+            anyhow::anyhow!("PDFium library is not loaded — PDF operations are unavailable. {detail}")
         })
     }
 
@@ -778,7 +822,7 @@ impl PdfEngine {
                 .with_context(|| format!("FS Error seeking {:?}", resolved_path))?;
             let reader = ChangeGuardedFile::new(file, &resolved_path)
                 .with_context(|| format!("FS Error reading metadata {:?}", resolved_path))?;
-            match self.pdfium.load_pdf_from_reader(reader, None) {
+            match self.pdfium()?.load_pdf_from_reader(reader, None) {
                 Ok(doc) => return Ok(doc),
                 Err(PdfiumError::PdfiumLibraryInternalError(
                     PdfiumInternalError::PasswordError,
@@ -828,7 +872,7 @@ impl PdfEngine {
         bytes: Vec<u8>,
         password: Option<&str>,
     ) -> Result<PdfDocument<'a>> {
-        match self.pdfium.load_pdf_from_byte_vec(bytes, password) {
+        match self.pdfium()?.load_pdf_from_byte_vec(bytes, password) {
             Ok(doc) => Ok(doc),
             Err(PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError)) => {
                 Err(anyhow::Error::new(PasswordRequiredError))
@@ -863,7 +907,7 @@ impl PdfEngine {
         include_annotations: bool,
     ) -> Result<PdfDocument<'e>> {
         let mut copy = self
-            .pdfium
+            .pdfium()?
             .create_new_pdf()
             .context("Failed to create a copy of a form page")?;
         copy.pages_mut()
@@ -2103,7 +2147,7 @@ impl PdfEngine {
     /// Generate a sample multi-page test PDF (`create_sample_pdf(output_path, num_pages)`)
     pub fn create_sample_pdf<P: AsRef<Path>>(&self, output_path: P, num_pages: u16) -> Result<()> {
         let mut doc = self
-            .pdfium
+            .pdfium()?
             .create_new_pdf()
             .context("Failed to create new PDF document")?;
 
@@ -3480,7 +3524,7 @@ impl PdfEngine {
         }
 
         // Copy `from_index` into a temporary 1-page document, delete `from_index`, then import at `to_index`
-        let mut temp_doc = self.pdfium.create_new_pdf()?;
+        let mut temp_doc = self.pdfium()?.create_new_pdf()?;
         temp_doc
             .pages_mut()
             .copy_page_from_document(doc, from_index, 0)
@@ -3571,7 +3615,7 @@ impl PdfEngine {
         output_path: P,
     ) -> Result<u16> {
         let mut dest_doc = self
-            .pdfium
+            .pdfium()?
             .create_new_pdf()
             .context("Failed to create destination PDF for split/extraction")?;
 
@@ -3744,7 +3788,7 @@ impl PdfEngine {
             .load_pdf_file(input_path.as_ref())
             .context("Failed to load source PDF for extraction")?;
         let mut dest_doc = self
-            .pdfium
+            .pdfium()?
             .create_new_pdf()
             .context("Failed to create destination PDF for extraction")?;
 
@@ -3807,7 +3851,7 @@ impl PdfEngine {
                 continue;
             }
             let mut single = self
-                .pdfium
+                .pdfium()?
                 .create_new_pdf()
                 .context("Failed to create single-page destination PDF")?;
             single
@@ -3933,7 +3977,7 @@ impl PdfEngine {
         // Try lopdf structural pruning + deflate stream compression on raw_bytes
         if let Ok(lopdf_out) = Self::compress_pdf(&raw_bytes) {
             if !lopdf_out.is_empty() && lopdf_out.len() < best_bytes.len() {
-                if self.pdfium.load_pdf_from_byte_vec(lopdf_out.clone(), None).is_ok() {
+                if self.pdfium()?.load_pdf_from_byte_vec(lopdf_out.clone(), None).is_ok() {
                     best_bytes = lopdf_out;
                 }
             }
@@ -4065,7 +4109,7 @@ impl PdfEngine {
             anyhow::bail!("No PDF files provided to combine");
         }
         let mut combined_doc = self
-            .pdfium
+            .pdfium()?
             .create_new_pdf()
             .context("Failed to create combined PDF document")?;
 
@@ -4094,7 +4138,7 @@ impl PdfEngine {
             anyhow::bail!("No PDF files queued to combine");
         }
         let mut combined_doc = self
-            .pdfium
+            .pdfium()?
             .create_new_pdf()
             .context("Failed to create combined PDF document")?;
 
@@ -5820,7 +5864,7 @@ mod tests {
         assert!(!compressed_bytes.is_empty());
         assert!(new_len <= orig_len);
         let compressed_doc = engine
-            .pdfium
+            .pdfium()?
             .load_pdf_from_byte_vec(compressed_bytes, None)?;
         assert_eq!(compressed_doc.pages().len(), 10);
 
@@ -5912,7 +5956,7 @@ mod tests {
         let engine = PdfEngine::new()?;
 
         let src = {
-            let mut doc = engine.pdfium.create_new_pdf()?;
+            let mut doc = engine.pdfium()?.create_new_pdf()?;
             let font = doc.fonts_mut().helvetica();
             let mut page = doc.pages_mut().create_page_at_end(PdfPagePaperSize::a4())?;
             let mut t = PdfPageTextObject::new(&doc, SECRET, font, PdfPoints::new(14.0))?;

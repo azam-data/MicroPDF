@@ -3532,7 +3532,7 @@ impl<'a> PdfViewerApp<'a> {
         opts.clean_scans = clean_scans;
 
         let preview_bytes_res: anyhow::Result<Vec<u8>> = (|| {
-            let mut temp_doc = self.engine.pdfium.create_new_pdf()?;
+            let mut temp_doc = self.engine.pdfium()?.create_new_pdf()?;
             temp_doc
                 .pages_mut()
                 .copy_page_from_document(doc, page_idx, 0)?;

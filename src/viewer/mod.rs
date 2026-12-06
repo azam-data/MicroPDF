@@ -228,7 +228,7 @@ mod tests {
         // Check 1: Scanned PDF redaction -> black under box, intact outside, no leftover .micropdf-tmp
         let scanned_path = tmp.join("phase0_scanned_check.pdf");
         {
-            let mut doc = engine.pdfium.create_new_pdf()?;
+            let mut doc = engine.pdfium()?.create_new_pdf()?;
             let mut page = doc.pages_mut().create_page_at_end(PdfPagePaperSize::a4())?;
             let scan_img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
                 300,
@@ -3604,7 +3604,7 @@ By probing image headers during layout and decoding visible figures into a bound
             "Quarterly Engineering Report",
         );
         crate::markdown_pdf::export_markdown_to_pdf(
-            &engine.pdfium,
+            engine.pdfium().expect("pdfium"),
             &pdf_md,
             &pdf_path,
             crate::markdown_pdf::MdPdfPageSize::Letter,
@@ -4114,14 +4114,14 @@ By probing image headers during layout and decoding visible figures into a bound
             std::fs::write(&epub_path, ezw.finish()).unwrap();
 
             crate::markdown_pdf::export_markdown_to_pdf(
-                &engine.pdfium,
+                engine.pdfium().expect("pdfium"),
                 &docx_src_md,
                 &pdf_path,
                 crate::markdown_pdf::MdPdfPageSize::A4,
             )
             .expect("create sample pdf");
             crate::markdown_pdf::export_markdown_to_pdf(
-                &engine.pdfium,
+                engine.pdfium().expect("pdfium"),
                 &parsed_docx,
                 &docx_export_pdf,
                 crate::markdown_pdf::MdPdfPageSize::A4,
@@ -4316,7 +4316,7 @@ By probing image headers during layout and decoding visible figures into a bound
         let md_parsed = crate::markdown::parse_markdown(md_text, "MultiLine");
         let multi_pdf = tmp.join("multiline.pdf");
         crate::markdown_pdf::export_markdown_to_pdf(
-            &engine.pdfium,
+            engine.pdfium().expect("pdfium"),
             &md_parsed,
             &multi_pdf,
             crate::markdown_pdf::MdPdfPageSize::A4,
@@ -4930,6 +4930,76 @@ By probing image headers during layout and decoding visible figures into a bound
             "Expected failure notice, got {:?}",
             app3.status_notice
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn test_m5_non_pdf_viewer_works_without_pdfium() -> Result<()> {
+        let engine = PdfEngine::new_without_pdfium("simulated missing pdfium");
+        assert!(!engine.has_pdfium());
+        assert!(engine.pdfium().is_err());
+
+        let dir = std::env::temp_dir().join(format!("micropdf_m5_nopdfium_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+
+        let md_path = dir.join("note.md");
+        let tex_path = dir.join("paper.tex");
+        let epub_path = dir.join("book.epub");
+        let docx_path = dir.join("doc.docx");
+        let cbz_path = dir.join("comic.cbz");
+        let fake_pdf_path = dir.join("missing_engine.pdf");
+
+        std::fs::write(&md_path, "# Hello\n\nNo PDFium needed.\n")?;
+        std::fs::write(&tex_path, "\\section{Intro}\nPure Rust LaTeX.\n")?;
+        let parsed_md = crate::markdown::parse_markdown("# Book\n\nChapter 1.", "Book");
+        crate::epub_export::export_markdown_doc_to_epub(&parsed_md, &epub_path)?;
+        crate::markdown_docx::export_markdown_to_docx(&parsed_md, &docx_path)?;
+
+        let img = image::RgbaImage::from_pixel(16, 16, image::Rgba([40, 120, 220, 255]));
+        let mut png_bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)?;
+        let mut zw = crate::zip_mini::ZipWriter::new();
+        zw.add_stored("01.png", &png_bytes);
+        std::fs::write(&cbz_path, zw.finish())?;
+        std::fs::write(&fake_pdf_path, b"%PDF-1.4\n%%EOF\n")?;
+
+        let mut app = PdfViewerApp::new(&engine, None)?;
+        assert!(
+            app.status_notice
+                .as_deref()
+                .is_some_and(|s| s.contains("PDFium")),
+            "Expected degraded-mode notice when PDFium is absent, got {:?}",
+            app.status_notice
+        );
+
+        app.open_document_in_new_tab(md_path)?;
+        app.open_document_in_new_tab(tex_path)?;
+        app.open_document_in_new_tab(epub_path)?;
+        app.open_document_in_new_tab(docx_path)?;
+        app.open_document_in_new_tab(cbz_path)?;
+        assert_eq!(app.tabs.len(), 5, "All 5 non-PDF formats must open without PDFium");
+
+        // Render frames in both Light and Dark themes without PDFium.
+        let (w, h) = (800u32, 600u32);
+        let mut fb = vec![0u32; (w * h) as usize];
+        app.ui_theme_mode = super::theme::UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = super::theme::UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        // Attempting to open a PDF fails gracefully with a clear PDFium error.
+        let pdf_err = app
+            .open_document_in_new_tab(fake_pdf_path)
+            .expect_err("Opening a PDF without PDFium must return a clean error");
+        assert!(
+            pdf_err.to_string().contains("PDFium"),
+            "Unexpected error message: {pdf_err}"
+        );
+        assert_eq!(app.tabs.len(), 5, "Failed PDF open must not add or corrupt existing tabs");
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())

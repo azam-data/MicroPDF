@@ -1411,7 +1411,7 @@ mod tests {
         }
         let jpg = encode_jpeg(image::DynamicImage::ImageRgb8(img), 90)?;
 
-        let mut doc = engine.pdfium.create_new_pdf()?;
+        let mut doc = engine.pdfium()?.create_new_pdf()?;
         let font = doc.fonts_mut().helvetica();
         let mut page = doc.pages_mut().create_page_at_end(PdfPagePaperSize::a4())?;
         let mut io = PdfPageImageObject::new_from_jpeg_reader(&doc, Cursor::new(jpg))?;
@@ -1500,7 +1500,7 @@ mod tests {
     #[test]
     fn optimize_leaves_text_only_pdf_images_alone() -> Result<()> {
         let engine = PdfEngine::new()?;
-        let mut doc = engine.pdfium.create_new_pdf()?;
+        let mut doc = engine.pdfium()?.create_new_pdf()?;
         let font = doc.fonts_mut().helvetica();
         let mut page = doc.pages_mut().create_page_at_end(PdfPagePaperSize::a4())?;
         page.objects_mut().add_text_object(PdfPageTextObject::new(&doc, "Hello", font, PdfPoints::new(12.0))?)?;
@@ -1523,7 +1523,7 @@ mod tests {
             };
         }
         let jpg = encode_jpeg(image::DynamicImage::ImageRgb8(photo), 90)?;
-        let mut doc = engine.pdfium.create_new_pdf()?;
+        let mut doc = engine.pdfium()?.create_new_pdf()?;
         let mut page = doc.pages_mut().create_page_at_end(PdfPagePaperSize::a4())?;
         let mut io = PdfPageImageObject::new_from_jpeg_reader(&doc, Cursor::new(jpg))?;
         io.scale(300.0, 200.0)?;

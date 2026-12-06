@@ -442,7 +442,7 @@ impl<'a> PdfViewerApp<'a> {
         let shift_x = -(cx0 * sx);
         let shift_y = -((page_h_pts - cy1).max(0.0) * sy);
 
-        let bindings = self.engine.pdfium.bindings();
+        let bindings = self.engine.pdfium().ok()?.bindings();
         let form_copy = if crate::engine::PdfEngine::page_has_form_widgets(&page) {
             self.engine
                 .flattened_page_copy_with_opts(doc, page_idx, opts.include_annotations)

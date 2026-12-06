@@ -585,18 +585,23 @@ pub fn compute_effective_crop_box_with_scan(
                 let byte_slice: &mut [u8] = unsafe {
                     std::slice::from_raw_parts_mut(probe.as_mut_ptr() as *mut u8, probe.len() * 4)
                 };
-                unsafe {
-                    PdfBitmap::from_bytes(
-                        bw as i32,
-                        bh as i32,
-                        PdfBitmapFormat::BGRx,
-                        byte_slice,
-                        engine.pdfium.bindings(),
-                    )
-                }
-                .ok()
-                .and_then(|mut bmp| page.render_into_bitmap_with_config(&mut bmp, &cfg).ok())
-                .is_some()
+                engine
+                    .pdfium()
+                    .ok()
+                    .and_then(|p| {
+                        unsafe {
+                            PdfBitmap::from_bytes(
+                                bw as i32,
+                                bh as i32,
+                                PdfBitmapFormat::BGRx,
+                                byte_slice,
+                                p.bindings(),
+                            )
+                        }
+                        .ok()
+                    })
+                    .and_then(|mut bmp| page.render_into_bitmap_with_config(&mut bmp, &cfg).ok())
+                    .is_some()
             };
             if rendered_ok {
                 return compute_effective_crop_box(
@@ -690,7 +695,7 @@ where
     let shift_x = -(crop_x0 * sx);
     let top_trim_pts = (page_h_pts - crop_y1).max(0.0);
     let shift_y_base = -(top_trim_pts * sy);
-    let bindings = engine.pdfium.bindings();
+    let bindings = engine.pdfium()?.bindings();
 
     for (strip_y, strip_h) in strip_bands(placement.render_h, strip_rows) {
         let pixel_count = render_w as usize * strip_h as usize;
@@ -965,7 +970,7 @@ pub fn write_pages_to_temp_pdf(
         None
     } else {
         let mut dest = engine
-            .pdfium
+            .pdfium()?
             .create_new_pdf()
             .context("Failed to create temporary print PDF")?;
         for &src_idx in page_indices {
@@ -1019,7 +1024,7 @@ pub fn write_optional_pages_to_temp_pdf(
 
     remove_stale_print_temp_files(dir);
     let mut dest = engine
-        .pdfium
+        .pdfium()?
         .create_new_pdf()
         .context("Failed to create temporary print PDF")?;
 
@@ -3204,7 +3209,7 @@ mod tests {
         const INFO_SECRET: &str = "INFOSECRET77";
         let engine = PdfEngine::new()?;
         let src = {
-            let mut doc = engine.pdfium.create_new_pdf()?;
+            let mut doc = engine.pdfium()?.create_new_pdf()?;
             let font = doc.fonts_mut().helvetica();
             let mut page = doc.pages_mut().create_page_at_end(PdfPagePaperSize::a4())?;
             let mut t = PdfPageTextObject::new(&doc, SECRET, font, PdfPoints::new(14.0))?;
