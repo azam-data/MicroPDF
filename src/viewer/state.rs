@@ -1369,7 +1369,13 @@ pub(super) struct PrayerSettingsModal {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum MarkFinishedHit {
+    TitleField,
+    AuthorField,
     GenreField,
+    PagesField,
+    DateField,
+    TimeField,
+    Star(u8),
     Save,
     Cancel,
 }
@@ -1379,8 +1385,12 @@ pub(super) struct MarkFinishedModal {
     pub(super) title: String,
     pub(super) author: String,
     pub(super) genre: String,
-    pub(super) pages: u32,
+    pub(super) pages: String,
+    pub(super) finish_date: String,
+    pub(super) finish_time: String,
     pub(super) rating: u8,
+    pub(super) active_field: u8,
+    pub(super) error: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]

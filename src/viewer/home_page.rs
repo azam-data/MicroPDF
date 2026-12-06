@@ -186,6 +186,43 @@ fn draw_centered_label(
     draw_text_vcenter(buffer, buf_w, buf_h, tx, by, bh, bx + bw as i32, text, size_px, color, bold);
 }
 
+/// Extra-bold display text for hero numerals (Clock, Prayer times, Focus Timer).
+#[allow(clippy::too_many_arguments)]
+fn draw_heavy_text_clipped(
+    buffer: &mut [u32],
+    buf_w: u32,
+    buf_h: u32,
+    x: i32,
+    y: i32,
+    max_x: i32,
+    text: &str,
+    size_px: f32,
+    color: u32,
+) {
+    draw_text_clipped(buffer, buf_w, buf_h, x, y, max_x, text, size_px, color, true);
+    draw_text_clipped(buffer, buf_w, buf_h, x + 1, y, max_x, text, size_px, color, true);
+}
+
+/// Centered extra-bold display label for hero numerals (Prayer times).
+#[allow(clippy::too_many_arguments)]
+fn draw_centered_heavy_label(
+    buffer: &mut [u32],
+    buf_w: u32,
+    buf_h: u32,
+    bx: i32,
+    by: i32,
+    bw: u32,
+    bh: u32,
+    text: &str,
+    size_px: f32,
+    color: u32,
+) {
+    let tw = measure_text(text, size_px, true) + 1.0;
+    let tx = bx + ((bw as f32 - tw) * 0.5).round() as i32;
+    draw_text_vcenter(buffer, buf_w, buf_h, tx, by, bh, bx + bw as i32, text, size_px, color, true);
+    draw_text_vcenter(buffer, buf_w, buf_h, tx + 1, by, bh, bx + bw as i32, text, size_px, color, true);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_centered_mono(
     buffer: &mut [u32],
@@ -684,27 +721,32 @@ impl<'a> PdfViewerApp<'a> {
                     .unwrap_or_else(|| {
                         p.file_stem()
                             .and_then(|s| s.to_str())
-                            .unwrap_or("Untitled EPUB")
+                            .unwrap_or("")
                             .replace('_', " ")
                     }),
-                pg,
+                pg.to_string(),
             ),
-            None => ("Finished Book".to_string(), 250),
+            None => (String::new(), String::new()),
         };
         let author = active_meta
             .and_then(|m| m.author.clone())
             .filter(|a| !a.trim().is_empty())
-            .unwrap_or_else(|| "Unknown Author".to_string());
+            .unwrap_or_default();
         let genre = active_meta
             .and_then(|m| m.genre.clone())
             .filter(|g| !g.trim().is_empty())
-            .unwrap_or_else(|| "General".to_string());
+            .unwrap_or_default();
+        let (y, m, d, hr, mn) = now_civil(self.vault_data.prayer.tz_offset_min);
         self.mark_finished_modal = Some(MarkFinishedModal {
             title,
             author,
             genre,
             pages,
+            finish_date: format_ymd(y, m, d),
+            finish_time: format!("{hr:02}:{mn:02}"),
             rating: 5,
+            active_field: 0,
+            error: None,
         });
         self.request_redraw();
     }
@@ -1185,22 +1227,26 @@ impl<'a> PdfViewerApp<'a> {
         sf: f64,
     ) -> TodayLayout {
         let s = sf as f32;
-        let pad_x = (18.0 * s).round() as i32;
-        let pad_y = (16.0 * s).round() as i32;
-        let gap = (14.0 * s).round() as i32;
-        let content_w = buf_w.saturating_sub((pad_x * 2) as u32).min((1680.0 * s).round() as u32);
-        let x0 = ((buf_w.saturating_sub(content_w)) / 2) as i32;
+        let rail_w = self.format_rail_width_px(sf);
+        let avail_w = buf_w.saturating_sub(rail_w);
+        let avail_h = buf_h.saturating_sub(top_bars_h + status_bar_h);
+        let pad_x = (14.0 * s).round() as i32;
+        let pad_y = (10.0 * s).round() as i32;
+        let gap = (10.0 * s).round() as i32;
+        let content_w = avail_w.saturating_sub((pad_x * 2) as u32).min((1680.0 * s).round() as u32);
+        let x0 = rail_w as i32 + ((avail_w.saturating_sub(content_w)) / 2) as i32;
         let scroll = self.home_page_scroll.max(0.0).round() as i32;
         let y0 = top_bars_h as i32 + pad_y - scroll;
-        let collapsed_h = (44.0 * s).round() as u32;
+        let collapsed_h = (40.0 * s).round() as u32;
 
         let mut hits = Vec::new();
         let mut priority_menu_rect: Option<(i32, i32, u32, u32)> = None;
 
         // ---------------------------------------------------------------------
         // TOP VITAL ROW — 4 Cards across 12 columns (3 : 4 : 2 : 3)
+        // Compact 176px height fits 720p @ 100% zoom while keeping large display numerals
         // ---------------------------------------------------------------------
-        let top_row_h = (224.0 * s).round() as u32;
+        let top_row_h = (176.0 * s).round() as u32;
         let top_avail = (content_w as i32 - gap * 3).max(600) as f32;
         let w_clock = (top_avail * (3.0 / 12.0)).round() as u32;
         let w_prayer = (top_avail * (4.0 / 12.0)).round() as u32;
@@ -1218,32 +1264,32 @@ impl<'a> PdfViewerApp<'a> {
         let timer_rect = (x_timer, y0, w_timer, top_row_h);
 
         // Prayer settings gear button
-        let gear_sz = (24.0 * s).round() as u32;
+        let gear_sz = (22.0 * s).round() as u32;
         hits.push(HomeHitBox {
-            x: x_prayer + w_prayer as i32 - (14.0 * s).round() as i32 - gear_sz as i32,
-            y: y0 + (11.0 * s).round() as i32,
+            x: x_prayer + w_prayer as i32 - (12.0 * s).round() as i32 - gear_sz as i32,
+            y: y0 + (8.0 * s).round() as i32,
             w: gear_sz,
             h: gear_sz,
             hit: HomeHit::PrayerSettings,
         });
 
-        // Hydration controls: clickable water glass + 3-col [+][-][Reset] row
-        let h_pad = (14.0 * s).round() as i32;
-        let glass_w = (58.0 * s).round() as u32;
-        let glass_h = (82.0 * s).round() as u32;
+        // Hydration controls: clickable water glass + compact [+][-][Reset] pill row
+        let h_pad = (12.0 * s).round() as i32;
+        let glass_w = (48.0 * s).round() as u32;
+        let glass_h = (64.0 * s).round() as u32;
         hits.push(HomeHitBox {
             x: x_hyd + h_pad,
-            y: y0 + (46.0 * s).round() as i32,
+            y: y0 + (34.0 * s).round() as i32,
             w: glass_w,
             h: glass_h,
             hit: HomeHit::WaterDelta(1),
         });
-        let hb_y = y0 + top_row_h as i32 - (66.0 * s).round() as i32;
-        let hb_h = (28.0 * s).round() as u32;
-        let hb_gap = (7.0 * s).round() as i32;
-        let avail_hb = (w_hyd as i32 - h_pad * 2 - hb_gap * 2).max(96);
-        let pm_w = ((avail_hb as f32 * 0.29).round() as i32).clamp((30.0 * s).round() as i32, (46.0 * s).round() as i32) as u32;
-        let rst_w = ((avail_hb as f32 * 0.42).round() as i32).clamp((44.0 * s).round() as i32, (66.0 * s).round() as i32) as u32;
+        let hb_y = y0 + top_row_h as i32 - (56.0 * s).round() as i32;
+        let hb_h = (25.0 * s).round() as u32;
+        let hb_gap = (6.0 * s).round() as i32;
+        let avail_hb = (w_hyd as i32 - h_pad * 2 - hb_gap * 2).max(90);
+        let pm_w = ((avail_hb as f32 * 0.29).round() as i32).clamp((28.0 * s).round() as i32, (44.0 * s).round() as i32) as u32;
+        let rst_w = ((avail_hb as f32 * 0.42).round() as i32).clamp((42.0 * s).round() as i32, (64.0 * s).round() as i32) as u32;
         let row_tot = pm_w * 2 + rst_w + (hb_gap * 2) as u32;
         let hb_x0 = x_hyd + ((w_hyd.saturating_sub(row_tot)) / 2) as i32;
         hits.push(HomeHitBox { x: hb_x0, y: hb_y, w: pm_w, h: hb_h, hit: HomeHit::WaterDelta(1) });
@@ -1251,19 +1297,19 @@ impl<'a> PdfViewerApp<'a> {
         hits.push(HomeHitBox { x: hb_x0 + (pm_w as i32 + hb_gap) * 2, y: hb_y, w: rst_w, h: hb_h, hit: HomeHit::WaterReset });
 
         // Focus Timer controls: 3 segmented mode tabs + [Start] [Reset] [>]
-        let t_pad = (16.0 * s).round() as i32;
+        let t_pad = (14.0 * s).round() as i32;
         let seg_x = x_timer + t_pad;
         let seg_w = w_timer.saturating_sub((t_pad * 2) as u32);
-        let seg_y = y0 + (44.0 * s).round() as i32;
-        let seg_h = (30.0 * s).round() as u32;
+        let seg_y = y0 + (34.0 * s).round() as i32;
+        let seg_h = (26.0 * s).round() as u32;
         let seg_each = (seg_w / 3).max(40);
         for (mi, mode) in [(0, PomodoroMode::Focus), (1, PomodoroMode::ShortBreak), (2, PomodoroMode::LongBreak)] {
             hits.push(HomeHitBox { x: seg_x + mi * seg_each as i32, y: seg_y, w: seg_each, h: seg_h, hit: HomeHit::TimerMode(mode) });
         }
-        let act_y = y0 + top_row_h as i32 - (44.0 * s).round() as i32;
-        let act_h = (30.0 * s).round() as u32;
-        let skp_w = (32.0 * s).round() as u32;
-        let rst_w = (58.0 * s).round() as u32;
+        let act_y = y0 + top_row_h as i32 - (36.0 * s).round() as i32;
+        let act_h = (26.0 * s).round() as u32;
+        let skp_w = (30.0 * s).round() as u32;
+        let rst_w = (54.0 * s).round() as u32;
         let act_gap = (6.0 * s).round() as i32;
         let start_w = seg_w.saturating_sub(rst_w + skp_w + (act_gap * 2) as u32);
         hits.push(HomeHitBox { x: seg_x, y: act_y, w: start_w, h: act_h, hit: HomeHit::TimerStartPause });
@@ -1272,11 +1318,22 @@ impl<'a> PdfViewerApp<'a> {
 
         // ---------------------------------------------------------------------
         // MIDDLE GRID — 12 columns (Left/Center 8 cols | Right 4 cols)
+        // Auto-fits viewport height so 720p @ 100% zoom needs zero vertical scroll
         // ---------------------------------------------------------------------
         let mid_y = y0 + top_row_h as i32 + gap;
         let left_w = ((content_w as i32 - gap) as f32 * (8.0 / 12.0)).round().max(440.0 * s) as u32;
         let right_x = x0 + left_w as i32 + gap;
         let right_w = content_w.saturating_sub(left_w + gap as u32);
+
+        let rem_h = avail_h.saturating_sub(top_row_h + (pad_y * 2 + gap) as u32);
+        let fit_focus_h = ((rem_h.saturating_sub(gap as u32) as f32) * 0.54)
+            .round()
+            .clamp(172.0 * s, 320.0 * s) as u32;
+        let fit_diary_h = rem_h
+            .saturating_sub(gap as u32 + fit_focus_h)
+            .clamp((138.0 * s).round() as u32, (260.0 * s).round() as u32);
+
+        let is_default_h = |val: f32, def: f32| (val - def).abs() < 1.0;
 
         // Left/Center Row 1: Today's Focus + Scratchpad side-by-side
         let mut ly = mid_y;
@@ -1286,13 +1343,17 @@ impl<'a> PdfViewerApp<'a> {
 
         let focus_h = if self.home_collapsed[1] {
             collapsed_h
+        } else if is_default_h(self.vault_data.card_heights[0], 310.0) {
+            fit_focus_h
         } else {
-            (self.vault_data.card_heights[0] * s).clamp(260.0 * s, 820.0 * s).round() as u32
+            (self.vault_data.card_heights[0] * s).clamp(160.0 * s, 820.0 * s).round() as u32
         };
         let scratch_h = if self.home_collapsed[2] {
             collapsed_h
+        } else if is_default_h(self.vault_data.card_heights[1], 310.0) {
+            fit_focus_h
         } else {
-            (self.vault_data.card_heights[1] * s).clamp(260.0 * s, 820.0 * s).round() as u32
+            (self.vault_data.card_heights[1] * s).clamp(160.0 * s, 820.0 * s).round() as u32
         };
         let focus_rect = (x0, ly, half_w, focus_h);
         let scratch_rect = (scratch_x, ly, scratch_w, scratch_h);
@@ -1308,8 +1369,10 @@ impl<'a> PdfViewerApp<'a> {
         // Left/Center Row 2: Work Diary & Evening Reflection
         let diary_h = if self.home_collapsed[3] {
             collapsed_h
+        } else if is_default_h(self.vault_data.card_heights[2], 240.0) {
+            fit_diary_h
         } else {
-            (self.vault_data.card_heights[2] * s).clamp(230.0 * s, 820.0 * s).round() as u32
+            (self.vault_data.card_heights[2] * s).clamp(132.0 * s, 820.0 * s).round() as u32
         };
         let diary_rect = (x0, ly, left_w, diary_h);
         if self.home_expanded_card != Some(2) {
@@ -1317,40 +1380,46 @@ impl<'a> PdfViewerApp<'a> {
         }
         ly += diary_h as i32 + gap;
 
-        // Right Column: Reading Momentum + 2026 Finished Books
+        // Right Column: Single-row Reading Momentum (4x1) + expanded 2026 Finished Books
         let mut ry = mid_y;
         let r_btn = (22.0 * s).round() as u32;
-        let mom_h = if self.home_collapsed[6] { collapsed_h } else { (194.0 * s).round() as u32 };
+        let mom_h = if self.home_collapsed[6] { collapsed_h } else { (104.0 * s).round() as u32 };
         let momentum_rect = (right_x, ry, right_w, mom_h);
         hits.push(HomeHitBox {
-            x: right_x + right_w as i32 - (14.0 * s).round() as i32 - r_btn as i32,
-            y: ry + (10.0 * s).round() as i32,
+            x: right_x + right_w as i32 - (12.0 * s).round() as i32 - r_btn as i32,
+            y: ry + (8.0 * s).round() as i32,
             w: r_btn,
             h: r_btn,
             hit: HomeHit::ToggleCollapse(6),
         });
         ry += mom_h as i32 + gap;
 
-        // 2026 Finished Books
+        // 2026 Finished Books — utilizes all remaining vertical space flush with Work Diary
+        let left_total_mid = (ly - mid_y - gap).max(0) as u32;
+        let fit_books_h = left_total_mid
+            .saturating_sub(mom_h + gap as u32)
+            .max((196.0 * s).round() as u32);
         let books_h = if self.home_collapsed[7] {
             collapsed_h
+        } else if is_default_h(self.vault_data.card_heights[3], 355.0) {
+            fit_books_h
         } else {
-            (self.vault_data.card_heights[3] * s).clamp(320.0 * s, 860.0 * s).round() as u32
+            (self.vault_data.card_heights[3] * s).clamp(196.0 * s, 860.0 * s).round() as u32
         };
         let books_rect = (right_x, ry, right_w, books_h);
-        let b_pad = (14.0 * s).round() as i32;
-        let cal_sz = (26.0 * s).round() as u32;
-        let log_w = (84.0 * s).round() as u32;
+        let b_pad = (12.0 * s).round() as i32;
+        let cal_sz = (24.0 * s).round() as u32;
+        let log_w = (82.0 * s).round() as u32;
         hits.push(HomeHitBox {
             x: right_x + right_w as i32 - b_pad - cal_sz as i32,
-            y: ry + (10.0 * s).round() as i32,
+            y: ry + (8.0 * s).round() as i32,
             w: cal_sz,
             h: cal_sz,
             hit: HomeHit::BooksCalendarToggle,
         });
         hits.push(HomeHitBox {
             x: right_x + right_w as i32 - b_pad - cal_sz as i32 - (6.0 * s).round() as i32 - log_w as i32,
-            y: ry + (10.0 * s).round() as i32,
+            y: ry + (8.0 * s).round() as i32,
             w: log_w,
             h: cal_sz,
             hit: HomeHit::MarkCurrentEpubFinished,
@@ -1358,15 +1427,15 @@ impl<'a> PdfViewerApp<'a> {
 
         if !self.home_collapsed[7] {
             // Goal progress bar +/- adjusters
-            let goal_y = ry + (50.0 * s).round() as i32;
-            hits.push(HomeHitBox { x: right_x + right_w as i32 - b_pad - (44.0 * s).round() as i32, y: goal_y + 6, w: (18.0 * s).round() as u32, h: (18.0 * s).round() as u32, hit: HomeHit::TargetDelta(-1) });
-            hits.push(HomeHitBox { x: right_x + right_w as i32 - b_pad - (22.0 * s).round() as i32, y: goal_y + 6, w: (18.0 * s).round() as u32, h: (18.0 * s).round() as u32, hit: HomeHit::TargetDelta(1) });
+            let goal_y = ry + (42.0 * s).round() as i32;
+            hits.push(HomeHitBox { x: right_x + right_w as i32 - b_pad - (44.0 * s).round() as i32, y: goal_y + 5, w: (18.0 * s).round() as u32, h: (18.0 * s).round() as u32, hit: HomeHit::TargetDelta(-1) });
+            hits.push(HomeHitBox { x: right_x + right_w as i32 - b_pad - (22.0 * s).round() as i32, y: goal_y + 5, w: (18.0 * s).round() as u32, h: (18.0 * s).round() as u32, hit: HomeHit::TargetDelta(1) });
 
-            let foot_y = ry + books_h as i32 - (36.0 * s).round() as i32;
+            let foot_y = ry + books_h as i32 - (32.0 * s).round() as i32;
             match self.home_books_mode {
                 BooksDrillMode::Default | BooksDrillMode::MonthFiltered(_, _) => {
-                    let list_y = ry + (110.0 * s).round() as i32;
-                    let list_h = books_h.saturating_sub((154.0 * s).round() as u32);
+                    let list_y = ry + (94.0 * s).round() as i32;
+                    let list_h = books_h.saturating_sub((132.0 * s).round() as u32);
                     hits.push(HomeHitBox { x: right_x + b_pad, y: list_y, w: right_w.saturating_sub((b_pad * 2) as u32), h: list_h, hit: HomeHit::BooksScrollArea });
                     if matches!(self.home_books_mode, BooksDrillMode::MonthFiltered(_, _)) {
                         hits.push(HomeHitBox { x: right_x + b_pad, y: foot_y, w: (96.0 * s).round() as u32, h: (22.0 * s).round() as u32, hit: HomeHit::BooksBackDefault });
@@ -1380,15 +1449,15 @@ impl<'a> PdfViewerApp<'a> {
                     });
                 }
                 BooksDrillMode::CalendarMonths(_) => {
-                    let nav_y = ry + (108.0 * s).round() as i32;
+                    let nav_y = ry + (92.0 * s).round() as i32;
                     hits.push(HomeHitBox { x: right_x + right_w as i32 - b_pad - (74.0 * s).round() as i32, y: nav_y, w: (22.0 * s).round() as u32, h: (22.0 * s).round() as u32, hit: HomeHit::BooksYearDelta(-1) });
                     hits.push(HomeHitBox { x: right_x + right_w as i32 - b_pad - (22.0 * s).round() as i32, y: nav_y, w: (22.0 * s).round() as u32, h: (22.0 * s).round() as u32, hit: HomeHit::BooksYearDelta(1) });
                     let gx0 = right_x + b_pad;
-                    let gy0 = ry + (136.0 * s).round() as i32;
-                    let g_gap = (7.0 * s).round() as i32;
+                    let gy0 = ry + (118.0 * s).round() as i32;
+                    let g_gap = (6.0 * s).round() as i32;
                     let cw = ((right_w as i32 - b_pad * 2 - g_gap * 3) / 4).max(40) as u32;
-                    let avail_h = books_h.saturating_sub((182.0 * s).round() as u32) as i32;
-                    let ch = ((avail_h - g_gap * 2) / 3).clamp((44.0 * s).round() as i32, (62.0 * s).round() as i32) as u32;
+                    let cal_avail_h = books_h.saturating_sub((158.0 * s).round() as u32) as i32;
+                    let ch = ((cal_avail_h - g_gap * 2) / 3).clamp((28.0 * s).round() as i32, (62.0 * s).round() as i32) as u32;
                     for m in 1u8..=12 {
                         let col = ((m - 1) % 4) as i32;
                         let row = ((m - 1) / 4) as i32;
@@ -1416,12 +1485,11 @@ impl<'a> PdfViewerApp<'a> {
         // ---------------------------------------------------------------------
         // OVERLAYS (Expanded Card, Priority Dropdown, Scratchpad Clear Confirm)
         // ---------------------------------------------------------------------
-        let avail_h = buf_h.saturating_sub(top_bars_h + status_bar_h);
         let mut expanded_rect = None;
         if let Some(exp_c) = self.home_expanded_card {
-            let ew = ((920.0 * s).round() as u32).min(buf_w.saturating_sub((64.0 * s).round() as u32));
-            let eh = ((620.0 * s).round() as u32).min(avail_h.saturating_sub((48.0 * s).round() as u32));
-            let ex = ((buf_w.saturating_sub(ew)) / 2) as i32;
+            let ew = ((920.0 * s).round() as u32).min(avail_w.saturating_sub((48.0 * s).round() as u32));
+            let eh = ((620.0 * s).round() as u32).min(avail_h.saturating_sub((36.0 * s).round() as u32));
+            let ex = rail_w as i32 + ((avail_w.saturating_sub(ew)) / 2) as i32;
             let ey = top_bars_h as i32 + ((avail_h.saturating_sub(eh)) / 2) as i32;
             let er = (ex, ey, ew, eh);
             expanded_rect = Some(er);
@@ -1443,9 +1511,9 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         let clear_confirm_rect = if self.home_scratch_clear_confirm {
-            let cw = ((460.0 * s).round() as u32).min(buf_w.saturating_sub(40));
+            let cw = ((460.0 * s).round() as u32).min(avail_w.saturating_sub(32));
             let ch = (176.0 * s).round() as u32;
-            let cx = ((buf_w.saturating_sub(cw)) / 2) as i32;
+            let cx = rail_w as i32 + ((avail_w.saturating_sub(cw)) / 2) as i32;
             let cy = top_bars_h as i32 + ((avail_h.saturating_sub(ch)) / 2) as i32;
             let by = cy + ch as i32 - (46.0 * s).round() as i32;
             let bh = (30.0 * s).round() as u32;
@@ -2094,11 +2162,12 @@ impl<'a> PdfViewerApp<'a> {
         );
         let lay = self.layout_today_page(buf_w, buf_h, top_bars_h, status_bar_h, sf);
         let avail_h = buf_h.saturating_sub(top_bars_h + status_bar_h);
+        let rail_w = self.format_rail_width_px(sf);
         let clip_top = top_bars_h as i32;
         let clip_bot = (top_bars_h + avail_h) as i32;
         let r_card = 14.0 * s;
 
-        fill_rect(buffer, buf_w, buf_h, 0, clip_top, buf_w, avail_h, pal.bg);
+        fill_rect(buffer, buf_w, buf_h, rail_w as i32, clip_top, buf_w.saturating_sub(rail_w), avail_h, pal.bg);
 
         let (y, m, d, hr, mn, sec) = now_civil_hms(self.vault_data.prayer.tz_offset_min);
         let wd = weekday_from_ymd(y, m, d);
@@ -2109,7 +2178,7 @@ impl<'a> PdfViewerApp<'a> {
         let coral_brand = 0x00E1_4D3F;
 
         // =====================================================================
-        // TOP CARD 1: CLOCK & GREETING
+        // TOP CARD 1: CLOCK & GREETING (Heavy Display Numerals, 720p-Ready)
         // =====================================================================
         {
             let (cx, cy, cw, ch) = lay.greeting_rect;
@@ -2117,13 +2186,13 @@ impl<'a> PdfViewerApp<'a> {
                 fill_rounded_rect(buffer, buf_w, buf_h, cx, cy, cw, ch, r_card, pal.card);
                 stroke_rounded_rect(buffer, buf_w, buf_h, cx, cy, cw, ch, r_card, pal.border);
 
-                let pad = (16.0 * s).round() as i32;
-                let pill_y = cy + pad;
-                let pill_h = (26.0 * s).round() as u32;
+                let pad = (14.0 * s).round() as i32;
+                let pill_y = cy + (12.0 * s).round() as i32;
+                let pill_h = (24.0 * s).round() as u32;
                 let date_str = format!("{}, {} {}, {}", weekday_short(wd), month_short(m), d, y);
                 let date_sz = (11.5 * s).max(10.5);
                 let max_pill_w = cw.saturating_sub((pad * 2) as u32);
-                let pill_w = ((measure_text(&date_str, date_sz, true) + 34.0 * s).round() as u32).min(max_pill_w);
+                let pill_w = ((measure_text(&date_str, date_sz, true) + 32.0 * s).round() as u32).min(max_pill_w);
                 fill_rounded_rect(buffer, buf_w, buf_h, cx + pad, pill_y, pill_w, pill_h, (pill_h as f32) * 0.5, pal.card_inner);
                 stroke_rounded_rect(buffer, buf_w, buf_h, cx + pad, pill_y, pill_w, pill_h, (pill_h as f32) * 0.5, pal.border);
                 draw_circle_dot(buffer, buf_w, buf_h, cx + pad + (12.0 * s).round() as i32, pill_y + (pill_h as i32 / 2), 3.5 * s, 0x00F5_9E0B);
@@ -2133,26 +2202,27 @@ impl<'a> PdfViewerApp<'a> {
                 let ampm = if hr < 12 { "AM" } else { "PM" };
                 let hm_str = format!("{hr12:02}:{mn:02}");
                 let sec_str = format!(":{sec:02}");
-                let hm_sz = (54.0 * s).min((cw as f32 * 0.25).max(34.0));
-                let sec_sz = (24.0 * s).min(hm_sz * 0.48);
-                let ap_sz = (17.0 * s).min(hm_sz * 0.36);
-                let clock_y = cy + (72.0 * s).round() as i32;
-                draw_text_clipped(buffer, buf_w, buf_h, cx + pad, clock_y, cx + cw as i32 - pad, &hm_str, hm_sz, sage_fg, true);
-                let hm_w = measure_text(&hm_str, hm_sz, true).round() as i32;
-                let sec_x = cx + pad + hm_w + (3.0 * s).round() as i32;
-                let sec_y = clock_y + (hm_sz - sec_sz).round() as i32 - (5.0 * s).round() as i32;
-                draw_text_clipped(buffer, buf_w, buf_h, sec_x, sec_y, cx + cw as i32 - pad, &sec_str, sec_sz, pal.muted, true);
-                let sec_w = measure_text(&sec_str, sec_sz, true).round() as i32;
+                let hm_sz = (64.0 * s).min((cw as f32 * 0.28).max(40.0));
+                let sec_sz = (27.0 * s).min(hm_sz * 0.46);
+                let ap_sz = (19.0 * s).min(hm_sz * 0.34);
+                let clock_y = cy + (48.0 * s).round() as i32;
+                draw_heavy_text_clipped(buffer, buf_w, buf_h, cx + pad, clock_y, cx + cw as i32 - pad, &hm_str, hm_sz, sage_fg);
+                let hm_w = (measure_text(&hm_str, hm_sz, true) + 1.0).round() as i32;
+                let sec_x = cx + pad + hm_w + (4.0 * s).round() as i32;
+                let sec_y = clock_y + (hm_sz - sec_sz).round() as i32 - (6.0 * s).round() as i32;
+                draw_heavy_text_clipped(buffer, buf_w, buf_h, sec_x, sec_y, cx + cw as i32 - pad, &sec_str, sec_sz, pal.muted);
+                let sec_w = (measure_text(&sec_str, sec_sz, true) + 1.0).round() as i32;
                 let ap_x = sec_x + sec_w + (5.0 * s).round() as i32;
-                let ap_y = clock_y + (hm_sz - ap_sz).round() as i32 - (6.0 * s).round() as i32;
-                draw_text_clipped(buffer, buf_w, buf_h, ap_x, ap_y, cx + cw as i32 - pad, ampm, ap_sz, pal.fg, true);
+                let ap_y = clock_y + (hm_sz - ap_sz).round() as i32 - (7.0 * s).round() as i32;
+                draw_heavy_text_clipped(buffer, buf_w, buf_h, ap_x, ap_y, cx + cw as i32 - pad, ampm, ap_sz, pal.fg);
 
                 let greet = match hr {
                     5..=11 => "Good Morning",
                     12..=16 => "Good Afternoon",
                     _ => "Good Evening",
                 };
-                draw_text_clipped(buffer, buf_w, buf_h, cx + pad, clock_y + hm_sz.round() as i32 + (10.0 * s).round() as i32, cx + cw as i32 - pad, greet, (20.0 * s).max(16.0), pal.fg, true);
+                let greet_y = (clock_y + hm_sz.round() as i32 + (8.0 * s).round() as i32).min(cy + ch as i32 - (28.0 * s).round() as i32);
+                draw_text_clipped(buffer, buf_w, buf_h, cx + pad, greet_y, cx + cw as i32 - pad, greet, (20.0 * s).max(16.0), pal.fg, true);
             }
         }
 
@@ -2165,7 +2235,7 @@ impl<'a> PdfViewerApp<'a> {
                 fill_rounded_rect(buffer, buf_w, buf_h, px, py, pw, ph, r_card, pal.card);
                 stroke_rounded_rect(buffer, buf_w, buf_h, px, py, pw, ph, r_card, pal.border);
 
-                let pad = (14.0 * s).round() as i32;
+                let pad = (12.0 * s).round() as i32;
                 let pt = compute_prayer_times(y, m, d, &self.vault_data.prayer);
                 let now_i32 = now_min as i32;
                 let five = [
@@ -2190,11 +2260,11 @@ impl<'a> PdfViewerApp<'a> {
                 };
                 let (next_name, next_min) = five[(active_idx + 1) % 5];
 
-                draw_circle_dot(buffer, buf_w, buf_h, px + pad + 4, py + (22.0 * s).round() as i32, 4.0 * s, 0x0005_9669);
+                draw_circle_dot(buffer, buf_w, buf_h, px + pad + 4, py + (18.0 * s).round() as i32, 3.8 * s, 0x0005_9669);
                 let hdr_title = format!("PRAYER & SUN ({})", self.vault_data.prayer.mazhab.short_label().to_ascii_uppercase());
-                draw_text_vcenter(buffer, buf_w, buf_h, px + pad + 14, py + (10.0 * s).round() as i32, (24.0 * s).round() as u32, px + pw as i32 - (155.0 * s).round() as i32, &hdr_title, (11.5 * s).max(10.0), pal.fg, true);
+                draw_text_vcenter(buffer, buf_w, buf_h, px + pad + 14, py + (7.0 * s).round() as i32, (22.0 * s).round() as u32, px + pw as i32 - (150.0 * s).round() as i32, &hdr_title, (11.5 * s).max(10.0), pal.fg, true);
 
-                let gear_x = px + pw as i32 - pad - (24.0 * s).round() as i32;
+                let gear_x = px + pw as i32 - pad - (22.0 * s).round() as i32;
                 if let Some(gb) = lay.hits.iter().find(|h| h.hit == HomeHit::PrayerSettings) {
                     if self.hovered_widget == Some(UiHit::Home(HomeHit::PrayerSettings)) {
                         fill_rounded_rect(buffer, buf_w, buf_h, gb.x, gb.y, gb.w, gb.h, 6.0 * s, pal.pill);
@@ -2206,14 +2276,14 @@ impl<'a> PdfViewerApp<'a> {
                 let next_lbl = format!("Next: {} {}", next_name, format_hhmm(next_min));
                 let np_w = (measure_text(&next_lbl, (10.5 * s).max(9.5), true) + 16.0 * s).round() as u32;
                 let np_x = gear_x - (6.0 * s).round() as i32 - np_w as i32;
-                fill_rounded_rect(buffer, buf_w, buf_h, np_x, py + (12.0 * s).round() as i32, np_w, (20.0 * s).round() as u32, 10.0 * s, pal.success_soft);
-                draw_centered_label(buffer, buf_w, buf_h, np_x, py + (12.0 * s).round() as i32, np_w, (20.0 * s).round() as u32, &next_lbl, (10.5 * s).max(9.5), pal.success, true);
+                fill_rounded_rect(buffer, buf_w, buf_h, np_x, py + (9.0 * s).round() as i32, np_w, (19.0 * s).round() as u32, 9.5 * s, pal.success_soft);
+                draw_centered_label(buffer, buf_w, buf_h, np_x, py + (9.0 * s).round() as i32, np_w, (19.0 * s).round() as u32, &next_lbl, (10.5 * s).max(9.5), pal.success, true);
 
                 let g_x0 = px + pad;
-                let g_y0 = py + (42.0 * s).round() as i32;
-                let g_gap = (8.0 * s).round() as i32;
+                let g_y0 = py + (34.0 * s).round() as i32;
+                let g_gap = (6.0 * s).round() as i32;
                 let cell_w = ((pw as i32 - pad * 2 - g_gap * 2) / 3).max(64) as u32;
-                let cell_h = (68.0 * s).round() as u32;
+                let cell_h = (52.0 * s).round() as u32;
                 for (idx, &(name, mins)) in five.iter().enumerate() {
                     let col = (idx % 3) as i32;
                     let row = (idx / 3) as i32;
@@ -2221,46 +2291,45 @@ impl<'a> PdfViewerApp<'a> {
                     let cy = g_y0 + row * (cell_h as i32 + g_gap);
                     let is_act = idx == active_idx;
                     let bg = if is_act { sage_brand } else { pal.card_inner };
-                    fill_rounded_rect(buffer, buf_w, buf_h, cx, cy, cell_w, cell_h, 10.0 * s, bg);
+                    fill_rounded_rect(buffer, buf_w, buf_h, cx, cy, cell_w, cell_h, 9.0 * s, bg);
                     if !is_act {
-                        stroke_rounded_rect(buffer, buf_w, buf_h, cx, cy, cell_w, cell_h, 10.0 * s, pal.border);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, cx, cy, cell_w, cell_h, 9.0 * s, pal.border);
                     }
                     let lbl_col = if is_act { 0x00EC_FDF5 } else { pal.muted };
                     let tm_col = if is_act { 0x00FF_FFFF } else { pal.fg };
-                    let hdr_y = cy + (9.0 * s).round() as i32;
-                    let hdr_h = (16.0 * s).round() as u32;
+                    let hdr_y = cy + (4.0 * s).round() as i32;
+                    let hdr_h = (15.0 * s).round() as u32;
                     if is_act {
-                        // Green status dot + Prayer Name + rounded "Active" badge
-                        let n_sz = (10.5 * s).max(9.5);
-                        let b_sz = (8.5 * s).max(8.0);
+                        let n_sz = (10.0 * s).max(9.0);
+                        let b_sz = (8.0 * s).max(7.5);
                         let n_w = measure_text(name, n_sz, true).round() as i32;
-                        let badge_w = (measure_text("Active", b_sz, true) + 10.0 * s).round() as u32;
-                        let dot_sp = (10.0 * s).round() as i32;
-                        let gap_nb = (5.0 * s).round() as i32;
+                        let badge_w = (measure_text("Active", b_sz, true) + 9.0 * s).round() as u32;
+                        let dot_sp = (9.0 * s).round() as i32;
+                        let gap_nb = (4.0 * s).round() as i32;
                         let tot_w = dot_sp + n_w + gap_nb + badge_w as i32;
                         let sx = cx + ((cell_w as i32 - tot_w) / 2).max(4);
-                        draw_circle_dot(buffer, buf_w, buf_h, sx + (3.0 * s).round() as i32, hdr_y + hdr_h as i32 / 2, 2.8 * s, 0x0034_D399);
+                        draw_circle_dot(buffer, buf_w, buf_h, sx + (3.0 * s).round() as i32, hdr_y + hdr_h as i32 / 2, 2.6 * s, 0x0034_D399);
                         draw_text_vcenter(buffer, buf_w, buf_h, sx + dot_sp, hdr_y, hdr_h, cx + cell_w as i32 - 4, name, n_sz, lbl_col, true);
                         let bx = sx + dot_sp + n_w + gap_nb;
-                        let bh = (14.0 * s).round() as u32;
+                        let bh = (13.0 * s).round() as u32;
                         let by = hdr_y + ((hdr_h as i32 - bh as i32) / 2);
                         fill_rounded_rect(buffer, buf_w, buf_h, bx, by, badge_w, bh, (bh as f32) * 0.5, 0x0026_6B52);
                         draw_centered_label(buffer, buf_w, buf_h, bx, by, badge_w, bh, "Active", b_sz, 0x00A7_F3D0, true);
                     } else {
-                        draw_centered_label(buffer, buf_w, buf_h, cx, hdr_y, cell_w, hdr_h, name, (10.5 * s).max(9.5), lbl_col, true);
+                        draw_centered_label(buffer, buf_w, buf_h, cx, hdr_y, cell_w, hdr_h, name, (10.0 * s).max(9.0), lbl_col, true);
                     }
-                    let tm_sz = (20.0 * s).min(cell_w as f32 * 0.25);
-                    draw_centered_label(buffer, buf_w, buf_h, cx, cy + (30.0 * s).round() as i32, cell_w, (26.0 * s).round() as u32, &format_hhmm(mins), tm_sz, tm_col, true);
+                    let tm_sz = (25.0 * s).min(cell_w as f32 * 0.29);
+                    draw_centered_heavy_label(buffer, buf_w, buf_h, cx, cy + (20.0 * s).round() as i32, cell_w, (28.0 * s).round() as u32, &format_hhmm(mins), tm_sz, tm_col);
                 }
 
                 let s6_x = g_x0 + 2 * (cell_w as i32 + g_gap);
                 let s6_y = g_y0 + cell_h as i32 + g_gap;
-                let mini_gap = (6.0 * s).round() as i32;
-                let mini_h = ((cell_h as i32 - mini_gap) / 2).max(24) as u32;
+                let mini_gap = (4.0 * s).round() as i32;
+                let mini_h = ((cell_h as i32 - mini_gap) / 2).max(20) as u32;
                 for (si, (lbl, mins)) in [("SUNRISE", pt.sunrise), ("SUNSET", pt.sunset)].iter().enumerate() {
                     let my = s6_y + (si as i32) * (mini_h as i32 + mini_gap);
-                    fill_rounded_rect(buffer, buf_w, buf_h, s6_x, my, cell_w, mini_h, 8.0 * s, pal.card_inner);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, s6_x, my, cell_w, mini_h, 8.0 * s, pal.border);
+                    fill_rounded_rect(buffer, buf_w, buf_h, s6_x, my, cell_w, mini_h, 7.0 * s, pal.card_inner);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, s6_x, my, cell_w, mini_h, 7.0 * s, pal.border);
                     draw_text_vcenter(buffer, buf_w, buf_h, s6_x + (7.0 * s).round() as i32, my, mini_h, s6_x + cell_w as i32 / 2 + 4, lbl, (8.5 * s).max(8.0), pal.muted, true);
                     let t_str = format_hhmm(*mins);
                     let t_sz = (12.5 * s).max(11.0);
@@ -2269,14 +2338,14 @@ impl<'a> PdfViewerApp<'a> {
                     draw_text_vcenter(buffer, buf_w, buf_h, tx, my, mini_h, s6_x + cell_w as i32 - 4, &t_str, t_sz, pal.fg, true);
                 }
 
-                let foot_y = py + ph as i32 - (26.0 * s).round() as i32;
-                fill_rect(buffer, buf_w, buf_h, px + pad, foot_y - 4, pw.saturating_sub((pad * 2) as u32), 1, pal.border);
+                let foot_y = py + ph as i32 - (22.0 * s).round() as i32;
+                fill_rect(buffer, buf_w, buf_h, px + pad, foot_y - 3, pw.saturating_sub((pad * 2) as u32), 1, pal.border);
                 let (qibla_deg, q_dir) = qibla_bearing(self.vault_data.prayer.lat, self.vault_data.prayer.lon);
                 let left_meta = format!("Auto-calculated • {} • Qibla {qibla_deg}° {q_dir}", self.vault_data.prayer.mazhab.short_label());
                 let right_meta = format!("Local: {} {d}, {y}", month_short(m));
                 let rm_w = measure_text(&right_meta, (10.0 * s).max(9.0), false).round() as i32;
-                draw_text_vcenter(buffer, buf_w, buf_h, px + pad, foot_y, 20, px + pw as i32 - pad - rm_w - 8, &left_meta, (10.0 * s).max(9.0), pal.muted, false);
-                draw_text_vcenter(buffer, buf_w, buf_h, px + pw as i32 - pad - rm_w, foot_y, 20, px + pw as i32 - pad, &right_meta, (10.0 * s).max(9.0), pal.muted, false);
+                draw_text_vcenter(buffer, buf_w, buf_h, px + pad, foot_y, 18, px + pw as i32 - pad - rm_w - 8, &left_meta, (10.0 * s).max(9.0), pal.muted, false);
+                draw_text_vcenter(buffer, buf_w, buf_h, px + pw as i32 - pad - rm_w, foot_y, 18, px + pw as i32 - pad, &right_meta, (10.0 * s).max(9.0), pal.muted, false);
             }
         }
 
@@ -2289,29 +2358,29 @@ impl<'a> PdfViewerApp<'a> {
                 fill_rounded_rect(buffer, buf_w, buf_h, hx, hy, hw, hh, r_card, pal.card);
                 stroke_rounded_rect(buffer, buf_w, buf_h, hx, hy, hw, hh, r_card, pal.border);
 
-                let pad = (14.0 * s).round() as i32;
-                draw_circle_dot(buffer, buf_w, buf_h, hx + pad + 4, hy + (22.0 * s).round() as i32, 4.0 * s, 0x000E_A5E9);
-                draw_text_vcenter(buffer, buf_w, buf_h, hx + pad + 14, hy + (10.0 * s).round() as i32, (24.0 * s).round() as u32, hx + hw as i32 - pad, "HYDRATION", (11.5 * s).max(10.5), pal.fg, true);
+                let pad = (12.0 * s).round() as i32;
+                draw_circle_dot(buffer, buf_w, buf_h, hx + pad + 4, hy + (18.0 * s).round() as i32, 3.8 * s, 0x000E_A5E9);
+                draw_text_vcenter(buffer, buf_w, buf_h, hx + pad + 14, hy + (7.0 * s).round() as i32, (22.0 * s).round() as u32, hx + hw as i32 - pad, "HYDRATION", (11.5 * s).max(10.5), pal.fg, true);
 
                 let cups = *self.vault_data.water_cups.get(&today).unwrap_or(&0);
                 let goal = self.vault_data.water_goal.max(1);
                 let ratio = (cups as f32 / goal as f32).clamp(0.0, 1.0);
 
-                let glass_w = (58.0 * s).round() as u32;
-                let glass_h = (82.0 * s).round() as u32;
+                let glass_w = (48.0 * s).round() as u32;
+                let glass_h = (64.0 * s).round() as u32;
                 let gx = hx + pad;
-                let gy = hy + (46.0 * s).round() as i32;
+                let gy = hy + (34.0 * s).round() as i32;
                 draw_water_glass(buffer, buf_w, buf_h, gx, gy, glass_w, glass_h, ratio, dark);
 
                 let mx = gx + glass_w as i32 + (10.0 * s).round() as i32;
                 let big_str = format!("{cups}");
-                let big_sz = (38.0 * s).max(28.0);
-                draw_text_clipped(buffer, buf_w, buf_h, mx, gy + (14.0 * s).round() as i32, hx + hw as i32 - pad, &big_str, big_sz, pal.fg, true);
+                let big_sz = (36.0 * s).max(26.0);
+                draw_text_clipped(buffer, buf_w, buf_h, mx, gy + (8.0 * s).round() as i32, hx + hw as i32 - pad, &big_str, big_sz, pal.fg, true);
                 let bw = measure_text(&big_str, big_sz, true).round() as i32;
-                draw_text_clipped(buffer, buf_w, buf_h, mx + bw + 4, gy + (31.0 * s).round() as i32, hx + hw as i32 - pad, &format!("/ {goal}"), (14.0 * s).max(12.0), pal.muted, false);
-                draw_text_clipped(buffer, buf_w, buf_h, mx, gy + (58.0 * s).round() as i32, hx + hw as i32 - pad, "GLASSES", (10.0 * s).max(9.0), pal.muted, true);
+                draw_text_clipped(buffer, buf_w, buf_h, mx + bw + 4, gy + (23.0 * s).round() as i32, hx + hw as i32 - pad, &format!("/ {goal}"), (14.0 * s).max(12.0), pal.muted, false);
+                draw_text_clipped(buffer, buf_w, buf_h, mx, gy + (46.0 * s).round() as i32, hx + hw as i32 - pad, "GLASSES", (10.0 * s).max(9.0), pal.muted, true);
 
-                let hb_y = hy + hh as i32 - (66.0 * s).round() as i32;
+                let hb_y = hy + hh as i32 - (56.0 * s).round() as i32;
                 for (hit, lbl, primary) in [
                     (HomeHit::WaterDelta(1), "+", true),
                     (HomeHit::WaterDelta(-1), "-", false),
@@ -2323,19 +2392,19 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
 
-                let foot_y = hy + hh as i32 - (26.0 * s).round() as i32;
-                fill_rect(buffer, buf_w, buf_h, hx + pad, foot_y - 4, hw.saturating_sub((pad * 2) as u32), 1, pal.border);
+                let foot_y = hy + hh as i32 - (22.0 * s).round() as i32;
+                fill_rect(buffer, buf_w, buf_h, hx + pad, foot_y - 3, hw.saturating_sub((pad * 2) as u32), 1, pal.border);
                 let month_prefix = format!("{y:04}-{m:02}-");
                 let days_met = self.vault_data.water_cups.iter().filter(|(k, v)| k.starts_with(&month_prefix) && **v >= goal).count();
                 let d_lbl = format!("{days_met} Days");
                 let dw = measure_text(&d_lbl, (10.5 * s).max(9.5), true).round() as i32;
-                draw_text_vcenter(buffer, buf_w, buf_h, hx + pad, foot_y, 20, hx + hw as i32 - pad - dw - 4, "Goal met in this month", (10.0 * s).max(9.0), pal.muted, false);
-                draw_text_vcenter(buffer, buf_w, buf_h, hx + hw as i32 - pad - dw, foot_y, 20, hx + hw as i32 - pad, &d_lbl, (10.5 * s).max(9.5), pal.fg, true);
+                draw_text_vcenter(buffer, buf_w, buf_h, hx + pad, foot_y, 18, hx + hw as i32 - pad - dw - 4, "Goal met in this month", (10.0 * s).max(9.0), pal.muted, false);
+                draw_text_vcenter(buffer, buf_w, buf_h, hx + hw as i32 - pad - dw, foot_y, 18, hx + hw as i32 - pad, &d_lbl, (10.5 * s).max(9.5), pal.fg, true);
             }
         }
 
         // =====================================================================
-        // TOP CARD 4: FOCUS TIMER (POMODORO)
+        // TOP CARD 4: FOCUS TIMER (POMODORO — Heavy Display Countdown)
         // =====================================================================
         {
             let (tx, ty, tw, th) = lay.timer_rect;
@@ -2343,26 +2412,26 @@ impl<'a> PdfViewerApp<'a> {
                 fill_rounded_rect(buffer, buf_w, buf_h, tx, ty, tw, th, r_card, pal.card);
                 stroke_rounded_rect(buffer, buf_w, buf_h, tx, ty, tw, th, r_card, pal.border);
 
-                let pad = (16.0 * s).round() as i32;
-                draw_circle_dot(buffer, buf_w, buf_h, tx + pad + 4, ty + (22.0 * s).round() as i32, 4.0 * s, coral_brand);
-                draw_text_vcenter(buffer, buf_w, buf_h, tx + pad + 14, ty + (10.0 * s).round() as i32, (24.0 * s).round() as u32, tx + tw as i32 - (60.0 * s).round() as i32, "FOCUS TIMER", (11.5 * s).max(10.5), pal.fg, true);
+                let pad = (14.0 * s).round() as i32;
+                draw_circle_dot(buffer, buf_w, buf_h, tx + pad + 4, ty + (18.0 * s).round() as i32, 3.8 * s, coral_brand);
+                draw_text_vcenter(buffer, buf_w, buf_h, tx + pad + 14, ty + (7.0 * s).round() as i32, (22.0 * s).round() as u32, tx + tw as i32 - (56.0 * s).round() as i32, "FOCUS TIMER", (11.5 * s).max(10.5), pal.fg, true);
 
                 let cyc_cur = (self.pomodoro_cycles_done + 1).min(4);
                 let cyc_lbl = format!("{cyc_cur} / 4");
-                let cw_pill = (42.0 * s).round() as u32;
-                fill_rounded_rect(buffer, buf_w, buf_h, tx + tw as i32 - pad - cw_pill as i32, ty + (12.0 * s).round() as i32, cw_pill, (20.0 * s).round() as u32, 10.0 * s, if dark { 0x003B_1D1D } else { 0x00FE_F2F2 });
-                draw_centered_label(buffer, buf_w, buf_h, tx + tw as i32 - pad - cw_pill as i32, ty + (12.0 * s).round() as i32, cw_pill, (20.0 * s).round() as u32, &cyc_lbl, (10.5 * s).max(9.5), coral_brand, true);
+                let cw_pill = (40.0 * s).round() as u32;
+                fill_rounded_rect(buffer, buf_w, buf_h, tx + tw as i32 - pad - cw_pill as i32, ty + (9.0 * s).round() as i32, cw_pill, (19.0 * s).round() as u32, 9.5 * s, if dark { 0x003B_1D1D } else { 0x00FE_F2F2 });
+                draw_centered_label(buffer, buf_w, buf_h, tx + tw as i32 - pad - cw_pill as i32, ty + (9.0 * s).round() as i32, cw_pill, (19.0 * s).round() as u32, &cyc_lbl, (10.5 * s).max(9.5), coral_brand, true);
 
-                let seg_y = ty + (44.0 * s).round() as i32;
-                let seg_h = (30.0 * s).round() as u32;
-                fill_rounded_rect(buffer, buf_w, buf_h, tx + pad, seg_y, tw.saturating_sub((pad * 2) as u32), seg_h, 10.0 * s, pal.pill);
+                let seg_y = ty + (34.0 * s).round() as i32;
+                let seg_h = (26.0 * s).round() as u32;
+                fill_rounded_rect(buffer, buf_w, buf_h, tx + pad, seg_y, tw.saturating_sub((pad * 2) as u32), seg_h, 9.0 * s, pal.pill);
                 let active_tab_bg = if dark { 0x0036_3028 } else { pal.card };
                 for (mode, lbl) in [(PomodoroMode::Focus, "Focus"), (PomodoroMode::ShortBreak, "Short"), (PomodoroMode::LongBreak, "Long")] {
                     if let Some(b) = lay.hits.iter().find(|h| h.hit == HomeHit::TimerMode(mode)) {
                         let active = self.pomodoro_mode == mode;
                         if active {
-                            fill_rounded_rect(buffer, buf_w, buf_h, b.x + 3, b.y + 3, b.w.saturating_sub(6), b.h.saturating_sub(6), 7.0 * s, active_tab_bg);
-                            stroke_rounded_rect(buffer, buf_w, buf_h, b.x + 3, b.y + 3, b.w.saturating_sub(6), b.h.saturating_sub(6), 7.0 * s, pal.border);
+                            fill_rounded_rect(buffer, buf_w, buf_h, b.x + 2, b.y + 2, b.w.saturating_sub(4), b.h.saturating_sub(4), 7.0 * s, active_tab_bg);
+                            stroke_rounded_rect(buffer, buf_w, buf_h, b.x + 2, b.y + 2, b.w.saturating_sub(4), b.h.saturating_sub(4), 7.0 * s, pal.border);
                         }
                         draw_centered_label(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, lbl, (11.5 * s).max(10.5), if active { pal.fg } else { pal.muted }, active);
                     }
@@ -2371,18 +2440,18 @@ impl<'a> PdfViewerApp<'a> {
                 let mm = self.pomodoro_remaining_secs / 60;
                 let ss = self.pomodoro_remaining_secs % 60;
                 let t_str = format!("{mm:02}:{ss:02}");
-                let t_sz = (46.0 * s).min((tw as f32 * 0.22).max(32.0));
-                let t_y = ty + (94.0 * s).round() as i32;
-                draw_text_clipped(buffer, buf_w, buf_h, tx + pad + 4, t_y, tx + tw as i32 - (84.0 * s).round() as i32, &t_str, t_sz, if dark { 0x006E_E7B7 } else { 0x0006_5F46 }, true);
+                let t_sz = (56.0 * s).min((tw as f32 * 0.25).max(36.0));
+                let t_y = ty + (68.0 * s).round() as i32;
+                draw_heavy_text_clipped(buffer, buf_w, buf_h, tx + pad + 4, t_y, tx + tw as i32 - (74.0 * s).round() as i32, &t_str, t_sz, if dark { 0x006E_E7B7 } else { 0x0006_5F46 });
 
                 let dot_y = t_y + (t_sz * 0.50).round() as i32;
                 for di in 0..4u8 {
-                    let dx = tx + tw as i32 - pad - (58.0 * s).round() as i32 + (di as i32) * (15.0 * s).round() as i32;
+                    let dx = tx + tw as i32 - pad - (54.0 * s).round() as i32 + (di as i32) * (14.0 * s).round() as i32;
                     let filled = di < cyc_cur;
-                    draw_circle_dot(buffer, buf_w, buf_h, dx, dot_y, 4.5 * s, if filled { coral_brand } else { pal.border });
+                    draw_circle_dot(buffer, buf_w, buf_h, dx, dot_y, 4.2 * s, if filled { coral_brand } else { pal.border });
                 }
 
-                let act_div = ty + th as i32 - (54.0 * s).round() as i32;
+                let act_div = ty + th as i32 - (44.0 * s).round() as i32;
                 fill_rect(buffer, buf_w, buf_h, tx + pad, act_div, tw.saturating_sub((pad * 2) as u32), 1, pal.border);
                 if let Some(sb) = lay.hits.iter().find(|h| h.hit == HomeHit::TimerStartPause) {
                     fill_rounded_rect(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, (sb.h as f32) * 0.5, coral_brand);
@@ -2414,7 +2483,7 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         // =====================================================================
-        // RIGHT COLUMN 1: READING MOMENTUM
+        // RIGHT COLUMN 1: READING MOMENTUM (Single 4x1 Row — Frees Space for Books)
         // =====================================================================
         {
             let (mx, my, mw, mh) = lay.momentum_rect;
@@ -2422,15 +2491,15 @@ impl<'a> PdfViewerApp<'a> {
                 fill_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, r_card, pal.card);
                 stroke_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, r_card, pal.border);
 
-                let pad = (14.0 * s).round() as i32;
+                let pad = (12.0 * s).round() as i32;
                 let year_blue = if dark { 0x0060_A5FA } else { 0x0025_63EB };
-                draw_book_icon(buffer, buf_w, buf_h, mx + pad, my + (15.0 * s).round() as i32, (14.0 * s).round() as i32, year_blue);
-                draw_text_vcenter(buffer, buf_w, buf_h, mx + pad + (20.0 * s).round() as i32, my + (10.0 * s).round() as i32, (24.0 * s).round() as u32, mx + mw as i32 - (125.0 * s).round() as i32, "READING MOMENTUM", (11.5 * s).max(10.5), pal.fg, true);
+                draw_book_icon(buffer, buf_w, buf_h, mx + pad, my + (12.0 * s).round() as i32, (14.0 * s).round() as i32, year_blue);
+                draw_text_vcenter(buffer, buf_w, buf_h, mx + pad + (20.0 * s).round() as i32, my + (7.0 * s).round() as i32, (22.0 * s).round() as u32, mx + mw as i32 - (120.0 * s).round() as i32, "READING MOMENTUM", (11.5 * s).max(10.5), pal.fg, true);
 
-                let badge_w = (76.0 * s).round() as u32;
-                let badge_x = mx + mw as i32 - pad - (28.0 * s).round() as i32 - badge_w as i32;
-                fill_rounded_rect(buffer, buf_w, buf_h, badge_x, my + (12.0 * s).round() as i32, badge_w, (20.0 * s).round() as u32, 10.0 * s, pal.success_soft);
-                draw_centered_label(buffer, buf_w, buf_h, badge_x, my + (12.0 * s).round() as i32, badge_w, (20.0 * s).round() as u32, "Auto-tracked", (9.5 * s).max(8.5), pal.success, true);
+                let badge_w = (74.0 * s).round() as u32;
+                let badge_x = mx + mw as i32 - pad - (26.0 * s).round() as i32 - badge_w as i32;
+                fill_rounded_rect(buffer, buf_w, buf_h, badge_x, my + (9.0 * s).round() as i32, badge_w, (19.0 * s).round() as u32, 9.5 * s, pal.success_soft);
+                draw_centered_label(buffer, buf_w, buf_h, badge_x, my + (9.0 * s).round() as i32, badge_w, (19.0 * s).round() as u32, "Auto-tracked", (9.5 * s).max(8.5), pal.success, true);
 
                 if let Some(cb) = lay.hits.iter().find(|h| h.hit == HomeHit::ToggleCollapse(6)) {
                     let ic = (12.0 * s).round() as u32;
@@ -2438,31 +2507,26 @@ impl<'a> PdfViewerApp<'a> {
                 }
 
                 if !self.home_collapsed[6] {
-                    fill_rect(buffer, buf_w, buf_h, mx + pad, my + (38.0 * s).round() as i32, mw.saturating_sub((pad * 2) as u32), 1, pal.border);
+                    fill_rect(buffer, buf_w, buf_h, mx + pad, my + (33.0 * s).round() as i32, mw.saturating_sub((pad * 2) as u32), 1, pal.border);
                     let (p_today, p_week, p_month, p_year) = self.compute_epub_momentum();
                     let metrics = [
                         ("TODAY".to_string(), format_thousands(p_today), "pages", pal.fg),
-                        ("THIS WEEK".to_string(), format!("{p_week:.1}"), "p/day", pal.fg),
-                        (format!("THIS MONTH ({})", month_upper(m)), format_thousands(p_month), "pages", pal.fg),
-                        (format!("THIS YEAR ({y})"), format_thousands(p_year), "pages", year_blue),
+                        ("WEEK".to_string(), format!("{p_week:.1}"), "p/day", pal.fg),
+                        (month_upper(m).to_string(), format_thousands(p_month), "pages", pal.fg),
+                        (format!("{y}"), format_thousands(p_year), "pages", year_blue),
                     ];
-                    let g_gap = (8.0 * s).round() as i32;
-                    let tile_w = ((mw as i32 - pad * 2 - g_gap) / 2).max(80) as u32;
-                    let tile_h = (64.0 * s).round() as u32;
-                    let gy0 = my + (48.0 * s).round() as i32;
+                    let g_gap = (6.0 * s).round() as i32;
+                    let tile_w = ((mw as i32 - pad * 2 - g_gap * 3) / 4).max(52) as u32;
+                    let tile_h = mh.saturating_sub((48.0 * s).round() as u32).max((50.0 * s).round() as u32);
+                    let gy0 = my + (40.0 * s).round() as i32;
                     for (idx, (lbl, val, unit, v_col)) in metrics.iter().enumerate() {
-                        let col = (idx % 2) as i32;
-                        let row = (idx / 2) as i32;
-                        let tx = mx + pad + col * (tile_w as i32 + g_gap);
-                        let ty = gy0 + row * (tile_h as i32 + g_gap);
-                        fill_rounded_rect(buffer, buf_w, buf_h, tx, ty, tile_w, tile_h, 10.0 * s, pal.card_inner);
-                        stroke_rounded_rect(buffer, buf_w, buf_h, tx, ty, tile_w, tile_h, 10.0 * s, pal.border);
-                        let lw = measure_text(lbl, (9.5 * s).max(8.5), true).round() as i32;
-                        draw_text_clipped(buffer, buf_w, buf_h, tx + tile_w as i32 - lw - 10, ty + 6, tx + tile_w as i32 - 6, lbl, (9.5 * s).max(8.5), pal.muted, true);
-                        let val_sz = (38.0 * s).min((tile_w as f32 * 0.28).max(26.0));
-                        draw_text_clipped(buffer, buf_w, buf_h, tx + 10, ty + tile_h as i32 - val_sz.round() as i32 - 4, tx + tile_w as i32 - 40, val, val_sz, *v_col, true);
-                        let uw = measure_text(unit, (10.5 * s).max(9.5), false).round() as i32;
-                        draw_text_clipped(buffer, buf_w, buf_h, tx + tile_w as i32 - uw - 10, ty + tile_h as i32 - 18, tx + tile_w as i32 - 6, unit, (10.5 * s).max(9.5), pal.muted, false);
+                        let tx = mx + pad + (idx as i32) * (tile_w as i32 + g_gap);
+                        fill_rounded_rect(buffer, buf_w, buf_h, tx, gy0, tile_w, tile_h, 9.0 * s, pal.card_inner);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, tx, gy0, tile_w, tile_h, 9.0 * s, pal.border);
+                        draw_centered_label(buffer, buf_w, buf_h, tx, gy0 + (3.0 * s).round() as i32, tile_w, (13.0 * s).round() as u32, lbl, (9.0 * s).max(8.5), pal.muted, true);
+                        let val_sz = (24.0 * s).min((tile_w as f32 * 0.30).max(18.0));
+                        draw_centered_heavy_label(buffer, buf_w, buf_h, tx, gy0 + (16.0 * s).round() as i32, tile_w, (24.0 * s).round() as u32, val, val_sz, *v_col);
+                        draw_centered_label(buffer, buf_w, buf_h, tx, gy0 + tile_h as i32 - (14.0 * s).round() as i32, tile_w, (12.0 * s).round() as u32, unit, (9.5 * s).max(8.5), pal.muted, false);
                     }
                 }
             }
@@ -2477,49 +2541,49 @@ impl<'a> PdfViewerApp<'a> {
                 fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, r_card, pal.card);
                 stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, r_card, pal.border);
 
-                let pad = (14.0 * s).round() as i32;
+                let pad = (12.0 * s).round() as i32;
                 let year_prefix = format!("{y:04}-");
                 let year_books_count = self.vault_data.finished_epubs.iter().filter(|b| b.finish_date.starts_with(&year_prefix)).count();
                 let target = self.vault_data.yearly_book_target.max(1);
                 let pct = ((year_books_count as f32 / target as f32) * 100.0).round() as u32;
                 let books_blue = 0x0025_63EB;
 
-                draw_circle_dot(buffer, buf_w, buf_h, bx + pad + 4, by + (22.0 * s).round() as i32, 4.0 * s, 0x00F5_9E0B);
+                draw_circle_dot(buffer, buf_w, buf_h, bx + pad + 4, by + (19.0 * s).round() as i32, 3.8 * s, 0x00F5_9E0B);
                 let b_title = format!("{y} FINISHED BOOKS");
-                draw_text_vcenter(buffer, buf_w, buf_h, bx + pad + 14, by + (10.0 * s).round() as i32, (24.0 * s).round() as u32, bx + bw as i32 - (170.0 * s).round() as i32, &b_title, (11.5 * s).max(10.5), pal.fg, true);
+                draw_text_vcenter(buffer, buf_w, buf_h, bx + pad + 14, by + (8.0 * s).round() as i32, (22.0 * s).round() as u32, bx + bw as i32 - (160.0 * s).round() as i32, &b_title, (11.5 * s).max(10.5), pal.fg, true);
 
                 let cnt_lbl = format!("{year_books_count} finished");
                 let cnt_x = bx + pad + 14 + measure_text(&b_title, (11.5 * s).max(10.5), true).round() as i32 + 8;
                 let cnt_w = (measure_text(&cnt_lbl, (10.0 * s).max(9.0), true) + 12.0 * s).round() as u32;
-                if cnt_x + (cnt_w as i32) < bx + bw as i32 - (124.0 * s).round() as i32 {
-                    fill_rounded_rect(buffer, buf_w, buf_h, cnt_x, by + (13.0 * s).round() as i32, cnt_w, (19.0 * s).round() as u32, 9.5 * s, pal.success_soft);
-                    draw_centered_label(buffer, buf_w, buf_h, cnt_x, by + (13.0 * s).round() as i32, cnt_w, (19.0 * s).round() as u32, &cnt_lbl, (10.0 * s).max(9.0), pal.success, true);
+                if cnt_x + (cnt_w as i32) < bx + bw as i32 - (120.0 * s).round() as i32 {
+                    fill_rounded_rect(buffer, buf_w, buf_h, cnt_x, by + (10.0 * s).round() as i32, cnt_w, (18.0 * s).round() as u32, 9.0 * s, pal.success_soft);
+                    draw_centered_label(buffer, buf_w, buf_h, cnt_x, by + (10.0 * s).round() as i32, cnt_w, (18.0 * s).round() as u32, &cnt_lbl, (10.0 * s).max(9.0), pal.success, true);
                 }
 
                 if let Some(lb) = lay.hits.iter().find(|h| h.hit == HomeHit::MarkCurrentEpubFinished) {
                     fill_rounded_rect(buffer, buf_w, buf_h, lb.x, lb.y, lb.w, lb.h, 8.0 * s, books_blue);
                     draw_centered_label(buffer, buf_w, buf_h, lb.x, lb.y, lb.w, lb.h, "+ Log Book", (11.0 * s).max(10.0), 0x00FF_FFFF, true);
                 }
-                if let Some(cal_b) = lay.hits.iter().find(|h| h.hit == HomeHit::BooksCalendarToggle && h.y < by + (40.0 * s).round() as i32) {
+                if let Some(cal_b) = lay.hits.iter().find(|h| h.hit == HomeHit::BooksCalendarToggle && h.y < by + (36.0 * s).round() as i32) {
                     let active = matches!(self.home_books_mode, BooksDrillMode::CalendarMonths(_));
                     fill_rounded_rect(buffer, buf_w, buf_h, cal_b.x, cal_b.y, cal_b.w, cal_b.h, 8.0 * s, if active { pal.accent_soft } else { pal.card_inner });
                     stroke_rounded_rect(buffer, buf_w, buf_h, cal_b.x, cal_b.y, cal_b.w, cal_b.h, 8.0 * s, if active { books_blue } else { pal.border });
-                    draw_calendar_icon(buffer, buf_w, buf_h, cal_b.x + (6.0 * s).round() as i32, cal_b.y + (6.0 * s).round() as i32, (14.0 * s).round() as i32, if active { books_blue } else { pal.muted });
+                    draw_calendar_icon(buffer, buf_w, buf_h, cal_b.x + (5.0 * s).round() as i32, cal_b.y + (5.0 * s).round() as i32, (14.0 * s).round() as i32, if active { books_blue } else { pal.muted });
                 }
 
                 if !self.home_collapsed[7] {
-                    fill_rect(buffer, buf_w, buf_h, bx + pad, by + (42.0 * s).round() as i32, bw.saturating_sub((pad * 2) as u32), 1, pal.border);
+                    fill_rect(buffer, buf_w, buf_h, bx + pad, by + (36.0 * s).round() as i32, bw.saturating_sub((pad * 2) as u32), 1, pal.border);
 
-                    let goal_y = by + (50.0 * s).round() as i32;
-                    let goal_h = (48.0 * s).round() as u32;
+                    let goal_y = by + (42.0 * s).round() as i32;
+                    let goal_h = (44.0 * s).round() as u32;
                     let goal_w = bw.saturating_sub((pad * 2) as u32);
-                    fill_rounded_rect(buffer, buf_w, buf_h, bx + pad, goal_y, goal_w, goal_h, 10.0 * s, pal.bookmark_soft);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, bx + pad, goal_y, goal_w, goal_h, 10.0 * s, if dark { 0x006B_4A1A } else { 0x00FD_E68A });
-                    draw_text_clipped(buffer, buf_w, buf_h, bx + pad + 10, goal_y + 8, bx + bw as i32 - 140, "Yearly Target Goal:", (11.0 * s).max(10.0), pal.fg, true);
+                    fill_rounded_rect(buffer, buf_w, buf_h, bx + pad, goal_y, goal_w, goal_h, 9.0 * s, pal.bookmark_soft);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, bx + pad, goal_y, goal_w, goal_h, 9.0 * s, if dark { 0x006B_4A1A } else { 0x00FD_E68A });
+                    draw_text_clipped(buffer, buf_w, buf_h, bx + pad + 10, goal_y + 7, bx + bw as i32 - 140, "Yearly Target Goal:", (11.0 * s).max(10.0), pal.fg, true);
                     let pct_lbl = format!("{year_books_count} / {target} ({pct}%)");
                     let pct_style = mono_style((11.0 * s).max(10.0), true);
                     let pw_txt = measure_text_styled(&pct_lbl, pct_style).round() as i32;
-                    draw_text_styled_clipped(buffer, buf_w, buf_h, bx + bw as i32 - pad - (52.0 * s).round() as i32 - pw_txt, goal_y + 8, bx + bw as i32 - pad - (48.0 * s).round() as i32, &pct_lbl, pct_style, pal.bookmark);
+                    draw_text_styled_clipped(buffer, buf_w, buf_h, bx + bw as i32 - pad - (52.0 * s).round() as i32 - pw_txt, goal_y + 7, bx + bw as i32 - pad - (48.0 * s).round() as i32, &pct_lbl, pct_style, pal.bookmark);
 
                     for (hit, lbl) in [(HomeHit::TargetDelta(-1), "-"), (HomeHit::TargetDelta(1), "+")] {
                         if let Some(tb) = lay.hits.iter().find(|h| h.hit == hit) {
@@ -2530,20 +2594,20 @@ impl<'a> PdfViewerApp<'a> {
                     }
 
                     let bar_x = bx + pad + 10;
-                    let bar_y = goal_y + (30.0 * s).round() as i32;
+                    let bar_y = goal_y + (28.0 * s).round() as i32;
                     let bar_w = goal_w.saturating_sub(20);
-                    let bar_h = (8.0 * s).round() as u32;
-                    fill_rounded_rect(buffer, buf_w, buf_h, bar_x, bar_y, bar_w, bar_h, 4.0 * s, pal.border);
+                    let bar_h = (7.0 * s).round() as u32;
+                    fill_rounded_rect(buffer, buf_w, buf_h, bar_x, bar_y, bar_w, bar_h, 3.5 * s, pal.border);
                     let fill_w = ((bar_w as f32) * (year_books_count as f32 / target as f32).clamp(0.0, 1.0)).round() as u32;
                     if fill_w > 0 {
-                        fill_rounded_rect(buffer, buf_w, buf_h, bar_x, bar_y, fill_w.max(8), bar_h, 4.0 * s, 0x00F5_9E0B);
+                        fill_rounded_rect(buffer, buf_w, buf_h, bar_x, bar_y, fill_w.max(8), bar_h, 3.5 * s, 0x00F5_9E0B);
                     }
 
-                    let foot_div_y = by + bh as i32 - (42.0 * s).round() as i32;
+                    let foot_div_y = by + bh as i32 - (36.0 * s).round() as i32;
                     match self.home_books_mode {
                         BooksDrillMode::Default | BooksDrillMode::MonthFiltered(_, _) => {
-                            let list_y = by + (110.0 * s).round() as i32;
-                            let list_h = bh.saturating_sub((154.0 * s).round() as u32);
+                            let list_y = by + (94.0 * s).round() as i32;
+                            let list_h = bh.saturating_sub((132.0 * s).round() as u32);
                             let filtered: Vec<&FinishedEpub> = match self.home_books_mode {
                                 BooksDrillMode::MonthFiltered(fy, fm) => {
                                     let pref = format!("{fy:04}-{fm:02}-");
@@ -2553,10 +2617,10 @@ impl<'a> PdfViewerApp<'a> {
                             };
 
                             if filtered.is_empty() {
-                                draw_centered_label(buffer, buf_w, buf_h, bx + pad, list_y + 26, bw.saturating_sub((pad * 2) as u32), 22, "No finished books logged yet.", (12.0 * s).max(11.0), pal.muted, false);
-                                draw_centered_label(buffer, buf_w, buf_h, bx + pad, list_y + 50, bw.saturating_sub((pad * 2) as u32), 20, "Click '+ Log Book' to record one.", (11.0 * s).max(10.0), pal.muted, false);
+                                draw_centered_label(buffer, buf_w, buf_h, bx + pad, list_y + 18, bw.saturating_sub((pad * 2) as u32), 22, "No finished books logged yet.", (12.0 * s).max(11.0), pal.muted, false);
+                                draw_centered_label(buffer, buf_w, buf_h, bx + pad, list_y + 42, bw.saturating_sub((pad * 2) as u32), 20, "Click '+ Log Book' to record one.", (11.0 * s).max(10.0), pal.muted, false);
                             } else {
-                                let row_h = (52.0 * s).round() as i32;
+                                let row_h = (48.0 * s).round() as i32;
                                 let total_books_h = (filtered.len() as i32 * row_h) as f32;
                                 let sb_reserve = if total_books_h > list_h as f32 + 2.0 { 10u32 } else { 0u32 };
                                 let row_w = bw.saturating_sub((pad * 2) as u32 + sb_reserve);
@@ -2564,27 +2628,27 @@ impl<'a> PdfViewerApp<'a> {
                                 for book in &filtered {
                                     if ry + row_h > list_y && ry < list_y + list_h as i32 {
                                         let card_y = ry.max(list_y);
-                                        let card_h = (row_h - 6).max(20) as u32;
-                                        fill_rounded_rect(buffer, buf_w, buf_h, bx + pad, card_y, row_w, card_h, 10.0 * s, pal.card);
-                                        stroke_rounded_rect(buffer, buf_w, buf_h, bx + pad, card_y, row_w, card_h, 10.0 * s, pal.border);
+                                        let card_h = (row_h - 5).max(20) as u32;
+                                        fill_rounded_rect(buffer, buf_w, buf_h, bx + pad, card_y, row_w, card_h, 9.0 * s, pal.card);
+                                        stroke_rounded_rect(buffer, buf_w, buf_h, bx + pad, card_y, row_w, card_h, 9.0 * s, pal.border);
 
                                         let right_col_w = (90.0 * s).round() as i32;
                                         let title_max_x = bx + pad + row_w as i32 - right_col_w;
                                         let title_s = truncate_ellipsis(&book.title, (title_max_x - (bx + pad + 10)).max(40) as f32, (11.5 * s).max(10.5), true);
-                                        draw_text_clipped(buffer, buf_w, buf_h, bx + pad + 10, card_y + 7, title_max_x, &title_s, (11.5 * s).max(10.5), pal.fg, true);
+                                        draw_text_clipped(buffer, buf_w, buf_h, bx + pad + 10, card_y + 6, title_max_x, &title_s, (11.5 * s).max(10.5), pal.fg, true);
                                         let sub = format!("{} • {}", book.author, book.genre);
                                         let sub_s = truncate_ellipsis(&sub, (title_max_x - (bx + pad + 10)).max(40) as f32, (10.0 * s).max(9.0), false);
-                                        draw_text_clipped(buffer, buf_w, buf_h, bx + pad + 10, card_y + 24, title_max_x, &sub_s, (10.0 * s).max(9.0), pal.muted, false);
+                                        draw_text_clipped(buffer, buf_w, buf_h, bx + pad + 10, card_y + 22, title_max_x, &sub_s, (10.0 * s).max(9.0), pal.muted, false);
 
                                         let star_sz = (11.0 * s).round() as u32;
                                         let sx0 = bx + pad + row_w as i32 - (star_sz as i32 * 5 + 14);
                                         for si in 0..5u8 {
                                             let filled = si < book.rating.clamp(1, 5);
-                                            draw_star_icon(buffer, buf_w, buf_h, sx0 + (si as i32) * (star_sz as i32 + 1), card_y + 7, star_sz, if filled { Some(0x00F5_9E0B) } else { None }, if filled { 0x00F5_9E0B } else { pal.border });
+                                            draw_star_icon(buffer, buf_w, buf_h, sx0 + (si as i32) * (star_sz as i32 + 1), card_y + 6, star_sz, if filled { Some(0x00F5_9E0B) } else { None }, if filled { 0x00F5_9E0B } else { pal.border });
                                         }
                                         let dt = format_pretty_date(&book.finish_date);
                                         let dtw = measure_text(&dt, (9.5 * s).max(8.5), false).round() as i32;
-                                        draw_text_clipped(buffer, buf_w, buf_h, bx + pad + row_w as i32 - dtw - 8, card_y + 25, bx + pad + row_w as i32 - 4, &dt, (9.5 * s).max(8.5), pal.muted, false);
+                                        draw_text_clipped(buffer, buf_w, buf_h, bx + pad + row_w as i32 - dtw - 8, card_y + 23, bx + pad + row_w as i32 - 4, &dt, (9.5 * s).max(8.5), pal.muted, false);
                                     }
                                     ry += row_h;
                                 }
@@ -2605,7 +2669,7 @@ impl<'a> PdfViewerApp<'a> {
                                 } else {
                                     "Goal status: In progress"
                                 };
-                                draw_text_vcenter(buffer, buf_w, buf_h, bx + pad, foot_div_y + 6, 22, bx + bw as i32 - (120.0 * s).round() as i32, status_str, (10.5 * s).max(9.5), pal.muted, false);
+                                draw_text_vcenter(buffer, buf_w, buf_h, bx + pad, foot_div_y + 5, 22, bx + bw as i32 - (120.0 * s).round() as i32, status_str, (10.5 * s).max(9.5), pal.muted, false);
                             }
                             if let Some(cal_link) = lay.hits.iter().find(|h| h.hit == HomeHit::BooksCalendarToggle && h.y >= foot_div_y) {
                                 let l_sz = (10.5 * s).max(9.5);
@@ -2618,7 +2682,7 @@ impl<'a> PdfViewerApp<'a> {
                             }
                         }
                         BooksDrillMode::CalendarMonths(yr) => {
-                            let nav_y = by + (108.0 * s).round() as i32;
+                            let nav_y = by + (92.0 * s).round() as i32;
                             draw_text_vcenter(buffer, buf_w, buf_h, bx + pad, nav_y, 22, bx + bw as i32 - 90, &format!("{yr} Reading Calendar"), (11.0 * s).max(10.0), pal.fg, true);
                             for (delta, lbl) in [(-1i8, "<"), (1i8, ">")] {
                                 if let Some(yb) = lay.hits.iter().find(|h| h.hit == HomeHit::BooksYearDelta(delta)) {
@@ -2636,15 +2700,15 @@ impl<'a> PdfViewerApp<'a> {
                                     let is_cur = yr == y && mo == m;
                                     let bg = if is_cur { pal.success_soft } else if cnt > 0 { pal.card } else { pal.card_inner };
                                     let bd = if is_cur { 0x0010_B981 } else if cnt > 0 { pal.border } else { pal.pill };
-                                    fill_rounded_rect(buffer, buf_w, buf_h, mb.x, mb.y, mb.w, mb.h, 10.0 * s, bg);
-                                    stroke_rounded_rect(buffer, buf_w, buf_h, mb.x, mb.y, mb.w, mb.h, 10.0 * s, bd);
+                                    fill_rounded_rect(buffer, buf_w, buf_h, mb.x, mb.y, mb.w, mb.h, 8.0 * s, bg);
+                                    stroke_rounded_rect(buffer, buf_w, buf_h, mb.x, mb.y, mb.w, mb.h, 8.0 * s, bd);
                                     let m_col = if is_cur { pal.success } else if cnt > 0 { pal.fg } else { pal.muted };
-                                    draw_centered_label(buffer, buf_w, buf_h, mb.x, mb.y + 5, mb.w, 16, month_upper(mo), (10.5 * s).max(9.5), m_col, true);
+                                    draw_centered_label(buffer, buf_w, buf_h, mb.x, mb.y + 3, mb.w, 14, month_upper(mo), (9.5 * s).max(8.5), m_col, true);
                                     if is_cur {
-                                        draw_circle_dot(buffer, buf_w, buf_h, mb.x + mb.w as i32 - 8, mb.y + 11, 2.5 * s, 0x0010_B981);
+                                        draw_circle_dot(buffer, buf_w, buf_h, mb.x + mb.w as i32 - 7, mb.y + 9, 2.2 * s, 0x0010_B981);
                                     }
                                     let c_col = if is_cur { pal.success } else if cnt > 0 { pal.bookmark } else { pal.muted };
-                                    draw_centered_mono(buffer, buf_w, buf_h, mb.x, mb.y + mb.h as i32 / 2 - 1, mb.w, 18, &cnt.to_string(), (13.0 * s).max(12.0), c_col, cnt > 0);
+                                    draw_centered_mono(buffer, buf_w, buf_h, mb.x, mb.y + mb.h as i32 / 2 - 2, mb.w, 16, &cnt.to_string(), (12.0 * s).max(11.0), c_col, cnt > 0);
                                 }
                             }
                             fill_rect(buffer, buf_w, buf_h, bx + pad, foot_div_y, bw.saturating_sub((pad * 2) as u32), 1, pal.border);
@@ -2656,7 +2720,7 @@ impl<'a> PdfViewerApp<'a> {
                             }
                             let foot_r = format!("{yr_total} books recorded across {yr}");
                             let frw = measure_text(&foot_r, (10.0 * s).max(9.0), false).round() as i32;
-                            draw_text_vcenter(buffer, buf_w, buf_h, bx + bw as i32 - pad - frw, foot_div_y + 6, 22, bx + bw as i32 - pad, &foot_r, (10.0 * s).max(9.0), pal.muted, false);
+                            draw_text_vcenter(buffer, buf_w, buf_h, bx + bw as i32 - pad - frw, foot_div_y + 5, 22, bx + bw as i32 - pad, &foot_r, (10.0 * s).max(9.0), pal.muted, false);
                         }
                     }
 
@@ -2747,7 +2811,8 @@ impl<'a> PdfViewerApp<'a> {
         status_bar_h: u32,
         sf: f64,
     ) -> Option<HomeHit> {
-        if my < top_bars_h as f64 || my >= (buf_h.saturating_sub(status_bar_h)) as f64 {
+        let rail_w = self.format_rail_width_px(sf);
+        if mx < rail_w as f64 || my < top_bars_h as f64 || my >= (buf_h.saturating_sub(status_bar_h)) as f64 {
             return None;
         }
         let lay = self.layout_today_page(buf_w, buf_h, top_bars_h, status_bar_h, sf);
@@ -3447,22 +3512,49 @@ impl<'a> PdfViewerApp<'a> {
         self.request_redraw();
     }
 
-    // --- Mark Finished Book Modal (with 1-5 Star Rating) ---
+    // --- Log Finished Book Modal (7 Editable Fields + Clickable 1-5 Star Rating) ---
 
     fn layout_mark_finished_modal(&self, buf_w: u32, buf_h: u32, sf: f64) -> ((i32, i32, u32, u32), Vec<(i32, i32, u32, u32, MarkFinishedHit)>) {
         let s = sf as f32;
-        let mw = ((400.0 * s).round() as u32).min(buf_w.saturating_sub(32));
-        let mh = (224.0 * s).round() as u32;
-        let mx = ((buf_w.saturating_sub(mw)) / 2) as i32;
+        let rail_w = self.format_rail_width_px(sf);
+        let avail_w = buf_w.saturating_sub(rail_w);
+        let mw = ((480.0 * s).round() as u32).min(avail_w.saturating_sub(32));
+        let mh = (348.0 * s).round() as u32;
+        let mx = rail_w as i32 + ((avail_w.saturating_sub(mw)) / 2) as i32;
         let my = ((buf_h.saturating_sub(mh)) / 2) as i32;
         let pad = (20.0 * s).round() as i32;
-        let fy = my + (90.0 * s).round() as i32;
+        let inner_w = mw.saturating_sub((pad * 2) as u32);
+        let fh = (28.0 * s).round() as u32;
+        let gap = (10.0 * s).round() as i32;
+
+        // Row 1: Book Name (full width)
+        let y_title = my + (66.0 * s).round() as i32;
+        // Row 2: Author + Genre (2 cols)
+        let y_ag = my + (124.0 * s).round() as i32;
+        let half_w = ((inner_w as i32 - gap) / 2).max(80) as u32;
+        // Row 3: Total Pages + Finished Date + Finished Time (3 cols)
+        let y_pdt = my + (182.0 * s).round() as i32;
+        let third_w = ((inner_w as i32 - gap * 2) / 3).max(60) as u32;
+        // Row 4: Clickable 1-5 Stars
+        let y_stars = my + (238.0 * s).round() as i32;
+        let star_box = (26.0 * s).round() as u32;
+        let sx0 = mx + pad + (62.0 * s).round() as i32;
+        // Bottom action buttons
         let by = my + mh as i32 - pad - (30.0 * s).round() as i32;
-        let hits = vec![
-            (mx + pad, fy, mw.saturating_sub((pad * 2) as u32), (30.0 * s).round() as u32, MarkFinishedHit::GenreField),
-            (mx + pad, by, (86.0 * s).round() as u32, (30.0 * s).round() as u32, MarkFinishedHit::Cancel),
-            (mx + mw as i32 - pad - (110.0 * s).round() as i32, by, (110.0 * s).round() as u32, (30.0 * s).round() as u32, MarkFinishedHit::Save),
+
+        let mut hits = vec![
+            (mx + pad, y_title, inner_w, fh, MarkFinishedHit::TitleField),
+            (mx + pad, y_ag, half_w, fh, MarkFinishedHit::AuthorField),
+            (mx + pad + half_w as i32 + gap, y_ag, inner_w.saturating_sub(half_w + gap as u32), fh, MarkFinishedHit::GenreField),
+            (mx + pad, y_pdt, third_w, fh, MarkFinishedHit::PagesField),
+            (mx + pad + third_w as i32 + gap, y_pdt, third_w, fh, MarkFinishedHit::DateField),
+            (mx + pad + (third_w as i32 + gap) * 2, y_pdt, inner_w.saturating_sub(third_w * 2 + (gap * 2) as u32), fh, MarkFinishedHit::TimeField),
+            (mx + pad, by, (92.0 * s).round() as u32, (30.0 * s).round() as u32, MarkFinishedHit::Cancel),
+            (mx + mw as i32 - pad - (116.0 * s).round() as i32, by, (116.0 * s).round() as u32, (30.0 * s).round() as u32, MarkFinishedHit::Save),
         ];
+        for si in 1u8..=5 {
+            hits.push((sx0 + ((si - 1) as i32) * (star_box as i32 + 2), y_stars - 3, star_box, star_box, MarkFinishedHit::Star(si)));
+        }
         ((mx, my, mw, mh), hits)
     }
 
@@ -3479,46 +3571,81 @@ impl<'a> PdfViewerApp<'a> {
         stroke_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, 12.0, theme.border_subtle);
 
         let pad = (20.0 * s).round() as i32;
-        let sub_sz = (11.5 * s).clamp(10.0, 20.0);
-        draw_text(buffer, buf_w, buf_h, mx + pad, my + (18.0 * s).round() as i32, "Log Finished Book", (15.0 * s).clamp(12.0, 24.0), theme.text_primary, true);
-        draw_text_clipped(buffer, buf_w, buf_h, mx + pad, my + (44.0 * s).round() as i32, mx + mw as i32 - pad, &format!("{} ({}p)", mf.title, mf.pages), sub_sz, theme.text_muted, false);
-        draw_text(buffer, buf_w, buf_h, mx + pad, my + (70.0 * s).round() as i32, "Genre:", sub_sz, theme.text_muted, false);
+        let lbl_sz = (10.5 * s).clamp(9.5, 16.0);
+        let val_sz = (11.5 * s).clamp(10.0, 18.0);
+        draw_text(buffer, buf_w, buf_h, mx + pad, my + (16.0 * s).round() as i32, "Log Finished Book", (15.5 * s).clamp(13.0, 24.0), theme.text_primary, true);
+        draw_text_clipped(buffer, buf_w, buf_h, mx + pad, my + (37.0 * s).round() as i32, mx + mw as i32 - pad, "Record a completed book into your encrypted reading logbook.", (10.5 * s).clamp(9.5, 16.0), theme.text_muted, false);
+
+        let draw_field = |buffer: &mut [u32], rx: i32, ry: i32, rw: u32, rh: u32, label: &str, val: &str, placeholder: &str, active: bool| {
+            draw_text(buffer, buf_w, buf_h, rx, ry - (16.0 * s).round() as i32, label, lbl_sz, theme.text_muted, true);
+            fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0, theme.input_bg);
+            stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0, if active { theme.input_focus_border } else { theme.border_subtle });
+            let (show, col) = if val.is_empty() && !active {
+                (placeholder.to_string(), theme.text_muted)
+            } else if active {
+                (format!("{val}|"), theme.text_primary)
+            } else {
+                (val.to_string(), theme.text_primary)
+            };
+            draw_text_vcenter(buffer, buf_w, buf_h, rx + 8, ry, rh, rx + rw as i32 - 8, &show, val_sz, col, false);
+        };
+
+        let y_stars = my + (238.0 * s).round() as i32;
+        draw_text(buffer, buf_w, buf_h, mx + pad, y_stars + (3.0 * s).round() as i32, "Rating:", lbl_sz, theme.text_muted, true);
 
         for (rx, ry, rw, rh, hit) in hits {
             match hit {
+                MarkFinishedHit::TitleField => {
+                    draw_field(buffer, rx, ry, rw, rh, "Book Name *", &mf.title, "e.g. Clean Architecture", mf.active_field == 0);
+                }
+                MarkFinishedHit::AuthorField => {
+                    draw_field(buffer, rx, ry, rw, rh, "Author", &mf.author, "e.g. Robert C. Martin", mf.active_field == 1);
+                }
                 MarkFinishedHit::GenreField => {
-                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0, theme.input_bg);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0, theme.input_focus_border);
-                    draw_text_vcenter(buffer, buf_w, buf_h, rx + 8, ry, rh, rx + rw as i32 - 8, &format!("{}|", mf.genre), sub_sz, theme.text_primary, false);
+                    draw_field(buffer, rx, ry, rw, rh, "Genre", &mf.genre, "e.g. Engineering, Fiction", mf.active_field == 2);
+                }
+                MarkFinishedHit::PagesField => {
+                    draw_field(buffer, rx, ry, rw, rh, "Total Pages", &mf.pages, "e.g. 320", mf.active_field == 3);
+                }
+                MarkFinishedHit::DateField => {
+                    draw_field(buffer, rx, ry, rw, rh, "Finished Date", &mf.finish_date, "YYYY-MM-DD", mf.active_field == 4);
+                }
+                MarkFinishedHit::TimeField => {
+                    draw_field(buffer, rx, ry, rw, rh, "Finished Time", &mf.finish_time, "HH:MM", mf.active_field == 5);
+                }
+                MarkFinishedHit::Star(si) => {
+                    let filled = si <= mf.rating;
+                    let star_sz = (18.0 * s).round() as u32;
+                    let sx = rx + ((rw as i32 - star_sz as i32) / 2);
+                    let sy = ry + ((rh as i32 - star_sz as i32) / 2);
+                    draw_star_icon(
+                        buffer,
+                        buf_w,
+                        buf_h,
+                        sx,
+                        sy,
+                        star_sz,
+                        if filled { Some(0x00F5_9E0B) } else { None },
+                        if filled { 0x00D9_7706 } else { theme.border_subtle },
+                    );
                 }
                 MarkFinishedHit::Cancel => {
-                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0, theme.surface_elevated);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0, theme.border_subtle);
-                    let lw = measure_text("Cancel", sub_sz, false);
-                    draw_text_vcenter(buffer, buf_w, buf_h, rx + ((rw as f32 - lw) * 0.5).round() as i32, ry, rh, rx + rw as i32, "Cancel", sub_sz, theme.text_primary, false);
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 7.0, theme.surface_elevated);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 7.0, theme.border_subtle);
+                    draw_centered_label(buffer, buf_w, buf_h, rx, ry, rw, rh, "Cancel", val_sz, theme.text_primary, false);
                 }
                 MarkFinishedHit::Save => {
-                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0, theme.accent);
-                    let lw = measure_text("Save Book", sub_sz, true);
-                    draw_text_vcenter(buffer, buf_w, buf_h, rx + ((rw as f32 - lw) * 0.5).round() as i32, ry, rh, rx + rw as i32, "Save Book", sub_sz, theme.text_on_accent, true);
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 7.0, 0x0025_63EB);
+                    draw_centered_label(buffer, buf_w, buf_h, rx, ry, rw, rh, "Save Book", val_sz, 0x00FF_FFFF, true);
                 }
             }
         }
-        // Star rating preview
-        let sy = my + (132.0 * s).round() as i32;
-        draw_text(buffer, buf_w, buf_h, mx + pad, sy, "Rating (1-5 keys):", sub_sz, theme.text_muted, false);
-        for si in 0..5u8 {
-            let filled = si < mf.rating;
-            draw_star_icon(
-                buffer,
-                buf_w,
-                buf_h,
-                mx + pad + (120.0 * s).round() as i32 + (si as i32 * 18),
-                sy,
-                14,
-                if filled { Some(0x00F59E0B) } else { None },
-                if filled { 0x00D97706 } else { theme.border_subtle },
-            );
+
+        let rating_txt = format!("{} / 5 stars  (click star or Tab between fields)", mf.rating);
+        draw_text_clipped(buffer, buf_w, buf_h, mx + pad + (208.0 * s).round() as i32, y_stars + (4.0 * s).round() as i32, mx + mw as i32 - pad, &rating_txt, (10.0 * s).clamp(9.0, 15.0), theme.text_muted, false);
+
+        if let Some(ref err) = mf.error {
+            draw_text_clipped(buffer, buf_w, buf_h, mx + pad, my + (274.0 * s).round() as i32, mx + mw as i32 - pad, err, lbl_sz, 0x00DC_2626, true);
         }
     }
 
@@ -3534,22 +3661,66 @@ impl<'a> PdfViewerApp<'a> {
 
     pub(super) fn handle_mark_finished_click(&mut self, hit: MarkFinishedHit) {
         match hit {
-            MarkFinishedHit::GenreField => {}
+            MarkFinishedHit::TitleField => {
+                if let Some(ref mut mf) = self.mark_finished_modal { mf.active_field = 0; mf.error = None; }
+            }
+            MarkFinishedHit::AuthorField => {
+                if let Some(ref mut mf) = self.mark_finished_modal { mf.active_field = 1; }
+            }
+            MarkFinishedHit::GenreField => {
+                if let Some(ref mut mf) = self.mark_finished_modal { mf.active_field = 2; }
+            }
+            MarkFinishedHit::PagesField => {
+                if let Some(ref mut mf) = self.mark_finished_modal { mf.active_field = 3; }
+            }
+            MarkFinishedHit::DateField => {
+                if let Some(ref mut mf) = self.mark_finished_modal { mf.active_field = 4; }
+            }
+            MarkFinishedHit::TimeField => {
+                if let Some(ref mut mf) = self.mark_finished_modal { mf.active_field = 5; }
+            }
+            MarkFinishedHit::Star(r) => {
+                if let Some(ref mut mf) = self.mark_finished_modal { mf.rating = r.clamp(1, 5); }
+            }
             MarkFinishedHit::Cancel => {
                 self.mark_finished_modal = None;
             }
             MarkFinishedHit::Save => {
+                let valid = self
+                    .mark_finished_modal
+                    .as_ref()
+                    .map(|mf| !mf.title.trim().is_empty())
+                    .unwrap_or(false);
+                if !valid {
+                    if let Some(ref mut mf) = self.mark_finished_modal {
+                        mf.active_field = 0;
+                        mf.error = Some("Please enter a book name before saving.".to_string());
+                    }
+                    self.request_redraw();
+                    return;
+                }
                 if let Some(mf) = self.mark_finished_modal.take() {
                     let (y, m, d, hr, mn) = now_civil(self.vault_data.prayer.tz_offset_min);
+                    let f_date = if parse_ymd(mf.finish_date.trim()).is_some() {
+                        mf.finish_date.trim().to_string()
+                    } else {
+                        format_ymd(y, m, d)
+                    };
+                    let f_time = if !mf.finish_time.trim().is_empty() {
+                        mf.finish_time.trim().to_string()
+                    } else {
+                        format!("{hr:02}:{mn:02}")
+                    };
+                    let pages = mf.pages.trim().parse::<u32>().unwrap_or(0);
                     self.vault_data.finished_epubs.insert(
                         0,
                         FinishedEpub {
-                            title: mf.title,
-                            author: mf.author,
+                            title: mf.title.trim().to_string(),
+                            author: if mf.author.trim().is_empty() { "Unknown Author".to_string() } else { mf.author.trim().to_string() },
                             genre: if mf.genre.trim().is_empty() { "General".to_string() } else { mf.genre.trim().to_string() },
-                            finish_date: format_ymd(y, m, d),
-                            finish_time: format!("{hr:02}:{mn:02}"),
-                            pages: mf.pages,
+                            finish_date: f_date,
+                            finish_time: f_time,
+                            pages,
                             rating: mf.rating.clamp(1, 5),
                         },
                     );
@@ -3563,9 +3734,9 @@ impl<'a> PdfViewerApp<'a> {
 
     pub(super) fn handle_mark_finished_key(&mut self, event: &winit::event::KeyEvent) -> bool {
         use winit::keyboard::{Key, NamedKey};
-        let Some(ref mut mf) = self.mark_finished_modal else {
+        if self.mark_finished_modal.is_none() {
             return false;
-        };
+        }
         if event.state != winit::event::ElementState::Pressed {
             return true;
         }
@@ -3574,25 +3745,58 @@ impl<'a> PdfViewerApp<'a> {
                 self.mark_finished_modal = None;
                 self.request_redraw();
             }
+            Key::Named(NamedKey::Tab) => {
+                if let Some(ref mut mf) = self.mark_finished_modal {
+                    mf.active_field = (mf.active_field + 1) % 6;
+                }
+                self.request_redraw();
+            }
             Key::Named(NamedKey::Enter) => {
                 self.handle_mark_finished_click(MarkFinishedHit::Save);
             }
             Key::Named(NamedKey::Backspace) => {
-                mf.genre.pop();
+                if let Some(ref mut mf) = self.mark_finished_modal {
+                    match mf.active_field {
+                        0 => { mf.title.pop(); }
+                        1 => { mf.author.pop(); }
+                        2 => { mf.genre.pop(); }
+                        3 => { mf.pages.pop(); }
+                        4 => { mf.finish_date.pop(); }
+                        _ => { mf.finish_time.pop(); }
+                    }
+                }
                 self.request_redraw();
             }
             _ => {
                 if let Some(txt) = &event.text {
-                    if let Some(d) = txt.chars().next().and_then(|c| c.to_digit(10)) {
-                        if (1..=5).contains(&d) && txt.len() == 1 {
-                            mf.rating = d as u8;
-                            self.request_redraw();
-                            return true;
-                        }
-                    }
                     let clean: String = txt.chars().filter(|c| !c.is_control()).collect();
-                    if !clean.is_empty() && mf.genre.len() < 40 {
-                        mf.genre.push_str(&clean);
+                    if !clean.is_empty() {
+                        if let Some(ref mut mf) = self.mark_finished_modal {
+                            match mf.active_field {
+                                0 if mf.title.len() < 120 => {
+                                    mf.title.push_str(&clean);
+                                    mf.error = None;
+                                }
+                                1 if mf.author.len() < 80 => mf.author.push_str(&clean),
+                                2 if mf.genre.len() < 48 => mf.genre.push_str(&clean),
+                                3 => {
+                                    for ch in clean.chars().filter(|c| c.is_ascii_digit()) {
+                                        if mf.pages.len() < 6 { mf.pages.push(ch); }
+                                    }
+                                }
+                                4 => {
+                                    for ch in clean.chars().filter(|c| c.is_ascii_digit() || *c == '-') {
+                                        if mf.finish_date.len() < 10 { mf.finish_date.push(ch); }
+                                    }
+                                }
+                                5 => {
+                                    for ch in clean.chars().filter(|c| c.is_ascii_digit() || *c == ':') {
+                                        if mf.finish_time.len() < 5 { mf.finish_time.push(ch); }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
                         self.request_redraw();
                     }
                 }
@@ -3680,7 +3884,26 @@ mod tests {
         app.render_frame_into_buffer(&mut buf, w, h, 1.0);
         save_argb_png(&buf, w, h, &PathBuf::from(&out_dir).join("today_v2_dark.png"));
 
-        // Also capture Search + Books Calendar mode in Light theme
+        // Capture 720p maximized window (1280x680 @ 100% UI zoom) in Light & Dark
+        let (w720, h720) = (1280u32, 680u32);
+        let mut buf720 = vec![0u32; (w720 * h720) as usize];
+        app.reading_filter = ReadingFilter::Normal;
+        app.home_focus = HomeFocusField::None;
+        app.render_frame_into_buffer(&mut buf720, w720, h720, 1.0);
+        save_argb_png(&buf720, w720, h720, &PathBuf::from(&out_dir).join("today_v2_720p_light.png"));
+
+        app.reading_filter = ReadingFilter::DarkInvert;
+        app.render_frame_into_buffer(&mut buf720, w720, h720, 1.0);
+        save_argb_png(&buf720, w720, h720, &PathBuf::from(&out_dir).join("today_v2_720p_dark.png"));
+
+        // Capture Log Finished Book 7-field modal on 720p Light
+        app.reading_filter = ReadingFilter::Normal;
+        app.open_mark_finished_modal();
+        app.render_frame_into_buffer(&mut buf720, w720, h720, 1.0);
+        save_argb_png(&buf720, w720, h720, &PathBuf::from(&out_dir).join("today_v2_log_book_modal.png"));
+        app.mark_finished_modal = None;
+
+        // Also capture Search + Books Calendar mode in Light theme (1440x980)
         app.reading_filter = ReadingFilter::Normal;
         app.home_card_modes = [CardDrillMode::Finder, CardDrillMode::Finder, CardDrillMode::Finder];
         app.home_books_mode = BooksDrillMode::CalendarMonths(y);
@@ -3698,6 +3921,18 @@ mod tests {
         app.vault_unlocked = true;
         let (y, m, d, _, _) = now_civil(app.vault_data.prayer.tz_offset_min);
         let today = format_ymd(y, m, d);
+
+        // 0. 720p @ 100% zoom fits without vertical scrolling
+        let top_h = app.menu_bar_height_px(1.0) + app.tab_bar_height_px(1.0);
+        let stat_h = app.status_bar_height_px(1.0);
+        let lay720 = app.layout_today_page(1280, 680, top_h, stat_h, 1.0);
+        let avail720 = 680u32.saturating_sub(top_h + stat_h);
+        assert!(
+            lay720.content_total_h <= avail720 + 2,
+            "720p @ 100% zoom should fit without vertical scroll: content={} avail={}",
+            lay720.content_total_h,
+            avail720
+        );
 
         // 1. Priority dropdown + sorting (Priority / OpenFirst / CompletedFirst)
         app.vault_data.todos = vec![
@@ -3761,5 +3996,33 @@ mod tests {
         assert_eq!(app.home_expanded_card, None);
         app.handle_today_click(HomeHit::ToggleCollapse(6));
         assert!(app.home_collapsed[6]);
+
+        // 5. Log Book 7-field editable modal validation & save
+        app.handle_today_click(HomeHit::MarkCurrentEpubFinished);
+        assert!(app.mark_finished_modal.is_some());
+        // Saving with empty title shows validation error and keeps modal open
+        app.handle_mark_finished_click(MarkFinishedHit::Save);
+        assert!(app.mark_finished_modal.is_some());
+        assert!(app.mark_finished_modal.as_ref().unwrap().error.is_some());
+        // Fill all fields + click 4th star + save
+        if let Some(ref mut mf) = app.mark_finished_modal {
+            mf.title = "Deep Work".into();
+            mf.author = "Cal Newport".into();
+            mf.genre = "Productivity".into();
+            mf.pages = "304".into();
+            mf.finish_date = "2026-12-06".into();
+            mf.finish_time = "21:30".into();
+        }
+        app.handle_mark_finished_click(MarkFinishedHit::Star(4));
+        app.handle_mark_finished_click(MarkFinishedHit::Save);
+        assert!(app.mark_finished_modal.is_none());
+        let saved = &app.vault_data.finished_epubs[0];
+        assert_eq!(saved.title, "Deep Work");
+        assert_eq!(saved.author, "Cal Newport");
+        assert_eq!(saved.genre, "Productivity");
+        assert_eq!(saved.pages, 304);
+        assert_eq!(saved.rating, 4);
+        assert_eq!(saved.finish_date, "2026-12-06");
+        assert_eq!(saved.finish_time, "21:30");
     }
 }
