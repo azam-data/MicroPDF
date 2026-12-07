@@ -2942,9 +2942,9 @@ impl<'a> PdfViewerApp<'a> {
             EpubBottomHit::FindInDoc => {
                 self.show_aa_popover = false;
                 self.input_mode = InputMode::SearchText {
-                    query_input: self.search_query.clone(),
+                    query_input: self.search.query.clone(),
                 };
-                self.search_bar_focused = true;
+                self.search.bar_focused = true;
                 self.status_notice = None;
             }
             EpubBottomHit::ToggleAa => {

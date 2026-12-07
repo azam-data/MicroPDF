@@ -1350,7 +1350,7 @@ impl<'a> PdfViewerApp<'a> {
         page_idx: u16,
         draw_rect: (i32, i32, u32, u32),
     ) {
-        if self.search_matches.is_empty() {
+        if self.search.matches.is_empty() {
             return;
         }
         let Some(doc) = self.doc.as_ref() else {
@@ -1372,11 +1372,11 @@ impl<'a> PdfViewerApp<'a> {
         let min_y_bound = top_bars_h as i32;
         let max_y_bound = (buf_h.saturating_sub(status_bar_h)) as i32;
 
-        for (m_idx, m) in self.search_matches.iter().enumerate() {
+        for (m_idx, m) in self.search.matches.iter().enumerate() {
             if m.page_index != page_idx {
                 continue;
             }
-            let is_active = m_idx == self.current_search_match;
+            let is_active = m_idx == self.search.current_match;
             let fill_rgba = if is_active {
                 (255, 145, 0, 120) // Bright orange for active match
             } else {
@@ -1594,7 +1594,7 @@ impl<'a> PdfViewerApp<'a> {
                 return None;
             }
             let max_scroll = (total_h - content_h as f32).max(1.0);
-            ((self.grid_scroll_y / max_scroll).clamp(0.0, 1.0), (content_h as f32 / total_h).clamp(0.08, 1.0))
+            ((self.grid.scroll_y / max_scroll).clamp(0.0, 1.0), (content_h as f32 / total_h).clamp(0.08, 1.0))
         } else if self.view_mode == ViewMode::TextView {
             if self.text_view_max_scroll <= 1.0 {
                 return None;
@@ -1668,7 +1668,7 @@ impl<'a> PdfViewerApp<'a> {
             let rows = (total as u32).div_ceil(cols.max(1));
             let total_h = (rows * cell_h + 40) as f32;
             let max_scroll = (total_h - content_h as f32).max(0.0);
-            self.grid_scroll_y = frac * max_scroll;
+            self.grid.scroll_y = frac * max_scroll;
         } else if self.view_mode == ViewMode::TextView {
             self.scroll_y = frac * self.text_view_max_scroll.max(0.0);
         } else if total > 1 {
@@ -1986,7 +1986,7 @@ impl<'a> PdfViewerApp<'a> {
             self.draw_comic_view(
                 buffer, width, height, sidebar_w, top_bars_h, status_bar_h, scale_factor,
             );
-        } else if self.active_loading_job_id.is_some() {
+        } else if self.bg_jobs.active_loading_job_id.is_some() {
             self.draw_loading_tab_screen(buffer, width, height, top_bars_h, status_bar_h, scale_factor);
         } else if self.doc.is_none() {
             self.draw_welcome_screen(buffer, width, height, top_bars_h, status_bar_h, scale_factor);
@@ -2451,7 +2451,7 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         // Thumbnail Grid Right-Click Context Menu
-        if self.thumb_context_menu.is_some() && self.view_mode == ViewMode::ThumbnailGrid {
+        if self.grid.context_menu.is_some() && self.view_mode == ViewMode::ThumbnailGrid {
             self.draw_thumb_context_menu(buffer, width, height, scale_factor);
         }
 

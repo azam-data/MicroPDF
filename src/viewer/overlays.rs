@@ -292,7 +292,7 @@ impl<'a> PdfViewerApp<'a> {
             }
             InputMode::SearchText { query_input } => {
                 let ((px, py, pw, ph), hits) = self.layout_floating_search(buf_w, top_bars_h, sf);
-                let focused = self.search_bar_focused;
+                let focused = self.search.bar_focused;
                 let margin = (12.0 * s).ceil() as i32;
                 let bx0 = (px - margin).max(0);
                 let by0 = (py - margin).max(0);
@@ -324,7 +324,7 @@ impl<'a> PdfViewerApp<'a> {
                 let first_btn_x = hits[0].x;
                 let total_matches = self.active_search_match_count();
                 let count_str = if total_matches > 0 {
-                    format!("{}/{}", self.current_search_match + 1, total_matches)
+                    format!("{}/{}", self.search.current_match + 1, total_matches)
                 } else {
                     String::new()
                 };
@@ -353,7 +353,7 @@ impl<'a> PdfViewerApp<'a> {
                     let hov = self.hovered_widget == Some(UiHit::Overlay(h.hit));
                     match h.hit {
                         OverlayHit::SearchCaseToggle => {
-                            let active = self.search_case_sensitive;
+                            let active = self.search.case_sensitive;
                             let bg = if active {
                                 theme.accent
                             } else if hov {
@@ -370,7 +370,7 @@ impl<'a> PdfViewerApp<'a> {
                             draw_text_vcenter(buffer, buf_w, buf_h, h.x + ((h.w as f32 - tw) * 0.5).round() as i32, h.y, h.h, h.x + h.w as i32, "Aa", small_sz, fg_c, true);
                         }
                         OverlayHit::SearchWholeWordToggle => {
-                            let active = self.search_whole_word;
+                            let active = self.search.whole_word;
                             let bg = if active {
                                 theme.accent
                             } else if hov {
@@ -920,7 +920,7 @@ impl<'a> PdfViewerApp<'a> {
             }
             OverlayHit::SearchPrev => {
                 if let InputMode::SearchText { ref query_input } = self.input_mode {
-                    if !query_input.is_empty() && query_input.trim() != self.search_query {
+                    if !query_input.is_empty() && query_input.trim() != self.search.query {
                         let q = query_input.clone();
                         self.execute_text_search(&q);
                         return;
@@ -930,7 +930,7 @@ impl<'a> PdfViewerApp<'a> {
             }
             OverlayHit::SearchNext => {
                 if let InputMode::SearchText { ref query_input } = self.input_mode {
-                    if !query_input.is_empty() && query_input.trim() != self.search_query {
+                    if !query_input.is_empty() && query_input.trim() != self.search.query {
                         let q = query_input.clone();
                         self.execute_text_search(&q);
                         return;
@@ -939,12 +939,12 @@ impl<'a> PdfViewerApp<'a> {
                 self.jump_to_next_search_match();
             }
             OverlayHit::SearchCaseToggle => {
-                self.search_case_sensitive = !self.search_case_sensitive;
+                self.search.case_sensitive = !self.search.case_sensitive;
                 let active_q = match &self.input_mode {
                     InputMode::SearchText { query_input } if !query_input.trim().is_empty() => {
                         Some(query_input.clone())
                     }
-                    _ if !self.search_query.is_empty() => Some(self.search_query.clone()),
+                    _ if !self.search.query.is_empty() => Some(self.search.query.clone()),
                     _ => None,
                 };
                 if let Some(q) = active_q {
@@ -952,17 +952,17 @@ impl<'a> PdfViewerApp<'a> {
                 } else {
                     self.status_notice = Some(format!(
                         "Search Match Case (Aa): {}",
-                        if self.search_case_sensitive { "ON" } else { "OFF" }
+                        if self.search.case_sensitive { "ON" } else { "OFF" }
                     ));
                 }
             }
             OverlayHit::SearchWholeWordToggle => {
-                self.search_whole_word = !self.search_whole_word;
+                self.search.whole_word = !self.search.whole_word;
                 let active_q = match &self.input_mode {
                     InputMode::SearchText { query_input } if !query_input.trim().is_empty() => {
                         Some(query_input.clone())
                     }
-                    _ if !self.search_query.is_empty() => Some(self.search_query.clone()),
+                    _ if !self.search.query.is_empty() => Some(self.search.query.clone()),
                     _ => None,
                 };
                 if let Some(q) = active_q {
@@ -970,17 +970,17 @@ impl<'a> PdfViewerApp<'a> {
                 } else {
                     self.status_notice = Some(format!(
                         "Search Whole Word (W): {}",
-                        if self.search_whole_word { "ON" } else { "OFF" }
+                        if self.search.whole_word { "ON" } else { "OFF" }
                     ));
                 }
             }
             OverlayHit::SearchClose => {
                 self.input_mode = InputMode::Normal;
-                self.search_bar_focused = false;
+                self.search.bar_focused = false;
                 self.cancel_incremental_search();
-                self.search_matches.clear();
+                self.search.matches.clear();
                 self.md_search_matches.clear();
-                self.search_query.clear();
+                self.search.query.clear();
             }
             OverlayHit::OptimizePreset(p) => {
                 let mut preview_args = None;

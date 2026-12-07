@@ -4,9 +4,9 @@ use super::state::*;
 use super::render::fill_rect_clipped;
 
 impl<'a> PdfViewerApp<'a> {
-    /// Renders a single 140x198 thumbnail for `page_idx` into `self.thumbnail_cache` if not already cached.
+    /// Renders a single 140x198 thumbnail for `page_idx` into `self.grid.thumbnail_cache` if not already cached.
     pub(super) fn ensure_thumbnail_rendered(&mut self, page_idx: u16) -> Result<()> {
-        if self.thumbnail_cache.contains_key(&page_idx) {
+        if self.grid.thumbnail_cache.contains_key(&page_idx) {
             return Ok(());
         }
 
@@ -29,7 +29,7 @@ impl<'a> PdfViewerApp<'a> {
             pixels.shrink_to_fit();
         }
 
-        self.thumbnail_cache.insert(
+        self.grid.thumbnail_cache.insert(
             page_idx,
             ThumbnailEntry {
                 width: tw as u32,
@@ -52,7 +52,7 @@ impl<'a> PdfViewerApp<'a> {
     ) {
         let total = self.total_pages();
         if total == 0 {
-            self.thumbnail_cache.clear();
+            self.grid.thumbnail_cache.clear();
             return;
         }
         let screen_h = viewport_h.saturating_sub(top_bars_h + status_bar_h).max(1) as i32;
@@ -91,23 +91,23 @@ impl<'a> PdfViewerApp<'a> {
                 keep_max = (keep_min + (MAX_THUMB_CACHE_ENTRIES as u16) - 1).min(total - 1);
             }
             let out_of_range: Vec<u16> = self
-                .thumbnail_cache
+                .grid.thumbnail_cache
                 .keys()
                 .copied()
                 .filter(|&idx| idx < keep_min || idx > keep_max)
                 .collect();
             for k in out_of_range {
-                if let Some(entry) = self.thumbnail_cache.remove(&k) {
+                if let Some(entry) = self.grid.thumbnail_cache.remove(&k) {
                     evicted_bufs.push(entry.pixels);
                 }
             }
         } else {
-            self.thumbnail_cache.clear();
+            self.grid.thumbnail_cache.clear();
         }
 
         for idx in visible_indices {
             if idx >= keep_min && idx <= keep_max {
-                if !self.thumbnail_cache.contains_key(&idx) {
+                if !self.grid.thumbnail_cache.contains_key(&idx) {
                     if self.spare_pixel_buf.is_empty() {
                         if let Some(buf) = evicted_bufs.pop() {
                             self.spare_pixel_buf = buf;
@@ -118,14 +118,14 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
 
-        while self.thumbnail_cache.len() > MAX_THUMB_CACHE_ENTRIES {
+        while self.grid.thumbnail_cache.len() > MAX_THUMB_CACHE_ENTRIES {
             let center = self.current_page_index as i32;
             if let Some(&farthest) = self
-                .thumbnail_cache
+                .grid.thumbnail_cache
                 .keys()
                 .max_by_key(|&&k| (k as i32 - center).abs())
             {
-                self.thumbnail_cache.remove(&farthest);
+                self.grid.thumbnail_cache.remove(&farthest);
             } else {
                 break;
             }
@@ -164,7 +164,7 @@ impl<'a> PdfViewerApp<'a> {
         let col = (page_idx as u32) % cols;
         let row = (page_idx as u32) / cols;
         let x = (start_x + col * cell_w) as i32;
-        let y = (start_y + row * cell_h) as i32 - (self.grid_scroll_y.round() as i32);
+        let y = (start_y + row * cell_h) as i32 - (self.grid.scroll_y.round() as i32);
         (x, y, THUMB_W, THUMB_H)
     }
 
@@ -239,7 +239,7 @@ impl<'a> PdfViewerApp<'a> {
         let (cols, cell_w, cell_h, start_x, start_y) =
             self.grid_metrics(viewport_w, sidebar_w, top_bars_h);
         let rel_x = (mx as i32 - start_x as i32).max(0) as u32;
-        let rel_y = (my as i32 + self.grid_scroll_y.round() as i32 - start_y as i32).max(0) as u32;
+        let rel_y = (my as i32 + self.grid.scroll_y.round() as i32 - start_y as i32).max(0) as u32;
         let col = (rel_x / cell_w).min(cols - 1);
         let row = rel_y / cell_h;
         let computed = (row * cols + col) as u16;
@@ -270,9 +270,9 @@ impl<'a> PdfViewerApp<'a> {
             }
 
             let is_current = idx == self.current_page_index;
-            let is_multi_selected = self.selected_thumbs.contains(&idx);
+            let is_multi_selected = self.grid.selected_thumbs.contains(&idx);
             let is_selected = is_current || is_multi_selected;
-            let is_hovered = self.hovered_thumb == Some(idx);
+            let is_hovered = self.grid.hovered_thumb == Some(idx);
             let is_bw = self.bw_pages.contains(&idx);
 
             // Soft drop shadow behind page card (clipped to content region)
@@ -296,7 +296,7 @@ impl<'a> PdfViewerApp<'a> {
             // Paper card backdrop
             fill_rect_clipped(buffer, buf_w, bottom_limit, tx, ty, tw, th, theme.surface_bg);
 
-            if let Some(entry) = self.thumbnail_cache.get(&idx) {
+            if let Some(entry) = self.grid.thumbnail_cache.get(&idx) {
                 let ox = tx + ((tw.saturating_sub(entry.width)) / 2) as i32;
                 let oy = ty + ((th.saturating_sub(entry.height)) / 2) as i32;
 
@@ -425,7 +425,7 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         // Drag-to-reorder insertion indicator bar
-        if let Some((src_idx, sx, sy)) = self.grid_drag_page {
+        if let Some((src_idx, sx, sy)) = self.grid.drag_page {
             let (cx, cy) = self.cursor_pos;
             let dist = ((cx - sx).powi(2) + (cy - sy).powi(2)).sqrt();
             if dist > 6.0 {
@@ -453,7 +453,7 @@ impl<'a> PdfViewerApp<'a> {
         buf_h: u32,
         sf: f64,
     ) -> Option<(ThumbContextMenuState, i32, i32, u32, u32, Vec<(i32, i32, u32, u32, ThumbContextHit)>)> {
-        let st = self.thumb_context_menu?;
+        let st = self.grid.context_menu?;
         let s = sf as f32;
         let mw = (252.0 * s).round() as u32;
         let pad = (8.0 * s).round() as i32;
@@ -504,8 +504,8 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     fn thumb_context_target_pages(&self, clicked_page: u16) -> Vec<u16> {
-        if self.selected_thumbs.len() > 1 && self.selected_thumbs.contains(&clicked_page) {
-            let mut v: Vec<u16> = self.selected_thumbs.iter().copied().collect();
+        if self.grid.selected_thumbs.len() > 1 && self.grid.selected_thumbs.contains(&clicked_page) {
+            let mut v: Vec<u16> = self.grid.selected_thumbs.iter().copied().collect();
             v.sort_unstable();
             v
         } else {
@@ -674,42 +674,42 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn handle_thumb_context_click(&mut self, hit: ThumbContextHit) {
-        let Some(st) = self.thumb_context_menu else { return };
+        let Some(st) = self.grid.context_menu else { return };
         let targets = self.thumb_context_target_pages(st.page_idx);
         match hit {
             ThumbContextHit::InsideMenu => return,
             ThumbContextHit::BlankCountMinus => {
-                if let Some(m) = self.thumb_context_menu.as_mut() {
+                if let Some(m) = self.grid.context_menu.as_mut() {
                     m.blank_count = m.blank_count.saturating_sub(1).max(1);
                 }
                 self.request_redraw();
                 return;
             }
             ThumbContextHit::BlankCountPlus => {
-                if let Some(m) = self.thumb_context_menu.as_mut() {
+                if let Some(m) = self.grid.context_menu.as_mut() {
                     m.blank_count = (m.blank_count + 1).min(50);
                 }
                 self.request_redraw();
                 return;
             }
             ThumbContextHit::InsertBlankBefore => {
-                self.thumb_context_menu = None;
+                self.grid.context_menu = None;
                 self.insert_blank_pages_at(st.page_idx, st.blank_count, true);
             }
             ThumbContextHit::InsertBlankAfter => {
-                self.thumb_context_menu = None;
+                self.grid.context_menu = None;
                 self.insert_blank_pages_at(st.page_idx + 1, st.blank_count, false);
             }
             ThumbContextHit::InsertPdfBefore => {
-                self.thumb_context_menu = None;
+                self.grid.context_menu = None;
                 self.open_insert_pdf_modal(true, st.page_idx);
             }
             ThumbContextHit::InsertPdfAfter => {
-                self.thumb_context_menu = None;
+                self.grid.context_menu = None;
                 self.open_insert_pdf_modal(false, st.page_idx);
             }
             ThumbContextHit::RotateCw => {
-                self.thumb_context_menu = None;
+                self.grid.context_menu = None;
                 if targets.len() > 1 {
                     self.batch_rotate_pages(&targets);
                 } else {
@@ -717,7 +717,7 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             ThumbContextHit::ConvertBw => {
-                self.thumb_context_menu = None;
+                self.grid.context_menu = None;
                 if targets.len() > 1 {
                     self.batch_convert_pages_bw(&targets);
                 } else {
@@ -725,12 +725,12 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             ThumbContextHit::ExtractSelected => {
-                self.thumb_context_menu = None;
+                self.grid.context_menu = None;
                 self.pending_dialog = Some(PendingDialog::ExtractSelectedPages(targets));
                 self.request_redraw();
             }
             ThumbContextHit::DeletePage => {
-                self.thumb_context_menu = None;
+                self.grid.context_menu = None;
                 if targets.len() > 1 {
                     self.batch_delete_pages(&targets);
                 } else {
@@ -759,28 +759,28 @@ impl<'a> PdfViewerApp<'a> {
         }
         if shift {
             let anchor = self
-                .last_thumb_anchor
+                .grid.last_thumb_anchor
                 .unwrap_or(self.current_page_index)
                 .min(total - 1);
             let lo = anchor.min(page_idx);
             let hi = anchor.max(page_idx);
             if !ctrl_or_cmd {
-                self.selected_thumbs.clear();
+                self.grid.selected_thumbs.clear();
             }
             for p in lo..=hi {
-                self.selected_thumbs.insert(p);
+                self.grid.selected_thumbs.insert(p);
             }
         } else if ctrl_or_cmd {
-            if self.selected_thumbs.is_empty() && self.current_page_index != page_idx {
-                self.selected_thumbs.insert(self.current_page_index);
+            if self.grid.selected_thumbs.is_empty() && self.current_page_index != page_idx {
+                self.grid.selected_thumbs.insert(self.current_page_index);
             }
-            if !self.selected_thumbs.remove(&page_idx) {
-                self.selected_thumbs.insert(page_idx);
+            if !self.grid.selected_thumbs.remove(&page_idx) {
+                self.grid.selected_thumbs.insert(page_idx);
             }
-            self.last_thumb_anchor = Some(page_idx);
+            self.grid.last_thumb_anchor = Some(page_idx);
         } else {
-            self.selected_thumbs.clear();
-            self.last_thumb_anchor = Some(page_idx);
+            self.grid.selected_thumbs.clear();
+            self.grid.last_thumb_anchor = Some(page_idx);
         }
         self.current_page_index = page_idx;
     }
@@ -793,7 +793,7 @@ impl<'a> PdfViewerApp<'a> {
         status_bar_h: u32,
         sf: f64,
     ) -> Option<(i32, i32, u32, u32, Vec<(i32, i32, u32, u32, ThumbBatchHit)>)> {
-        if self.view_mode != ViewMode::ThumbnailGrid || self.selected_thumbs.len() < 2 {
+        if self.view_mode != ViewMode::ThumbnailGrid || self.grid.selected_thumbs.len() < 2 {
             return None;
         }
         let s = sf as f32;
@@ -803,7 +803,7 @@ impl<'a> PdfViewerApp<'a> {
         let bar_h = (40.0 * s).round() as u32;
         let lbl_sz = (11.0 * s).clamp(9.5, 20.0);
 
-        let count_lbl = format!("{} pages selected", self.selected_thumbs.len());
+        let count_lbl = format!("{} pages selected", self.grid.selected_thumbs.len());
         let count_w = (super::ui_draw::measure_text(&count_lbl, lbl_sz, true).ceil() as u32)
             + (12.0 * s).round() as u32;
 
@@ -867,7 +867,7 @@ impl<'a> PdfViewerApp<'a> {
         super::ui_draw::fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, rad, theme.surface_bg);
         super::ui_draw::stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, rad, theme.accent);
 
-        let count_lbl = format!("{} pages selected", self.selected_thumbs.len());
+        let count_lbl = format!("{} pages selected", self.grid.selected_thumbs.len());
         super::ui_draw::draw_text_vcenter(
             buffer,
             buf_w,
@@ -882,7 +882,7 @@ impl<'a> PdfViewerApp<'a> {
             true,
         );
 
-        let can_delete = (self.total_pages() as usize) > self.selected_thumbs.len();
+        let can_delete = (self.total_pages() as usize) > self.grid.selected_thumbs.len();
         for &(rx, ry, rw, rh, hit) in &hits {
             let hov = self.hovered_widget == Some(UiHit::ThumbBatch(hit));
             let (lbl, bg, fg, bdr) = match hit {
@@ -966,7 +966,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn handle_thumb_batch_click(&mut self, hit: ThumbBatchHit) {
-        let mut pages: Vec<u16> = self.selected_thumbs.iter().copied().collect();
+        let mut pages: Vec<u16> = self.grid.selected_thumbs.iter().copied().collect();
         pages.sort_unstable();
         if pages.is_empty() {
             return;
@@ -980,7 +980,7 @@ impl<'a> PdfViewerApp<'a> {
             }
             ThumbBatchHit::DeleteSelected => self.batch_delete_pages(&pages),
             ThumbBatchHit::ClearSelection => {
-                self.selected_thumbs.clear();
+                self.grid.selected_thumbs.clear();
                 self.request_redraw();
             }
             ThumbBatchHit::InsideBar => {}
@@ -1009,7 +1009,7 @@ impl<'a> PdfViewerApp<'a> {
         }
         self.invalidate_page_caches();
         for &p_idx in pages {
-            self.thumbnail_cache.remove(&p_idx);
+            self.grid.thumbnail_cache.remove(&p_idx);
         }
         self.status_notice = Some(format!(
             "Rotated {rotated} selected page(s) by 90° (Ctrl+Z to undo)"
@@ -1048,7 +1048,7 @@ impl<'a> PdfViewerApp<'a> {
                 self.doc = Some(new_doc);
                 self.invalidate_page_caches();
                 for &p_idx in pages {
-                    self.thumbnail_cache.remove(&p_idx);
+                    self.grid.thumbnail_cache.remove(&p_idx);
                 }
                 self.status_notice = Some(format!(
                     "Converted {converted} selected page(s) to Black & White (Ctrl+Z to undo)"
@@ -1104,13 +1104,13 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
         }
-        self.selected_thumbs.clear();
-        self.last_thumb_anchor = None;
+        self.grid.selected_thumbs.clear();
+        self.grid.last_thumb_anchor = None;
         if self.current_page_index >= new_total && new_total > 0 {
             self.current_page_index = new_total - 1;
         }
         self.invalidate_page_caches();
-        self.thumbnail_cache.clear();
+        self.grid.thumbnail_cache.clear();
         self.status_notice = Some(format!(
             "Deleted {deleted_count} selected page(s) — {new_total} page(s) remaining (Ctrl+Z to undo)"
         ));

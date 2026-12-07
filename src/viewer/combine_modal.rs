@@ -158,7 +158,7 @@ impl<'a> PdfViewerApp<'a> {
         self.show_about_overlay = false;
         self.show_tab_list_popover = false;
         self.tab_context_menu = None;
-        self.thumb_context_menu = None;
+        self.grid.context_menu = None;
         self.print_preview = None;
         self.header_footer_modal = None;
         self.page_number_modal = None;
@@ -192,7 +192,7 @@ impl<'a> PdfViewerApp<'a> {
         self.show_about_overlay = false;
         self.show_tab_list_popover = false;
         self.tab_context_menu = None;
-        self.thumb_context_menu = None;
+        self.grid.context_menu = None;
         self.print_preview = None;
         self.header_footer_modal = None;
         self.page_number_modal = None;
@@ -1052,7 +1052,7 @@ impl<'a> PdfViewerApp<'a> {
                         if let Ok(restored) = self.engine.load_pdf_from_bytes_safe(prev_bytes) {
                             self.doc = Some(restored);
                             self.invalidate_page_caches();
-                            self.thumbnail_cache.clear();
+                            self.grid.thumbnail_cache.clear();
                         }
                     }
                     self.undo_generation = snap.generation;
@@ -1074,11 +1074,11 @@ impl<'a> PdfViewerApp<'a> {
                     .map(|&p| if p >= base_idx { p.saturating_add(total_inserted) } else { p })
                     .collect();
                 self.bw_pages = shifted_bw;
-                self.search_matches.clear();
-                self.current_search_match = 0;
+                self.search.matches.clear();
+                self.search.current_match = 0;
                 self.current_page_index = base_idx.min(self.total_pages().saturating_sub(1));
                 self.invalidate_page_caches();
-                self.thumbnail_cache.clear();
+                self.grid.thumbnail_cache.clear();
                 let pos_word = if target.before { "before" } else { "after" };
                 self.status_notice = Some(format!(
                     "Inserted {total_inserted} page(s) from {file_count} PDF(s) {pos_word} Page {} (Ctrl/Cmd+Z to undo)",

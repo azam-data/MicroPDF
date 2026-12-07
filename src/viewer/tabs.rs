@@ -11,7 +11,7 @@ impl<'a> PdfViewerApp<'a> {
     pub(super) fn sync_active_tab_to_slot(&mut self) {
         if self.active_tab < self.tabs.len() {
             let slot = &mut self.tabs[self.active_tab];
-            slot.loading_job_id = self.active_loading_job_id;
+            slot.loading_job_id = self.bg_jobs.active_loading_job_id;
             slot.doc = self.doc.take();
             slot.file_path = self.file_path.clone();
             slot.current_page_index = self.current_page_index;
@@ -29,7 +29,7 @@ impl<'a> PdfViewerApp<'a> {
             slot.bookmarks = self.bookmarks.clone();
             slot.selected_bookmark = self.selected_bookmark;
             slot.bookmark_scroll_y = self.bookmark_scroll_y;
-            slot.grid_scroll_y = self.grid_scroll_y;
+            slot.grid_scroll_y = self.grid.scroll_y;
             slot.bw_pages = self.bw_pages.clone();
             // v1.1: move, don't deep-clone, up to 8 full-document snapshots on every tab switch.
             slot.undo_stack = std::mem::take(&mut self.undo_stack);
@@ -42,16 +42,16 @@ impl<'a> PdfViewerApp<'a> {
             slot.markdown_doc = self.markdown_doc.take();
             slot.md_source = self.md_source.take();
             slot.md_editor_mode = self.md_editor_mode;
-            slot.comic_doc = self.comic_doc.take();
+            slot.comic_doc = self.comic.doc.take();
             self.md_editor = None;
             self.epub_cover_thumb = None;
             self.epub_word_rects.clear();
             self.epub_word_rects.shrink_to_fit();
             self.epub_selection_drag = None;
             self.epub_selection_pill_rect = None;
-            self.comic_scrubber_drag = false;
+            self.comic.scrubber_drag = false;
         }
-        if !self.file_path.as_os_str().is_empty() && self.active_loading_job_id.is_none() {
+        if !self.file_path.as_os_str().is_empty() && self.bg_jobs.active_loading_job_id.is_none() {
             let path = self.file_path.clone();
             let pos = if self.is_markdown_tab() {
                 self.scroll_y.round().clamp(0.0, 65535.0) as u16
@@ -130,14 +130,14 @@ impl<'a> PdfViewerApp<'a> {
         if index < self.tabs.len() {
             self.active_tab = index;
             let slot = &mut self.tabs[index];
-            self.active_loading_job_id = slot.loading_job_id;
+            self.bg_jobs.active_loading_job_id = slot.loading_job_id;
             self.doc = slot.doc.take();
             self.markdown_doc = slot.markdown_doc.take();
             self.md_source = slot.md_source.take();
             self.md_editor_mode = slot.md_editor_mode;
-            self.comic_doc = slot.comic_doc.take();
-            self.comic_scrubber_drag = false;
-            self.comic_sidebar_scroll = 0;
+            self.comic.doc = slot.comic_doc.take();
+            self.comic.scrubber_drag = false;
+            self.comic.sidebar_scroll = 0;
             self.md_editor = None;
             self.md_doc_gen = self.md_doc_gen.wrapping_add(1);
             self.md_layout = None;
@@ -161,7 +161,7 @@ impl<'a> PdfViewerApp<'a> {
             self.bookmarks = slot.bookmarks.clone();
             self.selected_bookmark = slot.selected_bookmark;
             self.bookmark_scroll_y = slot.bookmark_scroll_y;
-            self.grid_scroll_y = slot.grid_scroll_y;
+            self.grid.scroll_y = slot.grid_scroll_y;
             self.bw_pages = slot.bw_pages.clone();
             self.undo_stack = std::mem::take(&mut slot.undo_stack);
             self.redo_stack = std::mem::take(&mut slot.redo_stack);
@@ -171,12 +171,12 @@ impl<'a> PdfViewerApp<'a> {
             self.has_unsaved_edits = slot.has_unsaved_edits;
             self.last_file_mtime = slot.last_file_mtime;
             self.flatten_confirm_at = None;
-            self.selected_thumbs.clear();
-            self.last_thumb_anchor = None;
-            self.search_query.clear();
-            self.search_matches.clear();
-            self.current_search_match = 0;
-            self.incremental_search = None;
+            self.grid.selected_thumbs.clear();
+            self.grid.last_thumb_anchor = None;
+            self.search.query.clear();
+            self.search.matches.clear();
+            self.search.current_match = 0;
+            self.search.incremental = None;
             self.sync_epub_tab_resources();
         }
     }
@@ -433,7 +433,7 @@ impl<'a> PdfViewerApp<'a> {
             return false;
         }
         #[cfg(test)]
-        if self.force_bg_open_in_tests {
+        if self.bg_jobs.force_bg_open_in_tests {
             return true;
         }
         self.event_loop_proxy.is_some()
@@ -523,16 +523,16 @@ impl<'a> PdfViewerApp<'a> {
             self.sync_active_tab_to_slot();
         }
         self.invalidate_page_caches();
-        self.thumbnail_cache.clear();
-        self.thumbnail_cache.shrink_to_fit();
+        self.grid.thumbnail_cache.clear();
+        self.grid.thumbnail_cache.shrink_to_fit();
         self.doc = None;
         self.markdown_doc = None;
         self.md_source = None;
         self.md_editor = None;
         self.md_layout = None;
         self.md_active_hits.clear();
-        self.comic_doc = None;
-        self.active_loading_job_id = Some(job_id);
+        self.comic.doc = None;
+        self.bg_jobs.active_loading_job_id = Some(job_id);
         self.file_path = path.clone();
         self.current_page_index = 0;
         self.view_mode = ViewMode::FitWidth;
@@ -561,14 +561,14 @@ impl<'a> PdfViewerApp<'a> {
         self.flatten_confirm_at = None;
         self.input_mode = InputMode::Normal;
         self.drag_start = None;
-        self.grid_drag_page = None;
-        self.selected_thumbs.clear();
-        self.last_thumb_anchor = None;
-        self.grid_scroll_y = 0.0;
-        self.search_query.clear();
-        self.search_matches.clear();
-        self.current_search_match = 0;
-        self.incremental_search = None;
+        self.grid.drag_page = None;
+        self.grid.selected_thumbs.clear();
+        self.grid.last_thumb_anchor = None;
+        self.grid.scroll_y = 0.0;
+        self.search.query.clear();
+        self.search.matches.clear();
+        self.search.current_match = 0;
+        self.search.incremental = None;
         self.bookmarks.clear();
         self.selected_bookmark = None;
         self.bookmark_scroll_y = 0;
@@ -656,7 +656,7 @@ impl<'a> PdfViewerApp<'a> {
         self.record_recent_file(&path);
 
         if idx == self.active_tab {
-            self.active_loading_job_id = None;
+            self.bg_jobs.active_loading_job_id = None;
             self.file_path = path.clone();
             self.current_page_index = restored_page;
             self.view_mode = restored_view_mode;
@@ -768,11 +768,11 @@ impl<'a> PdfViewerApp<'a> {
             self.sync_active_tab_to_slot();
         }
         self.invalidate_page_caches();
-        self.thumbnail_cache.clear();
-        self.thumbnail_cache.shrink_to_fit();
+        self.grid.thumbnail_cache.clear();
+        self.grid.thumbnail_cache.shrink_to_fit();
         self.doc = None;
-        self.comic_doc = None;
-        self.active_loading_job_id = None;
+        self.comic.doc = None;
+        self.bg_jobs.active_loading_job_id = None;
 
         let restored = self.lookup_last_position(&path);
         let restored_zoom = restored.map(|(_, z)| z.clamp(0.6, 3.0)).unwrap_or(1.0);
@@ -806,14 +806,14 @@ impl<'a> PdfViewerApp<'a> {
         self.flatten_confirm_at = None;
         self.input_mode = InputMode::Normal;
         self.drag_start = None;
-        self.grid_drag_page = None;
-        self.selected_thumbs.clear();
-        self.last_thumb_anchor = None;
-        self.grid_scroll_y = 0.0;
-        self.search_query.clear();
-        self.search_matches.clear();
-        self.current_search_match = 0;
-        self.incremental_search = None;
+        self.grid.drag_page = None;
+        self.grid.selected_thumbs.clear();
+        self.grid.last_thumb_anchor = None;
+        self.grid.scroll_y = 0.0;
+        self.search.query.clear();
+        self.search.matches.clear();
+        self.search.current_match = 0;
+        self.search.incremental = None;
         self.bookmarks = loaded_bookmarks.clone();
         self.selected_bookmark = if self.bookmarks.is_empty() { None } else { Some(0) };
         self.bookmark_scroll_y = 0;
@@ -917,7 +917,7 @@ impl<'a> PdfViewerApp<'a> {
         };
         let count = archive.page_count();
         self.invalidate_page_caches();
-        self.comic_doc = Some(archive);
+        self.comic.doc = Some(archive);
         if count > 0 {
             let max_idx = count.min(u16::MAX as usize).saturating_sub(1) as u16;
             self.current_page_index = self.current_page_index.min(max_idx);
@@ -945,8 +945,8 @@ impl<'a> PdfViewerApp<'a> {
             self.sync_active_tab_to_slot();
         }
         self.invalidate_page_caches();
-        self.thumbnail_cache.clear();
-        self.thumbnail_cache.shrink_to_fit();
+        self.grid.thumbnail_cache.clear();
+        self.grid.thumbnail_cache.shrink_to_fit();
         self.doc = None;
         self.markdown_doc = None;
         self.md_source = None;
@@ -969,7 +969,7 @@ impl<'a> PdfViewerApp<'a> {
         if restored.is_none() {
             if let Some(ref info) = archive.info {
                 if info.manga_rtl {
-                    self.comic_prefs.rtl_manga = true;
+                    self.comic.prefs.rtl_manga = true;
                 }
             }
         }
@@ -1002,21 +1002,21 @@ impl<'a> PdfViewerApp<'a> {
         self.flatten_confirm_at = None;
         self.input_mode = InputMode::Normal;
         self.drag_start = None;
-        self.grid_drag_page = None;
-        self.selected_thumbs.clear();
-        self.last_thumb_anchor = None;
-        self.grid_scroll_y = 0.0;
-        self.search_query.clear();
-        self.search_matches.clear();
-        self.current_search_match = 0;
-        self.incremental_search = None;
+        self.grid.drag_page = None;
+        self.grid.selected_thumbs.clear();
+        self.grid.last_thumb_anchor = None;
+        self.grid.scroll_y = 0.0;
+        self.search.query.clear();
+        self.search.matches.clear();
+        self.search.current_match = 0;
+        self.search.incremental = None;
         self.bookmarks.clear();
         self.selected_bookmark = None;
         self.bookmark_scroll_y = 0;
-        self.comic_scrubber_drag = false;
-        self.comic_sidebar_scroll = 0;
-        self.comic_doc = Some(archive);
-        self.active_loading_job_id = None;
+        self.comic.scrubber_drag = false;
+        self.comic.sidebar_scroll = 0;
+        self.comic.doc = Some(archive);
+        self.bg_jobs.active_loading_job_id = None;
 
         self.record_recent_file(&path);
 
@@ -1090,12 +1090,12 @@ impl<'a> PdfViewerApp<'a> {
 
         // Strictly drop previous cached page bitmaps, thumbnail cache, and previous document
         self.invalidate_page_caches();
-        self.thumbnail_cache.clear();
-        self.thumbnail_cache.shrink_to_fit();
+        self.grid.thumbnail_cache.clear();
+        self.grid.thumbnail_cache.shrink_to_fit();
         self.doc = None;
         self.markdown_doc = None;
-        self.comic_doc = None;
-        self.active_loading_job_id = None;
+        self.comic.doc = None;
+        self.bg_jobs.active_loading_job_id = None;
         self.md_layout = None;
         self.md_active_hits.clear();
 
@@ -1136,14 +1136,14 @@ impl<'a> PdfViewerApp<'a> {
         self.flatten_confirm_at = None;
         self.input_mode = InputMode::Normal;
         self.drag_start = None;
-        self.grid_drag_page = None;
-        self.selected_thumbs.clear();
-        self.last_thumb_anchor = None;
-        self.grid_scroll_y = 0.0;
-        self.search_query.clear();
-        self.search_matches.clear();
-        self.current_search_match = 0;
-        self.incremental_search = None;
+        self.grid.drag_page = None;
+        self.grid.selected_thumbs.clear();
+        self.grid.last_thumb_anchor = None;
+        self.grid.scroll_y = 0.0;
+        self.search.query.clear();
+        self.search.matches.clear();
+        self.search.current_match = 0;
+        self.search.incremental = None;
         self.bookmarks = loaded_bookmarks;
         self.selected_bookmark = if self.bookmarks.is_empty() {
             None
@@ -1263,8 +1263,8 @@ impl<'a> PdfViewerApp<'a> {
         // Save current active tab into its slot and release all cached bitmaps
         self.sync_active_tab_to_slot();
         self.invalidate_page_caches();
-        self.thumbnail_cache.clear();
-        self.thumbnail_cache.shrink_to_fit();
+        self.grid.thumbnail_cache.clear();
+        self.grid.thumbnail_cache.shrink_to_fit();
 
         let file_mtime = Self::read_file_mtime(&path);
         let page_count = loaded.pages().len();
@@ -1316,10 +1316,10 @@ impl<'a> PdfViewerApp<'a> {
         });
 
         self.active_tab = new_idx;
-        self.active_loading_job_id = None;
+        self.bg_jobs.active_loading_job_id = None;
         self.doc = Some(loaded);
         self.markdown_doc = None;
-        self.comic_doc = None;
+        self.comic.doc = None;
         self.md_layout = None;
         self.md_active_hits.clear();
         self.file_path = path;
@@ -1342,7 +1342,7 @@ impl<'a> PdfViewerApp<'a> {
         self.bookmarks = loaded_bookmarks;
         self.selected_bookmark = selected_bookmark;
         self.bookmark_scroll_y = 0;
-        self.grid_scroll_y = 0.0;
+        self.grid.scroll_y = 0.0;
         self.bw_pages.clear();
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -1352,15 +1352,15 @@ impl<'a> PdfViewerApp<'a> {
         self.has_unsaved_edits = false;
         self.last_file_mtime = file_mtime;
         self.flatten_confirm_at = None;
-        self.selected_thumbs.clear();
-        self.last_thumb_anchor = None;
-        self.search_query.clear();
-        self.search_matches.clear();
-        self.current_search_match = 0;
-        self.incremental_search = None;
+        self.grid.selected_thumbs.clear();
+        self.grid.last_thumb_anchor = None;
+        self.search.query.clear();
+        self.search.matches.clear();
+        self.search.current_match = 0;
+        self.search.incremental = None;
         self.input_mode = InputMode::Normal;
         self.drag_start = None;
-        self.grid_drag_page = None;
+        self.grid.drag_page = None;
         self.ensure_active_tab_scrolled_into_view();
 
         self.update_title_bar();
@@ -1373,8 +1373,8 @@ impl<'a> PdfViewerApp<'a> {
         let loaded = self.engine.load_pdf_from_bytes_safe(bytes)?;
         self.sync_active_tab_to_slot();
         self.invalidate_page_caches();
-        self.thumbnail_cache.clear();
-        self.thumbnail_cache.shrink_to_fit();
+        self.grid.thumbnail_cache.clear();
+        self.grid.thumbnail_cache.shrink_to_fit();
 
         let new_idx = self.tabs.len();
         let tab_id = self.alloc_tab_id();
@@ -1415,10 +1415,10 @@ impl<'a> PdfViewerApp<'a> {
         });
 
         self.active_tab = new_idx;
-        self.active_loading_job_id = None;
+        self.bg_jobs.active_loading_job_id = None;
         self.doc = Some(loaded);
         self.markdown_doc = None;
-        self.comic_doc = None;
+        self.comic.doc = None;
         self.md_layout = None;
         self.md_active_hits.clear();
         self.file_path = virtual_path;
@@ -1441,7 +1441,7 @@ impl<'a> PdfViewerApp<'a> {
         self.bookmarks.clear();
         self.selected_bookmark = None;
         self.bookmark_scroll_y = 0;
-        self.grid_scroll_y = 0.0;
+        self.grid.scroll_y = 0.0;
         self.bw_pages.clear();
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -1451,15 +1451,15 @@ impl<'a> PdfViewerApp<'a> {
         self.has_unsaved_edits = true;
         self.last_file_mtime = None;
         self.flatten_confirm_at = None;
-        self.selected_thumbs.clear();
-        self.last_thumb_anchor = None;
-        self.search_query.clear();
-        self.search_matches.clear();
-        self.current_search_match = 0;
-        self.incremental_search = None;
+        self.grid.selected_thumbs.clear();
+        self.grid.last_thumb_anchor = None;
+        self.search.query.clear();
+        self.search.matches.clear();
+        self.search.current_match = 0;
+        self.search.incremental = None;
         self.input_mode = InputMode::Normal;
         self.drag_start = None;
-        self.grid_drag_page = None;
+        self.grid.drag_page = None;
         self.ensure_active_tab_scrolled_into_view();
 
         self.update_title_bar();
@@ -1487,14 +1487,14 @@ impl<'a> PdfViewerApp<'a> {
         self.sync_active_tab_to_slot();
         // Zero-RAM discipline for inactive tabs: immediately free cached page and thumbnail bitmaps
         self.invalidate_page_caches();
-        self.thumbnail_cache.clear();
-        self.thumbnail_cache.shrink_to_fit();
+        self.grid.thumbnail_cache.clear();
+        self.grid.thumbnail_cache.shrink_to_fit();
         self.drag_start = None;
-        self.grid_drag_page = None;
-        self.hovered_thumb = None;
-        self.selected_thumbs.clear();
-        self.last_thumb_anchor = None;
-        self.thumb_context_menu = None;
+        self.grid.drag_page = None;
+        self.grid.hovered_thumb = None;
+        self.grid.selected_thumbs.clear();
+        self.grid.last_thumb_anchor = None;
+        self.grid.context_menu = None;
         self.annot_context_menu = None;
         self.deskew_bar = None;
         self.show_tab_list_popover = false;
@@ -1524,14 +1524,14 @@ impl<'a> PdfViewerApp<'a> {
     /// Resets active document fields back to the clean Welcome Screen state (0 MB document RAM).
     fn reset_to_welcome_screen(&mut self, notice: String) {
         self.doc = None;
-        self.active_loading_job_id = None;
+        self.bg_jobs.active_loading_job_id = None;
         self.tabs.clear();
         self.active_tab = 0;
         self.tab_scroll_offset = 0;
         self.show_tab_list_popover = false;
         self.tab_list_scroll = 0;
         self.tab_context_menu = None;
-        self.thumb_context_menu = None;
+        self.grid.context_menu = None;
         self.annot_context_menu = None;
         self.compare_mode = None;
         self.deskew_bar = None;
@@ -1553,7 +1553,7 @@ impl<'a> PdfViewerApp<'a> {
         self.bookmarks.clear();
         self.selected_bookmark = None;
         self.bookmark_scroll_y = 0;
-        self.grid_scroll_y = 0.0;
+        self.grid.scroll_y = 0.0;
         self.bw_pages.clear();
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -1563,20 +1563,20 @@ impl<'a> PdfViewerApp<'a> {
         self.has_unsaved_edits = false;
         self.last_file_mtime = None;
         self.flatten_confirm_at = None;
-        self.selected_thumbs.clear();
-        self.last_thumb_anchor = None;
-        self.search_query.clear();
-        self.search_matches.clear();
-        self.current_search_match = 0;
-        self.incremental_search = None;
+        self.grid.selected_thumbs.clear();
+        self.grid.last_thumb_anchor = None;
+        self.search.query.clear();
+        self.search.matches.clear();
+        self.search.current_match = 0;
+        self.search.incremental = None;
         self.input_mode = InputMode::Normal;
         self.drag_start = None;
-        self.grid_drag_page = None;
+        self.grid.drag_page = None;
         self.cached_text_view = None;
         self.active_note_popover = None;
         self.dragging_annotation = None;
         self.markdown_doc = None;
-        self.comic_doc = None;
+        self.comic.doc = None;
         self.md_source = None;
         self.md_editor = None;
         self.md_layout = None;
@@ -1609,10 +1609,10 @@ impl<'a> PdfViewerApp<'a> {
             self.record_last_position(&closed_path, pos, closed_zoom);
         }
         self.invalidate_page_caches();
-        self.thumbnail_cache.clear();
-        self.thumbnail_cache.shrink_to_fit();
+        self.grid.thumbnail_cache.clear();
+        self.grid.thumbnail_cache.shrink_to_fit();
         self.tab_context_menu = None;
-        self.thumb_context_menu = None;
+        self.grid.context_menu = None;
 
         let closed_name = self.tabs[close_idx]
             .file_path
@@ -1706,8 +1706,8 @@ impl<'a> PdfViewerApp<'a> {
         }
         let count = self.tabs.len().max(1);
         self.invalidate_page_caches();
-        self.thumbnail_cache.clear();
-        self.thumbnail_cache.shrink_to_fit();
+        self.grid.thumbnail_cache.clear();
+        self.grid.thumbnail_cache.shrink_to_fit();
         self.reset_to_welcome_screen(format!("Closed all {count} tab(s) — Welcome Screen"));
     }
 
@@ -2010,7 +2010,7 @@ impl<'a> PdfViewerApp<'a> {
             let is_starred = !tab_path.as_os_str().is_empty() && self.favorites.is_starred(tab_path);
 
             let is_loading = if is_active {
-                self.active_loading_job_id.is_some()
+                self.bg_jobs.active_loading_job_id.is_some()
             } else {
                 self.tabs
                     .get(idx)

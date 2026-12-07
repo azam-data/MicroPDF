@@ -161,12 +161,12 @@ impl<'a> PdfViewerApp<'a> {
                         })
                         .collect();
                     self.bw_pages = next_bw;
-                    self.search_matches.clear();
-                    self.current_search_match = 0;
+                    self.search.matches.clear();
+                    self.search.current_match = 0;
                     self.has_unsaved_edits = true;
                     self.current_page_index = target_idx;
                     self.invalidate_page_caches();
-                    self.thumbnail_cache.clear();
+                    self.grid.thumbnail_cache.clear();
                     self.status_notice = Some(format!(
                         "Inserted {inserted_count} page(s) from '{fname}' before Page {}",
                         target_idx + 1
@@ -236,7 +236,7 @@ impl<'a> PdfViewerApp<'a> {
         if false
             || self.open_menu.is_some()
             || self.tab_context_menu.is_some()
-            || self.thumb_context_menu.is_some()
+            || self.grid.context_menu.is_some()
             || self.show_reading_mode_popover
             || self.show_scroll_mode_popover
             || self.show_notifications
@@ -430,11 +430,11 @@ impl<'a> PdfViewerApp<'a> {
             if self.show_bookmarks && (self.cursor_pos.0 as u32) < sidebar_w {
                 if self.is_distinct_comic_mode() {
                     let total = self.total_pages() as usize;
-                    if dy < -4.0 && self.comic_sidebar_scroll + 1 < total {
-                        self.comic_sidebar_scroll += 1;
+                    if dy < -4.0 && self.comic.sidebar_scroll + 1 < total {
+                        self.comic.sidebar_scroll += 1;
                         self.request_redraw();
-                    } else if dy > 4.0 && self.comic_sidebar_scroll > 0 {
-                        self.comic_sidebar_scroll -= 1;
+                    } else if dy > 4.0 && self.comic.sidebar_scroll > 0 {
+                        self.comic.sidebar_scroll -= 1;
                         self.request_redraw();
                     }
                     return;
@@ -452,7 +452,7 @@ impl<'a> PdfViewerApp<'a> {
 
         if self.view_mode == ViewMode::ThumbnailGrid {
             // Scroll thumbnail grid vertically
-            self.grid_scroll_y = (self.grid_scroll_y - dy as f32).max(0.0);
+            self.grid.scroll_y = (self.grid.scroll_y - dy as f32).max(0.0);
             self.request_redraw();
             return;
         }
@@ -537,7 +537,7 @@ impl<'a> PdfViewerApp<'a> {
             }
             return;
         }
-        if self.comic_scrubber_drag {
+        if self.comic.scrubber_drag {
             if let Some((tx0, tx1)) = self.comic_scrubber_track_x(win_w, status_bar_h, sf) {
                 let ratio = ((position.x as f32 - tx0 as f32) / ((tx1 - tx0).max(1) as f32)).clamp(0.0, 1.0);
                 self.jump_comic_to_progress_ratio(ratio, win_w, win_h, sf);
@@ -625,7 +625,7 @@ impl<'a> PdfViewerApp<'a> {
                 if scroll_dy.abs() > 0.25 {
                     let canvas_w = win_w.saturating_sub(sidebar_w).max(1);
                     let canvas_h = win_h.saturating_sub(top_bars_h + status_bar_h).max(1);
-                    let max_s = if self.comic_prefs.layout_mode == ComicLayoutMode::VerticalStrip {
+                    let max_s = if self.comic.prefs.layout_mode == ComicLayoutMode::VerticalStrip {
                         self.comic_max_scroll_y(canvas_w, canvas_h, sf)
                     } else {
                         let bmp_h = self.page_draw_rect.3;
@@ -852,7 +852,7 @@ impl<'a> PdfViewerApp<'a> {
                     new_hover = Some(UiHit::TabList(h));
                 }
             }
-        } else if self.thumb_context_menu.is_some() && self.view_mode == ViewMode::ThumbnailGrid {
+        } else if self.grid.context_menu.is_some() && self.view_mode == ViewMode::ThumbnailGrid {
             if let Some(h) = self.hit_test_thumb_context_menu(position.x, position.y, win_w, win_h, sf) {
                 if h != ThumbContextHit::InsideMenu {
                     new_hover = Some(UiHit::ThumbContext(h));
@@ -872,7 +872,7 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
             }
-            if new_hover.is_none() && self.view_mode == ViewMode::ThumbnailGrid && self.selected_thumbs.len() >= 2 {
+            if new_hover.is_none() && self.view_mode == ViewMode::ThumbnailGrid && self.grid.selected_thumbs.len() >= 2 {
                 if let Some(h) = self.hit_test_thumb_batch_bar(position.x, position.y, win_w, win_h, sidebar_w, status_bar_h, sf) {
                     if h != ThumbBatchHit::InsideBar {
                         new_hover = Some(UiHit::ThumbBatch(h));
@@ -1181,7 +1181,7 @@ impl<'a> PdfViewerApp<'a> {
             return;
         }
 
-        if self.drag_start.is_some() || self.grid_drag_page.is_some() {
+        if self.drag_start.is_some() || self.grid.drag_page.is_some() {
             if let Some((sx1, sy1)) = self.drag_start {
                 if self.is_distinct_epub_mode() {
                     if let Some(end_pos) = epub_word_pos_at(&self.epub_word_rects, position.x, position.y) {
@@ -1259,8 +1259,8 @@ impl<'a> PdfViewerApp<'a> {
             let new_hover_thumb = self
                 .hit_test_thumbnail(position.x, position.y, win_w, sidebar_w, top_bars_h)
                 .map(|(idx, _)| idx);
-            if new_hover_thumb != self.hovered_thumb {
-                self.hovered_thumb = new_hover_thumb;
+            if new_hover_thumb != self.grid.hovered_thumb {
+                self.grid.hovered_thumb = new_hover_thumb;
                 self.request_redraw();
             }
         }
@@ -1299,8 +1299,8 @@ impl<'a> PdfViewerApp<'a> {
             self.request_redraw();
             return;
         }
-        if state == ElementState::Released && self.comic_scrubber_drag {
-            self.comic_scrubber_drag = false;
+        if state == ElementState::Released && self.comic.scrubber_drag {
+            self.comic.scrubber_drag = false;
             self.request_redraw();
             return;
         }
@@ -1328,7 +1328,7 @@ impl<'a> PdfViewerApp<'a> {
         if state == ElementState::Released && self.hand_pan_drag_last.is_some() {
             let comic_tap = self.is_comic_tab()
                 && button == MouseButton::Left
-                && self.comic_prefs.layout_mode != ComicLayoutMode::VerticalStrip
+                && self.comic.prefs.layout_mode != ComicLayoutMode::VerticalStrip
                 && self
                     .drag_start
                     .as_ref()
@@ -1898,7 +1898,7 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         // 0a-thumbctx. Thumbnail Grid Right-Click Context Menu
-        if self.thumb_context_menu.is_some() && self.view_mode == ViewMode::ThumbnailGrid {
+        if self.grid.context_menu.is_some() && self.view_mode == ViewMode::ThumbnailGrid {
             if state == ElementState::Pressed {
                 if button == MouseButton::Left {
                     if let Some(hit) = self.hit_test_thumb_context_menu(
@@ -1910,12 +1910,12 @@ impl<'a> PdfViewerApp<'a> {
                     ) {
                         self.handle_thumb_context_click(hit);
                     } else {
-                        self.thumb_context_menu = None;
+                        self.grid.context_menu = None;
                         self.request_redraw();
                     }
                     return;
                 } else if button == MouseButton::Right {
-                    self.thumb_context_menu = None;
+                    self.grid.context_menu = None;
                     self.request_redraw();
                 }
             } else {
@@ -2088,16 +2088,16 @@ impl<'a> PdfViewerApp<'a> {
                     if matches!(self.input_mode, InputMode::SearchText { .. })
                         && oh == super::overlays::OverlayHit::InsideModal
                     {
-                        self.search_bar_focused = true;
+                        self.search.bar_focused = true;
                         self.request_redraw();
                         return;
                     }
                     self.handle_overlay_click(oh);
                     return;
                 } else if matches!(self.input_mode, InputMode::SearchText { .. })
-                    && self.search_bar_focused
+                    && self.search.bar_focused
                 {
-                    self.search_bar_focused = false;
+                    self.search.bar_focused = false;
                     self.request_redraw();
                 }
             }
@@ -2313,7 +2313,7 @@ impl<'a> PdfViewerApp<'a> {
                         scale_factor,
                     ) {
                         if matches!(hit, ComicBottomHit::Scrubber(_)) {
-                            self.comic_scrubber_drag = true;
+                            self.comic.scrubber_drag = true;
                         }
                         self.handle_distinct_comic_bottom_click(hit, win_w, win_h, scale_factor);
                     }
@@ -2704,7 +2704,7 @@ impl<'a> PdfViewerApp<'a> {
                         if total > 0 && idx < total {
                             self.current_page_index = idx.min(u16::MAX as usize) as u16;
                             self.pan_x = 0.0;
-                            if self.comic_prefs.layout_mode == ComicLayoutMode::VerticalStrip {
+                            if self.comic.prefs.layout_mode == ComicLayoutMode::VerticalStrip {
                                 let canvas_w = win_w.saturating_sub(sidebar_w).max(1);
                                 let canvas_h = win_h.saturating_sub(top_bars_h + status_bar_h).max(1);
                                 let max_s = self.comic_max_scroll_y(canvas_w, canvas_h, scale_factor);
@@ -2876,7 +2876,7 @@ impl<'a> PdfViewerApp<'a> {
                 match state {
                     ElementState::Pressed => {
                         // First check floating multi-select Batch Action Bar
-                        if self.selected_thumbs.len() >= 2 {
+                        if self.grid.selected_thumbs.len() >= 2 {
                             if let Some(hit) = self.hit_test_thumb_batch_bar(
                                 self.cursor_pos.0,
                                 self.cursor_pos.1,
@@ -2916,9 +2916,9 @@ impl<'a> PdfViewerApp<'a> {
                                     self.cmd_or_ctrl_pressed,
                                     self.shift_pressed,
                                 );
-                                self.last_thumb_click = None;
-                                self.grid_drag_page = None;
-                                let sel_n = self.selected_thumbs.len();
+                                self.grid.last_thumb_click = None;
+                                self.grid.drag_page = None;
+                                let sel_n = self.grid.selected_thumbs.len();
                                 if sel_n > 1 {
                                     self.status_notice = Some(format!(
                                         "{sel_n} pages selected — use the bottom bar or right-click for batch actions"
@@ -2931,21 +2931,21 @@ impl<'a> PdfViewerApp<'a> {
 
                             // Check for double-click to jump into Page View
                             let now = Instant::now();
-                            if let Some((last_idx, last_time)) = self.last_thumb_click {
+                            if let Some((last_idx, last_time)) = self.grid.last_thumb_click {
                                 if last_idx == clicked_idx
                                     && now.duration_since(last_time)
                                         < Duration::from_millis(350)
                                 {
-                                    self.selected_thumbs.clear();
+                                    self.grid.selected_thumbs.clear();
                                     self.current_page_index = clicked_idx;
-                                    self.last_thumb_click = None;
+                                    self.grid.last_thumb_click = None;
                                     self.toggle_view_mode();
                                     return;
                                 }
                             }
                             self.select_thumbnail_with_modifiers(clicked_idx, false, false);
-                            self.last_thumb_click = Some((clicked_idx, now));
-                            self.grid_drag_page = Some((
+                            self.grid.last_thumb_click = Some((clicked_idx, now));
+                            self.grid.drag_page = Some((
                                 clicked_idx,
                                 self.cursor_pos.0,
                                 self.cursor_pos.1,
@@ -2955,7 +2955,7 @@ impl<'a> PdfViewerApp<'a> {
                         }
                     }
                     ElementState::Released => {
-                        if let Some((src_idx, sx, sy)) = self.grid_drag_page.take() {
+                        if let Some((src_idx, sx, sy)) = self.grid.drag_page.take() {
                             let (cx, cy) = self.cursor_pos;
                             let dist = ((cx - sx).powi(2) + (cy - sy).powi(2)).sqrt();
                             if dist > 10.0 {
@@ -2998,12 +2998,12 @@ impl<'a> PdfViewerApp<'a> {
                                                     })
                                                     .collect();
                                                 self.bw_pages = next_bw;
-                                                self.search_matches.clear();
-                                                self.current_search_match = 0;
+                                                self.search.matches.clear();
+                                                self.search.current_match = 0;
                                                 self.has_unsaved_edits = true;
                                                 self.current_page_index = dst_idx;
                                                 self.invalidate_page_caches();
-                                                self.thumbnail_cache.clear();
+                                                self.grid.thumbnail_cache.clear();
                                                 self.status_notice = Some(format!(
                                                     "Moved Page {} to Page {}",
                                                     src_idx + 1,
@@ -3034,7 +3034,7 @@ impl<'a> PdfViewerApp<'a> {
                     top_bars_h,
                 ) {
                     self.current_page_index = clicked_idx;
-                    self.thumb_context_menu = Some(ThumbContextMenuState {
+                    self.grid.context_menu = Some(ThumbContextMenuState {
                         page_idx: clicked_idx,
                         x: self.cursor_pos.0.round() as i32,
                         y: self.cursor_pos.1.round() as i32,
@@ -3082,7 +3082,7 @@ impl<'a> PdfViewerApp<'a> {
                         let max_bmp_h = self
                             .second_page_draw_rect
                             .map_or(self.page_draw_rect.3, |r| self.page_draw_rect.3.max(r.3));
-                        let overflows = self.comic_prefs.layout_mode == ComicLayoutMode::VerticalStrip
+                        let overflows = self.comic.prefs.layout_mode == ComicLayoutMode::VerticalStrip
                             || total_bmp_w > canvas_w
                             || max_bmp_h > canvas_h;
                         if overflows {
@@ -3102,13 +3102,13 @@ impl<'a> PdfViewerApp<'a> {
                         let is_tap = drag_start.is_none_or(|(sx, sy)| {
                             (self.cursor_pos.0 - sx).hypot(self.cursor_pos.1 - sy) < 6.0
                         });
-                        if is_tap && self.comic_prefs.layout_mode != ComicLayoutMode::VerticalStrip {
+                        if is_tap && self.comic.prefs.layout_mode != ComicLayoutMode::VerticalStrip {
                             let canvas_w = win_w.saturating_sub(sidebar_w).max(1);
                             let rel_x = (self.cursor_pos.0 - sidebar_w as f64)
                                 / (canvas_w as f64);
                             let delta = if rel_x < 0.50 {
-                                if self.comic_prefs.rtl_manga { 1 } else { -1 }
-                            } else if self.comic_prefs.rtl_manga {
+                                if self.comic.prefs.rtl_manga { 1 } else { -1 }
+                            } else if self.comic.prefs.rtl_manga {
                                 -1
                             } else {
                                 1
@@ -3121,7 +3121,7 @@ impl<'a> PdfViewerApp<'a> {
                 }
             } else if button == MouseButton::Right
                 && state == ElementState::Pressed
-                && self.comic_prefs.layout_mode != ComicLayoutMode::VerticalStrip
+                && self.comic.prefs.layout_mode != ComicLayoutMode::VerticalStrip
             {
                 self.comic_step_page(-1);
             }
@@ -3210,7 +3210,7 @@ impl<'a> PdfViewerApp<'a> {
                                             Ok(()) => {
                                                 self.has_unsaved_edits = true;
                                                 self.invalidate_page_caches();
-                                                self.thumbnail_cache.remove(&drag.page_index);
+                                                self.grid.thumbnail_cache.remove(&drag.page_index);
                                                 let kind = if drag.is_sticky_note {
                                                     "Sticky Note"
                                                 } else {
@@ -3280,7 +3280,7 @@ impl<'a> PdfViewerApp<'a> {
                                                 Ok(()) => {
                                                     self.has_unsaved_edits = true;
                                                     self.invalidate_page_caches();
-                                                    self.thumbnail_cache.remove(&page_idx);
+                                                    self.grid.thumbnail_cache.remove(&page_idx);
                                                     self.status_notice = Some(format!(
                                                         "Added {} ink stroke on Page {} (Ctrl/Cmd+Z to undo)",
                                                         color.label(),
@@ -3399,7 +3399,7 @@ impl<'a> PdfViewerApp<'a> {
                                                 Ok(()) => {
                                                     self.has_unsaved_edits = true;
                                                     self.invalidate_page_caches();
-                                                    self.thumbnail_cache.remove(&p1);
+                                                    self.grid.thumbnail_cache.remove(&p1);
                                                     self.status_notice = Some(format!(
                                                         "Added {} arrow on Page {} (Ctrl/Cmd+Z to undo)",
                                                         color.label(),
@@ -3500,7 +3500,7 @@ impl<'a> PdfViewerApp<'a> {
                                                     ) {
                                                         Ok(msg) => {
                                                             self.invalidate_page_caches();
-                                                            self.thumbnail_cache.remove(&page_idx);
+                                                            self.grid.thumbnail_cache.remove(&page_idx);
                                                             self.status_notice = Some(format!(
                                                                 "{msg} on Page {} (Ctrl+Z to undo, S to save)",
                                                                 page_idx + 1
@@ -3601,7 +3601,7 @@ impl<'a> PdfViewerApp<'a> {
                                                 Ok(count) if count > 0 => {
                                                     self.has_unsaved_edits = true;
                                                     self.invalidate_page_caches();
-                                                    self.thumbnail_cache.remove(&page_idx);
+                                                    self.grid.thumbnail_cache.remove(&page_idx);
                                                     self.status_notice = Some(format!(
                                                         "Highlighted {count} line(s) ({}) on Page {}",
                                                         color.label(),
@@ -3630,7 +3630,7 @@ impl<'a> PdfViewerApp<'a> {
                                                 Ok(count) if count > 0 => {
                                                     self.has_unsaved_edits = true;
                                                     self.invalidate_page_caches();
-                                                    self.thumbnail_cache.remove(&page_idx);
+                                                    self.grid.thumbnail_cache.remove(&page_idx);
                                                     self.status_notice = Some(format!(
                                                         "Underlined {count} line(s) ({}) on Page {}",
                                                         color.label(),
@@ -3659,7 +3659,7 @@ impl<'a> PdfViewerApp<'a> {
                                                 Ok(count) if count > 0 => {
                                                     self.has_unsaved_edits = true;
                                                     self.invalidate_page_caches();
-                                                    self.thumbnail_cache.remove(&page_idx);
+                                                    self.grid.thumbnail_cache.remove(&page_idx);
                                                     self.status_notice = Some(format!(
                                                         "Strikethrough {count} line(s) ({}) on Page {}",
                                                         color.label(),
@@ -3705,7 +3705,7 @@ impl<'a> PdfViewerApp<'a> {
                                             Ok(()) => {
                                                 self.has_unsaved_edits = true;
                                                 self.invalidate_page_caches();
-                                                self.thumbnail_cache.remove(&page_idx);
+                                                self.grid.thumbnail_cache.remove(&page_idx);
                                                 self.status_notice = Some(format!(
                                                     "Added {} rectangle on Page {} (Ctrl/Cmd+Z to undo)",
                                                     color.label(),
@@ -3734,7 +3734,7 @@ impl<'a> PdfViewerApp<'a> {
                                             Ok(removed) => {
                                                 self.redacted = true;
                                                 self.invalidate_page_caches();
-                                                self.thumbnail_cache.remove(&page_idx);
+                                                self.grid.thumbnail_cache.remove(&page_idx);
                                                 self.status_notice = Some(format!(
                                                     "REDACTED area on Page {} ({} object(s)/annotation(s) removed or masked). Save to make it permanent.",
                                                     page_idx + 1,
@@ -3767,7 +3767,7 @@ impl<'a> PdfViewerApp<'a> {
                                                             MouseMode::Select;
                                                         self.scroll_y = 0.0;
                                                         self.invalidate_page_caches();
-                                                        self.thumbnail_cache
+                                                        self.grid.thumbnail_cache
                                                             .remove(&page_idx);
                                                         self.status_notice = Some(format!(
                                                             "Cropped Page {} (Use Page -> Reset Page Crop or Cmd/Ctrl+Z to restore)",
@@ -3800,7 +3800,7 @@ impl<'a> PdfViewerApp<'a> {
                                                 Ok(()) => {
                                                     self.mouse_mode = MouseMode::Select;
                                                     self.invalidate_page_caches();
-                                                    self.thumbnail_cache.remove(&page_idx);
+                                                    self.grid.thumbnail_cache.remove(&page_idx);
                                                     self.status_notice = Some(format!(
                                                         "Stamped image/signature onto Page {}! (Cmd/Ctrl+Z to undo)",
                                                         page_idx + 1

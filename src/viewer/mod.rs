@@ -1061,10 +1061,10 @@ mod tests {
         // 1. Simulate time-sliced incremental search (3 pages per frame slice)
         let query = "Page";
         let q_chars: Vec<char> = query.chars().flat_map(|c| c.to_lowercase()).collect();
-        app.search_query = query.to_string();
-        app.search_matches.clear();
-        app.current_search_match = 0;
-        app.incremental_search = Some(state::IncrementalSearchState {
+        app.search.query = query.to_string();
+        app.search.matches.clear();
+        app.search.current_match = 0;
+        app.search.incremental = Some(state::IncrementalSearchState {
             query: query.to_string(),
             q_chars: q_chars.clone(),
             case_sensitive: false,
@@ -1079,7 +1079,7 @@ mod tests {
             app.step_incremental_search_with_limit(std::time::Duration::from_secs(1), 3);
         assert!(still_running, "Should still be searching after 3 of 12 pages");
         assert_eq!(
-            app.incremental_search.as_ref().map(|s| s.next_page),
+            app.search.incremental.as_ref().map(|s| s.next_page),
             Some(3)
         );
         assert!(
@@ -1089,7 +1089,7 @@ mod tests {
                 .contains("Searching 'Page' (Page 3/12"),
             "Status bar must show incremental search progress"
         );
-        let matches_after_3_pages = app.search_matches.len();
+        let matches_after_3_pages = app.search.matches.len();
         assert!(matches_after_3_pages >= 3);
 
         // 2. Pressing Esc cancels the in-progress search while preserving matches found so far
@@ -1098,7 +1098,7 @@ mod tests {
             None,
         );
         assert!(
-            app.incremental_search.is_none(),
+            app.search.incremental.is_none(),
             "Esc must cancel active incremental search"
         );
         assert!(
@@ -1107,14 +1107,14 @@ mod tests {
                 .unwrap_or("")
                 .contains("Search cancelled at Page 3/12")
         );
-        assert_eq!(app.search_matches.len(), matches_after_3_pages);
+        assert_eq!(app.search.matches.len(), matches_after_3_pages);
 
         // 3. Full search completes across slices and finds all 12 pages without caching per-page text
         app.execute_text_search("Page");
-        while app.incremental_search.is_some() {
+        while app.search.incremental.is_some() {
             app.step_incremental_search(std::time::Duration::from_millis(8));
         }
-        assert_eq!(app.search_matches.len(), matches_after_3_pages * 4);
+        assert_eq!(app.search.matches.len(), matches_after_3_pages * 4);
         assert!(
             app.cached_char_boxes.is_none(),
             "Incremental search must never populate or retain per-page character caches"
@@ -1125,7 +1125,7 @@ mod tests {
             "[Feature 10 Incremental Search RAM] before: {:.2} MB, after 12-page incremental search: {:.2} MB (matches: {})",
             ram_before,
             ram_after,
-            app.search_matches.len()
+            app.search.matches.len()
         );
 
         let _ = std::fs::remove_file(&tmp);
@@ -1162,9 +1162,9 @@ mod tests {
         app.set_view_mode(ViewMode::ThumbnailGrid);
         let mut gs = 0.0f32;
         while gs < 20_000.0 {
-            app.grid_scroll_y = gs;
+            app.grid.scroll_y = gs;
             app.update_visible_thumbnails(vw, vh, sw, th, sb);
-            assert!(app.thumbnail_cache.len() <= state::MAX_THUMB_CACHE_ENTRIES);
+            assert!(app.grid.thumbnail_cache.len() <= state::MAX_THUMB_CACHE_ENTRIES);
             gs += 600.0;
         }
         let _ = std::fs::remove_file(&path);
@@ -1942,7 +1942,7 @@ mod tests {
 
         // 2. Thumbnail.
         app.ensure_thumbnail_rendered(0)?;
-        let t = &app.thumbnail_cache[&0];
+        let t = &app.grid.thumbnail_cache[&0];
         assert!(
             is_black(pixel_at_pt(&t.pixels, t.width, t.height, field.0, field.1)),
             "form field missing in thumbnail"
@@ -2453,7 +2453,7 @@ mod tests {
         let mut grid = 0.0f64;
         let mut gs = 0.0f32;
         while gs < 30_000.0 {
-            app.grid_scroll_y = gs;
+            app.grid.scroll_y = gs;
             app.update_visible_thumbnails(vw, vh, sw, th, sb);
             grid = grid.max(rss());
             gs += 600.0;
@@ -3769,7 +3769,7 @@ By probing image headers during layout and decoding visible figures into a bound
         app.page_turn_anim = None;
         app.input_mode = InputMode::Normal;
         app.md_search_matches.clear();
-        app.search_query.clear();
+        app.search.query.clear();
 
         // Screenshot 4: Distinct Markdown Split Studio (Light)
         app.ui_theme_mode = UiThemeMode::Light;
@@ -3913,7 +3913,7 @@ By probing image headers during layout and decoding visible figures into a bound
         };
         app.handle_prompt_submission();
         assert!(matches!(app.input_mode, InputMode::SearchText { ref query_input } if query_input == "Alpha"));
-        assert!(app.search_bar_focused);
+        assert!(app.search.bar_focused);
 
         // 4. EPUB sidebar width, scrollbar across tabs, chapter Loc labels & chapter time remaining
         app.file_path = PathBuf::from("novel.epub");
@@ -4141,17 +4141,17 @@ By probing image headers during layout and decoding visible figures into a bound
 
             assert_eq!(app.tabs.len(), 6, "All 6 formats should be open in tabs");
             assert_eq!(app.active_doc_kind(), DocKind::Comic);
-            assert!(app.comic_prefs.rtl_manga, "ComicInfo.xml must enable RTL Manga on open");
+            assert!(app.comic.prefs.rtl_manga, "ComicInfo.xml must enable RTL Manga on open");
             assert!(app.ensure_comic_page_cached(0).is_some());
             assert!(app.ensure_comic_thumb_cached(0, 120, 160).is_some());
-            assert!(!app.comic_page_cache.is_empty());
-            assert!(!app.comic_thumb_cache.is_empty());
+            assert!(!app.comic.page_cache.is_empty());
+            assert!(!app.comic.thumb_cache.is_empty());
 
             // Switching away from .cbz must flush all decoded comic pixel buffers immediately
             app.switch_to_tab(4);
             assert_eq!(app.active_doc_kind(), DocKind::Word);
-            assert!(app.comic_page_cache.is_empty(), "Inactive CBZ tab must drop comic_page_cache");
-            assert!(app.comic_thumb_cache.is_empty(), "Inactive CBZ tab must drop comic_thumb_cache");
+            assert!(app.comic.page_cache.is_empty(), "Inactive CBZ tab must drop comic_page_cache");
+            assert!(app.comic.thumb_cache.is_empty(), "Inactive CBZ tab must drop comic_thumb_cache");
         }
 
         let _ = std::fs::remove_dir_all(&tmp);
@@ -4232,7 +4232,7 @@ By probing image headers during layout and decoding visible figures into a bound
         app.ui_skin = UiSkin::Distinct;
         app.set_tab_format_filter(Some(DocKind::Comic));
         assert_eq!(app.active_tab, 3);
-        app.comic_prefs.layout_mode = super::state::ComicLayoutMode::SinglePage;
+        app.comic.prefs.layout_mode = super::state::ComicLayoutMode::SinglePage;
         app.page_turn_anim_ms = 220;
         let _ = app.ensure_comic_page_cached(0);
         app.page_draw_rect = (100, 80, 240, 320);
@@ -4826,7 +4826,7 @@ By probing image headers during layout and decoding visible figures into a bound
 
         // 1. Multi-job concurrency: opening two EPUBs back-to-back opens both without dropping either.
         let mut app = PdfViewerApp::new(&engine, None)?;
-        app.force_bg_open_in_tests = true;
+        app.bg_jobs.force_bg_open_in_tests = true;
         assert_eq!(
             app.open_document_with_outcome(epub_a.clone(), true)?,
             super::state::OpenOutcome::LoadingInBackground
@@ -4836,7 +4836,7 @@ By probing image headers during layout and decoding visible figures into a bound
             super::state::OpenOutcome::LoadingInBackground
         );
         assert_eq!(app.tabs.len(), 2, "Both placeholder tabs must be reserved immediately");
-        assert!(app.active_loading_job_id.is_some());
+        assert!(app.bg_jobs.active_loading_job_id.is_some());
 
         // Render active loading placeholder screen in both Light and Dark themes (no panic).
         let (w, h) = (800u32, 600u32);
@@ -4858,7 +4858,7 @@ By probing image headers during layout and decoding visible figures into a bound
 
         // 2. Session restore [epub, pdf, docx] preserves exact tab order and active tab.
         let mut app2 = PdfViewerApp::new(&engine, None)?;
-        app2.force_bg_open_in_tests = true;
+        app2.bg_jobs.force_bg_open_in_tests = true;
         app2.pending_restore_tabs = vec![
             super::state::SavedSessionTab {
                 path: epub_a.clone(),
@@ -4901,7 +4901,7 @@ By probing image headers during layout and decoding visible figures into a bound
 
         // 3. Closing a loading placeholder tab before completion discards the result safely.
         let mut app3 = PdfViewerApp::new(&engine, None)?;
-        app3.force_bg_open_in_tests = true;
+        app3.bg_jobs.force_bg_open_in_tests = true;
         app3.load_document(pdf_path.clone())?;
         app3.has_unsaved_edits = true;
         assert_eq!(

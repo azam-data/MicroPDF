@@ -20,64 +20,64 @@ pub(super) const COMIC_THUMB_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 impl<'a> PdfViewerApp<'a> {
     fn comic_page_cache_bytes(&self) -> usize {
-        self.comic_page_cache
+        self.comic.page_cache
             .values()
             .map(|e| e.bitmap.byte_len())
             .sum()
     }
 
     fn comic_thumb_cache_bytes(&self) -> usize {
-        self.comic_thumb_cache
+        self.comic.thumb_cache
             .values()
             .map(|e| e.bitmap.byte_len())
             .sum()
     }
 
     fn evict_comic_page_cache_if_needed(&mut self, protect_idx: usize) {
-        while self.comic_page_cache.len() > COMIC_PAGE_CACHE_MAX_COUNT
+        while self.comic.page_cache.len() > COMIC_PAGE_CACHE_MAX_COUNT
             || self.comic_page_cache_bytes() > COMIC_PAGE_CACHE_MAX_BYTES
         {
             let evict_key = self
-                .comic_page_cache
+                .comic.page_cache
                 .iter()
-                .filter(|(k, _)| **k != protect_idx || self.comic_page_cache.len() > 1)
+                .filter(|(k, _)| **k != protect_idx || self.comic.page_cache.len() > 1)
                 .min_by_key(|(_, v)| v.last_tick)
                 .map(|(k, _)| *k);
             let Some(k) = evict_key else {
                 break;
             };
-            self.comic_page_cache.remove(&k);
+            self.comic.page_cache.remove(&k);
         }
     }
 
     fn evict_comic_thumb_cache_if_needed(&mut self, protect_idx: usize) {
-        while self.comic_thumb_cache.len() > COMIC_THUMB_CACHE_MAX_COUNT
+        while self.comic.thumb_cache.len() > COMIC_THUMB_CACHE_MAX_COUNT
             || self.comic_thumb_cache_bytes() > COMIC_THUMB_CACHE_MAX_BYTES
         {
             let evict_key = self
-                .comic_thumb_cache
+                .comic.thumb_cache
                 .iter()
-                .filter(|(k, _)| **k != protect_idx || self.comic_thumb_cache.len() > 1)
+                .filter(|(k, _)| **k != protect_idx || self.comic.thumb_cache.len() > 1)
                 .min_by_key(|(_, v)| v.last_tick)
                 .map(|(k, _)| *k);
             let Some(k) = evict_key else {
                 break;
             };
-            self.comic_thumb_cache.remove(&k);
+            self.comic.thumb_cache.remove(&k);
         }
     }
 
     pub(super) fn ensure_comic_page_cached(&mut self, page_idx: usize) -> Option<&ComicPageBitmap> {
-        self.comic_lru_tick = self.comic_lru_tick.wrapping_add(1);
-        let tick = self.comic_lru_tick;
-        if let Some(entry) = self.comic_page_cache.get_mut(&page_idx) {
+        self.comic.lru_tick = self.comic.lru_tick.wrapping_add(1);
+        let tick = self.comic.lru_tick;
+        if let Some(entry) = self.comic.page_cache.get_mut(&page_idx) {
             entry.last_tick = tick;
-            return self.comic_page_cache.get(&page_idx).map(|e| &e.bitmap);
+            return self.comic.page_cache.get(&page_idx).map(|e| &e.bitmap);
         }
-        let bmp = self.comic_doc.as_ref()?.decode_page(page_idx).ok()?;
-        self.comic_page_dims
+        let bmp = self.comic.doc.as_ref()?.decode_page(page_idx).ok()?;
+        self.comic.page_dims
             .insert(page_idx, (bmp.width.max(1), bmp.height.max(1)));
-        self.comic_page_cache.insert(
+        self.comic.page_cache.insert(
             page_idx,
             ComicCachedEntry {
                 bitmap: bmp,
@@ -85,7 +85,7 @@ impl<'a> PdfViewerApp<'a> {
             },
         );
         self.evict_comic_page_cache_if_needed(page_idx);
-        self.comic_page_cache.get(&page_idx).map(|e| &e.bitmap)
+        self.comic.page_cache.get(&page_idx).map(|e| &e.bitmap)
     }
 
     pub(super) fn ensure_comic_thumb_cached(
@@ -94,18 +94,18 @@ impl<'a> PdfViewerApp<'a> {
         max_w: u32,
         max_h: u32,
     ) -> Option<&ComicPageBitmap> {
-        self.comic_lru_tick = self.comic_lru_tick.wrapping_add(1);
-        let tick = self.comic_lru_tick;
-        if let Some(entry) = self.comic_thumb_cache.get_mut(&page_idx) {
+        self.comic.lru_tick = self.comic.lru_tick.wrapping_add(1);
+        let tick = self.comic.lru_tick;
+        if let Some(entry) = self.comic.thumb_cache.get_mut(&page_idx) {
             entry.last_tick = tick;
-            return self.comic_thumb_cache.get(&page_idx).map(|e| &e.bitmap);
+            return self.comic.thumb_cache.get(&page_idx).map(|e| &e.bitmap);
         }
         let bmp = self
-            .comic_doc
+            .comic.doc
             .as_ref()?
             .decode_thumbnail(page_idx, max_w, max_h)
             .ok()?;
-        self.comic_thumb_cache.insert(
+        self.comic.thumb_cache.insert(
             page_idx,
             ComicCachedEntry {
                 bitmap: bmp,
@@ -113,7 +113,7 @@ impl<'a> PdfViewerApp<'a> {
             },
         );
         self.evict_comic_thumb_cache_if_needed(page_idx);
-        self.comic_thumb_cache.get(&page_idx).map(|e| &e.bitmap)
+        self.comic.thumb_cache.get(&page_idx).map(|e| &e.bitmap)
     }
 
     pub(super) fn comic_spread_visual_pages_for(
@@ -231,46 +231,46 @@ impl<'a> PdfViewerApp<'a> {
     /// Returns `(left_page_opt, right_page_opt)` in visual screen order for 2-Page Spread,
     /// honoring `cover_first` and `rtl_manga`.
     pub(super) fn comic_spread_visual_pages(&self) -> (Option<usize>, Option<usize>) {
-        let total = self.comic_doc.as_ref().map(|c| c.page_count()).unwrap_or(0);
+        let total = self.comic.doc.as_ref().map(|c| c.page_count()).unwrap_or(0);
         Self::comic_spread_visual_pages_for(
             total,
             self.current_page_index as usize,
-            self.comic_prefs.cover_first,
-            self.comic_prefs.rtl_manga,
+            self.comic.prefs.cover_first,
+            self.comic.prefs.rtl_manga,
         )
     }
 
     /// Returns 0-based logical `(first_idx, optional_second_idx)` for page counter pills.
     pub(super) fn comic_spread_logical_range(&self) -> (usize, Option<usize>) {
-        let total = self.comic_doc.as_ref().map(|c| c.page_count()).unwrap_or(0);
+        let total = self.comic.doc.as_ref().map(|c| c.page_count()).unwrap_or(0);
         Self::comic_spread_logical_range_for(
             total,
             self.current_page_index as usize,
-            self.comic_prefs.layout_mode,
-            self.comic_prefs.cover_first,
+            self.comic.prefs.layout_mode,
+            self.comic.prefs.cover_first,
         )
     }
 
     /// Steps forward (`logical_delta > 0`) or backward (`logical_delta < 0`) through comic pages.
     pub(super) fn comic_step_page(&mut self, logical_delta: isize) {
-        let total = self.comic_doc.as_ref().map(|c| c.page_count()).unwrap_or(0);
+        let total = self.comic.doc.as_ref().map(|c| c.page_count()).unwrap_or(0);
         if total == 0 {
             return;
         }
         let next = Self::comic_step_index(
             total,
             self.current_page_index as usize,
-            self.comic_prefs.layout_mode,
-            self.comic_prefs.cover_first,
+            self.comic.prefs.layout_mode,
+            self.comic.prefs.cover_first,
             logical_delta,
         );
         let next_u16 = next.min(u16::MAX as usize) as u16;
         if next_u16 != self.current_page_index {
-            if self.comic_prefs.layout_mode != ComicLayoutMode::VerticalStrip
+            if self.comic.prefs.layout_mode != ComicLayoutMode::VerticalStrip
                 && self.page_turn_anim_ms > 0
             {
                 let raw_dir: i8 = if next_u16 > self.current_page_index { 1 } else { -1 };
-                let visual_dir: i8 = if self.comic_prefs.rtl_manga { -raw_dir } else { raw_dir };
+                let visual_dir: i8 = if self.comic.prefs.rtl_manga { -raw_dir } else { raw_dir };
                 if let Some((rect, pixels)) = self.capture_comic_spread_snapshot() {
                     self.trigger_spread_curl(visual_dir, rect, pixels);
                 }
@@ -284,7 +284,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn comic_active_spread_rect(&self) -> Option<(i32, i32, u32, u32)> {
-        if self.comic_prefs.layout_mode == ComicLayoutMode::VerticalStrip {
+        if self.comic.prefs.layout_mode == ComicLayoutMode::VerticalStrip {
             return None;
         }
         let r0 = self.page_draw_rect;
@@ -326,7 +326,7 @@ impl<'a> PdfViewerApp<'a> {
         if sw == 0 || sh == 0 || (sw as usize).saturating_mul(sh as usize) > 16_000_000 {
             return None;
         }
-        let total = self.comic_doc.as_ref().map(|c| c.page_count()).unwrap_or(0);
+        let total = self.comic.doc.as_ref().map(|c| c.page_count()).unwrap_or(0);
         if total == 0 {
             return None;
         }
@@ -334,9 +334,9 @@ impl<'a> PdfViewerApp<'a> {
         let mut buf = vec![theme.canvas_bg; (sw as usize) * (sh as usize)];
         let filter = self.reading_filter;
         let cur = (self.current_page_index as usize).min(total - 1);
-        match self.comic_prefs.layout_mode {
+        match self.comic.prefs.layout_mode {
             ComicLayoutMode::SinglePage => {
-                let entry = self.comic_page_cache.get(&cur)?;
+                let entry = self.comic.page_cache.get(&cur)?;
                 let r0 = self.page_draw_rect;
                 Self::blit_comic_bitmap(
                     &mut buf,
@@ -358,12 +358,12 @@ impl<'a> PdfViewerApp<'a> {
                 let (left_opt, right_opt) = Self::comic_spread_visual_pages_for(
                     total,
                     cur,
-                    self.comic_prefs.cover_first,
-                    self.comic_prefs.rtl_manga,
+                    self.comic.prefs.cover_first,
+                    self.comic.prefs.rtl_manga,
                 );
                 let mut drew_any = false;
                 if let Some(l_idx) = left_opt {
-                    if let Some(entry) = self.comic_page_cache.get(&l_idx) {
+                    if let Some(entry) = self.comic.page_cache.get(&l_idx) {
                         let r0 = self.page_draw_rect;
                         Self::blit_comic_bitmap(
                             &mut buf,
@@ -385,7 +385,7 @@ impl<'a> PdfViewerApp<'a> {
                 }
                 if let Some(r_idx) = right_opt {
                     if let Some(r1) = self.second_page_draw_rect.filter(|r| r.2 > 0 && r.3 > 0) {
-                        if let Some(entry) = self.comic_page_cache.get(&r_idx) {
+                        if let Some(entry) = self.comic.page_cache.get(&r_idx) {
                             Self::blit_comic_bitmap(
                                 &mut buf,
                                 sw,
@@ -449,11 +449,11 @@ impl<'a> PdfViewerApp<'a> {
         zoom: f32,
     ) -> (u32, u32) {
         let (sw, sh) = self
-            .comic_page_dims
+            .comic.page_dims
             .get(&page_idx)
             .copied()
             .or_else(|| {
-                self.comic_page_cache
+                self.comic.page_cache
                     .get(&page_idx)
                     .map(|e| (e.bitmap.width.max(1), e.bitmap.height.max(1)))
             })
@@ -466,7 +466,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn comic_max_scroll_y(&self, canvas_w: u32, canvas_h: u32, sf: f64) -> f32 {
-        let Some(ref archive) = self.comic_doc else {
+        let Some(ref archive) = self.comic.doc else {
             return 0.0;
         };
         let total = archive.page_count();
@@ -478,7 +478,7 @@ impl<'a> PdfViewerApp<'a> {
         let avail_w = (canvas_w as f32 - pad * 2.0).max(32.0);
         let avail_h = (canvas_h as f32 - pad * 2.0).max(32.0);
 
-        match self.comic_prefs.layout_mode {
+        match self.comic.prefs.layout_mode {
             ComicLayoutMode::VerticalStrip => {
                 let gap = (12.0 * s).round();
                 let mut total_h = pad;
@@ -856,34 +856,34 @@ impl<'a> PdfViewerApp<'a> {
         clip_y1: i32,
         filter: ReadingFilter,
     ) {
-        let can_upscale = self.comic_prefs.crisp_upscale
+        let can_upscale = self.comic.prefs.crisp_upscale
             && dst_w > 0
             && dst_h > 0
             && (dst_w as usize).saturating_mul(dst_h as usize) <= 8_000_000
             && self
-                .comic_page_cache
+                .comic.page_cache
                 .get(&page_idx)
                 .is_some_and(|e| dst_w > e.bitmap.width || dst_h > e.bitmap.height);
 
         if can_upscale {
             let hit_pos = self
-                .comic_scaled_cache
+                .comic.scaled_cache
                 .iter()
                 .position(|c| c.page_idx == page_idx && c.dst_w == dst_w && c.dst_h == dst_h);
             let idx = if let Some(pos) = hit_pos {
                 pos
-            } else if let Some(entry) = self.comic_page_cache.get(&page_idx) {
+            } else if let Some(entry) = self.comic.page_cache.get(&page_idx) {
                 let upscaled = Self::upscale_comic_bicubic_cas(&entry.bitmap, dst_w, dst_h);
-                if self.comic_scaled_cache.len() >= 2 {
-                    self.comic_scaled_cache.remove(0);
+                if self.comic.scaled_cache.len() >= 2 {
+                    self.comic.scaled_cache.remove(0);
                 }
-                self.comic_scaled_cache.push(ComicScaledEntry {
+                self.comic.scaled_cache.push(ComicScaledEntry {
                     page_idx,
                     dst_w,
                     dst_h,
                     pixels: upscaled,
                 });
-                self.comic_scaled_cache.len() - 1
+                self.comic.scaled_cache.len() - 1
             } else {
                 return;
             };
@@ -891,7 +891,7 @@ impl<'a> PdfViewerApp<'a> {
                 buffer,
                 buf_w,
                 buf_h,
-                &self.comic_scaled_cache[idx].pixels,
+                &self.comic.scaled_cache[idx].pixels,
                 dst_x,
                 dst_y,
                 dst_w,
@@ -905,7 +905,7 @@ impl<'a> PdfViewerApp<'a> {
             return;
         }
 
-        if let Some(entry) = self.comic_page_cache.get(&page_idx) {
+        if let Some(entry) = self.comic.page_cache.get(&page_idx) {
             Self::blit_comic_bitmap(
                 buffer, buf_w, buf_h, &entry.bitmap, dst_x, dst_y, dst_w, dst_h,
                 clip_x0, clip_y0, clip_x1, clip_y1, filter,
@@ -914,11 +914,11 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn toggle_comic_crisp_upscale(&mut self) {
-        self.comic_prefs.crisp_upscale = !self.comic_prefs.crisp_upscale;
-        self.comic_scaled_cache.clear();
-        self.comic_scaled_cache.shrink_to_fit();
+        self.comic.prefs.crisp_upscale = !self.comic.prefs.crisp_upscale;
+        self.comic.scaled_cache.clear();
+        self.comic.scaled_cache.shrink_to_fit();
         self.save_session_to_ini();
-        self.status_notice = Some(if self.comic_prefs.crisp_upscale {
+        self.status_notice = Some(if self.comic.prefs.crisp_upscale {
             "Comic Smart Upscale (Bicubic + CAS): ON".to_string()
         } else {
             "Comic Smart Upscale (Bicubic + CAS): OFF".to_string()
@@ -938,11 +938,11 @@ impl<'a> PdfViewerApp<'a> {
         status_bar_h: u32,
         scale_factor: f64,
     ) {
-        let total = self.comic_doc.as_ref().map(|c| c.page_count()).unwrap_or(0);
+        let total = self.comic.doc.as_ref().map(|c| c.page_count()).unwrap_or(0);
         if total == 0 {
             self.page_draw_rect = (0, 0, 0, 0);
             self.second_page_draw_rect = None;
-            self.comic_strip_rects.clear();
+            self.comic.strip_rects.clear();
             return;
         }
 
@@ -966,13 +966,13 @@ impl<'a> PdfViewerApp<'a> {
         let avail_h = (canvas_h as f32 - pad * 2.0).max(32.0);
         let filter = self.reading_filter;
 
-        self.comic_strip_rects.clear();
+        self.comic.strip_rects.clear();
 
-        match self.comic_prefs.layout_mode {
+        match self.comic.prefs.layout_mode {
             ComicLayoutMode::SinglePage => {
                 let page_idx = (self.current_page_index as usize).min(total - 1);
                 let _ = self.ensure_comic_page_cached(page_idx);
-                let Some(entry) = self.comic_page_cache.get(&page_idx) else {
+                let Some(entry) = self.comic.page_cache.get(&page_idx) else {
                     return;
                 };
                 let (dw, dh) = Self::compute_comic_fitted_size(
@@ -980,7 +980,7 @@ impl<'a> PdfViewerApp<'a> {
                     entry.bitmap.height,
                     avail_w,
                     avail_h,
-                    self.comic_prefs.fit_mode,
+                    self.comic.prefs.fit_mode,
                     self.zoom_level,
                 );
                 let max_pan_x = ((dw as f32 + pad * 2.0) - canvas_w as f32).max(0.0) * 0.5;
@@ -1024,11 +1024,11 @@ impl<'a> PdfViewerApp<'a> {
                 }
 
                 let l_dims = self
-                    .comic_page_cache
+                    .comic.page_cache
                     .get(&l_idx)
                     .map(|e| (e.bitmap.width, e.bitmap.height));
                 let r_dims = right_opt.and_then(|ri| {
-                    self.comic_page_cache
+                    self.comic.page_cache
                         .get(&ri)
                         .map(|e| (e.bitmap.width, e.bitmap.height))
                 });
@@ -1044,7 +1044,7 @@ impl<'a> PdfViewerApp<'a> {
                         lh_src,
                         half_avail_w,
                         avail_h,
-                        self.comic_prefs.fit_mode,
+                        self.comic.prefs.fit_mode,
                         self.zoom_level,
                     );
                     let (rdw, rdh) = Self::compute_comic_fitted_size(
@@ -1052,7 +1052,7 @@ impl<'a> PdfViewerApp<'a> {
                         rh_src,
                         half_avail_w,
                         avail_h,
-                        self.comic_prefs.fit_mode,
+                        self.comic.prefs.fit_mode,
                         self.zoom_level,
                     );
                     let total_w = ldw as f32 + gutter + rdw as f32;
@@ -1108,7 +1108,7 @@ impl<'a> PdfViewerApp<'a> {
                         lh_src,
                         avail_w,
                         avail_h,
-                        self.comic_prefs.fit_mode,
+                        self.comic.prefs.fit_mode,
                         self.zoom_level,
                     );
                     let max_pan_x = ((dw as f32 + pad * 2.0) - canvas_w as f32).max(0.0) * 0.5;
@@ -1175,7 +1175,7 @@ impl<'a> PdfViewerApp<'a> {
                     .unwrap_or((0, 0, 0, 0));
 
                 for (idx, rect) in visible_indices {
-                    self.comic_strip_rects.push((idx, rect));
+                    self.comic.strip_rects.push((idx, rect));
                     let _ = self.ensure_comic_page_cached(idx);
                     self.draw_page_frame_chrome(
                         buffer, buf_w, buf_h, sidebar_w, top_bars_h, status_bar_h, rect, scale_factor,
@@ -1187,7 +1187,7 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
         }
-        if self.comic_prefs.layout_mode != ComicLayoutMode::VerticalStrip {
+        if self.comic.prefs.layout_mode != ComicLayoutMode::VerticalStrip {
             if let Some(raw_rect) = self.comic_active_spread_rect() {
                 let cx0 = raw_rect.0.max(canvas_x0);
                 let cy0 = raw_rect.1.max(canvas_y0);
@@ -1240,12 +1240,12 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn comic_page_badge_text(&self) -> String {
-        let total = self.comic_doc.as_ref().map(|c| c.page_count()).unwrap_or(0);
+        let total = self.comic.doc.as_ref().map(|c| c.page_count()).unwrap_or(0);
         Self::comic_page_badge_text_for(
             total,
             self.current_page_index as usize,
-            self.comic_prefs.layout_mode,
-            self.comic_prefs.cover_first,
+            self.comic.prefs.layout_mode,
+            self.comic.prefs.cover_first,
         )
     }
 
@@ -1277,13 +1277,13 @@ impl<'a> PdfViewerApp<'a> {
         top_bars_h: u32,
         sf: f64,
     ) -> (u32, u32, u32, i32, usize, usize) {
-        let has_meta = self.comic_doc.as_ref().and_then(|c| c.info.as_ref()).is_some_and(|info| {
+        let has_meta = self.comic.doc.as_ref().and_then(|c| c.info.as_ref()).is_some_and(|info| {
             info.series.is_some()
                 || info.title.is_some()
                 || info.writer.is_some()
                 || info.publisher.is_some()
         });
-        let total_pages = self.comic_doc.as_ref().map(|c| c.page_count()).unwrap_or(0);
+        let total_pages = self.comic.doc.as_ref().map(|c| c.page_count()).unwrap_or(0);
         Self::comic_sidebar_metrics_for(has_meta, total_pages, content_bot, top_bars_h, sf)
     }
 
@@ -1360,8 +1360,8 @@ impl<'a> PdfViewerApp<'a> {
         let title_sz = (12.0 * s).clamp(10.0, 22.0);
         let sub_sz = (10.0 * s).clamp(8.5, 18.0);
 
-        let dir_lbl = if self.comic_prefs.rtl_manga { "RTL" } else { "LTR" };
-        let (primary_title, issue_line, creator_line) = if let Some(ref archive) = self.comic_doc {
+        let dir_lbl = if self.comic.prefs.rtl_manga { "RTL" } else { "LTR" };
+        let (primary_title, issue_line, creator_line) = if let Some(ref archive) = self.comic.doc {
             if let Some(ref info) = archive.info {
                 let main_t = info
                     .series
@@ -1452,8 +1452,8 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         let max_scroll = total_pages.saturating_sub(visible_rows);
-        self.comic_sidebar_scroll = self.comic_sidebar_scroll.min(max_scroll);
-        let start_idx = self.comic_sidebar_scroll;
+        self.comic.sidebar_scroll = self.comic.sidebar_scroll.min(max_scroll);
+        let start_idx = self.comic.sidebar_scroll;
         let end_idx = (start_idx + visible_rows + 1).min(total_pages);
         let (active_a, active_b) = self.comic_spread_logical_range();
 
@@ -1494,7 +1494,7 @@ impl<'a> PdfViewerApp<'a> {
 
             // Draw lazily decoded thumbnail scaled inside clipped card bounds
             let _ = self.ensure_comic_thumb_cached(idx, img_box_w.max(120), img_box_h.max(160));
-            if let Some(entry) = self.comic_thumb_cache.get(&idx) {
+            if let Some(entry) = self.comic.thumb_cache.get(&idx) {
                 let sw = entry.bitmap.width.max(1) as f32;
                 let sh = entry.bitmap.height.max(1) as f32;
                 let fit = (img_box_w as f32 / sw).min(img_box_h as f32 / sh);
@@ -1637,13 +1637,13 @@ impl<'a> PdfViewerApp<'a> {
         if panel_w < 48 || mx < rail_w as f64 {
             return None;
         }
-        let has_meta = self.comic_doc.as_ref().and_then(|c| c.info.as_ref()).is_some_and(|info| {
+        let has_meta = self.comic.doc.as_ref().and_then(|c| c.info.as_ref()).is_some_and(|info| {
             info.series.is_some()
                 || info.title.is_some()
                 || info.writer.is_some()
                 || info.publisher.is_some()
         });
-        let total_pages = self.comic_doc.as_ref().map(|c| c.page_count()).unwrap_or(0);
+        let total_pages = self.comic.doc.as_ref().map(|c| c.page_count()).unwrap_or(0);
         Self::hit_test_comic_sidebar_at(
             mx - rail_w as f64,
             my,
@@ -1653,7 +1653,7 @@ impl<'a> PdfViewerApp<'a> {
             sf,
             has_meta,
             total_pages,
-            self.comic_sidebar_scroll,
+            self.comic.sidebar_scroll,
         )
     }
 
@@ -1808,7 +1808,7 @@ impl<'a> PdfViewerApp<'a> {
             self.is_fullscreen,
             matches!(self.input_mode, InputMode::JumpToPage { .. }),
             self.comic_page_badge_text(),
-            &self.comic_prefs,
+            &self.comic.prefs,
             self.reading_filter,
         )
     }
@@ -1858,7 +1858,7 @@ impl<'a> PdfViewerApp<'a> {
         let font_sz = (10.5 * s).clamp(8.5, 19.0);
         let ic_sz = (13.5 * s).round().clamp(11.0, 22.0) as u32;
 
-        let total = self.comic_doc.as_ref().map(|c| c.page_count()).unwrap_or(0);
+        let total = self.comic.doc.as_ref().map(|c| c.page_count()).unwrap_or(0);
         let progress_norm = if total <= 1 {
             0.0
         } else {
@@ -1872,13 +1872,13 @@ impl<'a> PdfViewerApp<'a> {
                 let track_rad = (track_h as f32) * 0.5;
                 fill_rounded_rect(buffer, buf_w, buf_h, x, track_y, w, track_h, track_rad, theme.divider);
 
-                let visual_ratio = if self.comic_prefs.rtl_manga {
+                let visual_ratio = if self.comic.prefs.rtl_manga {
                     1.0 - progress_norm
                 } else {
                     progress_norm
                 };
                 let knob_x = x as f32 + (w as f32) * visual_ratio;
-                if self.comic_prefs.rtl_manga {
+                if self.comic.prefs.rtl_manga {
                     let fx = knob_x.round() as i32;
                     let fw = (x + w as i32 - fx).max(0) as u32;
                     if fw > 0 {
@@ -1890,7 +1890,7 @@ impl<'a> PdfViewerApp<'a> {
                         fill_rounded_rect(buffer, buf_w, buf_h, x, track_y, fw, track_h, track_rad, theme.accent);
                     }
                 }
-                let hovered_scrub = self.comic_scrubber_drag
+                let hovered_scrub = self.comic.scrubber_drag
                     || matches!(self.hovered_widget, Some(UiHit::ComicBottom(ComicBottomHit::Scrubber(_))));
                 let knob_r = if hovered_scrub {
                     (6.5 * s).clamp(5.0, 11.0)
@@ -1979,15 +1979,15 @@ impl<'a> PdfViewerApp<'a> {
         buf_h: u32,
         sf: f64,
     ) {
-        let total = self.comic_doc.as_ref().map(|c| c.page_count()).unwrap_or(0);
+        let total = self.comic.doc.as_ref().map(|c| c.page_count()).unwrap_or(0);
         if total == 0 {
             return;
         }
         let r = visual_ratio.clamp(0.0, 1.0);
-        let norm = if self.comic_prefs.rtl_manga { 1.0 - r } else { r };
+        let norm = if self.comic.prefs.rtl_manga { 1.0 - r } else { r };
         let target_idx = ((total - 1) as f32 * norm).round() as u16;
         self.current_page_index = target_idx;
-        if self.comic_prefs.layout_mode == ComicLayoutMode::VerticalStrip {
+        if self.comic.prefs.layout_mode == ComicLayoutMode::VerticalStrip {
             let sidebar_w = self.sidebar_width_px(sf);
             let top_bars_h = self.top_bars_height_px(sf);
             let status_bar_h = self.status_bar_height_px(sf);
@@ -2025,28 +2025,28 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             ComicBottomHit::ToggleRtl => {
-                self.comic_prefs.rtl_manga = !self.comic_prefs.rtl_manga;
+                self.comic.prefs.rtl_manga = !self.comic.prefs.rtl_manga;
                 self.save_session_to_ini();
-                self.status_notice = Some(if self.comic_prefs.rtl_manga {
+                self.status_notice = Some(if self.comic.prefs.rtl_manga {
                     "Comic Reading Direction: Right-to-Left (Manga)".to_string()
                 } else {
                     "Comic Reading Direction: Left-to-Right".to_string()
                 });
             }
             ComicBottomHit::CycleLayout => {
-                self.comic_prefs.layout_mode = self.comic_prefs.layout_mode.next();
+                self.comic.prefs.layout_mode = self.comic.prefs.layout_mode.next();
                 self.scroll_y = 0.0;
                 self.pan_x = 0.0;
                 self.save_session_to_ini();
-                self.status_notice = Some(format!("Comic Layout: {}", self.comic_prefs.layout_mode.label()));
+                self.status_notice = Some(format!("Comic Layout: {}", self.comic.prefs.layout_mode.label()));
             }
             ComicBottomHit::CycleFit => {
-                self.comic_prefs.fit_mode = self.comic_prefs.fit_mode.next();
+                self.comic.prefs.fit_mode = self.comic.prefs.fit_mode.next();
                 self.zoom_level = 1.0;
                 self.scroll_y = 0.0;
                 self.pan_x = 0.0;
                 self.save_session_to_ini();
-                self.status_notice = Some(format!("Comic Fit: {}", self.comic_prefs.fit_mode.label()));
+                self.status_notice = Some(format!("Comic Fit: {}", self.comic.prefs.fit_mode.label()));
             }
             ComicBottomHit::ToggleCrispUpscale => {
                 self.toggle_comic_crisp_upscale();

@@ -46,8 +46,8 @@ impl<'a> PdfViewerApp<'a> {
             if self.view_mode.is_page_view() {
                 self.last_page_view_mode = self.view_mode;
             }
-            self.thumbnail_cache.clear();
-            self.thumbnail_cache.shrink_to_fit();
+            self.grid.thumbnail_cache.clear();
+            self.grid.thumbnail_cache.shrink_to_fit();
             self.invalidate_page_caches();
             self.view_mode = ViewMode::TextView;
             self.scroll_y = 0.0;
@@ -58,11 +58,11 @@ impl<'a> PdfViewerApp<'a> {
             );
         } else {
             // Free thumbnail & text-view caches immediately when returning to Page View
-            self.thumbnail_cache.clear();
-            self.thumbnail_cache.shrink_to_fit();
+            self.grid.thumbnail_cache.clear();
+            self.grid.thumbnail_cache.shrink_to_fit();
             self.cached_text_view = None;
-            self.grid_drag_page = None;
-            self.hovered_thumb = None;
+            self.grid.drag_page = None;
+            self.grid.hovered_thumb = None;
             self.view_mode = mode;
             self.last_page_view_mode = mode;
             if mode == ViewMode::ContinuousScroll {
@@ -1415,7 +1415,7 @@ impl<'a> PdfViewerApp<'a> {
             let sf = self.effective_scale_factor(w.scale_factor());
             let cw = sz.width.saturating_sub(self.sidebar_width_px(sf)).max(1);
             let ch = sz.height.saturating_sub(self.top_bars_height_px(sf) + self.status_bar_height_px(sf)).max(1);
-            if self.comic_prefs.layout_mode == ComicLayoutMode::VerticalStrip {
+            if self.comic.prefs.layout_mode == ComicLayoutMode::VerticalStrip {
                 let max_s = self.comic_max_scroll_y(cw, ch, sf);
                 self.scroll_y = (self.scroll_y + scroll_delta_px).clamp(0.0, max_s);
                 self.request_redraw();
@@ -1550,7 +1550,7 @@ impl<'a> PdfViewerApp<'a> {
         };
         page.set_rotation(next_rot);
         self.invalidate_page_caches();
-        self.thumbnail_cache.remove(&page_idx);
+        self.grid.thumbnail_cache.remove(&page_idx);
         self.status_notice = Some(format!("Rotated page {} by 90°", page_idx + 1));
         self.update_title_bar();
         self.request_redraw();
@@ -1575,7 +1575,7 @@ impl<'a> PdfViewerApp<'a> {
                     self.doc = Some(new_doc);
                     self.bw_pages.insert(page_idx);
                     self.invalidate_page_caches();
-                    self.thumbnail_cache.remove(&page_idx);
+                    self.grid.thumbnail_cache.remove(&page_idx);
                     self.status_notice = Some(format!(
                         "Converted Page {} to Grayscale [BW] (Cmd/Ctrl+Z to undo)",
                         page_idx + 1
@@ -1606,7 +1606,7 @@ impl<'a> PdfViewerApp<'a> {
                 Ok(new_doc) => {
                     self.doc = Some(new_doc);
                     self.invalidate_page_caches();
-                    self.thumbnail_cache.remove(&page_idx);
+                    self.grid.thumbnail_cache.remove(&page_idx);
                     self.status_notice = Some(format!(
                         "Reset crop on Page {} to full MediaBox",
                         page_idx + 1
@@ -1656,7 +1656,7 @@ impl<'a> PdfViewerApp<'a> {
                 Ok(new_doc) => {
                     self.doc = Some(new_doc);
                     self.invalidate_page_caches();
-                    self.thumbnail_cache.clear();
+                    self.grid.thumbnail_cache.clear();
                     let mut notice = String::from("Flattened annotations/forms");
                     if report.permissions_removed {
                         notice.push_str(" & removed permission restrictions");
@@ -1728,10 +1728,10 @@ impl<'a> PdfViewerApp<'a> {
                 })
                 .collect();
             self.bw_pages = next_bw;
-            self.search_matches.clear();
-            self.current_search_match = 0;
+            self.search.matches.clear();
+            self.search.current_match = 0;
             self.invalidate_page_caches();
-            self.thumbnail_cache.clear();
+            self.grid.thumbnail_cache.clear();
             self.status_notice = Some("Deleted page (Cmd/Ctrl+Z to undo)".to_string());
             self.update_title_bar();
             self.request_redraw();
@@ -1765,12 +1765,12 @@ impl<'a> PdfViewerApp<'a> {
                     .map(|&p| if p >= clamped_idx { p.saturating_add(count) } else { p })
                     .collect();
                 self.bw_pages = next_bw;
-                self.search_matches.clear();
-                self.current_search_match = 0;
+                self.search.matches.clear();
+                self.search.current_match = 0;
                 self.current_page_index = inserted_idx;
                 self.has_unsaved_edits = true;
                 self.invalidate_page_caches();
-                self.thumbnail_cache.clear();
+                self.grid.thumbnail_cache.clear();
                 let plural = if count == 1 { "page" } else { "pages" };
                 let where_str = if before {
                     format!("before Page {}", inserted_idx + 1)
@@ -1792,7 +1792,7 @@ impl<'a> PdfViewerApp<'a> {
 
     pub(super) fn insert_blank_page_after_current(&mut self) {
         let target = if self.view_mode == ViewMode::ThumbnailGrid {
-            self.hovered_thumb.unwrap_or(self.current_page_index)
+            self.grid.hovered_thumb.unwrap_or(self.current_page_index)
         } else {
             self.current_page_index
         };
@@ -1801,7 +1801,7 @@ impl<'a> PdfViewerApp<'a> {
 
     pub(super) fn insert_blank_page_before_current(&mut self) {
         let target = if self.view_mode == ViewMode::ThumbnailGrid {
-            self.hovered_thumb.unwrap_or(self.current_page_index)
+            self.grid.hovered_thumb.unwrap_or(self.current_page_index)
         } else {
             self.current_page_index
         };
@@ -1833,7 +1833,7 @@ impl<'a> PdfViewerApp<'a> {
         match doc.pages_mut().append(&second_doc) {
             Ok(()) => {
                 self.invalidate_page_caches();
-                self.thumbnail_cache.clear();
+                self.grid.thumbnail_cache.clear();
                 self.status_notice = Some("Merged successfully!".to_string());
                 self.update_title_bar();
                 self.request_redraw();
@@ -1926,19 +1926,19 @@ impl<'a> PdfViewerApp<'a> {
 
     pub(super) fn execute_text_search(&mut self, query: &str) {
         let trimmed = query.trim().to_string();
-        let case_sensitive = self.search_case_sensitive;
-        let whole_word = self.search_whole_word;
+        let case_sensitive = self.search.case_sensitive;
+        let whole_word = self.search.whole_word;
         let q_chars: Vec<char> = if case_sensitive {
             trimmed.chars().collect()
         } else {
             trimmed.chars().flat_map(|c| c.to_lowercase()).collect()
         };
         if q_chars.is_empty() {
-            self.search_query.clear();
-            self.search_matches.clear();
+            self.search.query.clear();
+            self.search.matches.clear();
             self.md_search_matches.clear();
-            self.current_search_match = 0;
-            self.incremental_search = None;
+            self.search.current_match = 0;
+            self.search.incremental = None;
             self.status_notice = Some("Cleared text search highlights".to_string());
             self.update_title_bar();
             self.request_redraw();
@@ -1946,11 +1946,11 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         if self.is_markdown_tab() {
-            self.search_query = trimmed.clone();
-            self.search_matches.clear();
+            self.search.query = trimmed.clone();
+            self.search.matches.clear();
             self.md_search_matches.clear();
-            self.incremental_search = None;
-            self.current_search_match = 0;
+            self.search.incremental = None;
+            self.search.current_match = 0;
 
             let matches = if let Some(md_doc) = self.markdown_doc.as_ref() {
                 super::markdown_view::search_markdown_doc(
@@ -1972,7 +1972,7 @@ impl<'a> PdfViewerApp<'a> {
                     .position(|m| m.ast_block_idx >= cur_blk)
                     .unwrap_or(0);
                 self.md_search_matches = matches;
-                self.current_search_match = start_idx;
+                self.search.current_match = start_idx;
                 self.jump_to_md_search_match(start_idx);
                 self.status_notice = Some(format!(
                     "Match {}/{} for '{}' (F3 next / Shift+F3 prev)",
@@ -1994,11 +1994,11 @@ impl<'a> PdfViewerApp<'a> {
             return;
         }
 
-        self.search_query = trimmed.clone();
-        self.search_matches.clear();
+        self.search.query = trimmed.clone();
+        self.search.matches.clear();
         self.md_search_matches.clear();
-        self.current_search_match = 0;
-        self.incremental_search = Some(IncrementalSearchState {
+        self.search.current_match = 0;
+        self.search.incremental = Some(IncrementalSearchState {
             query: trimmed,
             q_chars,
             case_sensitive,
@@ -2016,7 +2016,7 @@ impl<'a> PdfViewerApp<'a> {
 
     /// Advances an active incremental search by searching pages until `budget` (~8 ms) elapses
     /// (or at least `max_pages_override` if specified for deterministic testing).
-    /// Keeps ONLY the `SearchMatch` list (`self.search_matches`) in memory, never a per-page text cache.
+    /// Keeps ONLY the `SearchMatch` list (`self.search.matches`) in memory, never a per-page text cache.
     /// Returns `true` if incremental search is still in progress after this slice.
     pub(super) fn step_incremental_search(&mut self, budget: Duration) -> bool {
         self.step_incremental_search_with_limit(budget, usize::MAX)
@@ -2027,7 +2027,7 @@ impl<'a> PdfViewerApp<'a> {
         budget: Duration,
         max_pages: usize,
     ) -> bool {
-        let Some(mut state) = self.incremental_search.take() else {
+        let Some(mut state) = self.search.incremental.take() else {
             return false;
         };
         if self.doc.is_none() {
@@ -2050,16 +2050,16 @@ impl<'a> PdfViewerApp<'a> {
                 None => break,
             };
             if !page_matches.is_empty() {
-                self.search_matches.extend(page_matches);
+                self.search.matches.extend(page_matches);
                 if !state.jumped_to_first {
                     if let Some(first_on_or_after) = self
-                        .search_matches
+                        .search.matches
                         .iter()
                         .position(|m| m.page_index >= state.origin_page)
                     {
                         state.jumped_to_first = true;
-                        self.current_search_match = first_on_or_after;
-                        let target_page = self.search_matches[first_on_or_after].page_index;
+                        self.search.current_match = first_on_or_after;
+                        let target_page = self.search.matches[first_on_or_after].page_index;
                         if target_page != self.current_page_index {
                             self.current_page_index = target_page;
                             self.scroll_y = 0.0;
@@ -2080,9 +2080,9 @@ impl<'a> PdfViewerApp<'a> {
         if state.next_page < state.total_pages {
             let scanned = state.next_page;
             let total = state.total_pages;
-            let found = self.search_matches.len();
+            let found = self.search.matches.len();
             let q = state.query.clone();
-            self.incremental_search = Some(state);
+            self.search.incremental = Some(state);
             self.status_notice = Some(format!(
                 "Searching '{}' (Page {}/{}, {} match(es) so far) — Press Esc to cancel",
                 q, scanned, total, found
@@ -2092,25 +2092,25 @@ impl<'a> PdfViewerApp<'a> {
             true
         } else {
             // Search finished across all pages
-            if self.search_matches.is_empty() {
-                self.current_search_match = 0;
+            if self.search.matches.is_empty() {
+                self.search.current_match = 0;
                 self.status_notice = Some(format!("No matches found for '{}'", state.query));
             } else {
                 if !state.jumped_to_first {
-                    self.current_search_match = 0;
-                    let target_page = self.search_matches[0].page_index;
+                    self.search.current_match = 0;
+                    let target_page = self.search.matches[0].page_index;
                     if target_page != self.current_page_index {
                         self.current_page_index = target_page;
                         self.scroll_y = 0.0;
                         self.invalidate_page_caches();
                     }
                 }
-                let idx = self.current_search_match.min(self.search_matches.len() - 1);
-                let target_page = self.search_matches[idx].page_index;
+                let idx = self.search.current_match.min(self.search.matches.len() - 1);
+                let target_page = self.search.matches[idx].page_index;
                 self.status_notice = Some(format!(
                     "Match {}/{} for '{}' on Page {} (F3 next / Shift+F3 prev)",
                     idx + 1,
-                    self.search_matches.len(),
+                    self.search.matches.len(),
                     state.query,
                     target_page + 1
                 ));
@@ -2122,12 +2122,12 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn cancel_incremental_search(&mut self) -> bool {
-        if let Some(state) = self.incremental_search.take() {
+        if let Some(state) = self.search.incremental.take() {
             self.status_notice = Some(format!(
                 "Search cancelled at Page {}/{} ({} match(es) found for '{}')",
                 state.next_page,
                 state.total_pages,
-                self.search_matches.len(),
+                self.search.matches.len(),
                 state.query
             ));
             self.update_title_bar();
@@ -2142,34 +2142,34 @@ impl<'a> PdfViewerApp<'a> {
         if self.is_markdown_tab() {
             if self.md_search_matches.is_empty() {
                 self.input_mode = InputMode::SearchText {
-                    query_input: self.search_query.clone(),
+                    query_input: self.search.query.clone(),
                 };
                 self.update_title_bar();
                 self.request_redraw();
                 return;
             }
-            self.current_search_match = (self.current_search_match + 1) % self.md_search_matches.len();
-            self.jump_to_md_search_match(self.current_search_match);
+            self.search.current_match = (self.search.current_match + 1) % self.md_search_matches.len();
+            self.jump_to_md_search_match(self.search.current_match);
             self.status_notice = Some(format!(
                 "Match {}/{} for '{}'",
-                self.current_search_match + 1,
+                self.search.current_match + 1,
                 self.md_search_matches.len(),
-                self.search_query
+                self.search.query
             ));
             self.update_title_bar();
             self.request_redraw();
             return;
         }
-        if self.search_matches.is_empty() {
+        if self.search.matches.is_empty() {
             self.input_mode = InputMode::SearchText {
-                query_input: self.search_query.clone(),
+                query_input: self.search.query.clone(),
             };
             self.update_title_bar();
             self.request_redraw();
             return;
         }
-        self.current_search_match = (self.current_search_match + 1) % self.search_matches.len();
-        let target_page = self.search_matches[self.current_search_match].page_index;
+        self.search.current_match = (self.search.current_match + 1) % self.search.matches.len();
+        let target_page = self.search.matches[self.search.current_match].page_index;
         if target_page != self.current_page_index {
             self.current_page_index = target_page;
             self.scroll_y = 0.0;
@@ -2177,9 +2177,9 @@ impl<'a> PdfViewerApp<'a> {
         }
         self.status_notice = Some(format!(
             "Match {}/{} for '{}' on Page {}",
-            self.current_search_match + 1,
-            self.search_matches.len(),
-            self.search_query,
+            self.search.current_match + 1,
+            self.search.matches.len(),
+            self.search.query,
             target_page + 1
         ));
         self.update_title_bar();
@@ -2190,44 +2190,44 @@ impl<'a> PdfViewerApp<'a> {
         if self.is_markdown_tab() {
             if self.md_search_matches.is_empty() {
                 self.input_mode = InputMode::SearchText {
-                    query_input: self.search_query.clone(),
+                    query_input: self.search.query.clone(),
                 };
                 self.update_title_bar();
                 self.request_redraw();
                 return;
             }
             let len = self.md_search_matches.len();
-            self.current_search_match = if self.current_search_match == 0 {
+            self.search.current_match = if self.search.current_match == 0 {
                 len - 1
             } else {
-                self.current_search_match - 1
+                self.search.current_match - 1
             };
-            self.jump_to_md_search_match(self.current_search_match);
+            self.jump_to_md_search_match(self.search.current_match);
             self.status_notice = Some(format!(
                 "Match {}/{} for '{}'",
-                self.current_search_match + 1,
+                self.search.current_match + 1,
                 len,
-                self.search_query
+                self.search.query
             ));
             self.update_title_bar();
             self.request_redraw();
             return;
         }
-        if self.search_matches.is_empty() {
+        if self.search.matches.is_empty() {
             self.input_mode = InputMode::SearchText {
-                query_input: self.search_query.clone(),
+                query_input: self.search.query.clone(),
             };
             self.update_title_bar();
             self.request_redraw();
             return;
         }
-        let len = self.search_matches.len();
-        self.current_search_match = if self.current_search_match == 0 {
+        let len = self.search.matches.len();
+        self.search.current_match = if self.search.current_match == 0 {
             len - 1
         } else {
-            self.current_search_match - 1
+            self.search.current_match - 1
         };
-        let target_page = self.search_matches[self.current_search_match].page_index;
+        let target_page = self.search.matches[self.search.current_match].page_index;
         if target_page != self.current_page_index {
             self.current_page_index = target_page;
             self.scroll_y = 0.0;
@@ -2235,9 +2235,9 @@ impl<'a> PdfViewerApp<'a> {
         }
         self.status_notice = Some(format!(
             "Match {}/{} for '{}' on Page {}",
-            self.current_search_match + 1,
-            self.search_matches.len(),
-            self.search_query,
+            self.search.current_match + 1,
+            self.search.matches.len(),
+            self.search.query,
             target_page + 1
         ));
         self.update_title_bar();
@@ -2395,7 +2395,7 @@ impl<'a> PdfViewerApp<'a> {
                     return true;
                 } else if s.eq_ignore_ascii_case("f") {
                     self.input_mode = InputMode::SearchText {
-                        query_input: self.search_query.clone(),
+                        query_input: self.search.query.clone(),
                     };
                     self.status_notice = None;
                     self.update_title_bar();
@@ -3091,7 +3091,7 @@ impl<'a> PdfViewerApp<'a> {
 
         if active_holds {
             self.invalidate_page_caches();
-            self.thumbnail_cache.clear();
+            self.grid.thumbnail_cache.clear();
             self.doc = None;
         }
         for &i in &other_tabs {
@@ -3731,7 +3731,7 @@ impl<'a> PdfViewerApp<'a> {
                 self.input_mode = InputMode::SearchText {
                     query_input: query_input.clone(),
                 };
-                self.search_bar_focused = true;
+                self.search.bar_focused = true;
                 self.execute_text_search(&query_input);
                 return;
             }
@@ -3746,7 +3746,7 @@ impl<'a> PdfViewerApp<'a> {
                     self.push_nav_history();
                     self.current_page_index = target_idx as u16;
                     self.pan_x = 0.0;
-                    if self.is_comic_tab() && self.comic_prefs.layout_mode == ComicLayoutMode::VerticalStrip {
+                    if self.is_comic_tab() && self.comic.prefs.layout_mode == ComicLayoutMode::VerticalStrip {
                         if let Some(w) = self.window.as_ref() {
                             let sz = w.inner_size();
                             let sf = self.effective_scale_factor(w.scale_factor());
@@ -3826,7 +3826,7 @@ impl<'a> PdfViewerApp<'a> {
                             );
                             self.persist_bookmarks();
                             self.invalidate_page_caches();
-                            self.thumbnail_cache.clear();
+                            self.grid.thumbnail_cache.clear();
                             self.status_notice = Some(format!(
                                 "Stamped page numbers (Roman 1..={roman_end}) & synced bookmarks"
                             ));
@@ -3885,7 +3885,7 @@ impl<'a> PdfViewerApp<'a> {
                     ) {
                         Ok(()) => {
                             self.invalidate_page_caches();
-                            self.thumbnail_cache.clear();
+                            self.grid.thumbnail_cache.clear();
                             if raw.is_empty() {
                                 self.status_notice = Some(format!(
                                     "Cleared margin zone on pages {start_page}..={end_page}"
@@ -3945,7 +3945,7 @@ impl<'a> PdfViewerApp<'a> {
                         match res {
                             Ok(()) => {
                                 self.invalidate_page_caches();
-                                self.thumbnail_cache.clear();
+                                self.grid.thumbnail_cache.clear();
                                 self.status_notice = Some(format!(
                                     "Cleared margins (option {choice}) on pages {start_p}..={end_p}"
                                 ));
@@ -3968,7 +3968,7 @@ impl<'a> PdfViewerApp<'a> {
                         match PdfEngine::apply_watermark_to_doc(doc, text, true) {
                             Ok(()) => {
                                 self.invalidate_page_caches();
-                                self.thumbnail_cache.clear();
+                                self.grid.thumbnail_cache.clear();
                                 self.status_notice = Some(format!("Stamped watermark '{text}'"));
                                 self.request_redraw();
                             }
@@ -4169,7 +4169,7 @@ impl<'a> PdfViewerApp<'a> {
                             Ok(()) => {
                                 self.has_unsaved_edits = true;
                                 self.invalidate_page_caches();
-                                self.thumbnail_cache.remove(&page_idx);
+                                self.grid.thumbnail_cache.remove(&page_idx);
                                 self.status_notice = Some(format!(
                                     "Added sticky note on Page {} — click note in Select mode to read",
                                     page_idx + 1
@@ -4226,7 +4226,7 @@ impl<'a> PdfViewerApp<'a> {
                             Ok(()) => {
                                 self.has_unsaved_edits = true;
                                 self.invalidate_page_caches();
-                                self.thumbnail_cache.remove(&page_idx);
+                                self.grid.thumbnail_cache.remove(&page_idx);
                                 self.status_notice = Some(format!(
                                     "Added text annotation on Page {} (Ctrl/Cmd+Z to undo)",
                                     page_idx + 1
@@ -4256,7 +4256,7 @@ impl<'a> PdfViewerApp<'a> {
                         ) {
                             Ok(()) => {
                                 self.invalidate_page_caches();
-                                self.thumbnail_cache.remove(&page_idx);
+                                self.grid.thumbnail_cache.remove(&page_idx);
                                 self.status_notice = Some(format!(
                                     "Updated {label} text on Page {} (Ctrl+Z to undo)",
                                     page_idx + 1
@@ -4281,7 +4281,7 @@ impl<'a> PdfViewerApp<'a> {
                     match PdfEngine::set_form_text_value_at(doc, page_idx, annot_idx, &value_input) {
                         Ok(()) => {
                             self.invalidate_page_caches();
-                            self.thumbnail_cache.remove(&page_idx);
+                            self.grid.thumbnail_cache.remove(&page_idx);
                             self.status_notice = Some(format!(
                                 "Updated form field '{field_name}' on Page {} (Ctrl+Z to undo, S to save)",
                                 page_idx + 1
@@ -4822,11 +4822,11 @@ impl<'a> PdfViewerApp<'a> {
 
         // 1. If in an interactive command/dialog prompt mode, handle typing, Backspace, Delete, Ctrl+A/V, F3, Enter, Esc.
         //    When the persistent Find bar is visible but unfocused (50% opacity), let regular keys pass through.
-        if matches!(&self.input_mode, InputMode::SearchText { .. }) && !self.search_bar_focused {
+        if matches!(&self.input_mode, InputMode::SearchText { .. }) && !self.search.bar_focused {
             if self.cmd_or_ctrl_pressed
                 && matches!(&logical_key, Key::Character(c) if c.eq_ignore_ascii_case("f"))
             {
-                self.search_bar_focused = true;
+                self.search.bar_focused = true;
                 self.request_redraw();
                 return;
             }
@@ -4840,7 +4840,7 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
         let trap_prompt_keys = self.input_mode != InputMode::Normal
-            && !(matches!(&self.input_mode, InputMode::SearchText { .. }) && !self.search_bar_focused);
+            && !(matches!(&self.input_mode, InputMode::SearchText { .. }) && !self.search.bar_focused);
         if trap_prompt_keys {
             // Allow F3 / Shift+F3 / Ctrl+G / Ctrl+Shift+G to step through matches while SearchText pill is focused
             if matches!(&self.input_mode, InputMode::SearchText { .. }) {
@@ -4852,7 +4852,7 @@ impl<'a> PdfViewerApp<'a> {
                         InputMode::SearchText { query_input } => query_input.clone(),
                         _ => String::new(),
                     };
-                    if !q.trim().is_empty() && q.trim() != self.search_query {
+                    if !q.trim().is_empty() && q.trim() != self.search.query {
                         self.execute_text_search(q.trim());
                     } else if self.shift_pressed {
                         self.jump_to_prev_search_match();
@@ -4992,7 +4992,7 @@ impl<'a> PdfViewerApp<'a> {
                     if matches!(&self.input_mode, InputMode::SearchText { .. })
                         && self.active_search_match_count() > 0
                     {
-                        self.search_bar_focused = false;
+                        self.search.bar_focused = false;
                         self.request_redraw();
                         return;
                     }
@@ -5009,11 +5009,11 @@ impl<'a> PdfViewerApp<'a> {
                             self.invalidate_page_caches();
                         }
                         InputMode::SearchText { .. } => {
-                            self.search_bar_focused = false;
+                            self.search.bar_focused = false;
                             self.cancel_incremental_search();
-                            self.search_matches.clear();
+                            self.search.matches.clear();
                             self.md_search_matches.clear();
-                            self.search_query.clear();
+                            self.search.query.clear();
                         }
                         _ => {}
                     }
@@ -5137,7 +5137,7 @@ impl<'a> PdfViewerApp<'a> {
                     if let InputMode::SearchText { ref query_input } = self.input_mode {
                         let trimmed = query_input.trim();
                         if !trimmed.is_empty()
-                            && trimmed == self.search_query
+                            && trimmed == self.search.query
                             && self.active_search_match_count() > 0
                         {
                             if self.shift_pressed {
@@ -5430,9 +5430,9 @@ impl<'a> PdfViewerApp<'a> {
                         self.copy_selected_text_to_clipboard();
                     } else if s.eq_ignore_ascii_case("f") {
                         self.input_mode = InputMode::SearchText {
-                            query_input: self.search_query.clone(),
+                            query_input: self.search.query.clone(),
                         };
-                        self.search_bar_focused = true;
+                        self.search.bar_focused = true;
                         self.status_notice = None;
                         self.update_title_bar();
                         self.request_redraw();
@@ -5467,7 +5467,7 @@ impl<'a> PdfViewerApp<'a> {
                     } else if s.eq_ignore_ascii_case("r") {
                         if self.doc.is_some() && !self.is_comic_tab() {
                             let target_page = if self.view_mode == ViewMode::ThumbnailGrid {
-                                self.hovered_thumb.unwrap_or(self.current_page_index)
+                                self.grid.hovered_thumb.unwrap_or(self.current_page_index)
                             } else {
                                 self.current_page_index
                             };
@@ -5476,7 +5476,7 @@ impl<'a> PdfViewerApp<'a> {
                     } else if s.eq_ignore_ascii_case("k") && (self.shift_pressed || s == "K") {
                         if self.doc.is_some() && !self.is_comic_tab() {
                             let target_page = if self.view_mode == ViewMode::ThumbnailGrid {
-                                self.hovered_thumb.unwrap_or(self.current_page_index)
+                                self.grid.hovered_thumb.unwrap_or(self.current_page_index)
                             } else {
                                 self.current_page_index
                             };
@@ -5594,8 +5594,8 @@ impl<'a> PdfViewerApp<'a> {
                 } else if self.show_tab_list_popover {
                     self.show_tab_list_popover = false;
                     self.request_redraw();
-                } else if self.thumb_context_menu.is_some() {
-                    self.thumb_context_menu = None;
+                } else if self.grid.context_menu.is_some() {
+                    self.grid.context_menu = None;
                     self.request_redraw();
                 } else if self.annot_context_menu.is_some() {
                     self.annot_context_menu = None;
@@ -5626,8 +5626,8 @@ impl<'a> PdfViewerApp<'a> {
                 } else if self.active_note_popover.is_some() {
                     self.active_note_popover = None;
                     self.request_redraw();
-                } else if !self.selected_thumbs.is_empty() {
-                    self.selected_thumbs.clear();
+                } else if !self.grid.selected_thumbs.is_empty() {
+                    self.grid.selected_thumbs.clear();
                     self.request_redraw();
                 } else if self.show_help_overlay {
                     self.show_help_overlay = false;
@@ -5638,21 +5638,21 @@ impl<'a> PdfViewerApp<'a> {
                     self.close_deskew_bar();
                 } else if matches!(self.input_mode, InputMode::SearchText { .. }) {
                     self.input_mode = InputMode::Normal;
-                    self.search_bar_focused = false;
+                    self.search.bar_focused = false;
                     self.cancel_incremental_search();
-                    self.search_matches.clear();
+                    self.search.matches.clear();
                     self.md_search_matches.clear();
-                    self.search_query.clear();
-                    self.current_search_match = 0;
+                    self.search.query.clear();
+                    self.search.current_match = 0;
                     self.status_notice = Some("Closed Find bar & cleared search highlights".to_string());
                     self.update_title_bar();
                     self.request_redraw();
-                } else if self.incremental_search.is_some() {
+                } else if self.search.incremental.is_some() {
                     self.cancel_incremental_search();
                 } else if !self.md_search_matches.is_empty() {
                     self.md_search_matches.clear();
-                    self.search_query.clear();
-                    self.current_search_match = 0;
+                    self.search.query.clear();
+                    self.search.current_match = 0;
                     self.status_notice = Some("Cleared text search highlights".to_string());
                     self.update_title_bar();
                     self.request_redraw();
@@ -5725,7 +5725,7 @@ impl<'a> PdfViewerApp<'a> {
                     self.navigate_forward();
                 } else if self.is_comic_tab() {
                     if !self.pan_horizontal(64.0) {
-                        let delta = if self.comic_prefs.rtl_manga { -1 } else { 1 };
+                        let delta = if self.comic.prefs.rtl_manga { -1 } else { 1 };
                         self.comic_step_page(delta);
                     }
                 } else if self.is_markdown_tab() {
@@ -5737,7 +5737,7 @@ impl<'a> PdfViewerApp<'a> {
             }
             Key::Named(NamedKey::PageDown) | Key::Named(NamedKey::Space) => {
                 if self.is_comic_tab() {
-                    if self.comic_prefs.layout_mode == ComicLayoutMode::VerticalStrip {
+                    if self.comic.prefs.layout_mode == ComicLayoutMode::VerticalStrip {
                         let step = self.window.as_ref().map(|w| (w.inner_size().height as f32 * 0.80).max(240.0)).unwrap_or(480.0);
                         self.scroll_or_turn_page_vertical(step);
                     } else {
@@ -5755,7 +5755,7 @@ impl<'a> PdfViewerApp<'a> {
                     self.navigate_back();
                 } else if self.is_comic_tab() {
                     if !self.pan_horizontal(-64.0) {
-                        let delta = if self.comic_prefs.rtl_manga { 1 } else { -1 };
+                        let delta = if self.comic.prefs.rtl_manga { 1 } else { -1 };
                         self.comic_step_page(delta);
                     }
                 } else if self.is_markdown_tab() {
@@ -5767,7 +5767,7 @@ impl<'a> PdfViewerApp<'a> {
             }
             Key::Named(NamedKey::PageUp) => {
                 if self.is_comic_tab() {
-                    if self.comic_prefs.layout_mode == ComicLayoutMode::VerticalStrip {
+                    if self.comic.prefs.layout_mode == ComicLayoutMode::VerticalStrip {
                         let step = self.window.as_ref().map(|w| (w.inner_size().height as f32 * 0.80).max(240.0)).unwrap_or(480.0);
                         self.scroll_or_turn_page_vertical(-step);
                     } else {
@@ -5800,7 +5800,7 @@ impl<'a> PdfViewerApp<'a> {
                     if total > 0 {
                         self.current_page_index = total - 1;
                     }
-                    if self.comic_prefs.layout_mode == ComicLayoutMode::VerticalStrip {
+                    if self.comic.prefs.layout_mode == ComicLayoutMode::VerticalStrip {
                         if let Some(w) = self.window.as_ref() {
                             let sz = w.inner_size();
                             let sf = self.effective_scale_factor(w.scale_factor());
@@ -5836,9 +5836,9 @@ impl<'a> PdfViewerApp<'a> {
                         self.show_help_overlay = !self.show_help_overlay;
                         self.request_redraw();
                     } else if s.eq_ignore_ascii_case("r") {
-                        self.comic_prefs.rtl_manga = !self.comic_prefs.rtl_manga;
+                        self.comic.prefs.rtl_manga = !self.comic.prefs.rtl_manga;
                         self.mark_session_dirty();
-                        self.status_notice = Some(if self.comic_prefs.rtl_manga {
+                        self.status_notice = Some(if self.comic.prefs.rtl_manga {
                             "Comic Reading Direction: Right-to-Left (Manga)".to_string()
                         } else {
                             "Comic Reading Direction: Left-to-Right".to_string()
@@ -5846,7 +5846,7 @@ impl<'a> PdfViewerApp<'a> {
                         self.update_title_bar();
                         self.request_redraw();
                     } else if s.eq_ignore_ascii_case("d") {
-                        self.comic_prefs.layout_mode = if self.comic_prefs.layout_mode == ComicLayoutMode::TwoPageSpread {
+                        self.comic.prefs.layout_mode = if self.comic.prefs.layout_mode == ComicLayoutMode::TwoPageSpread {
                             ComicLayoutMode::SinglePage
                         } else {
                             ComicLayoutMode::TwoPageSpread
@@ -5854,11 +5854,11 @@ impl<'a> PdfViewerApp<'a> {
                         self.scroll_y = 0.0;
                         self.pan_x = 0.0;
                         self.mark_session_dirty();
-                        self.status_notice = Some(format!("Comic Layout: {}", self.comic_prefs.layout_mode.label()));
+                        self.status_notice = Some(format!("Comic Layout: {}", self.comic.prefs.layout_mode.label()));
                         self.update_title_bar();
                         self.request_redraw();
                     } else if s.eq_ignore_ascii_case("f") {
-                        self.comic_prefs.fit_mode = ComicFitMode::FitPage;
+                        self.comic.prefs.fit_mode = ComicFitMode::FitPage;
                         self.zoom_level = 1.0;
                         self.scroll_y = 0.0;
                         self.pan_x = 0.0;
@@ -5867,7 +5867,7 @@ impl<'a> PdfViewerApp<'a> {
                         self.update_title_bar();
                         self.request_redraw();
                     } else if s.eq_ignore_ascii_case("w") {
-                        self.comic_prefs.fit_mode = ComicFitMode::FitWidth;
+                        self.comic.prefs.fit_mode = ComicFitMode::FitWidth;
                         self.zoom_level = 1.0;
                         self.scroll_y = 0.0;
                         self.pan_x = 0.0;
@@ -6336,7 +6336,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
             self.flush_dirty_session_ini();
             self.close_editor_popout(false);
             self.invalidate_page_caches();
-            self.thumbnail_cache.clear();
+            self.grid.thumbnail_cache.clear();
             self.tabs.clear();
             self.doc = None;
             self.surface = None;
@@ -6364,7 +6364,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
         if (self.showing_today_tab && self.vault.unlocked) || self.today.pomodoro_running {
             self.tick_today_timers();
         }
-        if self.incremental_search.is_some() {
+        if self.search.incremental.is_some() {
             let still_searching = self.step_incremental_search(Duration::from_millis(8));
             if still_searching {
                 event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
@@ -6446,7 +6446,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                 if self.request_close_action(super::doc_props_modal::PendingCloseAction::ExitApp) {
                     self.close_editor_popout(false);
                     self.invalidate_page_caches();
-                    self.thumbnail_cache.clear();
+                    self.grid.thumbnail_cache.clear();
                     self.tabs.clear();
                     self.doc = None;
                     self.surface = None;

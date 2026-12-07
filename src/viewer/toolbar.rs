@@ -537,14 +537,14 @@ impl<'a> PdfViewerApp<'a> {
         } else if is_comic {
             // Contextual Comic (.cbz) Section — RTL Manga, Layout, Cover 1st, Fit, Zoom, Reload
             push_sep(&mut cur_x, &mut seps, g1);
-            let rtl_lbl = if self.comic_prefs.rtl_manga { "RTL" } else { "LTR" }.to_string();
-            let layout_lbl = self.comic_prefs.layout_mode.short_label().to_string();
-            let fit_lbl = self.comic_prefs.fit_mode.label().to_string();
+            let rtl_lbl = if self.comic.prefs.rtl_manga { "RTL" } else { "LTR" }.to_string();
+            let layout_lbl = self.comic.prefs.layout_mode.short_label().to_string();
+            let fit_lbl = self.comic.prefs.fit_mode.label().to_string();
             let mut g_comic = 0usize;
             for (act, lbl, pw, active) in [
-                (ToolbarAction::ComicToggleRtl, rtl_lbl, (38.0 * s).round() as u32, self.comic_prefs.rtl_manga),
-                (ToolbarAction::ComicCycleLayout, layout_lbl, (56.0 * s).round() as u32, self.comic_prefs.layout_mode != ComicLayoutMode::SinglePage),
-                (ToolbarAction::ComicToggleCoverFirst, "Cover 1st".to_string(), (66.0 * s).round() as u32, self.comic_prefs.cover_first),
+                (ToolbarAction::ComicToggleRtl, rtl_lbl, (38.0 * s).round() as u32, self.comic.prefs.rtl_manga),
+                (ToolbarAction::ComicCycleLayout, layout_lbl, (56.0 * s).round() as u32, self.comic.prefs.layout_mode != ComicLayoutMode::SinglePage),
+                (ToolbarAction::ComicToggleCoverFirst, "Cover 1st".to_string(), (66.0 * s).round() as u32, self.comic.prefs.cover_first),
                 (ToolbarAction::ComicCycleFit, fit_lbl, (62.0 * s).round() as u32, false),
             ] {
                 if try_push(mk_pill(act, lbl, pw, active, false), &mut cur_x, &mut widgets) {
@@ -985,9 +985,9 @@ impl<'a> PdfViewerApp<'a> {
             ToolbarAction::FindText => {
                 if self.doc.is_some() || self.is_markdown_tab() {
                     self.input_mode = InputMode::SearchText {
-                        query_input: self.search_query.clone(),
+                        query_input: self.search.query.clone(),
                     };
-                    self.search_bar_focused = true;
+                    self.search.bar_focused = true;
                 }
             }
             ToolbarAction::MdModePreview => {
@@ -1036,37 +1036,37 @@ impl<'a> PdfViewerApp<'a> {
                 return;
             }
             ToolbarAction::ComicToggleRtl => {
-                self.comic_prefs.rtl_manga = !self.comic_prefs.rtl_manga;
+                self.comic.prefs.rtl_manga = !self.comic.prefs.rtl_manga;
                 self.save_session_to_ini();
-                self.status_notice = Some(if self.comic_prefs.rtl_manga {
+                self.status_notice = Some(if self.comic.prefs.rtl_manga {
                     "Comic Reading Direction: Right-to-Left (Manga)".to_string()
                 } else {
                     "Comic Reading Direction: Left-to-Right".to_string()
                 });
             }
             ToolbarAction::ComicCycleLayout => {
-                self.comic_prefs.layout_mode = self.comic_prefs.layout_mode.next();
+                self.comic.prefs.layout_mode = self.comic.prefs.layout_mode.next();
                 self.scroll_y = 0.0;
                 self.pan_x = 0.0;
                 self.save_session_to_ini();
-                self.status_notice = Some(format!("Comic Layout: {}", self.comic_prefs.layout_mode.label()));
+                self.status_notice = Some(format!("Comic Layout: {}", self.comic.prefs.layout_mode.label()));
             }
             ToolbarAction::ComicToggleCoverFirst => {
-                self.comic_prefs.cover_first = !self.comic_prefs.cover_first;
+                self.comic.prefs.cover_first = !self.comic.prefs.cover_first;
                 self.save_session_to_ini();
-                self.status_notice = Some(if self.comic_prefs.cover_first {
+                self.status_notice = Some(if self.comic.prefs.cover_first {
                     "Cover-First Pairing ON (Page 1 solo)".to_string()
                 } else {
                     "Cover-First Pairing OFF".to_string()
                 });
             }
             ToolbarAction::ComicCycleFit => {
-                self.comic_prefs.fit_mode = self.comic_prefs.fit_mode.next();
+                self.comic.prefs.fit_mode = self.comic.prefs.fit_mode.next();
                 self.zoom_level = 1.0;
                 self.scroll_y = 0.0;
                 self.pan_x = 0.0;
                 self.save_session_to_ini();
-                self.status_notice = Some(format!("Comic Fit: {}", self.comic_prefs.fit_mode.label()));
+                self.status_notice = Some(format!("Comic Fit: {}", self.comic.prefs.fit_mode.label()));
             }
             ToolbarAction::ComicZoomOut => {
                 self.zoom_level = (self.zoom_level * 0.85).clamp(0.25, 6.0);

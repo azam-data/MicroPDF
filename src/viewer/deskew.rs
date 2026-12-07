@@ -509,7 +509,7 @@ impl<'a> PdfViewerApp<'a> {
         match res {
             Some(Ok(count)) => {
                 for &p in &target_pages {
-                    self.thumbnail_cache.remove(&p);
+                    self.grid.thumbnail_cache.remove(&p);
                 }
                 self.deskew_bar = None;
                 self.invalidate_page_caches();
