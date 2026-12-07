@@ -6,7 +6,7 @@
 
 ---
 
-## Screenshots (`v1.8.0` — Distinct UI Skin)
+## Screenshots (`v1.9.0` — Distinct UI Skin)
 
 | EPUB Book Reader (Light · 2-Page Spread & Book Drawer) | EPUB `Aa` Typography & Reading Popover |
 | :---: | :---: |
@@ -22,16 +22,16 @@
 
 ---
 
-## Download & Portable Install (`v1.8.0`)
+## Download & Portable Install (`v1.9.0`)
 
 Grab the latest portable release from **[GitHub Releases](https://github.com/azam-data/MicroPDF/releases/latest)**:
 
-1. Download **`MicroPDF-windows-x64.zip`** (and optional **`SHA256SUMS.txt`**).
+1. Download **`MicroPDF-windows-x64.zip`**, **`MicroPDF-macos-arm64.zip`** (Apple Silicon), or **`MicroPDF-macos-x64.zip`** (Intel) along with optional **`SHA256SUMS.txt`**.
 2. Extract to any folder (or USB drive) — no installation or admin rights needed:
    ```text
    MicroPDF/
-   ├── micro_pdf.exe          # Signed-metadata Windows executable (~2 MB)
-   ├── pdfium.dll             # Bundled PDFium engine (~7.8 MB)
+   ├── micro_pdf.exe          # Portable executable (~2 MB; `micro_pdf` on macOS/Linux)
+   ├── pdfium.dll             # Bundled PDFium engine (~7.8 MB; optional for non-PDF formats)
    ├── micropdf.ini           # Auto-created portable settings, favorites & history
    ├── micropdf_books.ini     # Auto-created portable EPUB highlights, notes & bookmarks
    └── micropdf_assets/       # Auto-created portable signatures & stamps
@@ -43,9 +43,20 @@ Grab the latest portable release from **[GitHub Releases](https://github.com/aza
    Get-FileHash MicroPDF-windows-x64.zip -Algorithm SHA256
    ```
 
-> **macOS / Linux:** Build natively from source with `cargo build --release` and place `libpdfium.dylib` / `libpdfium.so` from [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) next to the `micro_pdf` binary.
+> **Linux:** Build natively from source with `cargo build --release --locked` and place `libpdfium.so` from [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) next to the `micro_pdf` binary. Non-PDF formats (Word, EPUB, Comic, Markdown, LaTeX, Today, and Quran) also launch without PDFium.
 
 ---
+
+## What's New in v1.9.0
+
+- **Unified 32px Title + Menu + Inline Toolbar Bar:** Reclaimed the top window bar by merging the clickable **MicroPDF app logo** (jumps straight to the Landing Page), top menu (`File`..`Help`), inline customizable toolbar, and custom **Minimize / Maximize / Close** controls onto a single sleek 32px chrome row with drag-to-move, double-click maximize, and 8-way edge resize on Windows/Linux (and a native transparent fullsize titlebar on macOS).
+- **Crisp Small-Text Rendering & Redesigned Format Badges:** Refined CPU glyph positioning (`ascent.round()` + subtle stem-darkening for `<= 16.5px` UI text) for razor-sharp small labels, bumped Vault modal & Quran font sizes, and replaced pixelated icons with clean, color-coded **`PDF` / `W` / `EP` / `MD` / `TeX` / `CBZ`** badges on the tab bar and format rail.
+- **Distraction-Free Today & Quran Chrome (`Help -> Bottom Bar in Today & Quran`):** Automatically hides the left Format Rail and Bottom Bar on the **Today** and **Quran** landing screens for maximum workspace room, with a persisted toggle in `Help -> Bottom Bar in Today & Quran` to show/hide the bottom bar anytime.
+- **Today View v2 Redesign & Automatic OS-Aware Prayer DST:** Rebuilt Today View to fit cleanly at 720p @ 100% zoom with a 4-card vital strip, 4×1 Reading Momentum, task priority dropdown & sorting, scratchpad archive & clear confirmation, swappable 3-card slots (Tall-Left + stacked Middle-Top/Middle-Bottom), Select/Cut/Copy/Paste, 7-field Log Book modal, 12-month calendars, and **automatic OS-aware Daylight Saving Time** for Prayer times with a 3-way `Auto / On / Off` override.
+- **Keyboard-Driven Command Palette (`Ctrl+Shift+P`):** Press `Ctrl+Shift+P` anywhere to fuzzy-search and run viewer commands, toggle modes, jump to open tabs, or launch tools without touching the mouse.
+- **Non-PDF Startup Without PDFium:** Word (`.docx`), EPUB, Comic (`.cbz`), Markdown, LaTeX, Today, and Quran now launch and run cleanly even when `pdfium.dll` / `libpdfium` is not present.
+- **Hybrid Open-Licensed Ampara Pack & Portable Pack Import:** Compact 24 KB built-in Quran core (**Tanzil** Uthmani Arabic, CC-BY 3.0 + **Pickthall** English, Public Domain), zero-dependency `scripts/build_quran_dataset.py`, and one-click **`Pack`** import for optional local Bangla + Tafsir packs.
+- **Non-Dropping Background Jobs, Hardening & Architecture Cleanup:** Concurrent multi-job background runner with placeholder loading tabs for heavy EPUB/Word opens, 16 MB text-editor undo budget, ZIP64 & deflate-bomb guards, safe PDF shortcuts with 24-step undo, and major internal modularization (extracted pointer events, sub-state structs, and zero-clone per-tab `view`/`outline`/`history` consolidation).
 
 ## What's New in v1.8.0
 
@@ -105,14 +116,14 @@ Printing a 20-page 600-dpi scan adds ~25 MB at peak (one decoded scan image plus
 ## Key Features
 
 ### Reading, Navigation & UI
-- **Compact 720p-Ready CPU UI (Light Default + Dark Mode, Classic / Distinct Skin):** Unified 32px menu bar (`File`, `View`, `Edit`, `Page`, `Tools`, `Export`, `Favorites`, `Help`) + customizable icon toolbar (`View -> Customize Toolbar...`, `View -> UI Scale`), `Help -> UI Skin: Classic / Distinct`, multi-family antialiased typography (`ab_glyph`), and instant Light/Dark switching.
-- **Scalable Tabs & Unsaved-Changes Guard:** Multi-tab bar with color-coded per-tab file-type icons (`PDF`, `Word`, `Comic`, `EPUB`, `Markdown`, `LaTeX`), overflow arrows, `▾` All-Tabs popover, tab right-click menu (`Close Other Tabs` / `Close Tabs to Right` / `Close All Tabs`), `Save / Discard / Cancel` guard on close, drag-and-drop Welcome Screen, and auto-reload on external file changes.
+- **Compact 720p-Ready CPU UI (Light Default + Dark Mode, Classic / Distinct Skin):** Unified 32px title + menu + inline toolbar bar (`File`, `View`, `Edit`, `Page`, `Tools`, `Export`, `Favorites`, `Help`) with clickable app logo, customizable icon toolbar (`View -> Customize Toolbar...`, `View -> UI Scale`), `Help -> UI Skin: Classic / Distinct`, crisp antialiased multi-family typography (`ab_glyph`), and instant Light/Dark switching.
+- **Scalable Tabs & Unsaved-Changes Guard:** Multi-tab bar with color-coded per-tab format badges (`PDF`, `W`, `CBZ`, `EP`, `MD`, `TeX`), overflow arrows, `▾` All-Tabs popover, tab right-click menu (`Close Other Tabs` / `Close Tabs to Right` / `Close All Tabs`), `Save / Discard / Cancel` guard on close, drag-and-drop Welcome Screen, and auto-reload on external file changes.
 - **Flexible Layouts & Pan/Scroll:** `FitPage` (`1`), `FitWidth` (`2`), `FitTextWidth` (`3`), `TwoPageSpread` (`4`), reflowable `TextView` (`T`), plus independent **Single Page**, **Continuous Vertical (`5`)**, and **Continuous Horizontal Book** flows, `25%–800%` cursor-centered zoom, **Hand Tool**, and draggable **Horizontal & Vertical Scrollbars**.
 - **Theme-Paired Eye-Care Reading Modes (`V` / Dark Mode):** `Normal`, `Paper E-Ink` (day, auto-selected on Light UI), `Warm Sepia`, `Sage Eye-Care`, `Dark Invert`, and `Night Amber` (night, auto-selected on Dark UI), persisted in `micropdf.ini` alongside reading positions for up to 50 recent files.
-- **Fast Search & Built-In Beginner Manual:** Floating `Ctrl/Cmd+F` search (`Aa` Case, `W` Whole Word, `F3`/`Shift+F3`), `Alt+Left`/`Alt+Right` navigation history, Smart Jump (`G` — logical `5`, Roman `iii`, or physical `#5`), and a 12-chapter offline **Step-by-Step User Guide** (`Help -> User Guide (How to Use)`) with `.txt` export.
+- **Fast Search, Command Palette & Built-In Beginner Manual:** Floating `Ctrl/Cmd+F` search (`Aa` Case, `W` Whole Word, `F3`/`Shift+F3`), `Ctrl+Shift+P` Command Palette, `Alt+Left`/`Alt+Right` navigation history, Smart Jump (`G` — logical `5`, Roman `iii`, or physical `#5`), and a 12-chapter offline **Step-by-Step User Guide** (`Help -> User Guide (How to Use)`) with `.txt` export.
 
 ### Editing, Annotations, Forms & Security
-- **Annotations & 8-Step Undo/Redo:** True reading-order multi-line text select & copy (`Ctrl+C`), Highlight, Underline, Strikethrough, Sticky Notes (with reader popover), Freehand Pen, Text Boxes, Rectangles, and Arrows in 7 colors; **right-click any annotation** to edit, recolor, or delete; `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) Undo/Redo.
+- **Annotations & 24-Step Undo/Redo:** True reading-order multi-line text select & copy (`Ctrl+C`), Highlight, Underline, Strikethrough, Sticky Notes (with reader popover), Freehand Pen, Text Boxes, Rectangles, and Arrows in 7 colors; **right-click any annotation** to edit, recolor, or delete; `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) Undo/Redo.
 - **Interactive PDF Forms:** Click Checkboxes, Radio Buttons, and Text Fields directly in Select mode with Undo, Save, and Print support.
 - **True Black-Box Redaction & Privacy Scrubber:** Strips underlying text, images, form fields, `/Info`, and `/StructTreeRoot` on save, plus one-click metadata & XMP scrubbing (`File -> Document Properties & Privacy...`).
 - **Page & Document Tools:** Thumbnail Grid (`Tab`) with `Ctrl/Shift+Click` multi-select batch Rotate / B&W / Extract / Delete, right-click insert blanks or external PDFs before/after, **Combine PDFs (`Shift+M`)**, **Split/Extract (`X`)**, **Split to Single-Page PDFs**, **Matrix Deskew**, **Quick Measure / Ruler**, **Header & Footer Profiles (`H`)**, **Page Numbering (`N`)**, **Detailed Watermark (`W`)**, **Stamps & Signatures (`P`)**, **Bookmark Sidebar (`B`)** with Auto-Detect & `.txt` Import/Export, and **Flatten & Unlock (`U`)**.
@@ -128,8 +139,9 @@ Printing a 20-page 600-dpi scan adds ~25 MB at peak (one decoded scan image plus
 
 | Shortcut / Action | Mode | Description |
 | :--- | :--- | :--- |
-| **Top Menu Bar Click** | Any | Open `File`, `View`, `Edit`, `Page`, `Tools`, `Export`, `Favorites`, or `Help` |
-| `Help -> UI Skin` / `Landing Page` / `Open Today View` | Any | Switch **Classic/Distinct** skin, **Classic/Quran** landing page, or unlock **Today** vault |
+| **Top Bar Logo / Menu Click** | Any | Click the **MicroPDF logo** for Landing Page; open `File`..`Help` menus or drag bar to move |
+| `Ctrl+Shift+P` | Any | Open **Command Palette** to fuzzy-search & run any command or switch open tabs |
+| `Help -> UI Skin` / `Landing Page` / `Bottom Bar` | Any | Switch **Classic/Distinct** skin, **Classic/Quran** landing, **Today** vault, or **Bottom Bar in Today & Quran** |
 | `1` / `2` / `3` / `4` / `5` / `T` | Page View | `1` Fit Page, `2` Fit Width, `3` Fit Text, `4` Two-Page, `5` Continuous Scroll, `T` Text View |
 | `Ctrl/Cmd+Wheel` / `+` / `-` / `0` | Any | Zoom (`25%–800%` PDF/Comic, `60%–300%` Word/EPUB/MD/LaTeX) or reset to `100%` (`0` / `Ctrl+0`) |
 | **Hand Tool** / **Scrollbars** | Normal / Compare | Click the **Hand** icon to drag-pan in 2D, or drag bottom Horizontal / right Vertical scrollbars |
@@ -138,7 +150,7 @@ Printing a 20-page 600-dpi scan adds ~25 MB at peak (one decoded scan image plus
 | `Alt+Left` / `Alt+Right` / `Alt+Up/Down` | View / Editor | History Back/Fwd in Page View; Move current line Up/Down in `.md`/`.tex` Editor |
 | **Drag** / `Aa` / `★` / **Finish** | Distinct EPUB & Word | EPUB: Drag words to Highlight/Note/Copy, End-of-Book 1–5★ Finish page; Word: Nav (`B`), `Aa`, `Ctrl+P` |
 | `Up/Dn/Pg` / `L/R` / `[T/L/R]` | Quran Landing | Scroll hovered pane (`Arrow`/`PageUp`/`PageDown`/`Home`/`End`), step Ayah (`Left`/`Right`), swap 3 cards |
-| `R` / `D` / `F` / `W` / `G` / **Scrubber** | Distinct Comic (`.cbz`) | RTL Manga (`R`), 2-Page Spread (`D`), Fit Page/Width (`F`/`W`), Jump (`G`), Drag Scrubber / Edge Click |
+| `R` / `D` / `F` / `W` / `G` / `U` / **Scrubber** | Distinct Comic (`.cbz`) | RTL Manga (`R`), 2-Page Spread (`D`), Fit Page/Width (`F`/`W`), Jump (`G`), Smart Upscale (`U`), Scrubber |
 | **Split Drag** / `Aa` / `Pop Out ↗` | `.md` / `.tex` Studio | Drag Split (`25%–75%`, 2×=`50/50`); **`A-`/`A+`** Code size & **`Aa`** Preview/Spacing; **`Pop Out ↗`** window |
 | `Ctrl+B` / `I` / `Shift+D` / `/` / `S` | `.md` / `.tex` Editor | Bold, Italic, Duplicate line, Toggle comment, Save directly to disk |
 | **Left-Click / Drag / Right-Click** | Page View | Select/Highlight/Underline multi-line text, fill Forms, or right-click annots to Edit/Recolor/Delete |
