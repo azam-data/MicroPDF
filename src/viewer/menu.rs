@@ -435,22 +435,22 @@ impl<'a> PdfViewerApp<'a> {
                 if self.is_comic_tab() {
                     self.comic.prefs.fit_mode == ComicFitMode::FitPage
                 } else {
-                    self.effective_layout_mode() == ViewMode::FitPage && self.view_mode.is_page_view()
+                    self.effective_layout_mode() == ViewMode::FitPage && self.view.view_mode.is_page_view()
                 }
             }
             (MenuCategory::View, 1) => {
                 if self.is_comic_tab() {
                     self.comic.prefs.fit_mode == ComicFitMode::FitWidth
                 } else {
-                    self.effective_layout_mode() == ViewMode::FitWidth && self.view_mode.is_page_view()
+                    self.effective_layout_mode() == ViewMode::FitWidth && self.view.view_mode.is_page_view()
                 }
             }
-            (MenuCategory::View, 2) => self.effective_layout_mode() == ViewMode::FitTextWidth && self.view_mode.is_page_view(),
+            (MenuCategory::View, 2) => self.effective_layout_mode() == ViewMode::FitTextWidth && self.view.view_mode.is_page_view(),
             (MenuCategory::View, 3) => {
                 if self.is_comic_tab() {
                     self.comic.prefs.layout_mode == ComicLayoutMode::TwoPageSpread
                 } else {
-                    self.effective_layout_mode() == ViewMode::TwoPageSpread && self.view_mode.is_page_view()
+                    self.effective_layout_mode() == ViewMode::TwoPageSpread && self.view.view_mode.is_page_view()
                 }
             }
             (MenuCategory::View, 4) => {
@@ -469,8 +469,8 @@ impl<'a> PdfViewerApp<'a> {
             }
             (MenuCategory::View, 6) => self.effective_scroll_mode() == ScrollMode::ContinuousHorizontal,
             (MenuCategory::View, 7) => self.effective_scroll_mode() == ScrollMode::MagazineBook,
-            (MenuCategory::View, 9) => self.view_mode == ViewMode::TextView,
-            (MenuCategory::View, 13) => self.view_mode == ViewMode::ThumbnailGrid,
+            (MenuCategory::View, 9) => self.view.view_mode == ViewMode::TextView,
+            (MenuCategory::View, 13) => self.view.view_mode == ViewMode::ThumbnailGrid,
             (MenuCategory::View, 14) => self.show_bookmarks,
             (MenuCategory::View, 16) => self.is_fullscreen && !self.is_presentation,
             (MenuCategory::View, 17) => self.is_presentation,
@@ -823,9 +823,9 @@ impl<'a> PdfViewerApp<'a> {
             (MenuCategory::View, 0) => {
                 if self.is_comic_tab() {
                     self.comic.prefs.fit_mode = ComicFitMode::FitPage;
-                    self.zoom_level = 1.0;
-                    self.scroll_y = 0.0;
-                    self.pan_x = 0.0;
+                    self.view.zoom_level = 1.0;
+                    self.view.scroll_y = 0.0;
+                    self.view.pan_x = 0.0;
                     self.save_session_to_ini();
                     self.status_notice = Some("Comic Fit: Fit Page".to_string());
                 } else {
@@ -835,9 +835,9 @@ impl<'a> PdfViewerApp<'a> {
             (MenuCategory::View, 1) => {
                 if self.is_comic_tab() {
                     self.comic.prefs.fit_mode = ComicFitMode::FitWidth;
-                    self.zoom_level = 1.0;
-                    self.scroll_y = 0.0;
-                    self.pan_x = 0.0;
+                    self.view.zoom_level = 1.0;
+                    self.view.scroll_y = 0.0;
+                    self.view.pan_x = 0.0;
                     self.save_session_to_ini();
                     self.status_notice = Some("Comic Fit: Fit Width".to_string());
                 } else {
@@ -848,8 +848,8 @@ impl<'a> PdfViewerApp<'a> {
             (MenuCategory::View, 3) => {
                 if self.is_comic_tab() {
                     self.comic.prefs.layout_mode = ComicLayoutMode::TwoPageSpread;
-                    self.scroll_y = 0.0;
-                    self.pan_x = 0.0;
+                    self.view.scroll_y = 0.0;
+                    self.view.pan_x = 0.0;
                     self.save_session_to_ini();
                     self.status_notice = Some("Comic Layout: 2-Page Spread".to_string());
                 } else {
@@ -859,8 +859,8 @@ impl<'a> PdfViewerApp<'a> {
             (MenuCategory::View, 4) => {
                 if self.is_comic_tab() {
                     self.comic.prefs.layout_mode = ComicLayoutMode::SinglePage;
-                    self.scroll_y = 0.0;
-                    self.pan_x = 0.0;
+                    self.view.scroll_y = 0.0;
+                    self.view.pan_x = 0.0;
                     self.save_session_to_ini();
                     self.status_notice = Some("Comic Layout: Single Page".to_string());
                     self.update_title_bar();
@@ -873,8 +873,8 @@ impl<'a> PdfViewerApp<'a> {
             (MenuCategory::View, 5) => {
                 if self.is_comic_tab() {
                     self.comic.prefs.layout_mode = ComicLayoutMode::VerticalStrip;
-                    self.scroll_y = 0.0;
-                    self.pan_x = 0.0;
+                    self.view.scroll_y = 0.0;
+                    self.view.pan_x = 0.0;
                     self.save_session_to_ini();
                     self.status_notice = Some("Comic Layout: Vertical Strip".to_string());
                     self.update_title_bar();
@@ -898,8 +898,8 @@ impl<'a> PdfViewerApp<'a> {
                 };
             }
             (MenuCategory::View, 9) => {
-                if self.view_mode == ViewMode::TextView {
-                    self.set_view_mode(self.last_page_view_mode);
+                if self.view.view_mode == ViewMode::TextView {
+                    self.set_view_mode(self.view.last_page_view_mode);
                 } else {
                     self.set_view_mode(ViewMode::TextView);
                 }
@@ -1066,10 +1066,10 @@ impl<'a> PdfViewerApp<'a> {
                 };
             }
             (MenuCategory::Page, 1) => {
-                let target = if self.view_mode == ViewMode::ThumbnailGrid {
-                    self.grid.hovered_thumb.unwrap_or(self.current_page_index)
+                let target = if self.view.view_mode == ViewMode::ThumbnailGrid {
+                    self.grid.hovered_thumb.unwrap_or(self.view.current_page_index)
                 } else {
-                    self.current_page_index
+                    self.view.current_page_index
                 };
                 self.rotate_page_clockwise(target);
             }
@@ -1080,20 +1080,20 @@ impl<'a> PdfViewerApp<'a> {
             (MenuCategory::Page, 3) => self.insert_blank_page_after_current(),
             (MenuCategory::Page, 4) => self.insert_blank_page_before_current(),
             (MenuCategory::Page, 5) => {
-                let target = if self.view_mode == ViewMode::ThumbnailGrid {
-                    self.grid.hovered_thumb.unwrap_or(self.current_page_index)
+                let target = if self.view.view_mode == ViewMode::ThumbnailGrid {
+                    self.grid.hovered_thumb.unwrap_or(self.view.current_page_index)
                 } else {
-                    self.current_page_index
+                    self.view.current_page_index
                 };
                 self.open_insert_pdf_modal(false, target);
                 return;
             }
             (MenuCategory::Page, 6) => self.delete_current_page(),
             (MenuCategory::Page, 7) => {
-                let target = if self.view_mode == ViewMode::ThumbnailGrid {
-                    self.grid.hovered_thumb.unwrap_or(self.current_page_index)
+                let target = if self.view.view_mode == ViewMode::ThumbnailGrid {
+                    self.grid.hovered_thumb.unwrap_or(self.view.current_page_index)
                 } else {
-                    self.current_page_index
+                    self.view.current_page_index
                 };
                 self.convert_page_to_bw_in_place(target);
             }

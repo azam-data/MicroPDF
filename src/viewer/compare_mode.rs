@@ -193,12 +193,12 @@ impl<'a> PdfViewerApp<'a> {
                     .unwrap_or("document.pdf")
                     .to_string();
                 self.close_all_popovers();
-                self.view_mode = ViewMode::FitPage;
-                self.scroll_mode = ScrollMode::SinglePage;
-                self.zoom_level = 1.0;
-                self.pan_x = 0.0;
-                self.scroll_y = 0.0;
-                self.scroll_x = 0.0;
+                self.view.view_mode = ViewMode::FitPage;
+                self.view.scroll_mode = ScrollMode::SinglePage;
+                self.view.zoom_level = 1.0;
+                self.view.pan_x = 0.0;
+                self.view.scroll_y = 0.0;
+                self.view.scroll_x = 0.0;
                 self.invalidate_page_caches();
                 self.compare_mode = Some(CompareModeState::new(other_doc, path));
                 self.status_notice = Some(format!(
@@ -311,15 +311,15 @@ impl<'a> PdfViewerApp<'a> {
             cmp.invalidate_caches();
         }
         match mode {
-            CompareFitMode::FitPage => self.view_mode = ViewMode::FitPage,
-            CompareFitMode::FitWidth => self.view_mode = ViewMode::FitWidth,
+            CompareFitMode::FitPage => self.view.view_mode = ViewMode::FitPage,
+            CompareFitMode::FitWidth => self.view.view_mode = ViewMode::FitWidth,
             CompareFitMode::ActualSize => {
-                self.view_mode = ViewMode::FitPage;
-                self.zoom_level = 1.0;
+                self.view.view_mode = ViewMode::FitPage;
+                self.view.zoom_level = 1.0;
             }
         }
-        self.scroll_y = 0.0;
-        self.pan_x = 0.0;
+        self.view.scroll_y = 0.0;
+        self.view.pan_x = 0.0;
         self.update_title_bar();
         self.request_redraw();
     }
@@ -327,11 +327,11 @@ impl<'a> PdfViewerApp<'a> {
     pub(super) fn handle_compare_bar_click(&mut self, hit: CompareHit) {
         match hit {
             CompareHit::FitPage => {
-                self.zoom_level = 1.0;
+                self.view.zoom_level = 1.0;
                 self.set_compare_fit_mode(CompareFitMode::FitPage);
             }
             CompareHit::FitWidth => {
-                self.zoom_level = 1.0;
+                self.view.zoom_level = 1.0;
                 self.set_compare_fit_mode(CompareFitMode::FitWidth);
             }
             CompareHit::ActualSize => {
@@ -433,16 +433,16 @@ impl<'a> PdfViewerApp<'a> {
         let max_x = cmp.max_pan_x;
         let mut consumed = false;
         if dx.abs() > 0.1 && max_x > 0.5 {
-            let prev = self.pan_x;
-            self.pan_x = (self.pan_x + dx).clamp(0.0, max_x);
-            if (self.pan_x - prev).abs() > 0.1 {
+            let prev = self.view.pan_x;
+            self.view.pan_x = (self.view.pan_x + dx).clamp(0.0, max_x);
+            if (self.view.pan_x - prev).abs() > 0.1 {
                 consumed = true;
             }
         }
         if dy.abs() > 0.1 && max_y > 0.5 {
-            let prev = self.scroll_y;
-            self.scroll_y = (self.scroll_y + dy).clamp(0.0, max_y);
-            if (self.scroll_y - prev).abs() > 0.1 {
+            let prev = self.view.scroll_y;
+            self.view.scroll_y = (self.view.scroll_y + dy).clamp(0.0, max_y);
+            if (self.view.scroll_y - prev).abs() > 0.1 {
                 consumed = true;
             }
         }
@@ -470,12 +470,12 @@ impl<'a> PdfViewerApp<'a> {
         let content_w = buf_w.saturating_sub(sidebar_w).max(2);
         let content_h = buf_h.saturating_sub(content_y + status_bar_h).max(2);
         let half_w = content_w / 2;
-        let left_idx = self.current_page_index;
+        let left_idx = self.view.current_page_index;
 
         let active_name = self.filename_display();
         let active_total = self.total_pages();
         let reading_filter = self.reading_filter;
-        let zoom_level = self.zoom_level;
+        let zoom_level = self.view.zoom_level;
         let lbl_h = (22.0 * sf as f32).round() as u32;
         let area_y = content_y + lbl_h + 4;
         let area_h = content_h.saturating_sub(lbl_h + 8).max(16);
@@ -569,8 +569,8 @@ impl<'a> PdfViewerApp<'a> {
                 .max(cmp.cached_right.as_ref().map_or(0, |c| c.height));
             cmp.max_pan_x = (max_bw as f32 + 24.0 - half_w as f32).max(0.0);
             cmp.max_scroll_y = (max_bh as f32 + 16.0 - area_h as f32).max(0.0);
-            self.pan_x = self.pan_x.clamp(0.0, cmp.max_pan_x);
-            self.scroll_y = self.scroll_y.clamp(0.0, cmp.max_scroll_y);
+            self.view.pan_x = self.view.pan_x.clamp(0.0, cmp.max_pan_x);
+            self.view.scroll_y = self.view.scroll_y.clamp(0.0, cmp.max_scroll_y);
 
             if cmp.visual_diff {
                 if let (Some(lb), Some(rb)) = (cmp.cached_left.as_ref(), cmp.cached_right.as_ref()) {
@@ -607,8 +607,8 @@ impl<'a> PdfViewerApp<'a> {
         let sub_sz = (10.5 * s).clamp(9.0, 20.0);
         let body_sz = (11.5 * s).clamp(10.0, 22.0);
         let bottom_limit = buf_h.saturating_sub(status_bar_h);
-        let pan_x_px = self.pan_x.round() as i32;
-        let scroll_y_px = self.scroll_y.round() as i32;
+        let pan_x_px = self.view.pan_x.round() as i32;
+        let scroll_y_px = self.view.scroll_y.round() as i32;
 
         // Draw center pane splitter
         fill_rect_clipped(
@@ -778,7 +778,7 @@ impl<'a> PdfViewerApp<'a> {
             let first_btn_x = hits.first().map(|h| h.0).unwrap_or(bx + bw as i32);
             let title_lbl = format!(
                 "Compare ({:.0}%): {} vs {}",
-                self.zoom_level * 100.0,
+                self.view.zoom_level * 100.0,
                 active_name,
                 cmp.other_name
             );

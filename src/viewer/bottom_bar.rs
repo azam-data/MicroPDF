@@ -118,7 +118,7 @@ impl<'a> PdfViewerApp<'a> {
             } else {
                 let max_scroll = self.md_max_scroll_y(buf_h, sf);
                 let pct = if max_scroll > 1.0 {
-                    ((self.scroll_y / max_scroll) * 100.0).round().clamp(0.0, 100.0) as u32
+                    ((self.view.scroll_y / max_scroll) * 100.0).round().clamp(0.0, 100.0) as u32
                 } else {
                     100
                 };
@@ -129,16 +129,16 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
         } else if self.doc.is_some() {
-            let phys = self.current_page_index + 1;
+            let phys = self.view.current_page_index + 1;
             let total = self.total_pages();
-            if self.effective_scroll_mode() == ScrollMode::MagazineBook && self.view_mode.is_page_view() {
-                if self.current_page_index == 0 {
+            if self.effective_scroll_mode() == ScrollMode::MagazineBook && self.view.view_mode.is_page_view() {
+                if self.view.current_page_index == 0 {
                     format!("1/{total}")
                 } else {
-                    let l_idx = if self.current_page_index % 2 == 0 {
-                        self.current_page_index - 1
+                    let l_idx = if self.view.current_page_index % 2 == 0 {
+                        self.view.current_page_index - 1
                     } else {
-                        self.current_page_index
+                        self.view.current_page_index
                     };
                     if l_idx + 1 < total {
                         format!("{}–{}/{total}", l_idx + 1, l_idx + 2)
@@ -148,7 +148,7 @@ impl<'a> PdfViewerApp<'a> {
                 }
             } else if self.outline.roman_end > 0 || self.outline.skip_pages > 0 {
                 let logical = crate::engine::PdfEngine::format_logical_page_label_with_skip(
-                    self.current_page_index as usize,
+                    self.view.current_page_index as usize,
                     self.outline.skip_pages,
                     self.outline.roman_end,
                 );
@@ -164,7 +164,7 @@ impl<'a> PdfViewerApp<'a> {
         let page_pill_w = (measure_text(&page_txt, font_sz, false).ceil() as u32 + (14.0 * s).round() as u32)
             .max((48.0 * s).round() as u32);
 
-        let zoom_txt = format!("{}%", (self.zoom_level * 100.0).round() as i32);
+        let zoom_txt = format!("{}%", (self.view.zoom_level * 100.0).round() as i32);
         let zoom_pill_w = (measure_text(&zoom_txt, font_sz, false).ceil() as u32 + (10.0 * s).round() as u32)
             .max((42.0 * s).round() as u32);
 
@@ -201,7 +201,7 @@ impl<'a> PdfViewerApp<'a> {
         };
 
         let layout_mode = self.effective_layout_mode();
-        let on_page_view = self.view_mode.is_page_view();
+        let on_page_view = self.view.view_mode.is_page_view();
         let distinct_studio = self.ui_skin == super::theme::UiSkin::Distinct
             && matches!(
                 self.active_doc_kind(),
@@ -216,7 +216,7 @@ impl<'a> PdfViewerApp<'a> {
         } else {
             vec![
                 mk_icon(sq_w, BottomBarAction::ToggleSidebar, UiIcon::Sidebar, self.show_bookmarks),
-                mk_icon(sq_w, BottomBarAction::ToggleGrid, UiIcon::Grid, self.view_mode == ViewMode::ThumbnailGrid),
+                mk_icon(sq_w, BottomBarAction::ToggleGrid, UiIcon::Grid, self.view.view_mode == ViewMode::ThumbnailGrid),
             ]
         };
         // Group 1: Page Nav / Reading Stats pill
@@ -266,7 +266,7 @@ impl<'a> PdfViewerApp<'a> {
                     Some(UiIcon::Continuous),
                     scroll_mode != ScrollMode::SinglePage || self.show_scroll_mode_popover,
                 ),
-                mk_icon(sq_w, BottomBarAction::TextView, UiIcon::TextView, self.view_mode == ViewMode::TextView),
+                mk_icon(sq_w, BottomBarAction::TextView, UiIcon::TextView, self.view.view_mode == ViewMode::TextView),
             ];
             if self.is_markdown_tab() && !Self::is_epub_path(&self.file_path) {
                 v.push(mk_lbl(
@@ -403,7 +403,7 @@ impl<'a> PdfViewerApp<'a> {
         if self.is_markdown_tab() {
             let max_scroll = self.md_max_scroll_y(buf_h, sf);
             let ratio = if max_scroll > 1.0 {
-                (self.scroll_y / max_scroll).clamp(0.0, 1.0)
+                (self.view.scroll_y / max_scroll).clamp(0.0, 1.0)
             } else {
                 1.0
             };
@@ -655,8 +655,8 @@ impl<'a> PdfViewerApp<'a> {
                 self.show_notifications = false;
             }
             BottomBarAction::TextView => {
-                if self.view_mode == ViewMode::TextView {
-                    self.set_view_mode(self.last_page_view_mode);
+                if self.view.view_mode == ViewMode::TextView {
+                    self.set_view_mode(self.view.last_page_view_mode);
                 } else {
                     self.set_view_mode(ViewMode::TextView);
                 }

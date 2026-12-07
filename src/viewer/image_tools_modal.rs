@@ -675,7 +675,7 @@ impl<'a> PdfViewerApp<'a> {
 
         let footer_y = my + mh as i32 - footer_h as i32;
         fill_rect_clipped(buffer, buf_w, buf_h, mx, footer_y, mw, 1, theme.divider);
-        let resolved = st.resolved_pages(self.current_page_index, self.total_pages());
+        let resolved = st.resolved_pages(self.view.current_page_index, self.total_pages());
         let status_txt = match &resolved {
             Ok(pages) => format!("{} image(s)", pages.len()),
             Err(e) => e.clone(),
@@ -708,7 +708,7 @@ impl<'a> PdfViewerApp<'a> {
                     stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, btn_rad, bdr);
                     let lbl = match sc {
                         ExportImageScope::All => format!("All ({})", self.total_pages()),
-                        ExportImageScope::Current => format!("Current (p.{})", self.current_page_index + 1),
+                        ExportImageScope::Current => format!("Current (p.{})", self.view.current_page_index + 1),
                         ExportImageScope::Custom => "Custom Range".to_string(),
                     };
                     let tw = measure_text(&lbl, sub_sz, active);
@@ -840,7 +840,7 @@ impl<'a> PdfViewerApp<'a> {
                 let valid = self
                     .export_images_modal
                     .as_ref()
-                    .and_then(|st| st.resolved_pages(self.current_page_index, self.total_pages()).ok())
+                    .and_then(|st| st.resolved_pages(self.view.current_page_index, self.total_pages()).ok())
                     .is_some();
                 if valid {
                     self.pending_dialog = Some(PendingDialog::ExportPagesAsImagesDir);

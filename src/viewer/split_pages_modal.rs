@@ -224,7 +224,7 @@ impl<'a> PdfViewerApp<'a> {
 
         let footer_y = my + mh as i32 - footer_h as i32;
         fill_rect_clipped(buffer, buf_w, buf_h, mx, footer_y, mw, 1, theme.divider);
-        let resolved = st.resolved_pages(self.current_page_index, self.total_pages());
+        let resolved = st.resolved_pages(self.view.current_page_index, self.total_pages());
         let status_txt = match &resolved {
             Ok(pages) => format!("{} PDF file(s)", pages.len()),
             Err(e) => e.clone(),
@@ -380,7 +380,7 @@ impl<'a> PdfViewerApp<'a> {
                 let valid = self
                     .split_pages_modal
                     .as_ref()
-                    .is_some_and(|st| st.resolved_pages(self.current_page_index, self.total_pages()).is_ok());
+                    .is_some_and(|st| st.resolved_pages(self.view.current_page_index, self.total_pages()).is_ok());
                 if valid {
                     self.pending_dialog = Some(PendingDialog::SplitSinglePagesDir);
                     self.request_redraw();
@@ -453,7 +453,7 @@ impl<'a> PdfViewerApp<'a> {
         let Some(st) = self.split_pages_modal.clone() else {
             return;
         };
-        let pages = match st.resolved_pages(self.current_page_index, self.total_pages()) {
+        let pages = match st.resolved_pages(self.view.current_page_index, self.total_pages()) {
             Ok(p) => p,
             Err(e) => {
                 self.status_notice = Some(e);

@@ -208,12 +208,12 @@ impl<'a> PdfViewerApp<'a> {
         }
         self.close_all_popovers();
         self.compare_mode = None;
-        if !self.view_mode.is_page_view() {
-            self.view_mode = ViewMode::FitPage;
+        if !self.view.view_mode.is_page_view() {
+            self.view.view_mode = ViewMode::FitPage;
         }
-        self.scroll_mode = ScrollMode::SinglePage;
+        self.view.scroll_mode = ScrollMode::SinglePage;
         self.mouse_mode = MouseMode::Select;
-        let cur = self.current_page_index + 1;
+        let cur = self.view.current_page_index + 1;
         let total = self.total_pages().max(1);
         self.deskew_bar = Some(DeskewBarState::new(cur, total));
         self.status_notice = Some(
@@ -487,7 +487,7 @@ impl<'a> PdfViewerApp<'a> {
             return;
         }
         let target_pages = match bar.scope {
-            DeskewScope::CurrentPage => vec![self.current_page_index],
+            DeskewScope::CurrentPage => vec![self.view.current_page_index],
             DeskewScope::PageRange => match parse_deskew_page_range(&bar.range_input, total) {
                 Some(p) => p,
                 None => {

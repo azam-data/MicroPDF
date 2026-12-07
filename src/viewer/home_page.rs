@@ -844,7 +844,7 @@ impl<'a> PdfViewerApp<'a> {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("epub");
-        let visit_key = format!("{ymd}|{book_key}|{}", self.current_page_index);
+        let visit_key = format!("{ymd}|{book_key}|{}", self.view.current_page_index);
         if self.vault.data.epub_visited_pages.insert(visit_key) {
             let entry = self.vault.data.epub_daily_pages.entry(ymd).or_insert(0);
             *entry = entry.saturating_add(1);

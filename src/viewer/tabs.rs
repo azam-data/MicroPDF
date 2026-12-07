@@ -9,23 +9,18 @@ use super::render::fill_rect_clipped;
 
 impl<'a> PdfViewerApp<'a> {
     pub(super) fn sync_active_tab_to_slot(&mut self) {
+        let saved_page_index = self.view.current_page_index;
+        let saved_scroll_y = self.view.scroll_y;
+        let saved_zoom_level = self.view.zoom_level;
+        let was_markdown = self.is_markdown_tab();
         if self.active_tab < self.tabs.len() {
             let slot = &mut self.tabs[self.active_tab];
             slot.loading_job_id = self.bg_jobs.active_loading_job_id;
             slot.doc = self.doc.take();
             slot.file_path = self.file_path.clone();
-            slot.current_page_index = self.current_page_index;
-            slot.view_mode = self.view_mode;
-            slot.last_page_view_mode = self.last_page_view_mode;
-            slot.scroll_mode = self.scroll_mode;
-            slot.zoom_level = self.zoom_level;
-            slot.pan_x = self.pan_x;
-            slot.scroll_y = self.scroll_y;
-            slot.scroll_x = self.scroll_x;
-            slot.nav_back_stack = std::mem::take(&mut self.nav_back_stack);
-            slot.nav_forward_stack = std::mem::take(&mut self.nav_forward_stack);
+            // A2-1 & A2-2: O(1) move of shared viewport, outline & history structs (zero clones, impossible to forget a field).
+            slot.view = std::mem::take(&mut self.view);
             slot.grid_scroll_y = self.grid.scroll_y;
-            // A2-1: O(1) move of shared outline & history structs (zero clones, impossible to forget a field).
             slot.outline = std::mem::take(&mut self.outline);
             slot.history = std::mem::take(&mut self.history);
             slot.markdown_doc = self.markdown_doc.take();
@@ -42,12 +37,12 @@ impl<'a> PdfViewerApp<'a> {
         }
         if !self.file_path.as_os_str().is_empty() && self.bg_jobs.active_loading_job_id.is_none() {
             let path = self.file_path.clone();
-            let pos = if self.is_markdown_tab() {
-                self.scroll_y.round().clamp(0.0, 65535.0) as u16
+            let pos = if was_markdown {
+                saved_scroll_y.round().clamp(0.0, 65535.0) as u16
             } else {
-                self.current_page_index
+                saved_page_index
             };
-            self.record_last_position(&path, pos, self.zoom_level);
+            self.record_last_position(&path, pos, saved_zoom_level);
         }
     }
 
@@ -132,16 +127,7 @@ impl<'a> PdfViewerApp<'a> {
             self.md_layout = None;
             self.md_active_hits.clear();
             self.file_path = slot.file_path.clone();
-            self.current_page_index = slot.current_page_index;
-            self.view_mode = slot.view_mode;
-            self.last_page_view_mode = slot.last_page_view_mode;
-            self.scroll_mode = slot.scroll_mode;
-            self.zoom_level = slot.zoom_level;
-            self.pan_x = slot.pan_x;
-            self.scroll_y = slot.scroll_y;
-            self.scroll_x = slot.scroll_x;
-            self.nav_back_stack = std::mem::take(&mut slot.nav_back_stack);
-            self.nav_forward_stack = std::mem::take(&mut slot.nav_forward_stack);
+            self.view = std::mem::take(&mut slot.view);
             self.hovered_link = None;
             self.hovered_form_field = None;
             self.last_measurement = None;
@@ -512,15 +498,15 @@ impl<'a> PdfViewerApp<'a> {
         self.comic.doc = None;
         self.bg_jobs.active_loading_job_id = Some(job_id);
         self.file_path = path.clone();
-        self.current_page_index = 0;
-        self.view_mode = ViewMode::FitWidth;
-        self.last_page_view_mode = ViewMode::FitWidth;
-        self.zoom_level = 1.0;
-        self.pan_x = 0.0;
-        self.scroll_y = 0.0;
-        self.scroll_x = 0.0;
-        self.nav_back_stack.clear();
-        self.nav_forward_stack.clear();
+        self.view.current_page_index = 0;
+        self.view.view_mode = ViewMode::FitWidth;
+        self.view.last_page_view_mode = ViewMode::FitWidth;
+        self.view.zoom_level = 1.0;
+        self.view.pan_x = 0.0;
+        self.view.scroll_y = 0.0;
+        self.view.scroll_x = 0.0;
+        self.view.nav_back_stack.clear();
+        self.view.nav_forward_stack.clear();
         self.hovered_link = None;
         self.hovered_form_field = None;
         self.last_measurement = None;
@@ -558,16 +544,12 @@ impl<'a> PdfViewerApp<'a> {
             pending_restore: None,
             doc: None,
             file_path: path,
-            current_page_index: 0,
-            view_mode: ViewMode::FitWidth,
-            last_page_view_mode: ViewMode::FitWidth,
-            scroll_mode: self.scroll_mode,
-            zoom_level: 1.0,
-            pan_x: 0.0,
-            scroll_y: 0.0,
-            scroll_x: 0.0,
-            nav_back_stack: VecDeque::new(),
-            nav_forward_stack: Vec::new(),
+            view: TabViewportState {
+                view_mode: ViewMode::FitWidth,
+                last_page_view_mode: ViewMode::FitWidth,
+                scroll_mode: self.view.scroll_mode,
+                ..TabViewportState::default()
+            },
             grid_scroll_y: 0.0,
             outline: TabBookmarksState {
                 roman_end: 0,
@@ -640,13 +622,13 @@ impl<'a> PdfViewerApp<'a> {
         if idx == self.active_tab {
             self.bg_jobs.active_loading_job_id = None;
             self.file_path = path.clone();
-            self.current_page_index = restored_page;
-            self.view_mode = restored_view_mode;
-            self.last_page_view_mode = restored_last_page_vm;
-            self.zoom_level = restored_zoom;
-            self.pan_x = 0.0;
-            self.scroll_y = restored_scroll;
-            self.scroll_x = 0.0;
+            self.view.current_page_index = restored_page;
+            self.view.view_mode = restored_view_mode;
+            self.view.last_page_view_mode = restored_last_page_vm;
+            self.view.zoom_level = restored_zoom;
+            self.view.pan_x = 0.0;
+            self.view.scroll_y = restored_scroll;
+            self.view.scroll_x = 0.0;
             self.history.last_file_mtime = file_mtime;
             self.outline.bookmarks = loaded_bookmarks.clone();
             self.outline.selected_bookmark = selected_bm;
@@ -681,11 +663,11 @@ impl<'a> PdfViewerApp<'a> {
             let slot = &mut self.tabs[idx];
             slot.loading_job_id = None;
             slot.file_path = path;
-            slot.current_page_index = restored_page;
-            slot.view_mode = restored_view_mode;
-            slot.last_page_view_mode = restored_last_page_vm;
-            slot.zoom_level = restored_zoom;
-            slot.scroll_y = restored_scroll;
+            slot.view.current_page_index = restored_page;
+            slot.view.view_mode = restored_view_mode;
+            slot.view.last_page_view_mode = restored_last_page_vm;
+            slot.view.zoom_level = restored_zoom;
+            slot.view.scroll_y = restored_scroll;
             slot.outline.bookmarks = loaded_bookmarks;
             slot.outline.selected_bookmark = selected_bm;
             slot.history.last_file_mtime = file_mtime;
@@ -700,11 +682,11 @@ impl<'a> PdfViewerApp<'a> {
             let slot = &mut self.tabs[idx];
             slot.loading_job_id = None;
             slot.file_path = path;
-            slot.current_page_index = restored_page;
-            slot.view_mode = restored_view_mode;
-            slot.last_page_view_mode = restored_last_page_vm;
-            slot.zoom_level = restored_zoom;
-            slot.scroll_y = restored_scroll;
+            slot.view.current_page_index = restored_page;
+            slot.view.view_mode = restored_view_mode;
+            slot.view.last_page_view_mode = restored_last_page_vm;
+            slot.view.zoom_level = restored_zoom;
+            slot.view.scroll_y = restored_scroll;
             slot.outline.bookmarks = loaded_bookmarks;
             slot.outline.selected_bookmark = selected_bm;
             slot.history.last_file_mtime = file_mtime;
@@ -761,15 +743,15 @@ impl<'a> PdfViewerApp<'a> {
         let restored_scroll = restored.map(|(p, _)| p as f32).unwrap_or(0.0);
 
         self.file_path = path.clone();
-        self.current_page_index = 0;
-        self.view_mode = ViewMode::FitWidth;
-        self.last_page_view_mode = ViewMode::FitWidth;
-        self.zoom_level = restored_zoom;
-        self.pan_x = 0.0;
-        self.scroll_y = restored_scroll;
-        self.scroll_x = 0.0;
-        self.nav_back_stack.clear();
-        self.nav_forward_stack.clear();
+        self.view.current_page_index = 0;
+        self.view.view_mode = ViewMode::FitWidth;
+        self.view.last_page_view_mode = ViewMode::FitWidth;
+        self.view.zoom_level = restored_zoom;
+        self.view.pan_x = 0.0;
+        self.view.scroll_y = restored_scroll;
+        self.view.scroll_x = 0.0;
+        self.view.nav_back_stack.clear();
+        self.view.nav_forward_stack.clear();
         self.hovered_link = None;
         self.hovered_form_field = None;
         self.last_measurement = None;
@@ -839,16 +821,14 @@ impl<'a> PdfViewerApp<'a> {
             pending_restore: None,
             doc: None,
             file_path: path,
-            current_page_index: 0,
-            view_mode: ViewMode::FitWidth,
-            last_page_view_mode: ViewMode::FitWidth,
-            scroll_mode: self.scroll_mode,
-            zoom_level: restored_zoom,
-            pan_x: 0.0,
-            scroll_y: restored_scroll,
-            scroll_x: 0.0,
-            nav_back_stack: VecDeque::new(),
-            nav_forward_stack: Vec::new(),
+            view: TabViewportState {
+                view_mode: ViewMode::FitWidth,
+                last_page_view_mode: ViewMode::FitWidth,
+                scroll_mode: self.view.scroll_mode,
+                zoom_level: restored_zoom,
+                scroll_y: restored_scroll,
+                ..TabViewportState::default()
+            },
             grid_scroll_y: 0.0,
             outline: TabBookmarksState {
                 roman_end: 0,
@@ -906,15 +886,15 @@ impl<'a> PdfViewerApp<'a> {
         self.comic.doc = Some(archive);
         if count > 0 {
             let max_idx = count.min(u16::MAX as usize).saturating_sub(1) as u16;
-            self.current_page_index = self.current_page_index.min(max_idx);
+            self.view.current_page_index = self.view.current_page_index.min(max_idx);
         } else {
-            self.current_page_index = 0;
+            self.view.current_page_index = 0;
         }
         let mtime = Self::read_file_mtime(&self.file_path);
         self.history.last_file_mtime = mtime;
         if self.active_tab < self.tabs.len() {
             self.tabs[self.active_tab].history.last_file_mtime = mtime;
-            self.tabs[self.active_tab].current_page_index = self.current_page_index;
+            self.tabs[self.active_tab].view.current_page_index = self.view.current_page_index;
         }
         self.status_notice = Some("Reloaded Comic archive".to_string());
         self.update_title_bar();
@@ -961,15 +941,15 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         self.file_path = path.clone();
-        self.current_page_index = restored_page;
-        self.view_mode = ViewMode::FitPage;
-        self.last_page_view_mode = ViewMode::FitPage;
-        self.zoom_level = restored_zoom;
-        self.pan_x = 0.0;
-        self.scroll_y = 0.0;
-        self.scroll_x = 0.0;
-        self.nav_back_stack.clear();
-        self.nav_forward_stack.clear();
+        self.view.current_page_index = restored_page;
+        self.view.view_mode = ViewMode::FitPage;
+        self.view.last_page_view_mode = ViewMode::FitPage;
+        self.view.zoom_level = restored_zoom;
+        self.view.pan_x = 0.0;
+        self.view.scroll_y = 0.0;
+        self.view.scroll_x = 0.0;
+        self.view.nav_back_stack.clear();
+        self.view.nav_forward_stack.clear();
         self.hovered_link = None;
         self.hovered_form_field = None;
         self.last_measurement = None;
@@ -1013,16 +993,12 @@ impl<'a> PdfViewerApp<'a> {
             pending_restore: None,
             doc: None,
             file_path: path,
-            current_page_index: restored_page,
-            view_mode: ViewMode::FitPage,
-            last_page_view_mode: ViewMode::FitPage,
-            scroll_mode: self.scroll_mode,
-            zoom_level: restored_zoom,
-            pan_x: 0.0,
-            scroll_y: 0.0,
-            scroll_x: 0.0,
-            nav_back_stack: VecDeque::new(),
-            nav_forward_stack: Vec::new(),
+            view: TabViewportState {
+                current_page_index: restored_page,
+                scroll_mode: self.view.scroll_mode,
+                zoom_level: restored_zoom,
+                ..TabViewportState::default()
+            },
             grid_scroll_y: 0.0,
             outline: TabBookmarksState {
                 roman_end: 0,
@@ -1101,13 +1077,13 @@ impl<'a> PdfViewerApp<'a> {
             })
             .unwrap_or((0, 1.0));
         self.file_path = path.clone();
-        self.current_page_index = restored_page;
-        self.zoom_level = restored_zoom;
-        self.pan_x = 0.0;
-        self.scroll_y = 0.0;
-        self.scroll_x = 0.0;
-        self.nav_back_stack.clear();
-        self.nav_forward_stack.clear();
+        self.view.current_page_index = restored_page;
+        self.view.zoom_level = restored_zoom;
+        self.view.pan_x = 0.0;
+        self.view.scroll_y = 0.0;
+        self.view.scroll_x = 0.0;
+        self.view.nav_back_stack.clear();
+        self.view.nav_forward_stack.clear();
         self.hovered_link = None;
         self.hovered_form_field = None;
         self.last_measurement = None;
@@ -1154,16 +1130,14 @@ impl<'a> PdfViewerApp<'a> {
                 pending_restore: None,
                 doc: None,
                 file_path: path,
-                current_page_index: restored_page,
-                view_mode: self.view_mode,
-                last_page_view_mode: self.last_page_view_mode,
-                scroll_mode: self.scroll_mode,
-                zoom_level: restored_zoom,
-                pan_x: 0.0,
-                scroll_y: 0.0,
-                scroll_x: 0.0,
-                nav_back_stack: VecDeque::new(),
-                nav_forward_stack: Vec::new(),
+                view: TabViewportState {
+                    current_page_index: restored_page,
+                    view_mode: self.view.view_mode,
+                    last_page_view_mode: self.view.last_page_view_mode,
+                    scroll_mode: self.view.scroll_mode,
+                    zoom_level: restored_zoom,
+                    ..TabViewportState::default()
+                },
                 outline: TabBookmarksState {
                     roman_end,
                     skip_pages,
@@ -1194,13 +1168,13 @@ impl<'a> PdfViewerApp<'a> {
             slot.loading_job_id = None;
             slot.pending_restore = None;
             slot.file_path = path;
-            slot.current_page_index = restored_page;
-            slot.zoom_level = restored_zoom;
-            slot.pan_x = 0.0;
-            slot.scroll_y = 0.0;
-            slot.scroll_x = 0.0;
-            slot.nav_back_stack.clear();
-            slot.nav_forward_stack.clear();
+            slot.view.current_page_index = restored_page;
+            slot.view.zoom_level = restored_zoom;
+            slot.view.pan_x = 0.0;
+            slot.view.scroll_y = 0.0;
+            slot.view.scroll_x = 0.0;
+            slot.view.nav_back_stack.clear();
+            slot.view.nav_forward_stack.clear();
             slot.outline = TabBookmarksState {
                 roman_end,
                 skip_pages,
@@ -1278,16 +1252,12 @@ impl<'a> PdfViewerApp<'a> {
             pending_restore: None,
             doc: None,
             file_path: path.clone(),
-            current_page_index: restored_page,
-            view_mode: ViewMode::FitPage,
-            last_page_view_mode: ViewMode::FitPage,
-            scroll_mode: self.scroll_mode,
-            zoom_level: restored_zoom,
-            pan_x: 0.0,
-            scroll_y: 0.0,
-            scroll_x: 0.0,
-            nav_back_stack: VecDeque::new(),
-            nav_forward_stack: Vec::new(),
+            view: TabViewportState {
+                current_page_index: restored_page,
+                scroll_mode: self.view.scroll_mode,
+                zoom_level: restored_zoom,
+                ..TabViewportState::default()
+            },
             outline: TabBookmarksState {
                 roman_end,
                 skip_pages,
@@ -1320,15 +1290,15 @@ impl<'a> PdfViewerApp<'a> {
         self.md_layout = None;
         self.md_active_hits.clear();
         self.file_path = path;
-        self.current_page_index = restored_page;
-        self.view_mode = ViewMode::FitPage;
-        self.last_page_view_mode = ViewMode::FitPage;
-        self.zoom_level = restored_zoom;
-        self.pan_x = 0.0;
-        self.scroll_y = 0.0;
-        self.scroll_x = 0.0;
-        self.nav_back_stack.clear();
-        self.nav_forward_stack.clear();
+        self.view.current_page_index = restored_page;
+        self.view.view_mode = ViewMode::FitPage;
+        self.view.last_page_view_mode = ViewMode::FitPage;
+        self.view.zoom_level = restored_zoom;
+        self.view.pan_x = 0.0;
+        self.view.scroll_y = 0.0;
+        self.view.scroll_x = 0.0;
+        self.view.nav_back_stack.clear();
+        self.view.nav_forward_stack.clear();
         self.hovered_link = None;
         self.hovered_form_field = None;
         self.last_measurement = None;
@@ -1381,16 +1351,10 @@ impl<'a> PdfViewerApp<'a> {
             pending_restore: None,
             doc: None,
             file_path: virtual_path.clone(),
-            current_page_index: 0,
-            view_mode: ViewMode::FitPage,
-            last_page_view_mode: ViewMode::FitPage,
-            scroll_mode: self.scroll_mode,
-            zoom_level: 1.0,
-            pan_x: 0.0,
-            scroll_y: 0.0,
-            scroll_x: 0.0,
-            nav_back_stack: VecDeque::new(),
-            nav_forward_stack: Vec::new(),
+            view: TabViewportState {
+                scroll_mode: self.view.scroll_mode,
+                ..TabViewportState::default()
+            },
             grid_scroll_y: 0.0,
             outline: TabBookmarksState {
                 roman_end: 0,
@@ -1423,15 +1387,15 @@ impl<'a> PdfViewerApp<'a> {
         self.md_layout = None;
         self.md_active_hits.clear();
         self.file_path = virtual_path;
-        self.current_page_index = 0;
-        self.view_mode = ViewMode::FitPage;
-        self.last_page_view_mode = ViewMode::FitPage;
-        self.zoom_level = 1.0;
-        self.pan_x = 0.0;
-        self.scroll_y = 0.0;
-        self.scroll_x = 0.0;
-        self.nav_back_stack.clear();
-        self.nav_forward_stack.clear();
+        self.view.current_page_index = 0;
+        self.view.view_mode = ViewMode::FitPage;
+        self.view.last_page_view_mode = ViewMode::FitPage;
+        self.view.zoom_level = 1.0;
+        self.view.pan_x = 0.0;
+        self.view.scroll_y = 0.0;
+        self.view.scroll_x = 0.0;
+        self.view.nav_back_stack.clear();
+        self.view.nav_forward_stack.clear();
         self.hovered_link = None;
         self.hovered_form_field = None;
         self.last_measurement = None;
@@ -1539,15 +1503,15 @@ impl<'a> PdfViewerApp<'a> {
         self.hovered_form_field = None;
         self.last_measurement = None;
         self.file_path = PathBuf::new();
-        self.current_page_index = 0;
-        self.view_mode = ViewMode::FitPage;
-        self.last_page_view_mode = ViewMode::FitPage;
-        self.zoom_level = 1.0;
-        self.pan_x = 0.0;
-        self.scroll_y = 0.0;
-        self.scroll_x = 0.0;
-        self.nav_back_stack.clear();
-        self.nav_forward_stack.clear();
+        self.view.current_page_index = 0;
+        self.view.view_mode = ViewMode::FitPage;
+        self.view.last_page_view_mode = ViewMode::FitPage;
+        self.view.zoom_level = 1.0;
+        self.view.pan_x = 0.0;
+        self.view.scroll_y = 0.0;
+        self.view.scroll_x = 0.0;
+        self.view.nav_back_stack.clear();
+        self.view.nav_forward_stack.clear();
         self.hovered_link = None;
         self.outline.roman_end = 0;
         self.outline.skip_pages = 0;
@@ -1597,9 +1561,9 @@ impl<'a> PdfViewerApp<'a> {
         }
         self.sync_active_tab_to_slot();
         let closed_path = self.tabs[close_idx].file_path.clone();
-        let closed_page = self.tabs[close_idx].current_page_index;
-        let closed_scroll = self.tabs[close_idx].scroll_y;
-        let closed_zoom = self.tabs[close_idx].zoom_level;
+        let closed_page = self.tabs[close_idx].view.current_page_index;
+        let closed_scroll = self.tabs[close_idx].view.scroll_y;
+        let closed_zoom = self.tabs[close_idx].view.zoom_level;
         if !closed_path.as_os_str().is_empty() {
             let closed_is_md = super::theme::DocKind::from_path(&closed_path).is_reflowable();
             let pos = if closed_is_md {

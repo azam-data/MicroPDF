@@ -28,30 +28,30 @@ impl<'a> PdfViewerApp<'a> {
                 _ => {}
             }
         }
-        if self.view_mode == mode {
+        if self.view.view_mode == mode {
             return;
         }
         if mode == ViewMode::ThumbnailGrid {
-            if self.view_mode.is_page_view() {
-                self.last_page_view_mode = self.view_mode;
+            if self.view.view_mode.is_page_view() {
+                self.view.last_page_view_mode = self.view.view_mode;
             }
             self.invalidate_page_caches();
             self.spare_pixel_buf = Vec::new();
-            self.view_mode = ViewMode::ThumbnailGrid;
+            self.view.view_mode = ViewMode::ThumbnailGrid;
             self.status_notice = Some(
                 "Thumbnail Grid View (Click page, Drag reorder, [BW]/[R] badges, Tab/Enter to view)"
                     .to_string(),
             );
         } else if mode == ViewMode::TextView {
-            if self.view_mode.is_page_view() {
-                self.last_page_view_mode = self.view_mode;
+            if self.view.view_mode.is_page_view() {
+                self.view.last_page_view_mode = self.view.view_mode;
             }
             self.grid.thumbnail_cache.clear();
             self.grid.thumbnail_cache.shrink_to_fit();
             self.invalidate_page_caches();
-            self.view_mode = ViewMode::TextView;
-            self.scroll_y = 0.0;
-            self.pan_x = 0.0;
+            self.view.view_mode = ViewMode::TextView;
+            self.view.scroll_y = 0.0;
+            self.view.pan_x = 0.0;
             self.status_notice = Some(
                 "Reflowable Text View (T) — Click A-/A+ to resize, Copy Text, or Export .md/.tex"
                     .to_string(),
@@ -63,14 +63,14 @@ impl<'a> PdfViewerApp<'a> {
             self.cached_text_view = None;
             self.grid.drag_page = None;
             self.grid.hovered_thumb = None;
-            self.view_mode = mode;
-            self.last_page_view_mode = mode;
+            self.view.view_mode = mode;
+            self.view.last_page_view_mode = mode;
             if mode == ViewMode::ContinuousScroll {
-                self.scroll_mode = ScrollMode::ContinuousVertical;
+                self.view.scroll_mode = ScrollMode::ContinuousVertical;
             }
-            self.scroll_y = 0.0;
-            self.scroll_x = 0.0;
-            self.pan_x = 0.0;
+            self.view.scroll_y = 0.0;
+            self.view.scroll_x = 0.0;
+            self.view.pan_x = 0.0;
             self.invalidate_page_caches();
             let flow_suffix = match self.effective_scroll_mode() {
                 ScrollMode::SinglePage => "",
@@ -99,9 +99,9 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn toggle_view_mode(&mut self) {
-        if self.view_mode == ViewMode::ThumbnailGrid {
-            let restore = if self.last_page_view_mode.is_page_view() {
-                self.last_page_view_mode
+        if self.view.view_mode == ViewMode::ThumbnailGrid {
+            let restore = if self.view.last_page_view_mode.is_page_view() {
+                self.view.last_page_view_mode
             } else {
                 ViewMode::FitPage
             };
@@ -131,7 +131,7 @@ impl<'a> PdfViewerApp<'a> {
                 return (p_idx, rect);
             }
         }
-        if self.view_mode == ViewMode::TwoPageSpread {
+        if self.view.view_mode == ViewMode::TwoPageSpread {
             if let (Some(second_cache), Some(second_rect)) =
                 (&self.cached_second_page, self.second_page_draw_rect)
             {
@@ -141,7 +141,7 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
         }
-        (self.current_page_index, self.page_draw_rect)
+        (self.view.current_page_index, self.page_draw_rect)
     }
 
     /// Converts screen drag start `(sx1, sy1)` and end `(sx2, sy2)` into `(page_idx, PdfRect)`.
@@ -357,44 +357,44 @@ impl<'a> PdfViewerApp<'a> {
         None
     }
 
-    /// Pushes `(self.current_page_index, self.scroll_y)` onto `self.nav_back_stack`,
-    /// clears `self.nav_forward_stack`, and enforces the hard 50-entry history cap.
+    /// Pushes `(self.view.current_page_index, self.view.scroll_y)` onto `self.view.nav_back_stack`,
+    /// clears `self.view.nav_forward_stack`, and enforces the hard 50-entry history cap.
     pub(super) fn push_nav_history(&mut self) {
-        let entry = (self.current_page_index, self.scroll_y);
-        if self.nav_back_stack.back() != Some(&entry) {
-            while self.nav_back_stack.len() >= MAX_NAV_HISTORY {
-                self.nav_back_stack.pop_front();
+        let entry = (self.view.current_page_index, self.view.scroll_y);
+        if self.view.nav_back_stack.back() != Some(&entry) {
+            while self.view.nav_back_stack.len() >= MAX_NAV_HISTORY {
+                self.view.nav_back_stack.pop_front();
             }
-            self.nav_back_stack.push_back(entry);
+            self.view.nav_back_stack.push_back(entry);
         }
-        self.nav_forward_stack.clear();
+        self.view.nav_forward_stack.clear();
     }
 
     /// Navigates back in the `(page, scroll)` history (`Alt+Left`).
     pub(super) fn navigate_back(&mut self) {
-        let Some((prev_page, prev_scroll)) = self.nav_back_stack.pop_back() else {
+        let Some((prev_page, prev_scroll)) = self.view.nav_back_stack.pop_back() else {
             self.status_notice = Some("No previous location in navigation history".to_string());
             self.update_title_bar();
             self.request_redraw();
             return;
         };
-        while self.nav_back_stack.len() + self.nav_forward_stack.len() >= MAX_NAV_HISTORY {
-            if !self.nav_forward_stack.is_empty() {
-                self.nav_forward_stack.remove(0);
+        while self.view.nav_back_stack.len() + self.view.nav_forward_stack.len() >= MAX_NAV_HISTORY {
+            if !self.view.nav_forward_stack.is_empty() {
+                self.view.nav_forward_stack.remove(0);
             } else {
                 break;
             }
         }
-        self.nav_forward_stack
-            .push((self.current_page_index, self.scroll_y));
+        self.view.nav_forward_stack
+            .push((self.view.current_page_index, self.view.scroll_y));
         let total = self.total_pages();
         if total > 0 {
-            self.current_page_index = prev_page.min(total - 1);
-            self.scroll_y = prev_scroll;
+            self.view.current_page_index = prev_page.min(total - 1);
+            self.view.scroll_y = prev_scroll;
             self.invalidate_page_caches();
             self.status_notice = Some(format!(
                 "Navigated Back to Page {} (Alt+Right to go Forward)",
-                self.current_page_index + 1
+                self.view.current_page_index + 1
             ));
             self.update_title_bar();
             self.request_redraw();
@@ -403,27 +403,27 @@ impl<'a> PdfViewerApp<'a> {
 
     /// Navigates forward in the `(page, scroll)` history (`Alt+Right`).
     pub(super) fn navigate_forward(&mut self) {
-        let Some((next_page, next_scroll)) = self.nav_forward_stack.pop() else {
+        let Some((next_page, next_scroll)) = self.view.nav_forward_stack.pop() else {
             self.status_notice = Some("No forward location in navigation history".to_string());
             self.update_title_bar();
             self.request_redraw();
             return;
         };
-        while self.nav_back_stack.len() + self.nav_forward_stack.len() >= MAX_NAV_HISTORY {
-            if self.nav_back_stack.pop_front().is_none() {
+        while self.view.nav_back_stack.len() + self.view.nav_forward_stack.len() >= MAX_NAV_HISTORY {
+            if self.view.nav_back_stack.pop_front().is_none() {
                 break;
             }
         }
-        self.nav_back_stack
-            .push_back((self.current_page_index, self.scroll_y));
+        self.view.nav_back_stack
+            .push_back((self.view.current_page_index, self.view.scroll_y));
         let total = self.total_pages();
         if total > 0 {
-            self.current_page_index = next_page.min(total - 1);
-            self.scroll_y = next_scroll;
+            self.view.current_page_index = next_page.min(total - 1);
+            self.view.scroll_y = next_scroll;
             self.invalidate_page_caches();
             self.status_notice = Some(format!(
                 "Navigated Forward to Page {}",
-                self.current_page_index + 1
+                self.view.current_page_index + 1
             ));
             self.update_title_bar();
             self.request_redraw();
@@ -1071,10 +1071,10 @@ impl<'a> PdfViewerApp<'a> {
             return;
         }
         let clamped = new_index.min(total - 1);
-        if clamped != self.current_page_index {
+        if clamped != self.view.current_page_index {
             let mag_prev = if self.effective_scroll_mode() == ScrollMode::MagazineBook
                 && self.page_turn_anim_ms > 0
-                && self.view_mode.is_page_view()
+                && self.view.view_mode.is_page_view()
                 && !self.is_markdown_tab()
                 && !self.is_comic_tab()
             {
@@ -1082,10 +1082,10 @@ impl<'a> PdfViewerApp<'a> {
             } else {
                 None
             };
-            let dir = if clamped > self.current_page_index { 1 } else { -1 };
-            self.current_page_index = clamped;
-            self.scroll_y = 0.0;
-            self.scroll_x = 0.0;
+            let dir = if clamped > self.view.current_page_index { 1 } else { -1 };
+            self.view.current_page_index = clamped;
+            self.view.scroll_y = 0.0;
+            self.view.scroll_x = 0.0;
             self.invalidate_page_caches();
             if let Some((rect, px)) = mag_prev {
                 self.trigger_spread_curl(dir, rect, px);
@@ -1108,15 +1108,15 @@ impl<'a> PdfViewerApp<'a> {
             return;
         }
         if self.effective_scroll_mode() == ScrollMode::MagazineBook {
-            if self.current_page_index == 0 {
+            if self.view.current_page_index == 0 {
                 if total > 1 {
                     self.navigate_to_page(1);
                 }
             } else {
-                let left = if self.current_page_index % 2 == 0 {
-                    self.current_page_index - 1
+                let left = if self.view.current_page_index % 2 == 0 {
+                    self.view.current_page_index - 1
                 } else {
-                    self.current_page_index
+                    self.view.current_page_index
                 };
                 if left + 2 < total {
                     self.navigate_to_page(left + 2);
@@ -1124,14 +1124,14 @@ impl<'a> PdfViewerApp<'a> {
             }
             return;
         }
-        let step = if self.view_mode == ViewMode::TwoPageSpread {
+        let step = if self.view.view_mode == ViewMode::TwoPageSpread {
             2
         } else {
             1
         };
-        if self.current_page_index + step < total {
-            self.navigate_to_page(self.current_page_index + step);
-        } else if self.current_page_index + 1 < total {
+        if self.view.current_page_index + step < total {
+            self.navigate_to_page(self.view.current_page_index + step);
+        } else if self.view.current_page_index + 1 < total {
             self.navigate_to_page(total - 1);
         }
     }
@@ -1142,13 +1142,13 @@ impl<'a> PdfViewerApp<'a> {
             return;
         }
         if self.effective_scroll_mode() == ScrollMode::MagazineBook {
-            if self.current_page_index == 0 {
+            if self.view.current_page_index == 0 {
                 return;
             }
-            let left = if self.current_page_index % 2 == 0 {
-                self.current_page_index - 1
+            let left = if self.view.current_page_index % 2 == 0 {
+                self.view.current_page_index - 1
             } else {
-                self.current_page_index
+                self.view.current_page_index
             };
             if left <= 1 {
                 self.navigate_to_page(0);
@@ -1157,35 +1157,35 @@ impl<'a> PdfViewerApp<'a> {
             }
             return;
         }
-        let step = if self.view_mode == ViewMode::TwoPageSpread {
+        let step = if self.view.view_mode == ViewMode::TwoPageSpread {
             2
         } else {
             1
         };
-        if self.current_page_index > 0 {
-            self.navigate_to_page(self.current_page_index.saturating_sub(step));
+        if self.view.current_page_index > 0 {
+            self.navigate_to_page(self.view.current_page_index.saturating_sub(step));
         }
     }
 
-    /// Sets `self.zoom_level` (clamped to `25%..=800%`) while adjusting `self.pan_x` and `self.scroll_y`
+    /// Sets `self.view.zoom_level` (clamped to `25%..=800%`) while adjusting `self.view.pan_x` and `self.view.scroll_y`
     /// so the document point under `(anchor_x, anchor_y)` stays fixed on screen.
     pub(super) fn set_zoom_around_cursor(&mut self, new_zoom: f32, anchor_x: f64, anchor_y: f64) {
         if self.compare_mode.is_some() {
             let clamped = new_zoom.clamp(MIN_ZOOM_LEVEL, 4.0);
-            if (clamped - self.zoom_level).abs() < 0.001 {
+            if (clamped - self.view.zoom_level).abs() < 0.001 {
                 return;
             }
-            self.zoom_level = clamped;
+            self.view.zoom_level = clamped;
             if let Some(ref mut cmp) = self.compare_mode {
                 cmp.invalidate_caches();
             }
-            self.status_notice = Some(format!("Compare Zoom: {:.0}%", self.zoom_level * 100.0));
+            self.status_notice = Some(format!("Compare Zoom: {:.0}%", self.view.zoom_level * 100.0));
             self.update_title_bar();
             self.request_redraw();
             return;
         }
         let clamped = new_zoom.clamp(MIN_ZOOM_LEVEL, MAX_ZOOM_LEVEL);
-        let old_zoom = self.zoom_level.clamp(MIN_ZOOM_LEVEL, MAX_ZOOM_LEVEL);
+        let old_zoom = self.view.zoom_level.clamp(MIN_ZOOM_LEVEL, MAX_ZOOM_LEVEL);
         if (clamped - old_zoom).abs() < 0.001 {
             return;
         }
@@ -1246,48 +1246,48 @@ impl<'a> PdfViewerApp<'a> {
 
             match self.effective_scroll_mode() {
                 ScrollMode::ContinuousHorizontal => {
-                    self.pan_x = 0.0;
-                    self.scroll_x = ((sidebar_w + PAGE_MARGIN_PX) as f32) - new_draw_x;
+                    self.view.pan_x = 0.0;
+                    self.view.scroll_x = ((sidebar_w + PAGE_MARGIN_PX) as f32) - new_draw_x;
                     if new_h > content_h as f32 {
-                        self.scroll_y = ((top_bars_h as f32) - new_draw_y)
+                        self.view.scroll_y = ((top_bars_h as f32) - new_draw_y)
                             .clamp(0.0, (new_h - content_h as f32).max(0.0));
                     } else {
-                        self.scroll_y = 0.0;
+                        self.view.scroll_y = 0.0;
                     }
                 }
                 ScrollMode::ContinuousVertical => {
                     if new_w > content_w as f32 {
-                        self.pan_x = ((sidebar_w as f32) - new_draw_x)
+                        self.view.pan_x = ((sidebar_w as f32) - new_draw_x)
                             .clamp(0.0, (new_w - content_w as f32).max(0.0));
                     } else {
-                        self.pan_x = 0.0;
+                        self.view.pan_x = 0.0;
                     }
-                    self.scroll_y = ((top_bars_h + PAGE_MARGIN_PX) as f32) - new_draw_y;
+                    self.view.scroll_y = ((top_bars_h + PAGE_MARGIN_PX) as f32) - new_draw_y;
                 }
                 ScrollMode::SinglePage | ScrollMode::MagazineBook => {
                     if new_w > content_w as f32 {
-                        self.pan_x = ((sidebar_w as f32) - new_draw_x)
+                        self.view.pan_x = ((sidebar_w as f32) - new_draw_x)
                             .clamp(0.0, (new_w - content_w as f32).max(0.0));
                     } else {
-                        self.pan_x = 0.0;
+                        self.view.pan_x = 0.0;
                     }
                     if new_h > content_h as f32 {
-                        self.scroll_y = ((top_bars_h as f32) - new_draw_y)
+                        self.view.scroll_y = ((top_bars_h as f32) - new_draw_y)
                             .clamp(0.0, (new_h - content_h as f32).max(0.0));
                     } else {
-                        self.scroll_y = 0.0;
+                        self.view.scroll_y = 0.0;
                     }
                 }
             }
         }
 
-        self.zoom_level = clamped;
+        self.view.zoom_level = clamped;
         for (_, old_tile) in self.tile_cache.drain() {
             if old_tile.pixels.capacity() > self.spare_pixel_buf.capacity() {
                 self.spare_pixel_buf = old_tile.pixels;
             }
         }
-        let pct = (self.zoom_level * 100.0).round() as u32;
+        let pct = (self.view.zoom_level * 100.0).round() as u32;
         self.status_notice = Some(format!(
             "Zoom: {pct}% ('+'/'-' or Ctrl+Wheel to zoom, '0' to reset to 100%)"
         ));
@@ -1297,31 +1297,31 @@ impl<'a> PdfViewerApp<'a> {
 
     pub(super) fn zoom_by_step(&mut self, factor: f32) {
         if self.is_comic_tab() {
-            self.zoom_level = (self.zoom_level * factor).clamp(0.25, 6.0);
-            let pct = (self.zoom_level * 100.0).round() as u32;
+            self.view.zoom_level = (self.view.zoom_level * factor).clamp(0.25, 6.0);
+            let pct = (self.view.zoom_level * 100.0).round() as u32;
             self.status_notice = Some(format!("Comic Zoom: {pct}%"));
             self.update_title_bar();
             self.request_redraw();
             return;
         }
         if self.is_markdown_tab() {
-            self.zoom_level = (self.zoom_level * factor).clamp(0.6, 3.0);
-            let pct = (self.zoom_level * 100.0).round() as u32;
+            self.view.zoom_level = (self.view.zoom_level * factor).clamp(0.6, 3.0);
+            let pct = (self.view.zoom_level * 100.0).round() as u32;
             self.status_notice = Some(format!("Markdown Zoom: {pct}%"));
             self.update_title_bar();
             self.request_redraw();
             return;
         }
-        let target = (self.zoom_level * factor).clamp(MIN_ZOOM_LEVEL, MAX_ZOOM_LEVEL);
+        let target = (self.view.zoom_level * factor).clamp(MIN_ZOOM_LEVEL, MAX_ZOOM_LEVEL);
         let (cx, cy) = self.cursor_pos;
         self.set_zoom_around_cursor(target, cx, cy);
     }
 
     pub(super) fn reset_zoom(&mut self) {
-        self.zoom_level = 1.0;
-        self.pan_x = 0.0;
-        self.scroll_y = 0.0;
-        self.scroll_x = 0.0;
+        self.view.zoom_level = 1.0;
+        self.view.pan_x = 0.0;
+        self.view.scroll_y = 0.0;
+        self.view.scroll_x = 0.0;
         if self.is_comic_tab() {
             self.status_notice = Some("Comic Zoom reset to 100%".to_string());
             self.update_title_bar();
@@ -1363,20 +1363,20 @@ impl<'a> PdfViewerApp<'a> {
             };
             if total_w > cw {
                 let max_pan = ((total_w as f32 + 24.0) - cw as f32).max(0.0) * 0.5;
-                let next_pan = (self.pan_x - delta_x).clamp(-max_pan, max_pan);
-                if (next_pan - self.pan_x).abs() > 0.5 {
-                    self.pan_x = next_pan;
+                let next_pan = (self.view.pan_x - delta_x).clamp(-max_pan, max_pan);
+                if (next_pan - self.view.pan_x).abs() > 0.5 {
+                    self.view.pan_x = next_pan;
                     self.request_redraw();
                     return true;
                 }
             }
             return false;
         }
-        if !self.view_mode.is_page_view() {
+        if !self.view.view_mode.is_page_view() {
             return false;
         }
         if self.effective_scroll_mode() == ScrollMode::ContinuousHorizontal {
-            self.scroll_x += delta_x;
+            self.view.scroll_x += delta_x;
             self.request_redraw();
             return true;
         }
@@ -1387,15 +1387,15 @@ impl<'a> PdfViewerApp<'a> {
             .map(|c| c.viewport_width)
             .or_else(|| {
                 self.continuous_page_cache
-                    .get(&self.current_page_index)
+                    .get(&self.view.current_page_index)
                     .map(|c| c.viewport_width)
             })
             .unwrap_or(1024);
         if bmp_w > content_w {
             let max_pan = (bmp_w - content_w) as f32;
-            let new_pan = (self.pan_x + delta_x).clamp(0.0, max_pan);
-            if (new_pan - self.pan_x).abs() > 0.5 {
-                self.pan_x = new_pan;
+            let new_pan = (self.view.pan_x + delta_x).clamp(0.0, max_pan);
+            if (new_pan - self.view.pan_x).abs() > 0.5 {
+                self.view.pan_x = new_pan;
                 self.request_redraw();
                 return true;
             }
@@ -1417,7 +1417,7 @@ impl<'a> PdfViewerApp<'a> {
             let ch = sz.height.saturating_sub(self.top_bars_height_px(sf) + self.status_bar_height_px(sf)).max(1);
             if self.comic.prefs.layout_mode == ComicLayoutMode::VerticalStrip {
                 let max_s = self.comic_max_scroll_y(cw, ch, sf);
-                self.scroll_y = (self.scroll_y + scroll_delta_px).clamp(0.0, max_s);
+                self.view.scroll_y = (self.view.scroll_y + scroll_delta_px).clamp(0.0, max_s);
                 self.request_redraw();
                 return true;
             }
@@ -1429,9 +1429,9 @@ impl<'a> PdfViewerApp<'a> {
             };
             let max_s = ((bmp_h as f32 + pad * 2.0) - ch as f32).max(0.0);
             if max_s > 4.0 {
-                let next_y = (self.scroll_y + scroll_delta_px).clamp(0.0, max_s);
-                if (next_y - self.scroll_y).abs() > 0.5 {
-                    self.scroll_y = next_y;
+                let next_y = (self.view.scroll_y + scroll_delta_px).clamp(0.0, max_s);
+                if (next_y - self.view.scroll_y).abs() > 0.5 {
+                    self.view.scroll_y = next_y;
                     self.request_redraw();
                     return true;
                 }
@@ -1453,74 +1453,74 @@ impl<'a> PdfViewerApp<'a> {
                     self.step_md_magazine_spread(dir, sz.width, canvas_h, sf);
                 } else {
                     let max_s = self.md_max_scroll_y(canvas_h, sf);
-                    self.scroll_y = (self.scroll_y + scroll_delta_px).clamp(0.0, max_s);
+                    self.view.scroll_y = (self.view.scroll_y + scroll_delta_px).clamp(0.0, max_s);
                     self.request_redraw();
                 }
             }
             return true;
         }
-        if self.view_mode.is_page_view() {
+        if self.view.view_mode.is_page_view() {
             match self.effective_scroll_mode() {
                 ScrollMode::ContinuousVertical => {
-                    self.scroll_y += scroll_delta_px;
+                    self.view.scroll_y += scroll_delta_px;
                     self.request_redraw();
                     return true;
                 }
                 ScrollMode::ContinuousHorizontal => {
-                    self.scroll_x += scroll_delta_px;
+                    self.view.scroll_x += scroll_delta_px;
                     self.request_redraw();
                     return true;
                 }
                 ScrollMode::SinglePage | ScrollMode::MagazineBook => {}
             }
         }
-        if self.view_mode == ViewMode::TextView {
+        if self.view.view_mode == ViewMode::TextView {
             let max_s = self.text_view_max_scroll.max(0.0);
             if max_s > 1.0 {
-                if scroll_delta_px > 0.0 && self.scroll_y < max_s - 1.0 {
-                    self.scroll_y = (self.scroll_y + scroll_delta_px).min(max_s);
+                if scroll_delta_px > 0.0 && self.view.scroll_y < max_s - 1.0 {
+                    self.view.scroll_y = (self.view.scroll_y + scroll_delta_px).min(max_s);
                     self.request_redraw();
                     return true;
-                } else if scroll_delta_px < 0.0 && self.scroll_y > 1.0 {
-                    self.scroll_y = (self.scroll_y + scroll_delta_px).max(0.0);
+                } else if scroll_delta_px < 0.0 && self.view.scroll_y > 1.0 {
+                    self.view.scroll_y = (self.view.scroll_y + scroll_delta_px).max(0.0);
                     self.request_redraw();
                     return true;
                 }
             }
             return false;
         }
-        if self.view_mode.is_page_view() {
+        if self.view.view_mode.is_page_view() {
             if let Some(cache) = &self.cached_page {
                 let bmp_h = cache.bitmap_height;
                 let content_h = cache.viewport_height;
                 if bmp_h > content_h {
                     let max_scroll = (bmp_h - content_h) as f32;
-                    let new_scroll = self.scroll_y + scroll_delta_px;
+                    let new_scroll = self.view.scroll_y + scroll_delta_px;
                     if scroll_delta_px > 0.0 {
-                        if self.scroll_y < max_scroll - 1.0 {
-                            self.scroll_y = new_scroll.min(max_scroll);
+                        if self.view.scroll_y < max_scroll - 1.0 {
+                            self.view.scroll_y = new_scroll.min(max_scroll);
                             self.request_redraw();
                             return true;
-                        } else if matches!(self.view_mode, ViewMode::FitWidth | ViewMode::FitTextWidth)
-                            && self.current_page_index + 1 < self.total_pages()
+                        } else if matches!(self.view.view_mode, ViewMode::FitWidth | ViewMode::FitTextWidth)
+                            && self.view.current_page_index + 1 < self.total_pages()
                         {
-                            self.current_page_index += 1;
-                            self.scroll_y = 0.0;
+                            self.view.current_page_index += 1;
+                            self.view.scroll_y = 0.0;
                             self.invalidate_page_caches();
                             self.update_title_bar();
                             self.request_redraw();
                             return true;
                         }
                     } else if scroll_delta_px < 0.0 {
-                        if self.scroll_y > 1.0 {
-                            self.scroll_y = new_scroll.max(0.0);
+                        if self.view.scroll_y > 1.0 {
+                            self.view.scroll_y = new_scroll.max(0.0);
                             self.request_redraw();
                             return true;
-                        } else if matches!(self.view_mode, ViewMode::FitWidth | ViewMode::FitTextWidth)
-                            && self.current_page_index > 0
+                        } else if matches!(self.view.view_mode, ViewMode::FitWidth | ViewMode::FitTextWidth)
+                            && self.view.current_page_index > 0
                         {
-                            self.current_page_index -= 1;
-                            self.scroll_y = 99999.0; // Clamped to bottom of previous page on render
+                            self.view.current_page_index -= 1;
+                            self.view.scroll_y = 99999.0; // Clamped to bottom of previous page on render
                             self.invalidate_page_caches();
                             self.update_title_bar();
                             self.request_redraw();
@@ -1597,7 +1597,7 @@ impl<'a> PdfViewerApp<'a> {
 
     pub(super) fn reset_current_page_crop(&mut self) {
         self.push_undo_snapshot();
-        let page_idx = self.current_page_index;
+        let page_idx = self.view.current_page_index;
         let Some(doc) = self.doc.as_mut() else {
             return;
         };
@@ -1695,7 +1695,7 @@ impl<'a> PdfViewerApp<'a> {
             self.update_title_bar();
             return;
         }
-        let deleted_idx = self.current_page_index;
+        let deleted_idx = self.view.current_page_index;
         self.push_undo_snapshot();
         let delete_ok = self
             .doc
@@ -1704,8 +1704,8 @@ impl<'a> PdfViewerApp<'a> {
             .is_some_and(|page| page.delete().is_ok());
         if delete_ok {
             let new_total = self.total_pages();
-            if self.current_page_index >= new_total && new_total > 0 {
-                self.current_page_index = new_total - 1;
+            if self.view.current_page_index >= new_total && new_total > 0 {
+                self.view.current_page_index = new_total - 1;
             }
             PdfEngine::remap_bookmarks_after_delete(
                 &mut self.outline.bookmarks,
@@ -1769,7 +1769,7 @@ impl<'a> PdfViewerApp<'a> {
                 self.history.bw_pages = next_bw;
                 self.search.matches.clear();
                 self.search.current_match = 0;
-                self.current_page_index = inserted_idx;
+                self.view.current_page_index = inserted_idx;
                 self.history.has_unsaved_edits = true;
                 self.invalidate_page_caches();
                 self.grid.thumbnail_cache.clear();
@@ -1793,19 +1793,19 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn insert_blank_page_after_current(&mut self) {
-        let target = if self.view_mode == ViewMode::ThumbnailGrid {
-            self.grid.hovered_thumb.unwrap_or(self.current_page_index)
+        let target = if self.view.view_mode == ViewMode::ThumbnailGrid {
+            self.grid.hovered_thumb.unwrap_or(self.view.current_page_index)
         } else {
-            self.current_page_index
+            self.view.current_page_index
         };
         self.insert_blank_pages_at(target.saturating_add(1), 1, false);
     }
 
     pub(super) fn insert_blank_page_before_current(&mut self) {
-        let target = if self.view_mode == ViewMode::ThumbnailGrid {
-            self.grid.hovered_thumb.unwrap_or(self.current_page_index)
+        let target = if self.view.view_mode == ViewMode::ThumbnailGrid {
+            self.grid.hovered_thumb.unwrap_or(self.view.current_page_index)
         } else {
-            self.current_page_index
+            self.view.current_page_index
         };
         self.insert_blank_pages_at(target, 1, true);
     }
@@ -2007,7 +2007,7 @@ impl<'a> PdfViewerApp<'a> {
             whole_word,
             next_page: 0,
             total_pages,
-            origin_page: self.current_page_index,
+            origin_page: self.view.current_page_index,
             jumped_to_first: false,
         });
 
@@ -2062,9 +2062,9 @@ impl<'a> PdfViewerApp<'a> {
                         state.jumped_to_first = true;
                         self.search.current_match = first_on_or_after;
                         let target_page = self.search.matches[first_on_or_after].page_index;
-                        if target_page != self.current_page_index {
-                            self.current_page_index = target_page;
-                            self.scroll_y = 0.0;
+                        if target_page != self.view.current_page_index {
+                            self.view.current_page_index = target_page;
+                            self.view.scroll_y = 0.0;
                             self.invalidate_page_caches();
                         }
                     }
@@ -2101,9 +2101,9 @@ impl<'a> PdfViewerApp<'a> {
                 if !state.jumped_to_first {
                     self.search.current_match = 0;
                     let target_page = self.search.matches[0].page_index;
-                    if target_page != self.current_page_index {
-                        self.current_page_index = target_page;
-                        self.scroll_y = 0.0;
+                    if target_page != self.view.current_page_index {
+                        self.view.current_page_index = target_page;
+                        self.view.scroll_y = 0.0;
                         self.invalidate_page_caches();
                     }
                 }
@@ -2172,9 +2172,9 @@ impl<'a> PdfViewerApp<'a> {
         }
         self.search.current_match = (self.search.current_match + 1) % self.search.matches.len();
         let target_page = self.search.matches[self.search.current_match].page_index;
-        if target_page != self.current_page_index {
-            self.current_page_index = target_page;
-            self.scroll_y = 0.0;
+        if target_page != self.view.current_page_index {
+            self.view.current_page_index = target_page;
+            self.view.scroll_y = 0.0;
             self.invalidate_page_caches();
         }
         self.status_notice = Some(format!(
@@ -2230,9 +2230,9 @@ impl<'a> PdfViewerApp<'a> {
             self.search.current_match - 1
         };
         let target_page = self.search.matches[self.search.current_match].page_index;
-        if target_page != self.current_page_index {
-            self.current_page_index = target_page;
-            self.scroll_y = 0.0;
+        if target_page != self.view.current_page_index {
+            self.view.current_page_index = target_page;
+            self.view.scroll_y = 0.0;
             self.invalidate_page_caches();
         }
         self.status_notice = Some(format!(
@@ -2387,7 +2387,7 @@ impl<'a> PdfViewerApp<'a> {
                 .unwrap_or((600, 500.0));
             (wsf, ew, vh)
         };
-        let zoom = self.zoom_level;
+        let zoom = self.view.zoom_level;
 
         if self.cmd_or_ctrl_pressed {
             if let Key::Character(ch) = key {
@@ -3170,7 +3170,7 @@ impl<'a> PdfViewerApp<'a> {
         let Some(st) = self.export_images_modal.clone() else {
             return;
         };
-        let Ok(pages) = st.resolved_pages(self.current_page_index, self.total_pages()) else {
+        let Ok(pages) = st.resolved_pages(self.view.current_page_index, self.total_pages()) else {
             return;
         };
         let Some(dir) = rfd::FileDialog::new()
@@ -3528,7 +3528,7 @@ impl<'a> PdfViewerApp<'a> {
         if total == 0 {
             return;
         }
-        let page_idx = self.current_page_index.min(total - 1);
+        let page_idx = self.view.current_page_index.min(total - 1);
 
         let mut opts = crate::optimize::OptimizeOptions::preset(preset);
         opts.mode = mode;
@@ -3588,14 +3588,14 @@ impl<'a> PdfViewerApp<'a> {
             };
 
         if !matches!(
-            self.view_mode,
+            self.view.view_mode,
             ViewMode::FitPage | ViewMode::FitWidth | ViewMode::FitTextWidth
         ) {
-            self.view_mode = ViewMode::FitPage;
+            self.view.view_mode = ViewMode::FitPage;
         }
         let orig_doc = self.doc.replace(opt_doc);
-        let orig_page = self.current_page_index;
-        self.current_page_index = 0;
+        let orig_page = self.view.current_page_index;
+        self.view.current_page_index = 0;
         self.invalidate_page_caches();
         let _ = self.ensure_current_page_rendered(
             win_w,
@@ -3607,7 +3607,7 @@ impl<'a> PdfViewerApp<'a> {
         if let Some(c) = self.cached_page.as_mut() {
             c.page_index = orig_page;
         }
-        self.current_page_index = orig_page;
+        self.view.current_page_index = orig_page;
         self.doc = orig_doc;
     }
 
@@ -3747,8 +3747,8 @@ impl<'a> PdfViewerApp<'a> {
                     total,
                 ) {
                     self.push_nav_history();
-                    self.current_page_index = target_idx as u16;
-                    self.pan_x = 0.0;
+                    self.view.current_page_index = target_idx as u16;
+                    self.view.pan_x = 0.0;
                     if self.is_comic_tab() && self.comic.prefs.layout_mode == ComicLayoutMode::VerticalStrip {
                         if let Some(w) = self.window.as_ref() {
                             let sz = w.inner_size();
@@ -3757,12 +3757,12 @@ impl<'a> PdfViewerApp<'a> {
                             let ch = sz.height.saturating_sub(self.top_bars_height_px(sf) + self.status_bar_height_px(sf)).max(1);
                             let max_s = self.comic_max_scroll_y(cw, ch, sf);
                             let norm = if total <= 1 { 0.0 } else { target_idx as f32 / (total - 1) as f32 };
-                            self.scroll_y = max_s * norm;
+                            self.view.scroll_y = max_s * norm;
                         } else {
-                            self.scroll_y = 0.0;
+                            self.view.scroll_y = 0.0;
                         }
                     } else {
-                        self.scroll_y = 0.0;
+                        self.view.scroll_y = 0.0;
                     }
                     self.invalidate_page_caches();
                     let lbl = PdfEngine::format_logical_page_label_with_skip(
@@ -3988,11 +3988,11 @@ impl<'a> PdfViewerApp<'a> {
             InputMode::AddBookmark { title_input } => {
                 let trimmed = title_input.trim();
                 let title = if trimmed.is_empty() {
-                    format!("Page {}", self.current_page_index + 1)
+                    format!("Page {}", self.view.current_page_index + 1)
                 } else {
                     trimmed.to_string()
                 };
-                let page_idx = self.current_page_index as usize;
+                let page_idx = self.view.current_page_index as usize;
                 let logical_page = PdfEngine::format_logical_page_label_with_skip(
                     page_idx,
                     self.outline.skip_pages,
@@ -5470,19 +5470,19 @@ impl<'a> PdfViewerApp<'a> {
                         }
                     } else if s.eq_ignore_ascii_case("r") {
                         if self.doc.is_some() && !self.is_comic_tab() {
-                            let target_page = if self.view_mode == ViewMode::ThumbnailGrid {
-                                self.grid.hovered_thumb.unwrap_or(self.current_page_index)
+                            let target_page = if self.view.view_mode == ViewMode::ThumbnailGrid {
+                                self.grid.hovered_thumb.unwrap_or(self.view.current_page_index)
                             } else {
-                                self.current_page_index
+                                self.view.current_page_index
                             };
                             self.rotate_page_clockwise(target_page);
                         }
                     } else if s.eq_ignore_ascii_case("k") && (self.shift_pressed || s == "K") {
                         if self.doc.is_some() && !self.is_comic_tab() {
-                            let target_page = if self.view_mode == ViewMode::ThumbnailGrid {
-                                self.grid.hovered_thumb.unwrap_or(self.current_page_index)
+                            let target_page = if self.view.view_mode == ViewMode::ThumbnailGrid {
+                                self.grid.hovered_thumb.unwrap_or(self.view.current_page_index)
                             } else {
-                                self.current_page_index
+                                self.view.current_page_index
                             };
                             self.convert_page_to_bw_in_place(target_page);
                         }
@@ -5563,7 +5563,7 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             Key::Named(NamedKey::Enter) => {
-                if self.view_mode == ViewMode::ThumbnailGrid {
+                if self.view.view_mode == ViewMode::ThumbnailGrid {
                     self.toggle_view_mode();
                 }
             }
@@ -5680,11 +5680,11 @@ impl<'a> PdfViewerApp<'a> {
                         Some("Returned to Mouse Mode: Select Text".to_string());
                     self.update_title_bar();
                     self.request_redraw();
-                } else if self.view_mode == ViewMode::ThumbnailGrid {
+                } else if self.view.view_mode == ViewMode::ThumbnailGrid {
                     self.toggle_view_mode();
-                } else if self.view_mode == ViewMode::TextView {
-                    let restore = if self.last_page_view_mode.is_page_view() {
-                        self.last_page_view_mode
+                } else if self.view.view_mode == ViewMode::TextView {
+                    let restore = if self.view.last_page_view_mode.is_page_view() {
+                        self.view.last_page_view_mode
                     } else {
                         ViewMode::FitPage
                     };
@@ -5786,13 +5786,13 @@ impl<'a> PdfViewerApp<'a> {
             }
             Key::Named(NamedKey::Home) => {
                 if self.is_comic_tab() {
-                    self.current_page_index = 0;
-                    self.scroll_y = 0.0;
-                    self.pan_x = 0.0;
+                    self.view.current_page_index = 0;
+                    self.view.scroll_y = 0.0;
+                    self.view.pan_x = 0.0;
                     self.update_title_bar();
                     self.request_redraw();
                 } else if self.is_markdown_tab() {
-                    self.scroll_y = 0.0;
+                    self.view.scroll_y = 0.0;
                     self.request_redraw();
                 } else {
                     self.navigate_to_page(0);
@@ -5802,7 +5802,7 @@ impl<'a> PdfViewerApp<'a> {
                 if self.is_comic_tab() {
                     let total = self.total_pages();
                     if total > 0 {
-                        self.current_page_index = total - 1;
+                        self.view.current_page_index = total - 1;
                     }
                     if self.comic.prefs.layout_mode == ComicLayoutMode::VerticalStrip {
                         if let Some(w) = self.window.as_ref() {
@@ -5810,12 +5810,12 @@ impl<'a> PdfViewerApp<'a> {
                             let sf = self.effective_scale_factor(w.scale_factor());
                             let cw = sz.width.saturating_sub(self.sidebar_width_px(sf)).max(1);
                             let ch = sz.height.saturating_sub(self.top_bars_height_px(sf) + self.status_bar_height_px(sf)).max(1);
-                            self.scroll_y = self.comic_max_scroll_y(cw, ch, sf);
+                            self.view.scroll_y = self.comic_max_scroll_y(cw, ch, sf);
                         }
                     } else {
-                        self.scroll_y = 0.0;
+                        self.view.scroll_y = 0.0;
                     }
-                    self.pan_x = 0.0;
+                    self.view.pan_x = 0.0;
                     self.update_title_bar();
                     self.request_redraw();
                 } else if self.is_markdown_tab() {
@@ -5823,7 +5823,7 @@ impl<'a> PdfViewerApp<'a> {
                         let sz = w.inner_size();
                         let sf = self.effective_scale_factor(w.scale_factor());
                         let canvas_h = sz.height.saturating_sub(self.top_bars_height_px(sf) + self.status_bar_height_px(sf));
-                        self.scroll_y = self.md_max_scroll_y(canvas_h, sf);
+                        self.view.scroll_y = self.md_max_scroll_y(canvas_h, sf);
                         self.request_redraw();
                     }
                 } else {
@@ -5855,26 +5855,26 @@ impl<'a> PdfViewerApp<'a> {
                         } else {
                             ComicLayoutMode::TwoPageSpread
                         };
-                        self.scroll_y = 0.0;
-                        self.pan_x = 0.0;
+                        self.view.scroll_y = 0.0;
+                        self.view.pan_x = 0.0;
                         self.mark_session_dirty();
                         self.status_notice = Some(format!("Comic Layout: {}", self.comic.prefs.layout_mode.label()));
                         self.update_title_bar();
                         self.request_redraw();
                     } else if s.eq_ignore_ascii_case("f") {
                         self.comic.prefs.fit_mode = ComicFitMode::FitPage;
-                        self.zoom_level = 1.0;
-                        self.scroll_y = 0.0;
-                        self.pan_x = 0.0;
+                        self.view.zoom_level = 1.0;
+                        self.view.scroll_y = 0.0;
+                        self.view.pan_x = 0.0;
                         self.mark_session_dirty();
                         self.status_notice = Some("Comic Fit: Fit Page".to_string());
                         self.update_title_bar();
                         self.request_redraw();
                     } else if s.eq_ignore_ascii_case("w") {
                         self.comic.prefs.fit_mode = ComicFitMode::FitWidth;
-                        self.zoom_level = 1.0;
-                        self.scroll_y = 0.0;
-                        self.pan_x = 0.0;
+                        self.view.zoom_level = 1.0;
+                        self.view.scroll_y = 0.0;
+                        self.view.pan_x = 0.0;
                         self.mark_session_dirty();
                         self.status_notice = Some("Comic Fit: Fit Width".to_string());
                         self.update_title_bar();
@@ -5927,9 +5927,9 @@ impl<'a> PdfViewerApp<'a> {
                 } else if s == "5" {
                     self.set_scroll_mode(self.effective_scroll_mode().next());
                 } else if s.eq_ignore_ascii_case("t") {
-                    if self.view_mode == ViewMode::TextView {
-                        let restore = if self.last_page_view_mode.is_page_view() {
-                            self.last_page_view_mode
+                    if self.view.view_mode == ViewMode::TextView {
+                        let restore = if self.view.last_page_view_mode.is_page_view() {
+                            self.view.last_page_view_mode
                         } else {
                             ViewMode::FitPage
                         };
@@ -6114,7 +6114,7 @@ impl<'a> PdfViewerApp<'a> {
                     pop.cursor_pos = (position.x, position.y);
                 }
                 if self.md_editor.as_ref().is_some_and(|e| e.scrollbar_drag) {
-                    let zoom = self.zoom_level;
+                    let zoom = self.view.zoom_level;
                     if let Some(ref mut ed) = self.md_editor {
                         ed.scroll_to_scrollbar_y(position.y, 0, ey, pop_w, eh, sf, zoom);
                     }
@@ -6122,7 +6122,7 @@ impl<'a> PdfViewerApp<'a> {
                     return;
                 }
                 if self.md_editor.as_ref().is_some_and(|e| e.dragging) {
-                    let zoom = self.zoom_level;
+                    let zoom = self.view.zoom_level;
                     if let Some(ref mut ed) = self.md_editor {
                         ed.cursor = ed.hit_pos(position.x.round() as i32, position.y.round() as i32, 0, ey, pop_w, sf, zoom);
                     }
@@ -6148,7 +6148,7 @@ impl<'a> PdfViewerApp<'a> {
                     && self
                         .md_editor
                         .as_mut()
-                        .is_some_and(|ed| ed.hit_scrollbar(px, py, 0, ey, pop_w, eh, sf, self.zoom_level));
+                        .is_some_and(|ed| ed.hit_scrollbar(px, py, 0, ey, pop_w, eh, sf, self.view.zoom_level));
                 let mut changed = false;
                 if let Some(ref mut pop) = self.editor_popout {
                     if pop.hovered_action != new_hov || pop.hovered_scrollbar != on_sb {
@@ -6202,7 +6202,7 @@ impl<'a> PdfViewerApp<'a> {
                     if py >= ey {
                         self.ensure_md_editor_initialized();
                         let shift = self.shift_pressed;
-                        let zoom = self.zoom_level;
+                        let zoom = self.view.zoom_level;
                         if let Some(ref mut ed) = self.md_editor {
                             if ed.hit_scrollbar(px, py, 0, ey, pop_w, eh, sf, zoom) {
                                 ed.scrollbar_drag = true;
@@ -6225,7 +6225,7 @@ impl<'a> PdfViewerApp<'a> {
                     winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32,
                 };
                 self.ensure_md_editor_initialized();
-                let zoom = self.zoom_level;
+                let zoom = self.view.zoom_level;
                 if let Some(ref mut ed) = self.md_editor {
                     let max_s = ed.max_scroll_y(pop_w, eh as f32, sf, zoom);
                     ed.scroll_y = (ed.scroll_y - dy).clamp(0.0, max_s);

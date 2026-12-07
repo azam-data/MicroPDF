@@ -50,7 +50,7 @@ impl<'a> PdfViewerApp<'a> {
             )),
             InputMode::AddBookmark { title_input } => Some(format!(
                 "ADD BOOKMARK (Page {}): Type title and press Enter: {}_",
-                self.current_page_index + 1,
+                self.view.current_page_index + 1,
                 title_input
             )),
             InputMode::EditBookmark {

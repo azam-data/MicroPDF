@@ -418,7 +418,7 @@ impl<'a> PdfViewerApp<'a> {
         let info = PdfEngine::inspect_document_properties(
             self.doc.as_ref().unwrap(),
             &self.file_path,
-            self.current_page_index,
+            self.view.current_page_index,
         );
         self.doc_props_modal = Some(DocPropsModalState {
             info,
@@ -679,7 +679,7 @@ impl<'a> PdfViewerApp<'a> {
                                         &self.filename_display(),
                                         d.pages().len(),
                                         d.pages()
-                                            .get(self.current_page_index)
+                                            .get(self.view.current_page_index)
                                             .map(|p| (p.width().value, p.height().value))
                                             .unwrap_or((595.28, 841.89)),
                                     );

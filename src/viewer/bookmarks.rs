@@ -153,7 +153,7 @@ impl<'a> PdfViewerApp<'a> {
             }
 
             let is_selected = self.outline.selected_bookmark == Some(bm_idx);
-            let is_current_page = bm.page_index == (self.current_page_index as usize);
+            let is_current_page = bm.page_index == (self.view.current_page_index as usize);
             let is_hovered = matches!(
                 self.hovered_widget,
                 Some(UiHit::SidebarRow(i)) | Some(UiHit::SidebarDelete(i)) if i == bm_idx

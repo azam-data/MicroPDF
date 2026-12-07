@@ -234,7 +234,7 @@ impl<'a> PdfViewerApp<'a> {
         let total = self.comic.doc.as_ref().map(|c| c.page_count()).unwrap_or(0);
         Self::comic_spread_visual_pages_for(
             total,
-            self.current_page_index as usize,
+            self.view.current_page_index as usize,
             self.comic.prefs.cover_first,
             self.comic.prefs.rtl_manga,
         )
@@ -245,7 +245,7 @@ impl<'a> PdfViewerApp<'a> {
         let total = self.comic.doc.as_ref().map(|c| c.page_count()).unwrap_or(0);
         Self::comic_spread_logical_range_for(
             total,
-            self.current_page_index as usize,
+            self.view.current_page_index as usize,
             self.comic.prefs.layout_mode,
             self.comic.prefs.cover_first,
         )
@@ -259,25 +259,25 @@ impl<'a> PdfViewerApp<'a> {
         }
         let next = Self::comic_step_index(
             total,
-            self.current_page_index as usize,
+            self.view.current_page_index as usize,
             self.comic.prefs.layout_mode,
             self.comic.prefs.cover_first,
             logical_delta,
         );
         let next_u16 = next.min(u16::MAX as usize) as u16;
-        if next_u16 != self.current_page_index {
+        if next_u16 != self.view.current_page_index {
             if self.comic.prefs.layout_mode != ComicLayoutMode::VerticalStrip
                 && self.page_turn_anim_ms > 0
             {
-                let raw_dir: i8 = if next_u16 > self.current_page_index { 1 } else { -1 };
+                let raw_dir: i8 = if next_u16 > self.view.current_page_index { 1 } else { -1 };
                 let visual_dir: i8 = if self.comic.prefs.rtl_manga { -raw_dir } else { raw_dir };
                 if let Some((rect, pixels)) = self.capture_comic_spread_snapshot() {
                     self.trigger_spread_curl(visual_dir, rect, pixels);
                 }
             }
-            self.current_page_index = next_u16;
-            self.scroll_y = 0.0;
-            self.pan_x = 0.0;
+            self.view.current_page_index = next_u16;
+            self.view.scroll_y = 0.0;
+            self.view.pan_x = 0.0;
             self.update_title_bar();
             self.request_redraw();
         }
@@ -333,7 +333,7 @@ impl<'a> PdfViewerApp<'a> {
         let theme = self.ui_theme();
         let mut buf = vec![theme.canvas_bg; (sw as usize) * (sh as usize)];
         let filter = self.reading_filter;
-        let cur = (self.current_page_index as usize).min(total - 1);
+        let cur = (self.view.current_page_index as usize).min(total - 1);
         match self.comic.prefs.layout_mode {
             ComicLayoutMode::SinglePage => {
                 let entry = self.comic.page_cache.get(&cur)?;
@@ -483,7 +483,7 @@ impl<'a> PdfViewerApp<'a> {
                 let gap = (12.0 * s).round();
                 let mut total_h = pad;
                 for idx in 0..total {
-                    let (_, ph) = self.comic_strip_page_size(idx, avail_w, self.zoom_level);
+                    let (_, ph) = self.comic_strip_page_size(idx, avail_w, self.view.zoom_level);
                     total_h += ph as f32 + gap;
                 }
                 total_h += pad;
@@ -970,7 +970,7 @@ impl<'a> PdfViewerApp<'a> {
 
         match self.comic.prefs.layout_mode {
             ComicLayoutMode::SinglePage => {
-                let page_idx = (self.current_page_index as usize).min(total - 1);
+                let page_idx = (self.view.current_page_index as usize).min(total - 1);
                 let _ = self.ensure_comic_page_cached(page_idx);
                 let Some(entry) = self.comic.page_cache.get(&page_idx) else {
                     return;
@@ -981,16 +981,16 @@ impl<'a> PdfViewerApp<'a> {
                     avail_w,
                     avail_h,
                     self.comic.prefs.fit_mode,
-                    self.zoom_level,
+                    self.view.zoom_level,
                 );
                 let max_pan_x = ((dw as f32 + pad * 2.0) - canvas_w as f32).max(0.0) * 0.5;
-                self.pan_x = self.pan_x.clamp(-max_pan_x, max_pan_x);
+                self.view.pan_x = self.view.pan_x.clamp(-max_pan_x, max_pan_x);
                 let max_sy = ((dh as f32 + pad * 2.0) - canvas_h as f32).max(0.0);
-                self.scroll_y = self.scroll_y.clamp(0.0, max_sy);
+                self.view.scroll_y = self.view.scroll_y.clamp(0.0, max_sy);
 
-                let dx = canvas_x0 + ((canvas_w as f32 - dw as f32) * 0.5 + self.pan_x).round() as i32;
+                let dx = canvas_x0 + ((canvas_w as f32 - dw as f32) * 0.5 + self.view.pan_x).round() as i32;
                 let dy = if max_sy > 0.0 {
-                    canvas_y0 + pad.round() as i32 - self.scroll_y.round() as i32
+                    canvas_y0 + pad.round() as i32 - self.view.scroll_y.round() as i32
                 } else {
                     canvas_y0 + ((canvas_h as f32 - dh as f32) * 0.5).round() as i32
                 };
@@ -1045,7 +1045,7 @@ impl<'a> PdfViewerApp<'a> {
                         half_avail_w,
                         avail_h,
                         self.comic.prefs.fit_mode,
-                        self.zoom_level,
+                        self.view.zoom_level,
                     );
                     let (rdw, rdh) = Self::compute_comic_fitted_size(
                         rw_src,
@@ -1053,19 +1053,19 @@ impl<'a> PdfViewerApp<'a> {
                         half_avail_w,
                         avail_h,
                         self.comic.prefs.fit_mode,
-                        self.zoom_level,
+                        self.view.zoom_level,
                     );
                     let total_w = ldw as f32 + gutter + rdw as f32;
                     let max_h = ldh.max(rdh);
                     let max_pan_x = ((total_w + pad * 2.0) - canvas_w as f32).max(0.0) * 0.5;
-                    self.pan_x = self.pan_x.clamp(-max_pan_x, max_pan_x);
+                    self.view.pan_x = self.view.pan_x.clamp(-max_pan_x, max_pan_x);
                     let max_sy = ((max_h as f32 + pad * 2.0) - canvas_h as f32).max(0.0);
-                    self.scroll_y = self.scroll_y.clamp(0.0, max_sy);
+                    self.view.scroll_y = self.view.scroll_y.clamp(0.0, max_sy);
 
                     let start_x =
-                        canvas_x0 + ((canvas_w as f32 - total_w) * 0.5 + self.pan_x).round() as i32;
+                        canvas_x0 + ((canvas_w as f32 - total_w) * 0.5 + self.view.pan_x).round() as i32;
                     let base_y = if max_sy > 0.0 {
-                        canvas_y0 + pad.round() as i32 - self.scroll_y.round() as i32
+                        canvas_y0 + pad.round() as i32 - self.view.scroll_y.round() as i32
                     } else {
                         canvas_y0 + ((canvas_h as f32 - max_h as f32) * 0.5).round() as i32
                     };
@@ -1109,16 +1109,16 @@ impl<'a> PdfViewerApp<'a> {
                         avail_w,
                         avail_h,
                         self.comic.prefs.fit_mode,
-                        self.zoom_level,
+                        self.view.zoom_level,
                     );
                     let max_pan_x = ((dw as f32 + pad * 2.0) - canvas_w as f32).max(0.0) * 0.5;
-                    self.pan_x = self.pan_x.clamp(-max_pan_x, max_pan_x);
+                    self.view.pan_x = self.view.pan_x.clamp(-max_pan_x, max_pan_x);
                     let max_sy = ((dh as f32 + pad * 2.0) - canvas_h as f32).max(0.0);
-                    self.scroll_y = self.scroll_y.clamp(0.0, max_sy);
+                    self.view.scroll_y = self.view.scroll_y.clamp(0.0, max_sy);
 
-                    let dx = canvas_x0 + ((canvas_w as f32 - dw as f32) * 0.5 + self.pan_x).round() as i32;
+                    let dx = canvas_x0 + ((canvas_w as f32 - dw as f32) * 0.5 + self.view.pan_x).round() as i32;
                     let dy = if max_sy > 0.0 {
-                        canvas_y0 + pad.round() as i32 - self.scroll_y.round() as i32
+                        canvas_y0 + pad.round() as i32 - self.view.scroll_y.round() as i32
                     } else {
                         canvas_y0 + ((canvas_h as f32 - dh as f32) * 0.5).round() as i32
                     };
@@ -1137,19 +1137,19 @@ impl<'a> PdfViewerApp<'a> {
             ComicLayoutMode::VerticalStrip => {
                 let gap = (12.0 * s).round();
                 let max_sy = self.comic_max_scroll_y(canvas_w, canvas_h, scale_factor);
-                self.scroll_y = self.scroll_y.clamp(0.0, max_sy);
-                let mut cur_y = canvas_y0 as f32 + pad - self.scroll_y;
+                self.view.scroll_y = self.view.scroll_y.clamp(0.0, max_sy);
+                let mut cur_y = canvas_y0 as f32 + pad - self.view.scroll_y;
                 let center_mid_y = (canvas_y0 + canvas_y1) as f32 * 0.5;
-                let mut center_page = self.current_page_index as usize;
+                let mut center_page = self.view.current_page_index as usize;
                 let mut best_dist = f32::MAX;
                 let mut max_w_seen = 0u32;
 
                 let mut visible_indices: Vec<(usize, (i32, i32, u32, u32))> = Vec::new();
                 for idx in 0..total {
-                    let (pw, ph) = self.comic_strip_page_size(idx, avail_w, self.zoom_level);
+                    let (pw, ph) = self.comic_strip_page_size(idx, avail_w, self.view.zoom_level);
                     max_w_seen = max_w_seen.max(pw);
                     let max_pan_x = ((pw as f32 + pad * 2.0) - canvas_w as f32).max(0.0) * 0.5;
-                    let clamped_pan = self.pan_x.clamp(-max_pan_x, max_pan_x);
+                    let clamped_pan = self.view.pan_x.clamp(-max_pan_x, max_pan_x);
                     let dx = canvas_x0 + ((canvas_w as f32 - pw as f32) * 0.5 + clamped_pan).round() as i32;
                     let dy = cur_y.round() as i32;
                     let y_bot = dy + ph as i32;
@@ -1166,8 +1166,8 @@ impl<'a> PdfViewerApp<'a> {
                     cur_y += ph as f32 + gap;
                 }
                 let max_pan_x = ((max_w_seen as f32 + pad * 2.0) - canvas_w as f32).max(0.0) * 0.5;
-                self.pan_x = self.pan_x.clamp(-max_pan_x, max_pan_x);
-                self.current_page_index = center_page.min(u16::MAX as usize) as u16;
+                self.view.pan_x = self.view.pan_x.clamp(-max_pan_x, max_pan_x);
+                self.view.current_page_index = center_page.min(u16::MAX as usize) as u16;
                 self.second_page_draw_rect = None;
                 self.page_draw_rect = visible_indices
                     .first()
@@ -1243,7 +1243,7 @@ impl<'a> PdfViewerApp<'a> {
         let total = self.comic.doc.as_ref().map(|c| c.page_count()).unwrap_or(0);
         Self::comic_page_badge_text_for(
             total,
-            self.current_page_index as usize,
+            self.view.current_page_index as usize,
             self.comic.prefs.layout_mode,
             self.comic.prefs.cover_first,
         )
@@ -1862,7 +1862,7 @@ impl<'a> PdfViewerApp<'a> {
         let progress_norm = if total <= 1 {
             0.0
         } else {
-            (self.current_page_index as f32 / (total - 1) as f32).clamp(0.0, 1.0)
+            (self.view.current_page_index as f32 / (total - 1) as f32).clamp(0.0, 1.0)
         };
 
         for (hit, x, y, w, h, icon_opt, lbl_opt, active) in items {
@@ -1986,7 +1986,7 @@ impl<'a> PdfViewerApp<'a> {
         let r = visual_ratio.clamp(0.0, 1.0);
         let norm = if self.comic.prefs.rtl_manga { 1.0 - r } else { r };
         let target_idx = ((total - 1) as f32 * norm).round() as u16;
-        self.current_page_index = target_idx;
+        self.view.current_page_index = target_idx;
         if self.comic.prefs.layout_mode == ComicLayoutMode::VerticalStrip {
             let sidebar_w = self.sidebar_width_px(sf);
             let top_bars_h = self.top_bars_height_px(sf);
@@ -1994,11 +1994,11 @@ impl<'a> PdfViewerApp<'a> {
             let canvas_w = buf_w.saturating_sub(sidebar_w).max(1);
             let canvas_h = buf_h.saturating_sub(top_bars_h + status_bar_h).max(1);
             let max_s = self.comic_max_scroll_y(canvas_w, canvas_h, sf);
-            self.scroll_y = max_s * norm;
+            self.view.scroll_y = max_s * norm;
         } else {
-            self.scroll_y = 0.0;
+            self.view.scroll_y = 0.0;
         }
-        self.pan_x = 0.0;
+        self.view.pan_x = 0.0;
         self.update_title_bar();
         self.request_redraw();
     }
@@ -2035,16 +2035,16 @@ impl<'a> PdfViewerApp<'a> {
             }
             ComicBottomHit::CycleLayout => {
                 self.comic.prefs.layout_mode = self.comic.prefs.layout_mode.next();
-                self.scroll_y = 0.0;
-                self.pan_x = 0.0;
+                self.view.scroll_y = 0.0;
+                self.view.pan_x = 0.0;
                 self.save_session_to_ini();
                 self.status_notice = Some(format!("Comic Layout: {}", self.comic.prefs.layout_mode.label()));
             }
             ComicBottomHit::CycleFit => {
                 self.comic.prefs.fit_mode = self.comic.prefs.fit_mode.next();
-                self.zoom_level = 1.0;
-                self.scroll_y = 0.0;
-                self.pan_x = 0.0;
+                self.view.zoom_level = 1.0;
+                self.view.scroll_y = 0.0;
+                self.view.pan_x = 0.0;
                 self.save_session_to_ini();
                 self.status_notice = Some(format!("Comic Fit: {}", self.comic.prefs.fit_mode.label()));
             }

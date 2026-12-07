@@ -881,7 +881,7 @@ impl<'a> PdfViewerApp<'a> {
         }
         let max_scroll = self.md_layout.as_ref().map(|c| c.total_h).unwrap_or(1.0).max(1.0);
         let total_locs = ((max_scroll / 420.0).ceil() as usize).max(1);
-        let cur = ((self.scroll_y / 420.0).floor() as usize + 1).clamp(1, total_locs);
+        let cur = ((self.view.scroll_y / 420.0).floor() as usize + 1).clamp(1, total_locs);
         (cur, total_locs)
     }
 
@@ -897,7 +897,7 @@ impl<'a> PdfViewerApp<'a> {
         let mut best_blk = 0usize;
         let mut best_y = -1.0f32;
         for (&ast_idx, &by) in &cache.block_y_by_ast_idx {
-            if by <= self.scroll_y + 32.0 && by >= best_y {
+            if by <= self.view.scroll_y + 32.0 && by >= best_y {
                 best_y = by;
                 best_blk = ast_idx;
             }
