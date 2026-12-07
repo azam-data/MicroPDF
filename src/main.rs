@@ -33,9 +33,15 @@ fn generate_self_test_pdf(engine: &PdfEngine) -> Result<PathBuf> {
     let start_time = Instant::now();
     println!("=== MicroPDF: Generating self-test PDF ===");
 
-    let temp_dir = std::env::temp_dir();
-    let input_pdf = temp_dir.join("micropdf_self_test_input.pdf");
-    let output_pdf = temp_dir.join("micropdf_self_test_output.pdf");
+    let temp_dir = std::env::temp_dir().join(format!("micropdf_self_test_{}", std::process::id()));
+    std::fs::create_dir_all(&temp_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&temp_dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let input_pdf = temp_dir.join("self_test_input.pdf");
+    let output_pdf = temp_dir.join("self_test_output.pdf");
 
     engine.create_sample_pdf(&input_pdf, 10)?;
     engine.add_page_numbers(&input_pdf, &output_pdf, 5)?;

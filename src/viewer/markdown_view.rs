@@ -575,6 +575,7 @@ pub(super) fn layout_blocks(
     code_blocks: &mut Vec<String>,
     dims_cache: &mut HashMap<String, (u32, u32)>,
     embedded_images: &HashMap<String, Vec<u8>>,
+    base_dir: Option<&std::path::Path>,
     is_epub: bool,
     classic_cover_key: Option<&str>,
     opts: BookLayoutOpts,
@@ -598,6 +599,7 @@ pub(super) fn layout_blocks(
                     s,
                     dims_cache,
                     embedded_images,
+                    base_dir,
                 );
                 let (_, bh) = md_block_y_h(&blk);
                 out.push(blk);
@@ -736,6 +738,7 @@ pub(super) fn layout_blocks(
                     code_blocks,
                     dims_cache,
                     embedded_images,
+                    base_dir,
                     false,
                     None,
                     inner_opts,
@@ -893,6 +896,7 @@ pub(super) fn layout_blocks(
                     s,
                     dims_cache,
                     embedded_images,
+                    base_dir,
                 );
                 let (_, h) = md_block_y_h(&blk);
                 out.push(blk);
@@ -904,10 +908,53 @@ pub(super) fn layout_blocks(
     (out, y)
 }
 
+fn bounded_image_limits() -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    limits
+}
+
+fn decode_bounded_image_bytes(bytes: &[u8]) -> Option<image::DynamicImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    reader.limits(bounded_image_limits());
+    let (w, h) = reader.into_dimensions().ok()?;
+    if (w as u64).saturating_mul(h as u64).saturating_mul(4) > 128 * 1024 * 1024 {
+        return None;
+    }
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    reader.limits(bounded_image_limits());
+    reader.decode().ok()
+}
+
+fn decode_bounded_image_file(path: &std::path::Path) -> Option<image::DynamicImage> {
+    let mut reader = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?;
+    reader.limits(bounded_image_limits());
+    let (w, h) = reader.into_dimensions().ok()?;
+    if (w as u64).saturating_mul(h as u64).saturating_mul(4) > 128 * 1024 * 1024 {
+        return None;
+    }
+    let mut reader = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?;
+    reader.limits(bounded_image_limits());
+    reader.decode().ok()
+}
+
 fn probe_image_dimensions(
     path: &str,
     dims_cache: &mut HashMap<String, (u32, u32)>,
     embedded_images: &HashMap<String, Vec<u8>>,
+    base_dir: Option<&std::path::Path>,
 ) -> Option<(u32, u32)> {
     if let Some(&dims) = dims_cache.get(path) {
         return if dims.0 > 0 && dims.1 > 0 { Some(dims) } else { None };
@@ -915,12 +962,21 @@ fn probe_image_dimensions(
     let dims = embedded_images
         .get(path)
         .and_then(|bytes| {
-            image::ImageReader::new(std::io::Cursor::new(bytes))
+            let mut r = image::ImageReader::new(std::io::Cursor::new(bytes))
                 .with_guessed_format()
-                .ok()
-                .and_then(|r| r.into_dimensions().ok())
+                .ok()?;
+            r.limits(bounded_image_limits());
+            r.into_dimensions().ok()
         })
-        .or_else(|| image::image_dimensions(path).ok());
+        .or_else(|| {
+            let safe = crate::markdown::resolve_safe_local_image_path(path, base_dir)?;
+            let mut r = image::ImageReader::open(&safe)
+                .ok()?
+                .with_guessed_format()
+                .ok()?;
+            r.limits(bounded_image_limits());
+            r.into_dimensions().ok()
+        });
     dims_cache.insert(path.to_string(), dims.unwrap_or((0, 0)));
     dims.filter(|&(w, h)| w > 0 && h > 0)
 }
@@ -934,10 +990,14 @@ fn ensure_md_image_decoded<'c>(
 ) -> Option<&'c (u32, u32, Vec<u32>)> {
     let key = (path.to_string(), dw_u, dh_u);
     if !cache.entries.contains_key(&key) {
+        let base_dir = cache.base_dir.as_deref();
         let decoded_img = embedded_images
             .get(path)
-            .and_then(|bytes| image::load_from_memory(bytes).ok())
-            .or_else(|| image::open(path).ok())?;
+            .and_then(|bytes| decode_bounded_image_bytes(bytes))
+            .or_else(|| {
+                let safe = crate::markdown::resolve_safe_local_image_path(path, base_dir)?;
+                decode_bounded_image_file(&safe)
+            })?;
         let rgb = decoded_img.to_rgb8();
         let (iw, ih) = rgb.dimensions();
         let resized = if dw_u == iw && dh_u == ih {
@@ -967,8 +1027,11 @@ fn layout_single_image(
     s: f32,
     dims_cache: &mut HashMap<String, (u32, u32)>,
     embedded_images: &HashMap<String, Vec<u8>>,
+    base_dir: Option<&std::path::Path>,
 ) -> LaidOutBlock {
-    let (w_px, h_px) = if let Some((iw, ih)) = probe_image_dimensions(path, dims_cache, embedded_images) {
+    let (w_px, h_px) = if let Some((iw, ih)) =
+        probe_image_dimensions(path, dims_cache, embedded_images, base_dir)
+    {
         let max_w = if is_cover { col_w.min(420.0 * s) } else { col_w.min(620.0 * s) };
         let max_h = if is_cover { 560.0 * s } else { 440.0 * s };
         let nat_w = (iw as f32) * s;
@@ -1402,6 +1465,12 @@ impl<'a> PdfViewerApp<'a> {
         } else {
             24.0 * s
         };
+        let base_dir_opt = self
+            .file_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_path_buf());
+        self.md_image_cache.base_dir = base_dir_opt.clone();
         let (blocks, end_y) = layout_blocks(
             &doc.blocks,
             col_w as f32,
@@ -1412,6 +1481,7 @@ impl<'a> PdfViewerApp<'a> {
             &mut code_blocks,
             &mut self.md_image_cache.dims,
             &doc.embedded_images,
+            base_dir_opt.as_deref(),
             is_epub,
             classic_cover_key,
             opts,
@@ -2609,11 +2679,26 @@ impl<'a> PdfViewerApp<'a> {
             }
             MarkdownHit::Link(idx) => {
                 if let Some(url) = self.md_layout.as_ref().and_then(|c| c.links.get(idx)).cloned() {
-                    if let Err(e) = Self::open_external_url_in_browser(&url) {
-                        self.status_notice = Some(format!("Could not open link: {e}"));
-                        self.update_title_bar();
-                        self.request_redraw();
+                    let trimmed = url.trim().to_string();
+                    let lower = trimmed.to_ascii_lowercase();
+                    if (lower.starts_with("http://")
+                        || lower.starts_with("https://")
+                        || lower.starts_with("mailto:"))
+                        && !trimmed.chars().any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '\'')
+                    {
+                        self.input_mode = InputMode::ConfirmExternalUrl { url: trimmed };
+                        self.status_notice = Some(
+                            "External link: press Enter to open in browser, or Esc to cancel."
+                                .to_string(),
+                        );
+                    } else {
+                        self.status_notice = Some(
+                            "Refused unsafe URL (only http://, https://, and mailto: allowed)"
+                                .to_string(),
+                        );
                     }
+                    self.update_title_bar();
+                    self.request_redraw();
                 }
             }
             MarkdownHit::EpubFinishStar(star) => {

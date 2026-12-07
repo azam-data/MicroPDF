@@ -437,32 +437,63 @@ impl<'a> PdfViewerApp<'a> {
         if !(lower.starts_with("http://")
             || lower.starts_with("https://")
             || lower.starts_with("mailto:"))
-            || trimmed.chars().any(|c| c.is_control())
+            || trimmed
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '\'')
         {
             anyhow::bail!("Refused unsafe URL scheme (only http://, https://, and mailto: allowed)");
         }
 
-        let child = {
-            #[cfg(target_os = "macos")]
-            {
-                std::process::Command::new("open").arg(trimmed).spawn()?
+        #[cfg(target_os = "windows")]
+        {
+            #[link(name = "shell32")]
+            unsafe extern "system" {
+                fn ShellExecuteW(
+                    hwnd: *mut std::ffi::c_void,
+                    lp_operation: *const u16,
+                    lp_file: *const u16,
+                    lp_parameters: *const u16,
+                    lp_directory: *const u16,
+                    n_show_cmd: i32,
+                ) -> isize;
             }
-            #[cfg(target_os = "windows")]
-            {
-                std::process::Command::new("rundll32")
-                    .args(["url.dll,FileProtocolHandler", trimmed])
-                    .spawn()?
+            const SW_SHOWNORMAL: i32 = 1;
+            let op_w: [u16; 5] = [b'o' as u16, b'p' as u16, b'e' as u16, b'n' as u16, 0];
+            let url_w: Vec<u16> = trimmed.encode_utf16().chain(std::iter::once(0)).collect();
+            let rc = unsafe {
+                ShellExecuteW(
+                    std::ptr::null_mut(),
+                    op_w.as_ptr(),
+                    url_w.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    SW_SHOWNORMAL,
+                )
+            };
+            if rc <= 32 {
+                anyhow::bail!("Windows ShellExecuteW failed with code {rc}");
             }
-            #[cfg(target_os = "linux")]
-            {
-                std::process::Command::new("xdg-open").arg(trimmed).spawn()?
-            }
-        };
-        std::thread::spawn(move || {
-            let mut c = child;
-            let _ = c.wait();
-        });
-        Ok(())
+            Ok(())
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            let child = {
+                #[cfg(target_os = "macos")]
+                {
+                    std::process::Command::new("open").arg(trimmed).spawn()?
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    std::process::Command::new("xdg-open").arg(trimmed).spawn()?
+                }
+            };
+            std::thread::spawn(move || {
+                let mut c = child;
+                let _ = c.wait();
+            });
+            Ok(())
+        }
     }
 
     /// Populates `self.cached_char_boxes` for `page_idx` ONLY, immediately dropping any previous page's character boxes.

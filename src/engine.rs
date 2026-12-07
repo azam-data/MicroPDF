@@ -953,13 +953,62 @@ impl PdfEngine {
         }
     }
 
-    /// Writes `bytes` to `save_temp_path(path)` and flushes it to disk. On failure the partial
-    /// temp file is removed. Returns the temp path.
+    fn unique_atomic_temp_path(path: &Path) -> PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+        let pid = std::process::id();
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "output".to_string());
+        path.with_file_name(format!(".{name}.micropdf-tmp-{pid}-{seq}"))
+    }
+
+    fn create_temp_file_exclusive(tmp: &Path, private_0600: bool) -> std::io::Result<std::fs::File> {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        if private_0600 {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        #[cfg(not(unix))]
+        let _ = private_0600;
+        opts.open(tmp)
+    }
+
+    /// Writes `bytes` to a sibling temp file and flushes it to disk. On failure the partial
+    /// temp file is removed. Uses `O_EXCL` (`create_new(true)`) so a pre-planted symlink at
+    /// `save_temp_path(path)` can never be followed to overwrite an arbitrary target file.
     pub fn write_temp_next_to(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
         use std::io::Write;
-        let tmp = Self::save_temp_path(path);
-        let mut f = std::fs::File::create(&tmp)
-            .with_context(|| format!("Failed to create temp file {:?}", tmp))?;
+        let preferred = Self::save_temp_path(path);
+        let (tmp, mut f) = match Self::create_temp_file_exclusive(&preferred, false) {
+            Ok(f) => (preferred, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                // Only replace a stale regular file left by a prior failed save; never touch symlinks.
+                let is_regular_non_symlink = std::fs::symlink_metadata(&preferred)
+                    .map(|m| m.file_type().is_file())
+                    .unwrap_or(false);
+                if is_regular_non_symlink {
+                    let _ = std::fs::remove_file(&preferred);
+                }
+                match Self::create_temp_file_exclusive(&preferred, false) {
+                    Ok(f) => (preferred, f),
+                    Err(_) => {
+                        let fallback = Self::unique_atomic_temp_path(path);
+                        let f = Self::create_temp_file_exclusive(&fallback, false)
+                            .with_context(|| format!("Failed to create temp file {:?}", fallback))?;
+                        (fallback, f)
+                    }
+                }
+            }
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("Failed to create temp file {:?}", preferred));
+            }
+        };
         if let Err(e) = f.write_all(bytes).and_then(|_| f.sync_all()) {
             drop(f);
             let _ = std::fs::remove_file(&tmp);
@@ -968,13 +1017,40 @@ impl PdfEngine {
         Ok(tmp)
     }
 
-    /// Writes `bytes` to `path` atomically: write a sibling temp file, flush it to disk, then
-    /// rename over the target. A crash or full disk mid-save can never leave a truncated file:
-    /// if the rename fails, the temp file is removed and `path` is left exactly as it was.
-    /// (Saving over a document the viewer has open goes through `save_active_doc_to`, which
-    /// closes the open handle and retries before giving up.)
-    pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-        let tmp = Self::write_temp_next_to(path, bytes)?;
+    fn write_atomic_impl(path: &Path, bytes: &[u8], private_0600: bool) -> Result<()> {
+        use std::io::Write;
+        let mut last_err = None;
+        let mut created: Option<(PathBuf, std::fs::File)> = None;
+        for _ in 0..8 {
+            let candidate = Self::unique_atomic_temp_path(path);
+            match Self::create_temp_file_exclusive(&candidate, private_0600) {
+                Ok(f) => {
+                    created = Some((candidate, f));
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    last_err = Some(e);
+                    continue;
+                }
+                Err(e) => {
+                    return Err(e)
+                        .with_context(|| format!("Failed to create temp file {:?}", candidate));
+                }
+            }
+        }
+        let (tmp, mut f) = created.ok_or_else(|| {
+            anyhow::anyhow!(
+                "Failed to allocate unique temp file next to {:?}: {:?}",
+                path,
+                last_err
+            )
+        })?;
+        if let Err(e) = f.write_all(bytes).and_then(|_| f.sync_all()) {
+            drop(f);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e).with_context(|| format!("Failed to write temp file {:?}", tmp));
+        }
+        drop(f);
         if let Err(e) = std::fs::rename(&tmp, path) {
             let _ = std::fs::remove_file(&tmp);
             return Err(e).with_context(|| format!("Failed to replace {:?}", path));
@@ -986,6 +1062,19 @@ impl PdfEngine {
             }
         }
         Ok(())
+    }
+
+    /// Writes `bytes` to `path` atomically: write a unique `O_EXCL` sibling temp file,
+    /// flush it to disk, then rename over the target. A crash or full disk mid-save can
+    /// never leave a truncated file, and symlinks are never followed.
+    pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+        Self::write_atomic_impl(path, bytes, false)
+    }
+
+    /// Like `write_atomic`, but creates the temp file with `0o600` owner-only permissions
+    /// at open time on Unix (eliminating TOCTOU exposure for `micropdf_vault.enc` and `micropdf.ini`).
+    pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<()> {
+        Self::write_atomic_impl(path, bytes, true)
     }
 
     /// Parses a valid Roman numeral (`i`, `ii`, `iii`, `iv`, `v`... case-insensitive) into a 1-based `usize`.
@@ -1728,16 +1817,84 @@ impl PdfEngine {
                 if let Ok(lopdf::Object::Dictionary(page_dict)) = ldoc.get_object_mut(pid) {
                     page_dict.remove(b"Thumb");
                     page_dict.remove(b"PieceInfo");
+                    page_dict.remove(b"Metadata");
                 }
             }
+            if let Ok(cat_mut) = ldoc.catalog_mut() {
+                cat_mut.remove(b"StructTreeRoot");
+                cat_mut.remove(b"Metadata");
+            }
+
+            // Recursively prune AcroForm /Fields -> /Kids so redacted hierarchical form fields
+            // cannot leak sensitive /V or /DV values after their child Widget annotations are removed.
+            fn prune_field_array(
+                ldoc: &mut lopdf::Document,
+                items: Vec<lopdf::Object>,
+                live_annots: &std::collections::HashSet<lopdf::ObjectId>,
+                visited: &mut std::collections::HashSet<lopdf::ObjectId>,
+                depth: usize,
+            ) -> Vec<lopdf::Object> {
+                if depth > 64 {
+                    return Vec::new();
+                }
+                let mut kept = Vec::with_capacity(items.len());
+                for item in items {
+                    let lopdf::Object::Reference(rid) = item else {
+                        continue;
+                    };
+                    if !visited.insert(rid) {
+                        continue;
+                    }
+                    let (is_widget, kids_arr_opt) = match ldoc.get_object(rid) {
+                        Ok(lopdf::Object::Dictionary(d)) => {
+                            let is_w = d
+                                .get(b"Subtype")
+                                .ok()
+                                .and_then(|s| s.as_name_str().ok())
+                                .is_some_and(|s| s == "Widget");
+                            let kids = d.get(b"Kids").ok().and_then(|k| match k {
+                                lopdf::Object::Array(a) => Some(a.clone()),
+                                lopdf::Object::Reference(kid_arr_id) => ldoc
+                                    .get_object(*kid_arr_id)
+                                    .and_then(|o| o.as_array())
+                                    .ok()
+                                    .cloned(),
+                                _ => None,
+                            });
+                            (is_w, kids)
+                        }
+                        _ => continue,
+                    };
+                    if let Some(kids) = kids_arr_opt {
+                        let pruned_kids =
+                            prune_field_array(ldoc, kids, live_annots, visited, depth + 1);
+                        let keep_self = !pruned_kids.is_empty()
+                            || (is_widget && live_annots.contains(&rid));
+                        if keep_self {
+                            if let Ok(lopdf::Object::Dictionary(d)) = ldoc.get_object_mut(rid) {
+                                d.set("Kids", lopdf::Object::Array(pruned_kids));
+                            }
+                            kept.push(lopdf::Object::Reference(rid));
+                        } else if let Ok(lopdf::Object::Dictionary(d)) = ldoc.get_object_mut(rid) {
+                            d.remove(b"V");
+                            d.remove(b"DV");
+                            d.remove(b"Kids");
+                        }
+                    } else if is_widget && live_annots.contains(&rid) {
+                        kept.push(lopdf::Object::Reference(rid));
+                    } else if let Ok(lopdf::Object::Dictionary(d)) = ldoc.get_object_mut(rid) {
+                        d.remove(b"V");
+                        d.remove(b"DV");
+                    }
+                }
+                kept
+            }
+
             let acro_ref = ldoc
                 .catalog()
                 .ok()
                 .and_then(|c| c.get(b"AcroForm").ok())
                 .and_then(|o| o.as_reference().ok());
-            if let Ok(cat_mut) = ldoc.catalog_mut() {
-                cat_mut.remove(b"StructTreeRoot");
-            }
             if let Some(acro_id) = acro_ref {
                 let fields_arr_opt = ldoc
                     .get_object(acro_id)
@@ -1754,26 +1911,39 @@ impl PdfEngine {
                         _ => None,
                     });
                 if let Some(fields) = fields_arr_opt {
-                    let filtered: Vec<lopdf::Object> = fields
-                        .into_iter()
-                        .filter(|item| {
-                            if let lopdf::Object::Reference(rid) = item {
-                                let is_merged_widget = ldoc
-                                    .get_object(*rid)
-                                    .and_then(|o| o.as_dict())
-                                    .ok()
-                                    .and_then(|d| d.get(b"Subtype").ok())
-                                    .and_then(|s| s.as_name_str().ok())
-                                    .map(|s| s == "Widget")
-                                    .unwrap_or(false);
-                                !is_merged_widget || live_annots.contains(rid)
-                            } else {
-                                true
-                            }
-                        })
-                        .collect();
+                    let mut visited = std::collections::HashSet::new();
+                    let filtered =
+                        prune_field_array(&mut ldoc, fields, &live_annots, &mut visited, 0);
                     if let Ok(lopdf::Object::Dictionary(acro_dict)) = ldoc.get_object_mut(acro_id) {
                         acro_dict.set("Fields", lopdf::Object::Array(filtered));
+                    }
+                }
+            } else {
+                // Handle inline (direct) /AcroForm dictionary in the catalog.
+                let inline_fields = ldoc
+                    .catalog()
+                    .ok()
+                    .and_then(|c| c.get(b"AcroForm").ok())
+                    .and_then(|o| o.as_dict().ok())
+                    .and_then(|d| d.get(b"Fields").ok())
+                    .and_then(|f| match f {
+                        lopdf::Object::Array(a) => Some(a.clone()),
+                        lopdf::Object::Reference(fid) => ldoc
+                            .get_object(*fid)
+                            .and_then(|o| o.as_array())
+                            .ok()
+                            .cloned(),
+                        _ => None,
+                    });
+                if let Some(fields) = inline_fields {
+                    let mut visited = std::collections::HashSet::new();
+                    let filtered =
+                        prune_field_array(&mut ldoc, fields, &live_annots, &mut visited, 0);
+                    if let Ok(cat_mut) = ldoc.catalog_mut() {
+                        if let Ok(lopdf::Object::Dictionary(acro_dict)) = cat_mut.get_mut(b"AcroForm")
+                        {
+                            acro_dict.set("Fields", lopdf::Object::Array(filtered));
+                        }
                     }
                 }
             }
@@ -6483,6 +6653,97 @@ mod tests {
         let (ox, oy) = inv.apply_point(tx, ty);
         assert!((ox - cx).abs() < 1e-2);
         assert!((oy - (cy + 100.0)).abs() < 1e-2);
+    }
+
+    #[test]
+    fn test_deep_clean_prunes_hierarchical_acroform_and_page_metadata() {
+        use lopdf::{Document, Object, Stream, dictionary};
+
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let page_meta_id = doc.add_object(Stream::new(dictionary! {}, b"<xmp>SECRET_PAGE_META</xmp>".to_vec()));
+        let dead_widget_id = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Widget",
+        });
+        let parent_field_id = doc.add_object(dictionary! {
+            "T" => Object::string_literal("SSN"),
+            "V" => Object::string_literal("999-00-1234"),
+            "Kids" => vec![dead_widget_id.into()],
+        });
+        let acro_id = doc.add_object(dictionary! {
+            "Fields" => vec![parent_field_id.into()],
+        });
+        // Page has NO Annots (widget was removed by redaction) + has page-level /Metadata
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Metadata" => page_meta_id,
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+            "AcroForm" => acro_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+
+        let mut raw = Vec::new();
+        doc.save_to(&mut raw).expect("save synthetic pdf");
+        assert!(
+            raw.windows(b"999-00-1234".len()).any(|w| w == b"999-00-1234"),
+            "precondition: SSN must exist before deep_clean"
+        );
+        assert!(
+            raw.windows(b"SECRET_PAGE_META".len()).any(|w| w == b"SECRET_PAGE_META"),
+            "precondition: page metadata must exist before deep_clean"
+        );
+
+        let cleaned = PdfEngine::embed_metadata_in_pdf_bytes_with_skip(&raw, 0, 0, false, &[], true)
+            .expect("deep_clean sanitize");
+        assert!(
+            !cleaned.windows(b"999-00-1234".len()).any(|w| w == b"999-00-1234"),
+            "hierarchical AcroForm parent /V value must be pruned by deep_clean"
+        );
+        assert!(
+            !cleaned.windows(b"SECRET_PAGE_META".len()).any(|w| w == b"SECRET_PAGE_META"),
+            "page-level /Metadata must be stripped by deep_clean"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_write_atomic_private_mode_and_symlink_safety() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = std::env::temp_dir().join(format!("micropdf_atomic_sec_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let secret = dir.join("vault.enc");
+        PdfEngine::write_atomic_private(&secret, b"encrypted-bytes").unwrap();
+        let mode = std::fs::metadata(&secret).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "write_atomic_private must create 0o600 files on Unix");
+
+        // Pre-plant a symlink at save_temp_path(&target) pointing to victim; write_temp_next_to must NOT overwrite victim.
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, b"untouched").unwrap();
+        let target = dir.join("doc.pdf");
+        let planted_link = PdfEngine::save_temp_path(&target);
+        symlink(&victim, &planted_link).unwrap();
+        let written_tmp = PdfEngine::write_temp_next_to(&target, b"%PDF-1.4 new").unwrap();
+        assert_ne!(written_tmp, planted_link);
+        assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

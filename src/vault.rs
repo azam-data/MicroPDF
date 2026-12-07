@@ -6,7 +6,10 @@
 //! the self-contained file header, so copying `micropdf_vault.enc` to any other
 //! PC opens seamlessly with the user's password.
 
-use crate::config_crypto::{chacha20_xor_in_place, constant_time_eq, generate_nonce, hmac_sha256, sha256};
+use crate::config_crypto::{
+    chacha20_xor_in_place, constant_time_eq, fill_os_random, generate_nonce, hmac_sha256,
+    zeroize_bytes,
+};
 use anyhow::{Context, Result, bail};
 use argon2::{Algorithm, Argon2, Params, Version};
 use flate2::Compression;
@@ -15,8 +18,6 @@ use flate2::write::DeflateEncoder;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const VAULT_MAGIC: &[u8; 8] = b"MPDFVLT1";
 const VAULT_VERSION: u8 = 1;
@@ -27,8 +28,7 @@ const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
 const TAG_LEN: usize = 32;
 const HEADER_LEN: usize = 8 + 1 + 4 + 4 + 4 + SALT_LEN; // 37 bytes
-
-static SALT_SEQ: AtomicU64 = AtomicU64::new(1);
+const MAX_VAULT_PLAIN_BYTES: u64 = 32 * 1024 * 1024; // 32 MiB decompressed cap
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum CalcMethod {
@@ -310,33 +310,20 @@ pub struct VaultKey {
 
 impl Drop for VaultKey {
     fn drop(&mut self) {
-        self.enc_key.fill(0);
-        self.mac_key.fill(0);
-        self.salt.fill(0);
+        zeroize_bytes(&mut self.enc_key);
+        zeroize_bytes(&mut self.mac_key);
+        zeroize_bytes(&mut self.salt);
     }
 }
 
-pub fn generate_salt() -> [u8; SALT_LEN] {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let seq = SALT_SEQ.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let n = generate_nonce();
-    let mut seed = Vec::with_capacity(40);
-    seed.extend_from_slice(&nanos.to_le_bytes());
-    seed.extend_from_slice(&seq.to_le_bytes());
-    seed.extend_from_slice(&pid.to_le_bytes());
-    seed.extend_from_slice(&n);
-    let digest = sha256(&seed);
+pub fn generate_salt() -> Result<[u8; SALT_LEN]> {
     let mut salt = [0u8; SALT_LEN];
-    salt.copy_from_slice(&digest[..SALT_LEN]);
-    salt
+    fill_os_random(&mut salt)?;
+    Ok(salt)
 }
 
 pub fn derive_vault_key_new(password: &str) -> Result<VaultKey> {
-    let salt = generate_salt();
+    let salt = generate_salt()?;
     derive_vault_key_with_params(password, &salt, DEFAULT_M_COST_KIB, DEFAULT_T_COST, DEFAULT_P_COST)
 }
 
@@ -358,7 +345,7 @@ pub fn derive_vault_key_with_params(
     let mut mac_key = [0u8; 32];
     enc_key.copy_from_slice(&out[..32]);
     mac_key.copy_from_slice(&out[32..64]);
-    out.fill(0);
+    zeroize_bytes(&mut out);
     Ok(VaultKey {
         enc_key,
         mac_key,
@@ -375,7 +362,7 @@ pub fn encrypt_vault(data: &VaultData, key: &VaultKey) -> Result<Vec<u8>> {
     encoder.write_all(plain.as_bytes())?;
     let mut ciphertext = encoder.finish()?;
 
-    let nonce = generate_nonce();
+    let nonce = generate_nonce()?;
     chacha20_xor_in_place(&key.enc_key, &nonce, 1, &mut ciphertext);
 
     let mut header = Vec::with_capacity(HEADER_LEN);
@@ -434,11 +421,18 @@ pub fn decrypt_vault(raw: &[u8], password: &str) -> Result<(VaultData, VaultKey)
     }
 
     chacha20_xor_in_place(&key.enc_key, &nonce, 1, &mut ciphertext);
-    let mut decoder = DeflateDecoder::new(&ciphertext[..]);
-    let mut plain = String::new();
+    let decoder = DeflateDecoder::new(&ciphertext[..]);
+    let mut plain_bytes = Vec::new();
     decoder
-        .read_to_string(&mut plain)
+        .take(MAX_VAULT_PLAIN_BYTES + 1)
+        .read_to_end(&mut plain_bytes)
         .context("Failed to decompress vault payload")?;
+    if plain_bytes.len() as u64 > MAX_VAULT_PLAIN_BYTES {
+        zeroize_bytes(&mut plain_bytes);
+        bail!("Vault payload exceeds maximum safe size");
+    }
+    let plain = String::from_utf8(plain_bytes)
+        .map_err(|_| anyhow::anyhow!("Decompressed vault payload is not valid UTF-8"))?;
 
     let data = parse_vault(&plain);
     Ok((data, key))
@@ -456,7 +450,7 @@ pub fn save_vault_to_path(path: &Path, data: &VaultData, key: &VaultKey) -> Resu
         }
     }
     let bytes = encrypt_vault(data, key)?;
-    crate::engine::PdfEngine::write_atomic(path, &bytes)
+    crate::engine::PdfEngine::write_atomic_private(path, &bytes)
         .with_context(|| format!("Failed to save vault {:?}", path))?;
     Ok(())
 }

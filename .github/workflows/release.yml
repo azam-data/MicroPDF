@@ -87,7 +87,8 @@ jobs:
       - name: Download PDFium (macOS arm64)
         run: |
           mkdir -p pdfium_tmp pdfium_dir
-          curl -fsSL "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-mac-arm64.tgz" -o pdfium_tmp/pdfium.tgz
+          curl -fsSL "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8193/pdfium-mac-arm64.tgz" -o pdfium_tmp/pdfium.tgz
+          echo "c300f2e27aa33b08d68ca0170491a0d99197eea932f63b817d57745d0ab22ca0  pdfium_tmp/pdfium.tgz" | shasum -a 256 -c -
           tar -xzf pdfium_tmp/pdfium.tgz -C pdfium_tmp
           DYLIB=$(find pdfium_tmp -name "libpdfium.dylib" | head -n 1)
           test -n "$DYLIB"
@@ -135,7 +136,8 @@ jobs:
       - name: Download PDFium (macOS x64)
         run: |
           mkdir -p pdfium_tmp pdfium_dir
-          curl -fsSL "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-mac-x64.tgz" -o pdfium_tmp/pdfium.tgz
+          curl -fsSL "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8193/pdfium-mac-x64.tgz" -o pdfium_tmp/pdfium.tgz
+          echo "01d8ffa1fb48a26ce0a397a10f2e2190be2dafeac66342521e57c9752a4e7cf0  pdfium_tmp/pdfium.tgz" | shasum -a 256 -c -
           tar -xzf pdfium_tmp/pdfium.tgz -C pdfium_tmp
           DYLIB=$(find pdfium_tmp -name "libpdfium.dylib" | head -n 1)
           test -n "$DYLIB"

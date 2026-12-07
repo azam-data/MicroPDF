@@ -386,7 +386,7 @@ fn parse_latex_body(
         buf.clear();
     };
 
-    while i < src.len() {
+    'outer: while i < src.len() {
         let rest = &src[i..];
         if rest.starts_with("\n\n") || rest.starts_with("\r\n\r\n") {
             flush_para(&mut para_buf, &mut blocks);
@@ -447,7 +447,7 @@ fn parse_latex_body(
                         spans: parse_inline_tex(&title),
                     });
                     i = next_i;
-                    continue;
+                    continue 'outer;
                 }
             }
         }
@@ -714,5 +714,27 @@ e^{i\pi} + 1 = 0
         assert!(matches!(&doc.blocks[1], MdBlock::MathBlock(t) if t == "E = mc^2\\eqno(1)"));
         assert!(matches!(&doc.blocks[2], MdBlock::MathBlock(t) if t == "a + b = c"));
         assert!(matches!(&doc.blocks[3], MdBlock::MathBlock(t) if t.ends_with("\\eqno(2)")));
+    }
+
+    #[test]
+    fn test_latex_section_preserves_first_word_and_utf8_boundary() {
+        let tex = "\\begin{document}\n\\section{Introduction}\nIn quantum mechanics, the wave function evolves.\n\\subsection{Details}—emdash immediately after brace.\n\\end{document}\n";
+        let doc = parse_latex(tex, "sec.tex", None);
+        let paras: Vec<String> = doc
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                MdBlock::Paragraph(spans) => Some(spans_to_plain_text(spans)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            paras.iter().any(|p| p.starts_with("In quantum mechanics")),
+            "First word after \\section must not be dropped: {paras:?}"
+        );
+        assert!(
+            paras.iter().any(|p| p.contains("—emdash")),
+            "Multi-byte UTF-8 immediately after \\subsection must not panic or drop text: {paras:?}"
+        );
     }
 }

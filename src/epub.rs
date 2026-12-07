@@ -372,8 +372,85 @@ pub fn parse_epub_bytes(data: &[u8], fallback_title: &str) -> Result<MarkdownDoc
     })
 }
 
+/// Linear-time XML element nesting pre-check so untrusted deeply nested XML cannot
+/// trigger a stack overflow inside `roxmltree::tokenizer::parse_element` / `parse_content`.
+pub(crate) fn xml_nesting_within_limit(xml: &str, max_depth: usize) -> bool {
+    let b = xml.as_bytes();
+    let len = b.len();
+    let mut i = 0usize;
+    let mut depth = 0usize;
+    while i < len {
+        if b[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        if i + 4 <= len && &b[i..i + 4] == b"<!--" {
+            if let Some(end) = xml[i + 4..].find("-->") {
+                i += 4 + end + 3;
+                continue;
+            }
+            return false;
+        }
+        if i + 9 <= len && &b[i..i + 9] == b"<![CDATA[" {
+            if let Some(end) = xml[i + 9..].find("]]>") {
+                i += 9 + end + 3;
+                continue;
+            }
+            return false;
+        }
+        // Scan to matching '>' outside quoted attribute values
+        let tag_start = i + 1;
+        let mut j = tag_start;
+        let mut quote: u8 = 0;
+        while j < len {
+            let c = b[j];
+            if quote != 0 {
+                if c == quote {
+                    quote = 0;
+                }
+            } else if c == b'"' || c == b'\'' {
+                quote = c;
+            } else if c == b'>' {
+                break;
+            }
+            j += 1;
+        }
+        if j >= len {
+            return false;
+        }
+        let inner = &b[tag_start..j];
+        let first = inner.iter().copied().find(|c| !c.is_ascii_whitespace());
+        let last = inner.iter().rev().copied().find(|c| !c.is_ascii_whitespace());
+        match first {
+            Some(b'?') | Some(b'!') => {}
+            Some(b'/') => {
+                depth = depth.saturating_sub(1);
+            }
+            Some(_) => {
+                if last != Some(b'/') {
+                    depth += 1;
+                    if depth > max_depth {
+                        return false;
+                    }
+                }
+            }
+            None => {}
+        }
+        i = j + 1;
+    }
+    true
+}
+
+/// Parses XML with `roxmltree` only after verifying element nesting depth is within safe bounds.
+pub(crate) fn parse_xml_bounded(xml: &str) -> Option<roxmltree::Document<'_>> {
+    if !xml_nesting_within_limit(xml, 96) {
+        return None;
+    }
+    roxmltree::Document::parse(xml).ok()
+}
+
 fn parse_container_opf_path(xml: &str) -> Option<String> {
-    let doc = roxmltree::Document::parse(xml).ok()?;
+    let doc = parse_xml_bounded(xml)?;
     for node in doc.descendants() {
         if node.is_element() && node.tag_name().name().eq_ignore_ascii_case("rootfile") {
             if let Some(fp) = node.attribute("full-path") {
@@ -407,7 +484,7 @@ fn parse_opf_with_roxmltree(
     non_linear_paths: &mut std::collections::HashSet<String>,
 ) -> bool {
     let cleaned = prepare_xml_for_roxmltree(opf_xml);
-    let Ok(doc) = roxmltree::Document::parse(&cleaned) else {
+    let Some(doc) = parse_xml_bounded(&cleaned) else {
         return false;
     };
 
@@ -679,7 +756,7 @@ fn is_standalone_toc_chapter(chap_path: &str, blocks: &[MdBlock], is_non_linear:
 /// Fallback TOC extractor from an HTML TOC page when neither `nav.xhtml` nor `toc.ncx` exists.
 fn extract_toc_from_html_links(html: &str, chap_dir: &str) -> Vec<RawTocNode> {
     let cleaned = prepare_xml_for_roxmltree(html);
-    let Ok(doc) = roxmltree::Document::parse(&cleaned) else {
+    let Some(doc) = parse_xml_bounded(&cleaned) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -750,7 +827,7 @@ fn collect_node_text(node: roxmltree::Node<'_, '_>) -> String {
 
 fn parse_nav_toc_roxmltree(nav_xml: &str, nav_dir: &str) -> Vec<RawTocNode> {
     let cleaned = prepare_xml_for_roxmltree(nav_xml);
-    let Ok(doc) = roxmltree::Document::parse(&cleaned) else {
+    let Some(doc) = parse_xml_bounded(&cleaned) else {
         return Vec::new();
     };
     let mut best_nav: Option<roxmltree::Node<'_, '_>> = None;
@@ -785,7 +862,12 @@ fn parse_nav_toc_roxmltree(nav_xml: &str, nav_dir: &str) -> Vec<RawTocNode> {
     Vec::new()
 }
 
+const MAX_TOC_DEPTH: u8 = 64;
+
 fn parse_nav_ol(ol_node: roxmltree::Node<'_, '_>, nav_dir: &str, level: u8) -> Vec<RawTocNode> {
+    if level >= MAX_TOC_DEPTH {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     for li in ol_node.children() {
         if !li.is_element() || !li.tag_name().name().eq_ignore_ascii_case("li") {
@@ -841,7 +923,7 @@ fn parse_nav_ol(ol_node: roxmltree::Node<'_, '_>, nav_dir: &str, level: u8) -> V
 
 fn parse_ncx_toc_roxmltree(ncx_xml: &str, ncx_dir: &str) -> Vec<RawTocNode> {
     let cleaned = prepare_xml_for_roxmltree(ncx_xml);
-    let Ok(doc) = roxmltree::Document::parse(&cleaned) else {
+    let Some(doc) = parse_xml_bounded(&cleaned) else {
         return Vec::new();
     };
     let Some(nav_map) = doc
@@ -854,6 +936,9 @@ fn parse_ncx_toc_roxmltree(ncx_xml: &str, ncx_dir: &str) -> Vec<RawTocNode> {
 }
 
 fn parse_ncx_children(parent: roxmltree::Node<'_, '_>, ncx_dir: &str, level: u8) -> Vec<RawTocNode> {
+    if level >= MAX_TOC_DEPTH {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     for ch in parent.children() {
         if !ch.is_element() || !ch.tag_name().name().eq_ignore_ascii_case("navPoint") {
@@ -1059,7 +1144,8 @@ fn prepare_xml_for_roxmltree(src: &str) -> String {
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b'&' {
-            if let Some(semi) = s[i..].find(';') {
+            let end_win = (i + 13).min(bytes.len());
+            if let Some(semi) = bytes[i..end_win].iter().position(|&b| b == b';') {
                 if semi > 1 && semi <= 12 {
                     let ent = &s[i + 1..i + semi];
                     let replacement = match ent {
@@ -1161,7 +1247,7 @@ fn parse_xhtml_chapter_roxmltree(
     anchor_blocks: &mut HashMap<(String, String), usize>,
 ) -> bool {
     let cleaned = prepare_xml_for_roxmltree(html);
-    let Ok(doc) = roxmltree::Document::parse(&cleaned) else {
+    let Some(doc) = parse_xml_bounded(&cleaned) else {
         return false;
     };
 
@@ -1217,13 +1303,19 @@ fn parse_xhtml_chapter_roxmltree(
         }
     }
 
+    const MAX_DOM_DEPTH: usize = 64;
+
     fn collect_inline(
         ctx: &mut DomCtx<'_>,
         node: roxmltree::Node<'_, '_>,
         style: &mut HtmlStyle,
         spans: &mut Vec<InlineSpan>,
         anchor_target: usize,
+        depth: usize,
     ) {
+        if depth >= MAX_DOM_DEPTH {
+            return;
+        }
         if node.is_text() {
             if let Some(raw_txt) = node.text() {
                 let collapsed = collapse_ws(raw_txt);
@@ -1251,12 +1343,19 @@ fn parse_xhtml_chapter_roxmltree(
                     .or_else(|| node.attribute("href"));
                 if let Some(src_val) = src {
                     let zip_key = normalize_zip_path(ctx.chap_dir, &percent_decode(src_val));
-                    if let Ok(img_bytes) = ctx.zip.read_file(&zip_key) {
+                    let has_img = if ctx.embedded_images.contains_key(&zip_key) {
+                        true
+                    } else if let Ok(img_bytes) = ctx.zip.read_file(&zip_key) {
+                        ctx.embedded_images.insert(zip_key.clone(), img_bytes);
+                        true
+                    } else {
+                        false
+                    };
+                    if has_img {
                         let alt = node
                             .attribute("alt")
                             .map(|s| s.trim().to_string())
                             .filter(|s| !s.is_empty());
-                        ctx.embedded_images.insert(zip_key.clone(), img_bytes);
                         ctx.blocks.push(MdBlock::Image {
                             path: zip_key,
                             caption: alt,
@@ -1279,7 +1378,7 @@ fn parse_xhtml_chapter_roxmltree(
         }
 
         for ch in node.children() {
-            collect_inline(ctx, ch, style, spans, anchor_target);
+            collect_inline(ctx, ch, style, spans, anchor_target, depth + 1);
         }
 
         match tag.as_str() {
@@ -1292,7 +1391,15 @@ fn parse_xhtml_chapter_roxmltree(
         }
     }
 
-    fn parse_list(ctx: &mut DomCtx<'_>, list_node: roxmltree::Node<'_, '_>, ordered: bool) -> Option<MdBlock> {
+    fn parse_list(
+        ctx: &mut DomCtx<'_>,
+        list_node: roxmltree::Node<'_, '_>,
+        ordered: bool,
+        depth: usize,
+    ) -> Option<MdBlock> {
+        if depth >= MAX_DOM_DEPTH {
+            return None;
+        }
         let mut items = Vec::new();
         for ch in list_node.children() {
             if !ch.is_element() || !ch.tag_name().name().eq_ignore_ascii_case("li") {
@@ -1308,11 +1415,11 @@ fn parse_xhtml_chapter_roxmltree(
                         || sub.tag_name().name().eq_ignore_ascii_case("ol"))
                 {
                     let sub_ord = sub.tag_name().name().eq_ignore_ascii_case("ol");
-                    if let Some(sl) = parse_list(ctx, sub, sub_ord) {
+                    if let Some(sl) = parse_list(ctx, sub, sub_ord, depth + 1) {
                         sublists.push(sl);
                     }
                 } else {
-                    collect_inline(ctx, sub, &mut style, &mut spans, anchor_target);
+                    collect_inline(ctx, sub, &mut style, &mut spans, anchor_target, depth + 1);
                 }
             }
             style.flush_link(&mut spans);
@@ -1335,7 +1442,7 @@ fn parse_xhtml_chapter_roxmltree(
         }
     }
 
-    fn parse_table(ctx: &mut DomCtx<'_>, tbl_node: roxmltree::Node<'_, '_>) -> Option<MdBlock> {
+    fn parse_table(ctx: &mut DomCtx<'_>, tbl_node: roxmltree::Node<'_, '_>, depth: usize) -> Option<MdBlock> {
         let mut headers: Vec<Vec<InlineSpan>> = Vec::new();
         let mut rows: Vec<Vec<Vec<InlineSpan>>> = Vec::new();
         let anchor_target = ctx.blocks.len();
@@ -1357,7 +1464,7 @@ fn parse_xhtml_chapter_roxmltree(
                     let mut spans = Vec::new();
                     let mut style = HtmlStyle::default();
                     for ch in cell.children() {
-                        collect_inline(ctx, ch, &mut style, &mut spans, anchor_target);
+                        collect_inline(ctx, ch, &mut style, &mut spans, anchor_target, depth + 1);
                     }
                     style.flush_link(&mut spans);
                     row_cells.push(spans);
@@ -1381,13 +1488,16 @@ fn parse_xhtml_chapter_roxmltree(
             .len()
             .max(rows.iter().map(|r| r.len()).max().unwrap_or(0));
         Some(MdBlock::Table {
-            alignments: vec![MdAlign::Left; ncols],
+            alignments: vec![MdAlign::None; ncols],
             headers,
             rows,
         })
     }
 
-    fn walk_node(ctx: &mut DomCtx<'_>, node: roxmltree::Node<'_, '_>) {
+    fn walk_node(ctx: &mut DomCtx<'_>, node: roxmltree::Node<'_, '_>, depth: usize) {
+        if depth >= MAX_DOM_DEPTH {
+            return;
+        }
         if node.is_text() {
             if let Some(txt) = node.text() {
                 let collapsed = collapse_ws(txt);
@@ -1434,7 +1544,7 @@ fn parse_xhtml_chapter_roxmltree(
                 let mut spans = Vec::new();
                 let mut style = HtmlStyle::default();
                 for ch in node.children() {
-                    collect_inline(ctx, ch, &mut style, &mut spans, b_idx_here);
+                    collect_inline(ctx, ch, &mut style, &mut spans, b_idx_here, depth + 1);
                 }
                 style.flush_link(&mut spans);
                 let title: String = spans.iter().map(|s| s.as_plain_text()).collect();
@@ -1459,7 +1569,7 @@ fn parse_xhtml_chapter_roxmltree(
                 let mut spans = Vec::new();
                 let mut style = HtmlStyle::default();
                 for ch in node.children() {
-                    collect_inline(ctx, ch, &mut style, &mut spans, b_idx_here);
+                    collect_inline(ctx, ch, &mut style, &mut spans, b_idx_here, depth + 1);
                 }
                 style.flush_link(&mut spans);
                 if spans.iter().any(|s| !s.as_plain_text().trim().is_empty()) {
@@ -1476,7 +1586,7 @@ fn parse_xhtml_chapter_roxmltree(
                 if has_nested_blocks {
                     let prev_len = ctx.blocks.len();
                     for ch in node.children() {
-                        walk_node(ctx, ch);
+                        walk_node(ctx, ch, depth + 1);
                     }
                     if ctx.blocks.len() > prev_len {
                         inner_blocks = ctx.blocks.drain(prev_len..).collect();
@@ -1485,7 +1595,7 @@ fn parse_xhtml_chapter_roxmltree(
                     let mut spans = Vec::new();
                     let mut style = HtmlStyle::default();
                     for ch in node.children() {
-                        collect_inline(ctx, ch, &mut style, &mut spans, b_idx_here);
+                        collect_inline(ctx, ch, &mut style, &mut spans, b_idx_here, depth + 1);
                     }
                     style.flush_link(&mut spans);
                     if spans.iter().any(|s| !s.as_plain_text().trim().is_empty()) {
@@ -1507,12 +1617,12 @@ fn parse_xhtml_chapter_roxmltree(
             }
             "ul" | "ol" => {
                 let ordered = tag == "ol";
-                if let Some(list_blk) = parse_list(ctx, node, ordered) {
+                if let Some(list_blk) = parse_list(ctx, node, ordered, depth + 1) {
                     ctx.blocks.push(list_blk);
                 }
             }
             "table" => {
-                if let Some(tbl_blk) = parse_table(ctx, node) {
+                if let Some(tbl_blk) = parse_table(ctx, node, depth + 1) {
                     ctx.blocks.push(tbl_blk);
                 }
             }
@@ -1523,12 +1633,19 @@ fn parse_xhtml_chapter_roxmltree(
                     .or_else(|| node.attribute("href"));
                 if let Some(src_val) = src {
                     let zip_key = normalize_zip_path(ctx.chap_dir, &percent_decode(src_val));
-                    if let Ok(img_bytes) = ctx.zip.read_file(&zip_key) {
+                    let has_img = if ctx.embedded_images.contains_key(&zip_key) {
+                        true
+                    } else if let Ok(img_bytes) = ctx.zip.read_file(&zip_key) {
+                        ctx.embedded_images.insert(zip_key.clone(), img_bytes);
+                        true
+                    } else {
+                        false
+                    };
+                    if has_img {
                         let alt = node
                             .attribute("alt")
                             .map(|s| s.trim().to_string())
                             .filter(|s| !s.is_empty());
-                        ctx.embedded_images.insert(zip_key.clone(), img_bytes);
                         ctx.blocks.push(MdBlock::Image {
                             path: zip_key,
                             caption: alt,
@@ -1542,13 +1659,13 @@ fn parse_xhtml_chapter_roxmltree(
                     .any(|c| c.is_element() && is_block_elem(c.tag_name().name()));
                 if has_child_blocks {
                     for ch in node.children() {
-                        walk_node(ctx, ch);
+                        walk_node(ctx, ch, depth + 1);
                     }
                 } else {
                     let mut spans = Vec::new();
                     let mut style = HtmlStyle::default();
                     for ch in node.children() {
-                        collect_inline(ctx, ch, &mut style, &mut spans, b_idx_here);
+                        collect_inline(ctx, ch, &mut style, &mut spans, b_idx_here, depth + 1);
                     }
                     style.flush_link(&mut spans);
                     if spans.iter().any(|s| !s.as_plain_text().trim().is_empty()) {
@@ -1558,7 +1675,7 @@ fn parse_xhtml_chapter_roxmltree(
             }
             _ => {
                 for ch in node.children() {
-                    walk_node(ctx, ch);
+                    walk_node(ctx, ch, depth + 1);
                 }
             }
         }
@@ -1574,7 +1691,7 @@ fn parse_xhtml_chapter_roxmltree(
         anchor_blocks,
     };
     for ch in body.children() {
-        walk_node(&mut ctx, ch);
+        walk_node(&mut ctx, ch, 0);
     }
     true
 }
@@ -1599,6 +1716,8 @@ fn iter_tags(xml: &str) -> Vec<RawTag> {
                 if let Some(end) = xml[i + 4..].find("-->") {
                     i += 4 + end + 3;
                     continue;
+                } else {
+                    break;
                 }
             }
             if let Some(rel_end) = xml[i + 1..].find('>') {
@@ -1623,6 +1742,8 @@ fn iter_tags(xml: &str) -> Vec<RawTag> {
                 }
                 i += 1 + rel_end + 1;
                 continue;
+            } else {
+                break;
             }
         }
         i += 1;
@@ -1673,33 +1794,37 @@ fn extract_tag_text(xml: &str, tag_name: &str) -> Option<String> {
 }
 
 fn collect_nav_labels(nav_xml: &str, nav_dir: &str, out: &mut HashMap<String, String>) {
+    let lower = nav_xml.to_ascii_lowercase();
     let bytes = nav_xml.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b'<' {
-            if let Some(rel_end) = nav_xml[i..].find('>') {
-                let tag = &nav_xml[i + 1..i + rel_end];
-                if tag.trim_start().to_ascii_lowercase().starts_with('a')
-                    && tag.trim_start().as_bytes().get(1).is_some_and(|b| b.is_ascii_whitespace())
-                {
-                    if let Some(href) = get_attr(tag, "href") {
-                        let text_start = i + rel_end + 1;
-                        if let Some(close_rel) = nav_xml[text_start..].to_ascii_lowercase().find("</a>") {
-                            let label = strip_all_tags(&nav_xml[text_start..text_start + close_rel]);
-                            let clean_href = href.split('#').next().unwrap_or(&href);
-                            let key = normalize_zip_path(nav_dir, &percent_decode(clean_href));
-                            let lbl = decode_html_entities(label.trim());
-                            if !key.is_empty() && !lbl.is_empty() {
-                                out.entry(key).or_insert(lbl);
-                            }
-                            i = text_start + close_rel + 4;
-                            continue;
-                        }
+            let Some(rel_end) = nav_xml[i..].find('>') else {
+                break;
+            };
+            let tag = &nav_xml[i + 1..i + rel_end];
+            let trimmed_tag = tag.trim_start();
+            if trimmed_tag.as_bytes().first().is_some_and(|&b| b == b'a' || b == b'A')
+                && trimmed_tag.as_bytes().get(1).is_some_and(|b| b.is_ascii_whitespace())
+            {
+                if let Some(href) = get_attr(tag, "href") {
+                    let text_start = i + rel_end + 1;
+                    let Some(close_rel) = lower[text_start..].find("</a>") else {
+                        break;
+                    };
+                    let label = strip_all_tags(&nav_xml[text_start..text_start + close_rel]);
+                    let clean_href = href.split('#').next().unwrap_or(&href);
+                    let key = normalize_zip_path(nav_dir, &percent_decode(clean_href));
+                    let lbl = decode_html_entities(label.trim());
+                    if !key.is_empty() && !lbl.is_empty() {
+                        out.entry(key).or_insert(lbl);
                     }
+                    i = text_start + close_rel + 4;
+                    continue;
                 }
-                i += rel_end + 1;
-                continue;
             }
+            i += rel_end + 1;
+            continue;
         }
         i += 1;
     }
@@ -1901,6 +2026,8 @@ fn parse_xhtml_chapter(
                 if let Some(end) = html[i + 4..].find("-->") {
                     i += 4 + end + 3;
                     continue;
+                } else {
+                    break;
                 }
             }
             let Some(rel_end) = html[i + 1..].find('>') else {
@@ -2138,8 +2265,9 @@ fn decode_html_entities(s: &str) -> String {
     let bytes = s.as_bytes();
     while i < bytes.len() {
         if bytes[i] == b'&' {
-            if let Some(semi) = s[i..].find(';') {
-                if semi <= 12 {
+            let end_win = (i + 13).min(bytes.len());
+            if let Some(semi) = bytes[i..end_win].iter().position(|&b| b == b';') {
+                if semi > 1 && semi <= 12 {
                     let ent = &s[i + 1..i + semi];
                     let rep: Option<char> = match ent {
                         "amp" => Some('&'),
@@ -2601,5 +2729,52 @@ mod tests {
             matches!(doc.blocks[toc[2].block_idx - 1], MdBlock::PageBreak),
             "Chapter 3 must start after an explicit PageBreak"
         );
+    }
+
+    #[test]
+    fn test_epub_dos_deep_nesting_and_entity_scan() {
+        // 1. O(N^2) regression guard: 50,000 bare '&' without ';' must finish in milliseconds.
+        let payload = "&".repeat(50_000);
+        let start = std::time::Instant::now();
+        let cleaned = prepare_xml_for_roxmltree(&payload);
+        assert_eq!(cleaned.len(), 50_000);
+        let decoded = decode_html_entities(&payload);
+        assert_eq!(decoded.len(), 50_000);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "Entity scanning regressed to super-linear time: {:?}",
+            start.elapsed()
+        );
+
+        // 2. Stack-overflow regression guard: 400 nested <div> tags must not abort.
+        let mut deep_html = String::from("<html xmlns=\"http://www.w3.org/1999/xhtml\"><body>");
+        for _ in 0..400 {
+            deep_html.push_str("<div>");
+        }
+        deep_html.push_str("<p>Deep text</p>");
+        for _ in 0..400 {
+            deep_html.push_str("</div>");
+        }
+        deep_html.push_str("</body></html>");
+
+        let mut zw = ZipWriter::new();
+        zw.add_stored("mimetype", b"application/epub+zip");
+        zw.add_deflated(
+            "META-INF/container.xml",
+            br#"<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+            </container>"#,
+        );
+        zw.add_deflated(
+            "OEBPS/content.opf",
+            br#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Deep</dc:title></metadata>
+                <manifest><item id="c1" href="deep.xhtml" media-type="application/xhtml+xml"/></manifest>
+                <spine><itemref idref="c1"/></spine>
+            </package>"#,
+        );
+        zw.add_deflated("OEBPS/deep.xhtml", deep_html.as_bytes());
+        let doc = parse_epub_bytes(&zw.finish(), "Deep").expect("deep EPUB must parse safely");
+        assert_eq!(doc.title, "Deep");
     }
 }

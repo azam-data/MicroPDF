@@ -3288,7 +3288,7 @@ mod tests {
         let mut dims_cache = HashMap::new();
         let embedded = HashMap::new();
         let (blocks, _) = layout_blocks(
-            &ast, 280.0, 16.0, 1.0, 0.0, &mut links, &mut code_blocks, &mut dims_cache, &embedded, true, None, opts, None,
+            &ast, 280.0, 16.0, 1.0, 0.0, &mut links, &mut code_blocks, &mut dims_cache, &embedded, None, true, None, opts, None,
         );
         let total_p2_lines = match &blocks[1] {
             LaidOutBlock::Paragraph { lines, .. } => lines.len(),
@@ -3425,7 +3425,7 @@ mod tests {
         let mut dims_cache = HashMap::new();
         let embedded = HashMap::new();
         let (blocks, _) = layout_blocks(
-            &ast, 400.0, 16.0, 1.0, 0.0, &mut links, &mut code_blocks, &mut dims_cache, &embedded, true, None, opts, None,
+            &ast, 400.0, 16.0, 1.0, 0.0, &mut links, &mut code_blocks, &mut dims_cache, &embedded, None, true, None, opts, None,
         );
         let pages = paginate_book_pages(&blocks, 900.0, false);
         assert_eq!(pages.len(), 2, "Two chapters separated by PageBreak must produce 2 separate pages");
@@ -3868,8 +3868,8 @@ By probing image headers during layout and decoding visible figures into a bound
         let mut cb1 = Vec::new();
         let mut d1 = HashMap::new();
         let emb = HashMap::new();
-        let (b_base, h_base) = layout_blocks(&ast, 300.0, 15.0, 1.0, 0.0, &mut l1, &mut cb1, &mut d1, &emb, false, None, base_opts, None);
-        let (_, h_wide) = layout_blocks(&ast, 300.0, 15.0, 1.0, 0.0, &mut l1, &mut cb1, &mut d1, &emb, false, None, wide_opts, None);
+        let (b_base, h_base) = layout_blocks(&ast, 300.0, 15.0, 1.0, 0.0, &mut l1, &mut cb1, &mut d1, &emb, None, false, None, base_opts, None);
+        let (_, h_wide) = layout_blocks(&ast, 300.0, 15.0, 1.0, 0.0, &mut l1, &mut cb1, &mut d1, &emb, None, false, None, wide_opts, None);
         assert!(matches!(b_base[0], LaidOutBlock::Paragraph { .. }));
         assert!(h_wide > h_base + 10.0, "Larger line/para spacing must increase total height");
 

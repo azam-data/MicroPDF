@@ -134,7 +134,7 @@ fn trim_leading_zeros(digits: &[u8]) -> &[u8] {
 
 fn parse_comic_info_xml(xml: &str) -> Option<ComicInfo> {
     let clean = xml.strip_prefix('\u{FEFF}').unwrap_or(xml);
-    let doc = roxmltree::Document::parse(clean).ok()?;
+    let doc = crate::epub::parse_xml_bounded(clean)?;
     let mut info = ComicInfo::default();
     let mut saw_any = false;
 

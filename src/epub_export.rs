@@ -20,12 +20,27 @@ struct EpubChapter {
 }
 
 pub fn export_markdown_doc_to_epub(doc: &MarkdownDoc, out_path: &Path) -> Result<()> {
-    let bytes = export_markdown_doc_to_epub_bytes(doc);
+    export_markdown_doc_to_epub_with_base(doc, None, out_path)
+}
+
+pub fn export_markdown_doc_to_epub_with_base(
+    doc: &MarkdownDoc,
+    base_dir: Option<&Path>,
+    out_path: &Path,
+) -> Result<()> {
+    let bytes = export_markdown_doc_to_epub_bytes_with_base(doc, base_dir);
     std::fs::write(out_path, &bytes)?;
     Ok(())
 }
 
 pub fn export_markdown_doc_to_epub_bytes(doc: &MarkdownDoc) -> Vec<u8> {
+    export_markdown_doc_to_epub_bytes_with_base(doc, None)
+}
+
+pub fn export_markdown_doc_to_epub_bytes_with_base(
+    doc: &MarkdownDoc,
+    base_dir: Option<&Path>,
+) -> Vec<u8> {
     let mut zw = ZipWriter::new();
     // EPUB spec requires `mimetype` as the first, uncompressed entry
     zw.add_stored("mimetype", b"application/epub+zip");
@@ -92,6 +107,7 @@ hr { border: none; border-top: 1px solid #d1d5db; margin: 1.2em 0; }
             render_block_xhtml(
                 blk,
                 doc,
+                base_dir,
                 &mut body,
                 &mut img_seen,
                 &mut img_manifest,
@@ -205,6 +221,7 @@ hr { border: none; border-top: 1px solid #d1d5db; margin: 1.2em 0; }
 fn render_block_xhtml(
     blk: &MdBlock,
     doc: &MarkdownDoc,
+    base_dir: Option<&Path>,
     out: &mut String,
     img_seen: &mut HashMap<String, String>,
     img_manifest: &mut Vec<(String, String, String)>,
@@ -224,7 +241,7 @@ fn render_block_xhtml(
         MdBlock::Blockquote(inner) => {
             out.push_str("<blockquote>\n");
             for b in inner {
-                render_block_xhtml(b, doc, out, img_seen, img_manifest, zw);
+                render_block_xhtml(b, doc, base_dir, out, img_seen, img_manifest, zw);
             }
             out.push_str("</blockquote>\n");
         }
@@ -232,7 +249,7 @@ fn render_block_xhtml(
             let tag = if *ordered { "ol" } else { "ul" };
             out.push_str(&format!("<{tag}>\n"));
             for it in items {
-                render_list_item_xhtml(it, doc, out, img_seen, img_manifest, zw);
+                render_list_item_xhtml(it, doc, base_dir, out, img_seen, img_manifest, zw);
             }
             out.push_str(&format!("</{tag}>\n"));
         }
@@ -266,7 +283,17 @@ fn render_block_xhtml(
                 .embedded_images
                 .get(path)
                 .cloned()
-                .or_else(|| std::fs::read(path).ok())
+                .or_else(|| {
+                    let safe = crate::markdown::resolve_safe_local_image_path(path, base_dir)?;
+                    // Verify file header is actually a supported image before reading/embedding
+                    let _ = image::ImageReader::open(&safe)
+                        .ok()?
+                        .with_guessed_format()
+                        .ok()?
+                        .into_dimensions()
+                        .ok()?;
+                    std::fs::read(&safe).ok()
+                })
             {
                 let ext = Path::new(path)
                     .extension()
@@ -305,6 +332,7 @@ fn render_block_xhtml(
 fn render_list_item_xhtml(
     it: &MdListItem,
     doc: &MarkdownDoc,
+    base_dir: Option<&Path>,
     out: &mut String,
     img_seen: &mut HashMap<String, String>,
     img_manifest: &mut Vec<(String, String, String)>,
@@ -316,7 +344,7 @@ fn render_list_item_xhtml(
     }
     out.push_str(&render_spans_xhtml(&it.spans));
     for sub in &it.sublists {
-        render_block_xhtml(sub, doc, out, img_seen, img_manifest, zw);
+        render_block_xhtml(sub, doc, base_dir, out, img_seen, img_manifest, zw);
     }
     out.push_str("</li>\n");
 }
