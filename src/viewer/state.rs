@@ -2408,6 +2408,8 @@ pub struct PdfViewerApp<'a> {
     pub(super) next_tab_id: u64,
     pub(super) session_dirty_at: Option<Instant>,
     pub(super) config_fallback_notice_shown: bool,
+    pub(super) last_window_title: std::cell::RefCell<String>,
+    pub(super) last_hover_probe_pos: (f64, f64),
     /// Declared in strict drop order: `surface` drops first, then `context`, then `window`.
     pub(super) surface: Option<Surface<Rc<Window>, Rc<Window>>>,
     pub(super) context: Option<SoftContext<Rc<Window>>>,
@@ -2819,6 +2821,8 @@ impl<'a> PdfViewerApp<'a> {
             next_tab_id: 1,
             session_dirty_at: None,
             config_fallback_notice_shown: false,
+            last_window_title: std::cell::RefCell::new(String::new()),
+            last_hover_probe_pos: (-1e9, -1e9),
             surface: None,
             context: None,
             window: None,
@@ -4701,7 +4705,11 @@ impl<'a> PdfViewerApp<'a> {
             format!("{dirty}{filename} — MicroPDF")
         };
 
-        window.set_title(&title);
+        let mut last = self.last_window_title.borrow_mut();
+        if *last != title {
+            window.set_title(&title);
+            *last = title;
+        }
     }
 
     pub(super) fn request_redraw(&self) {

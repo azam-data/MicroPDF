@@ -508,56 +508,6 @@ fn snap_size_q4(size_px: f32) -> (u16, f32) {
     (q4, (q4 as f32) / 4.0)
 }
 
-fn with_cached_glyph_styled<R>(
-    ch: char,
-    style: TextStyle,
-    f: impl FnOnce(&CachedGlyph) -> R,
-) -> R {
-    let (size_q4, snapped_px) = snap_size_q4(style.size_px);
-    let key = GlyphKey {
-        ch,
-        size_q4,
-        family: style.family,
-        bold: style.bold,
-        italic: style.italic,
-    };
-    let bank = font_bank();
-    let mut cache = bank.cache.lock().unwrap_or_else(|e| e.into_inner());
-    if !cache.entries.contains_key(&key) {
-        let glyph = rasterize_glyph_styled(ch, snapped_px, style);
-        let bytes = glyph.alpha.len()
-            + std::mem::size_of::<CachedGlyph>()
-            + std::mem::size_of::<GlyphKey>()
-            + 16;
-        if cache.total_bytes + bytes > MAX_GLYPH_CACHE_BYTES {
-            cache.entries.clear();
-            cache.total_bytes = 0;
-        }
-        cache.total_bytes += bytes;
-        cache.entries.insert(key, glyph);
-    }
-    f(&cache.entries[&key])
-}
-
-fn kern_pair_for_style(style: TextStyle, scale: PxScale, prev_gid: u16, cur_gid: u16) -> f32 {
-    if prev_gid == 0 || cur_gid == 0 {
-        return 0.0;
-    }
-    let g1 = GlyphId(prev_gid);
-    let g2 = GlyphId(cur_gid);
-    if style.family == FontFamily::CustomOs {
-        if let Ok(guard) = font_bank().custom_os.lock() {
-            if let Some(ref custom_font) = guard.font {
-                return custom_font.as_scaled(scale).kern(g1, g2);
-            }
-        }
-    }
-    let (primary, _) = resolve_builtin_font(style.family, style.bold, style.italic);
-    primary
-        .map(|f| f.as_scaled(scale).kern(g1, g2))
-        .unwrap_or(0.0)
-}
-
 #[cfg(test)]
 pub fn glyph_cache_bytes() -> usize {
     font_bank()
@@ -740,69 +690,99 @@ pub fn draw_text_styled_clipped(
             );
         }
     }
-    let sr = (color >> 16) & 0xFF;
-    let sg = (color >> 8) & 0xFF;
-    let sb = color & 0xFF;
     let clip_right = max_x.min(buf_w as i32);
-    let (_, snapped_px) = snap_size_q4(style.size_px);
+    let (size_q4, snapped_px) = snap_size_q4(style.size_px);
     let scale = PxScale::from(snapped_px);
     let mut pen_x = x as f32;
     let mut prev_gid: Option<u16> = None;
+
+    let bank = font_bank();
+    let custom_guard = if style.family == FontFamily::CustomOs {
+        bank.custom_os.lock().ok()
+    } else {
+        None
+    };
+    let builtin_primary = if custom_guard.as_ref().and_then(|g| g.font.as_ref()).is_none() {
+        resolve_builtin_font(style.family, style.bold, style.italic).0
+    } else {
+        None
+    };
+    let mut cache = bank.cache.lock().unwrap_or_else(|e| e.into_inner());
 
     for ch in text.chars() {
         if pen_x.floor() as i32 >= clip_right {
             break;
         }
-        let (gid, from_primary) =
-            with_cached_glyph_styled(ch, style, |g| (g.gid, g.from_primary));
-        if from_primary {
-            if let Some(pg) = prev_gid {
-                pen_x += kern_pair_for_style(style, scale, pg, gid);
+        let key = GlyphKey {
+            ch,
+            size_q4,
+            family: style.family,
+            bold: style.bold,
+            italic: style.italic,
+        };
+        if !cache.entries.contains_key(&key) {
+            // Drop cache lock while rasterizing so OS fallback font I/O never stalls cache waiters.
+            drop(cache);
+            let glyph = rasterize_glyph_styled(ch, snapped_px, style);
+            let bytes = glyph.alpha.len()
+                + std::mem::size_of::<CachedGlyph>()
+                + std::mem::size_of::<GlyphKey>()
+                + 16;
+            cache = bank.cache.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.total_bytes + bytes > MAX_GLYPH_CACHE_BYTES {
+                cache.entries.clear();
+                cache.total_bytes = 0;
             }
-            prev_gid = Some(gid);
+            cache.total_bytes += bytes;
+            cache.entries.insert(key, glyph);
+        }
+        let g = &cache.entries[&key];
+        if g.from_primary {
+            if let Some(pg) = prev_gid {
+                if pg != 0 && g.gid != 0 {
+                    let g1 = GlyphId(pg);
+                    let g2 = GlyphId(g.gid);
+                    if let Some(ref custom_font) = custom_guard.as_ref().and_then(|cg| cg.font.as_ref()) {
+                        pen_x += custom_font.as_scaled(scale).kern(g1, g2);
+                    } else if let Some(f) = builtin_primary {
+                        pen_x += f.as_scaled(scale).kern(g1, g2);
+                    }
+                }
+            }
+            prev_gid = Some(g.gid);
         } else {
             prev_gid = None;
         }
         if pen_x.floor() as i32 >= clip_right {
             break;
         }
-        with_cached_glyph_styled(ch, style, |g| {
-            let gx0 = pen_x.round() as i32 + g.left;
-            let gy0 = y_top + g.top;
-            for row in 0..g.height {
-                let py = gy0 + row as i32;
-                if py < 0 || py >= buf_h as i32 {
-                    continue;
-                }
-                let dst_row = (py as u32 * buf_w) as usize;
-                let src_row = (row * g.width) as usize;
-                for col in 0..g.width {
-                    let px = gx0 + col as i32;
-                    if px < 0 || px >= clip_right {
-                        continue;
-                    }
-                    let a = g.alpha[src_row + col as usize] as u32;
+
+        let gx0 = pen_x.round() as i32 + g.left;
+        let gy0 = y_top + g.top;
+        let row_start = (-gy0).max(0) as usize;
+        let row_end = (buf_h as i32 - gy0).clamp(0, g.height as i32) as usize;
+        let col_start = (-gx0).max(0) as usize;
+        let col_end = (clip_right - gx0).clamp(0, g.width as i32) as usize;
+        if row_start < row_end && col_start < col_end {
+            let gw = g.width as usize;
+            for row in row_start..row_end {
+                let dst_row = ((gy0 + row as i32) as u32 * buf_w) as usize;
+                let src_row = row * gw;
+                for col in col_start..col_end {
+                    let a = g.alpha[src_row + col] as u32;
                     if a == 0 {
                         continue;
                     }
-                    let idx = dst_row + px as usize;
+                    let idx = dst_row + (gx0 + col as i32) as usize;
                     if a == 255 {
                         buffer[idx] = color;
                     } else {
-                        let dst = buffer[idx];
-                        let dr = (dst >> 16) & 0xFF;
-                        let dg = (dst >> 8) & 0xFF;
-                        let db = dst & 0xFF;
-                        let inv = 255 - a;
-                        let out_r = (sr * a + dr * inv + 127) / 255;
-                        let out_g = (sg * a + dg * inv + 127) / 255;
-                        let out_b = (sb * a + db * inv + 127) / 255;
-                        buffer[idx] = (out_r << 16) | (out_g << 8) | out_b;
+                        buffer[idx] = blend_pixel(buffer[idx], color, a);
                     }
                 }
             }
-            pen_x += g.advance;
-        });
+        }
+        pen_x += g.advance;
     }
     pen_x.round() as i32
 }

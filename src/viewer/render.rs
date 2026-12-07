@@ -543,6 +543,40 @@ impl<'a> PdfViewerApp<'a> {
             let max_screen_x = viewport_w as f32;
             let center_x = min_screen_x + (content_w as f32) * 0.5;
 
+            let estimate_page_dims = |app: &Self, p: u16| -> (u32, u32) {
+                if let Some(c) = app.continuous_page_cache.get(&p) {
+                    if c.view_mode == layout_mode
+                        && c.zoom_bits == zoom_bits
+                        && c.viewport_width == content_w
+                        && c.viewport_height == content_h
+                    {
+                        return (c.bitmap_width, c.bitmap_height);
+                    }
+                }
+                let Some(doc) = app.doc.as_ref() else {
+                    return (avail_w.round().max(1.0) as u32, avail_h.round().max(1.0) as u32);
+                };
+                let Ok(page) = doc.pages().get(p) else {
+                    return (avail_w.round().max(1.0) as u32, avail_h.round().max(1.0) as u32);
+                };
+                let pw = page.width().value.max(1.0);
+                let ph = page.height().value.max(1.0);
+                let base_scale = match layout_mode {
+                    ViewMode::FitWidth | ViewMode::FitTextWidth => avail_w / pw,
+                    _ => (avail_w / pw).min(avail_h / ph),
+                };
+                let scale = (base_scale * app.view.zoom_level).max(0.05);
+                let mut tw = (pw * scale).round().max(1.0);
+                let mut th = (ph * scale).round().max(1.0);
+                let cap = 4096.0f32;
+                if tw > cap || th > cap {
+                    let s = (cap / tw).min(cap / th);
+                    tw = (tw * s).round().max(1.0);
+                    th = (th * s).round().max(1.0);
+                }
+                (tw as u32, th as u32)
+            };
+
             let ensure_page_cached = |app: &mut Self, p: u16| -> Result<(u32, u32)> {
                 let need = app.continuous_page_cache.get(&p).map_or(true, |c| {
                     c.view_mode != layout_mode
@@ -608,7 +642,7 @@ impl<'a> PdfViewerApp<'a> {
             if scroll_mode == ScrollMode::ContinuousHorizontal {
                 // Continuous Horizontal "Book Ribbon" Scroll: pages flow smoothly left-to-right!
                 for _ in 0..total {
-                    let (cur_w_u32, _) = ensure_page_cached(self, self.view.current_page_index)?;
+                    let (cur_w_u32, _) = estimate_page_dims(self, self.view.current_page_index);
                     let cur_w = cur_w_u32 as f32;
                     let cur_left = min_screen_x + (PAGE_MARGIN_PX as f32) - self.view.scroll_x;
                     let cur_right = cur_left + cur_w;
@@ -618,7 +652,7 @@ impl<'a> PdfViewerApp<'a> {
                         self.cached_char_boxes = None;
                     } else if center_x < cur_left - gap * 0.5 && self.view.current_page_index > 0 {
                         let prev_idx = self.view.current_page_index - 1;
-                        let (prev_w_u32, _) = ensure_page_cached(self, prev_idx)?;
+                        let (prev_w_u32, _) = estimate_page_dims(self, prev_idx);
                         self.view.current_page_index = prev_idx;
                         self.view.scroll_x += (prev_w_u32 as f32) + gap;
                         self.cached_char_boxes = None;
@@ -690,6 +724,16 @@ impl<'a> PdfViewerApp<'a> {
                 let row_start = (self.view.current_page_index / step) * step;
                 self.view.current_page_index = row_start;
 
+                let estimate_row_height = |app: &Self, rs: u16| -> u32 {
+                    let (_, h0) = estimate_page_dims(app, rs);
+                    let h1 = if rs + 1 < total {
+                        estimate_page_dims(app, rs + 1).1
+                    } else {
+                        0
+                    };
+                    h0.max(h1)
+                };
+
                 let row_height = |app: &mut Self, rs: u16| -> Result<u32> {
                     let (_, h0) = ensure_page_cached(app, rs)?;
                     let h1 = if rs + 1 < total {
@@ -701,7 +745,7 @@ impl<'a> PdfViewerApp<'a> {
                 };
 
                 for _ in 0..((total + 1) / 2) {
-                    let cur_h = row_height(self, self.view.current_page_index)? as f32;
+                    let cur_h = estimate_row_height(self, self.view.current_page_index) as f32;
                     let cur_top = min_screen_y + (PAGE_MARGIN_PX as f32) - self.view.scroll_y;
                     let cur_bottom = cur_top + cur_h;
                     if center_y > cur_bottom + gap * 0.5 && self.view.current_page_index + step < total {
@@ -710,7 +754,7 @@ impl<'a> PdfViewerApp<'a> {
                         self.cached_char_boxes = None;
                     } else if center_y < cur_top - gap * 0.5 && self.view.current_page_index >= step {
                         let prev_rs = self.view.current_page_index - step;
-                        let prev_h = row_height(self, prev_rs)? as f32;
+                        let prev_h = estimate_row_height(self, prev_rs) as f32;
                         self.view.current_page_index = prev_rs;
                         self.view.scroll_y += prev_h + gap;
                         self.cached_char_boxes = None;
@@ -787,7 +831,7 @@ impl<'a> PdfViewerApp<'a> {
             } else {
                 // Continuous Vertical Single-Column (FitPage, FitWidth, FitTextWidth)
                 for _ in 0..total {
-                    let (_, cur_h_u32) = ensure_page_cached(self, self.view.current_page_index)?;
+                    let (_, cur_h_u32) = estimate_page_dims(self, self.view.current_page_index);
                     let cur_h = cur_h_u32 as f32;
                     let cur_top = min_screen_y + (PAGE_MARGIN_PX as f32) - self.view.scroll_y;
                     let cur_bottom = cur_top + cur_h;
@@ -798,7 +842,7 @@ impl<'a> PdfViewerApp<'a> {
                         self.cached_char_boxes = None;
                     } else if center_y < cur_top - gap * 0.5 && self.view.current_page_index > 0 {
                         let prev_idx = self.view.current_page_index - 1;
-                        let (_, prev_h_u32) = ensure_page_cached(self, prev_idx)?;
+                        let (_, prev_h_u32) = estimate_page_dims(self, prev_idx);
                         self.view.current_page_index = prev_idx;
                         self.view.scroll_y += (prev_h_u32 as f32) + gap;
                         self.cached_char_boxes = None;

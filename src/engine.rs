@@ -5649,6 +5649,8 @@ impl PdfEngine {
     }
 
     /// Convenience wrapper inspecting the active in-memory `PdfDocument`.
+    /// For PDFs larger than 16 MB, queries PDFium metadata directly to avoid
+    /// a multi-hundred-MB `save_to_bytes()` + `lopdf` parse RAM spike.
     pub fn inspect_document_properties(
         doc: &PdfDocument,
         path: &Path,
@@ -5665,6 +5667,64 @@ impl PdfEngine {
             .get(current_page_idx.min(page_count.saturating_sub(1)))
             .map(|p| (p.width().value, p.height().value))
             .unwrap_or((595.28, 841.89));
+        let disk_size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        const LOPDF_INSPECT_LIMIT_BYTES: u64 = 16 * 1024 * 1024;
+        if disk_size > LOPDF_INSPECT_LIMIT_BYTES {
+            let meta = doc.metadata();
+            let read_tag = |tag: PdfDocumentMetadataTagType| -> String {
+                meta.get(tag)
+                    .map(|t| t.value().trim().to_string())
+                    .unwrap_or_default()
+            };
+            let title = read_tag(PdfDocumentMetadataTagType::Title);
+            let author = read_tag(PdfDocumentMetadataTagType::Author);
+            let subject = read_tag(PdfDocumentMetadataTagType::Subject);
+            let keywords = read_tag(PdfDocumentMetadataTagType::Keywords);
+            let creator = read_tag(PdfDocumentMetadataTagType::Creator);
+            let producer = read_tag(PdfDocumentMetadataTagType::Producer);
+            let creation_date = Self::format_pdf_date(&read_tag(PdfDocumentMetadataTagType::CreationDate));
+            let mod_date = Self::format_pdf_date(&read_tag(PdfDocumentMetadataTagType::ModificationDate));
+            let has_info_dict = !title.is_empty()
+                || !author.is_empty()
+                || !subject.is_empty()
+                || !keywords.is_empty()
+                || !creator.is_empty()
+                || !producer.is_empty()
+                || !creation_date.is_empty()
+                || !mod_date.is_empty();
+            let pdf_version = match doc.version() {
+                PdfDocumentVersion::Unset => "1.4".to_string(),
+                PdfDocumentVersion::Pdf1_0 => "1.0".to_string(),
+                PdfDocumentVersion::Pdf1_1 => "1.1".to_string(),
+                PdfDocumentVersion::Pdf1_2 => "1.2".to_string(),
+                PdfDocumentVersion::Pdf1_3 => "1.3".to_string(),
+                PdfDocumentVersion::Pdf1_4 => "1.4".to_string(),
+                PdfDocumentVersion::Pdf1_5 => "1.5".to_string(),
+                PdfDocumentVersion::Pdf1_6 => "1.6".to_string(),
+                PdfDocumentVersion::Pdf1_7 => "1.7".to_string(),
+                PdfDocumentVersion::Pdf2_0 => "2.0".to_string(),
+                PdfDocumentVersion::Other(v) => format!("{}.{}", v / 10, v % 10),
+            };
+            return DocumentPropertiesInfo {
+                file_name: fname,
+                file_size_bytes: disk_size,
+                pdf_version,
+                page_count,
+                current_page_size_pt: page_size,
+                is_encrypted: false,
+                has_info_dict,
+                has_xmp_metadata: true,
+                title,
+                author,
+                subject,
+                keywords,
+                creator,
+                producer,
+                creation_date,
+                mod_date,
+                fonts: Vec::new(),
+            };
+        }
         let bytes = doc.save_to_bytes().unwrap_or_default();
         let mut props = Self::inspect_document_properties_from_bytes(
             &bytes,
@@ -5672,8 +5732,8 @@ impl PdfEngine {
             page_count,
             page_size,
         );
-        if let Ok(meta) = std::fs::metadata(path) {
-            props.file_size_bytes = meta.len();
+        if disk_size > 0 {
+            props.file_size_bytes = disk_size;
         }
         props
     }
