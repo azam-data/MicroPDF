@@ -177,6 +177,9 @@ impl<'a> PdfViewerApp<'a> {
         status_bar_h: u32,
         scale_factor: f64,
     ) {
+        if status_bar_h == 0 {
+            return;
+        }
         if self.is_distinct_epub_mode() {
             self.draw_distinct_epub_bottom_bar(buffer, buf_w, buf_h, status_bar_h, scale_factor);
         } else if self.is_distinct_comic_mode() {

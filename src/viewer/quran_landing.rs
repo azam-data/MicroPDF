@@ -1990,10 +1990,10 @@ impl<'a> PdfViewerApp<'a> {
         let avail_h = buf_h.saturating_sub(top_bars_h + status_bar_h);
         fill_rect(buffer, buf_w, buf_h, rail_w as i32, top_bars_h as i32, buf_w.saturating_sub(rail_w), avail_h, pal.bg);
 
-        let title_sz = (14.0 * s).clamp(11.0, 22.0);
-        let body_sz = (12.0 * s).clamp(10.0, 18.0);
-        let small_sz = (10.5 * s).clamp(9.0, 16.0);
-        let tiny_sz = (9.5 * s).clamp(8.5, 14.0);
+        let title_sz = (14.5 * s).clamp(12.0, 22.0);
+        let body_sz = (12.5 * s).clamp(11.5, 18.0);
+        let small_sz = (12.0 * s).clamp(11.0, 16.5);
+        let tiny_sz = (11.5 * s).clamp(10.5, 15.0);
         let ar_sz = self.quran_arabic_px(s);
         let q_body_sz = self.quran_body_px(s);
         let q_body_lh = (q_body_sz * 1.52).round().max(16.0) as i32;
@@ -2491,10 +2491,18 @@ impl<'a> PdfViewerApp<'a> {
             QuranPaneKind::Translation => {
                 fill_rounded_rect(buffer, buf_w, buf_h, px + (12.0 * s).round() as i32, py + (11.0 * s).round() as i32, (8.0 * s).round() as u32, (8.0 * s).round() as u32, 4.0, pal.accent);
                 let hdr_end = draw_text(buffer, buf_w, buf_h, px + (25.0 * s).round() as i32, py + (9.0 * s).round() as i32, "TRANSLATION", small_sz, pal.fg, true);
-                let ed_badge = match self.quran.lang {
-                    QuranLang::En => "Saheeh International",
-                    QuranLang::Bn => "Taisirul Quran",
-                    QuranLang::Both => "Saheeh + Taisirul",
+                let ed_badge = if !self.quran.dataset_is_external {
+                    match self.quran.lang {
+                        QuranLang::En => "Pickthall (Public Domain)",
+                        QuranLang::Bn => "Local Pack Needed",
+                        QuranLang::Both => "Pickthall (Open Pack)",
+                    }
+                } else {
+                    match self.quran.lang {
+                        QuranLang::En => "External Pack (EN)",
+                        QuranLang::Bn => "External Pack (BN)",
+                        QuranLang::Both => "External Pack (EN + BN)",
+                    }
                 };
                 let eb_w = (measure_text(ed_badge, tiny_sz, false) + 12.0 * s).round() as u32;
                 let eb_x = hdr_end + (8.0 * s).round() as i32;
@@ -2502,7 +2510,7 @@ impl<'a> PdfViewerApp<'a> {
                 if eb_x + eb_w as i32 + reserve_r < (px + pw as i32) {
                     fill_rounded_rect(buffer, buf_w, buf_h, eb_x, py + (7.0 * s).round() as i32, eb_w, (18.0 * s).round() as u32, 4.0, pal.card);
                     stroke_rounded_rect(buffer, buf_w, buf_h, eb_x, py + (7.0 * s).round() as i32, eb_w, (18.0 * s).round() as u32, 4.0, pal.border);
-                    draw_text(buffer, buf_w, buf_h, eb_x + (6.0 * s).round() as i32, py + (10.0 * s).round() as i32, ed_badge, tiny_sz, pal.muted, false);
+                    draw_text(buffer, buf_w, buf_h, eb_x + (6.0 * s).round() as i32, py + (9.0 * s).round() as i32, ed_badge, tiny_sz, pal.muted, false);
                     eb_x + eb_w as i32
                 } else {
                     hdr_end
@@ -2511,14 +2519,18 @@ impl<'a> PdfViewerApp<'a> {
             QuranPaneKind::Tafsir => {
                 fill_rounded_rect(buffer, buf_w, buf_h, px + (12.0 * s).round() as i32, py + (11.0 * s).round() as i32, (8.0 * s).round() as u32, (8.0 * s).round() as u32, 4.0, pal.success);
                 let hdr_end = draw_text(buffer, buf_w, buf_h, px + (25.0 * s).round() as i32, py + (9.0 * s).round() as i32, "TAFSIR", small_sz, pal.fg, true);
-                let ed_badge = "Tafsir Ibn Kathir (Abridged)";
+                let ed_badge = if self.quran.dataset_is_external {
+                    "External Tafsir Pack"
+                } else {
+                    "Optional Local Pack"
+                };
                 let eb_w = (measure_text(ed_badge, tiny_sz, false) + 12.0 * s).round() as u32;
                 let eb_x = hdr_end + (8.0 * s).round() as i32;
                 let reserve_r = if is_top_wide { (320.0 * s).round() as i32 } else { (130.0 * s).round() as i32 };
                 if eb_x + eb_w as i32 + reserve_r < (px + pw as i32) {
                     fill_rounded_rect(buffer, buf_w, buf_h, eb_x, py + (7.0 * s).round() as i32, eb_w, (18.0 * s).round() as u32, 4.0, pal.card);
                     stroke_rounded_rect(buffer, buf_w, buf_h, eb_x, py + (7.0 * s).round() as i32, eb_w, (18.0 * s).round() as u32, 4.0, pal.border);
-                    draw_text(buffer, buf_w, buf_h, eb_x + (6.0 * s).round() as i32, py + (10.0 * s).round() as i32, ed_badge, tiny_sz, pal.muted, false);
+                    draw_text(buffer, buf_w, buf_h, eb_x + (6.0 * s).round() as i32, py + (9.0 * s).round() as i32, ed_badge, tiny_sz, pal.muted, false);
                     eb_x + eb_w as i32
                 } else {
                     hdr_end
@@ -3023,8 +3035,9 @@ impl<'a> PdfViewerApp<'a> {
 
         let fy = jy + jh as i32 - foot_h;
         fill_rect(buffer, buf_w, buf_h, jx + 1, fy, jw.saturating_sub(2), 1, pal.border);
-        draw_text(buffer, buf_w, buf_h, jx + (12.0 * s).round() as i32, fy + (6.0 * s).round() as i32, "Ibn Kathir Tafsir", tiny_sz, pal.muted, false);
-        let fr = "Quran.com (Offline)";
+        let fl = if self.quran.dataset_is_external { "External Tafsir Pack" } else { "Built-In Open Pack" };
+        draw_text(buffer, buf_w, buf_h, jx + (12.0 * s).round() as i32, fy + (6.0 * s).round() as i32, fl, tiny_sz, pal.muted, false);
+        let fr = if self.quran.dataset_is_external { "Local Pack (Offline)" } else { "Tanzil + Pickthall (Offline)" };
         let fr_w = measure_text(fr, tiny_sz, false);
         draw_text(buffer, buf_w, buf_h, jx + jw as i32 - (12.0 * s).round() as i32 - fr_w.round() as i32, fy + (6.0 * s).round() as i32, fr, tiny_sz, pal.muted, false);
     }
@@ -3346,19 +3359,27 @@ mod tests {
         );
         assert!(app.quran.tj_scroll > 50.0);
 
-        // 5. Left sidebar clears the 38px Format Drawer Rail when tabs are open
+        // 5. Left Format Drawer Rail and Bottom Bar stay hidden on Quran Landing (reclaiming full width & height),
+        //    and re-appear cleanly on open document tabs or when Help -> Bottom Bar in Today & Quran is enabled.
         let tmp_md = std::env::temp_dir().join(format!("micropdf_quran_tab_{}.md", std::process::id()));
         std::fs::write(&tmp_md, "# Note\nHello").unwrap();
         app.open_document_in_new_tab(tmp_md.clone()).expect("open md tab");
+        assert_eq!(app.format_rail_width_px(1.0), 38, "Rail shows while viewing a document tab");
+        assert!(app.status_bar_height_px(1.0) > 0, "Bottom bar shows while viewing a document tab");
+
         app.showing_landing_tab = true;
-        assert_eq!(app.format_rail_width_px(1.0), 38);
-        let lay_with_rail = app.layout_quran_landing(1280, 900, 56, 26, 1.0);
+        assert_eq!(app.format_rail_width_px(1.0), 0, "Rail hidden on Quran Landing");
+        assert_eq!(app.status_bar_height_px(1.0), 0, "Bottom bar hidden by default on Quran Landing");
+        let lay_clean = app.layout_quran_landing(1280, 900, 56, 0, 1.0);
         assert!(
-            lay_with_rail.left_drop_rect.0 >= 48 && lay_with_rail.left_recent_rect.0 >= 48,
-            "Left drop/recent cards must clear 38px rail + pad, got {:?} / {:?}",
-            lay_with_rail.left_drop_rect,
-            lay_with_rail.left_recent_rect
+            lay_clean.left_drop_rect.0 < 30 && lay_clean.left_recent_rect.0 < 30,
+            "Quran Landing reclaims left edge when rail is hidden, got {:?} / {:?}",
+            lay_clean.left_drop_rect,
+            lay_clean.left_recent_rect
         );
+
+        app.show_bottom_bar_in_home_and_quran = true;
+        assert!(app.status_bar_height_px(1.0) > 0, "Bottom bar shows when Help toggle is ON");
         let _ = std::fs::remove_file(&tmp_md);
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

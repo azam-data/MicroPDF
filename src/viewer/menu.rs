@@ -263,6 +263,7 @@ impl<'a> PdfViewerApp<'a> {
             (MenuCategory::Edit, 14) => self.mouse_mode == MouseMode::Crop,
             (MenuCategory::Help, 3) => self.ui_skin == super::theme::UiSkin::Distinct,
             (MenuCategory::Help, 4) => self.should_show_quran_landing(),
+            (MenuCategory::Help, 6) => self.show_bottom_bar_in_home_and_quran,
             _ => false,
         }
     }
@@ -1011,6 +1012,15 @@ impl<'a> PdfViewerApp<'a> {
                 return;
             }
             (MenuCategory::Help, 6) => {
+                self.show_bottom_bar_in_home_and_quran = !self.show_bottom_bar_in_home_and_quran;
+                self.save_session_to_ini();
+                self.status_notice = Some(if self.show_bottom_bar_in_home_and_quran {
+                    "Bottom Bar in Today & Quran: Shown".to_string()
+                } else {
+                    "Bottom Bar in Today & Quran: Hidden".to_string()
+                });
+            }
+            (MenuCategory::Help, 7) => {
                 self.show_about_overlay = !self.show_about_overlay;
                 self.show_help_overlay = false;
                 self.show_bookmark_format_overlay = false;

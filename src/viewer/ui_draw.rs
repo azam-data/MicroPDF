@@ -399,16 +399,23 @@ fn rasterize_glyph_with_font(
     }
     let scaled = font.as_scaled(scale);
     let advance = scaled.h_advance(gid);
-    let ascent = scaled.ascent();
+    let ascent = scaled.ascent().round();
     let glyph = gid.with_scale_and_position(scale, ab_glyph::point(0.0, ascent));
     if let Some(outlined) = font.outline_glyph(glyph) {
         let bounds = outlined.px_bounds();
         let w = (bounds.max.x - bounds.min.x).ceil().max(0.0) as u32;
         let h = (bounds.max.y - bounds.min.y).ceil().max(0.0) as u32;
         let mut alpha = vec![0u8; (w * h) as usize];
+        let small_stem_boost = scale.y <= 16.5;
         outlined.draw(|gx, gy, cov| {
             if gx < w && gy < h {
-                let a = (cov.clamp(0.0, 1.0) * 255.0).round() as u8;
+                let c = cov.clamp(0.0, 1.0);
+                let adj = if small_stem_boost && c > 0.0 {
+                    c.powf(0.78)
+                } else {
+                    c
+                };
+                let a = (adj * 255.0).round() as u8;
                 alpha[(gy * w + gx) as usize] = a;
             }
         });
@@ -1968,13 +1975,13 @@ pub fn draw_icon(
     }
 }
 
-/// Draws a crisp color-coded procedural file-type icon/mini-badge inside `(x, y, size, size)`:
-/// - **PDF**: red document badge
-/// - **EPUB**: warm amber/brown open-book icon
-/// - **Markdown**: indigo/blue `M↓` badge
-/// - **LaTeX**: emerald/teal `Σ` math-doc badge
-/// - **Word**: azure blue `W` document badge
-/// - **Comic**: vivid rose multi-panel comic badge
+/// Draws a crisp, instantly recognizable color-coded file-type badge inside `(x, y, size, size)`:
+/// - **PDF**: crimson red badge (`PDF` / `P`) with subtle folded-corner notch
+/// - **Word**: royal blue badge (`W`)
+/// - **EPUB**: warm amber book badge (`EP` / `E`) with left book-spine strip
+/// - **Markdown**: indigo badge (`MD` / `M`)
+/// - **LaTeX**: emerald/teal badge (`TeX` / `T`)
+/// - **Comic**: vivid rose badge (`CBZ` / `C`)
 #[allow(clippy::too_many_arguments)]
 pub fn draw_doc_type_icon(
     buffer: &mut [u32],
@@ -1986,138 +1993,105 @@ pub fn draw_doc_type_icon(
     size: u32,
     dark_ui: bool,
 ) {
-    if size < 4 {
+    if size < 6 {
         return;
     }
     let s = size as f32;
-    let fx = x as f32;
-    let fy = y as f32;
-    let stroke_t = (s / 10.5).clamp(1.15, 2.2);
-    let rad = (s * 0.18).max(1.5);
-    let p = |u: f32, v: f32| -> (f32, f32) { (fx + u * s, fy + v * s) };
-    let line = |buf: &mut [u32], u0: f32, v0: f32, u1: f32, v1: f32, col: u32| {
-        let (ax, ay) = p(u0, v0);
-        let (bx, by) = p(u1, v1);
-        draw_line_aa(buf, buf_w, buf_h, ax, ay, bx, by, stroke_t, col);
+    let rad = (s * 0.22).clamp(2.5, 5.5);
+
+    let (fill, border, short_lbl, wide_lbl) = match kind {
+        super::theme::DocKind::Pdf => (
+            if dark_ui { 0x00DC_2626 } else { 0x00DC_2626 },
+            if dark_ui { 0x00F8_7171 } else { 0x00B9_1C1C },
+            "P",
+            "PDF",
+        ),
+        super::theme::DocKind::Word => (
+            if dark_ui { 0x0025_63EB } else { 0x001D_4ED8 },
+            if dark_ui { 0x0060_A5FA } else { 0x001E_40AF },
+            "W",
+            "W",
+        ),
+        super::theme::DocKind::Epub => (
+            if dark_ui { 0x00D9_7706 } else { 0x00C2_620A },
+            if dark_ui { 0x00FB_BF24 } else { 0x0092_400E },
+            "E",
+            "EP",
+        ),
+        super::theme::DocKind::Markdown => (
+            if dark_ui { 0x004F_46E5 } else { 0x0043_38CA },
+            if dark_ui { 0x0081_8CF8 } else { 0x0037_30A3 },
+            "M",
+            "MD",
+        ),
+        super::theme::DocKind::LaTeX => (
+            if dark_ui { 0x000D_9488 } else { 0x000F_766E },
+            if dark_ui { 0x002D_D4BF } else { 0x0011_5E59 },
+            "T",
+            "TeX",
+        ),
+        super::theme::DocKind::Comic => (
+            if dark_ui { 0x00E1_1D48 } else { 0x00BE_123C },
+            if dark_ui { 0x00FB_7185 } else { 0x009F_1239 },
+            "C",
+            "CBZ",
+        ),
     };
 
-    match kind {
-        super::theme::DocKind::Pdf => {
-            let bg = if dark_ui { 0x0045_1A1D } else { 0x00FE_E2E2 };
-            let fg = if dark_ui { 0x00F8_7171 } else { 0x00DC_2626 };
-            let bx = x + (s * 0.12).round() as i32;
-            let by = y + (s * 0.06).round() as i32;
-            let bw = (s * 0.76).round().max(4.0) as u32;
-            let bh = (s * 0.88).round().max(4.0) as u32;
-            fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, rad, bg);
-            stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, rad, fg);
-            // Folded corner accent + red document bar lines
-            line(buffer, 0.58, 0.10, 0.58, 0.34, fg);
-            line(buffer, 0.58, 0.34, 0.84, 0.34, fg);
-            fill_rounded_rect(
-                buffer,
-                buf_w,
-                buf_h,
-                x + (s * 0.25).round() as i32,
-                y + (s * 0.44).round() as i32,
-                (s * 0.50).round().max(2.0) as u32,
-                (s * 0.14).round().max(1.5) as u32,
-                0.8,
-                fg,
-            );
-            line(buffer, 0.28, 0.72, 0.64, 0.72, fg);
-        }
-        super::theme::DocKind::Epub => {
-            let bg = if dark_ui { 0x003B_2A16 } else { 0x00FE_F3C7 };
-            let fg = if dark_ui { 0x00FB_BF24 } else { 0x00B4_5309 };
-            let spine = if dark_ui { 0x00F5_9E0B } else { 0x0078_350F };
-            // Warm open-book cover + pages
-            fill_rounded_rect(
-                buffer,
-                buf_w,
-                buf_h,
-                x + (s * 0.08).round() as i32,
-                y + (s * 0.22).round() as i32,
-                (s * 0.84).round().max(4.0) as u32,
-                (s * 0.58).round().max(4.0) as u32,
-                rad,
-                bg,
-            );
-            line(buffer, 0.10, 0.22, 0.50, 0.29, fg);
-            line(buffer, 0.50, 0.29, 0.90, 0.22, fg);
-            line(buffer, 0.10, 0.22, 0.10, 0.74, fg);
-            line(buffer, 0.90, 0.22, 0.90, 0.74, fg);
-            line(buffer, 0.10, 0.74, 0.50, 0.81, fg);
-            line(buffer, 0.50, 0.81, 0.90, 0.74, fg);
-            line(buffer, 0.50, 0.29, 0.50, 0.81, spine);
-            line(buffer, 0.21, 0.44, 0.39, 0.48, spine);
-            line(buffer, 0.61, 0.48, 0.79, 0.44, spine);
-        }
-        super::theme::DocKind::Markdown => {
-            let bg = if dark_ui { 0x001E_2952 } else { 0x00E0_E7FF };
-            let fg = if dark_ui { 0x0081_8CF8 } else { 0x0043_38CA };
-            let bx = x + (s * 0.05).round() as i32;
-            let by = y + (s * 0.11).round() as i32;
-            let bw = (s * 0.90).round().max(4.0) as u32;
-            let bh = (s * 0.78).round().max(4.0) as u32;
-            fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, rad, bg);
-            stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, rad, fg);
-            // Crisp 'M↓'
-            line(buffer, 0.19, 0.68, 0.19, 0.32, fg);
-            line(buffer, 0.19, 0.32, 0.34, 0.53, fg);
-            line(buffer, 0.34, 0.53, 0.49, 0.32, fg);
-            line(buffer, 0.49, 0.32, 0.49, 0.68, fg);
-            line(buffer, 0.71, 0.29, 0.71, 0.68, fg);
-            line(buffer, 0.60, 0.55, 0.71, 0.68, fg);
-            line(buffer, 0.82, 0.55, 0.71, 0.68, fg);
-        }
-        super::theme::DocKind::LaTeX => {
-            let bg = if dark_ui { 0x0013_362B } else { 0x00D1_FAE5 };
-            let fg = if dark_ui { 0x0034_D399 } else { 0x0005_9669 };
-            let bx = x + (s * 0.05).round() as i32;
-            let by = y + (s * 0.11).round() as i32;
-            let bw = (s * 0.90).round().max(4.0) as u32;
-            let bh = (s * 0.78).round().max(4.0) as u32;
-            fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, rad, bg);
-            stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, rad, fg);
-            // Crisp 'Σ' math-doc emblem
-            line(buffer, 0.69, 0.30, 0.31, 0.30, fg);
-            line(buffer, 0.31, 0.30, 0.54, 0.50, fg);
-            line(buffer, 0.54, 0.50, 0.31, 0.70, fg);
-            line(buffer, 0.31, 0.70, 0.69, 0.70, fg);
-            line(buffer, 0.69, 0.30, 0.69, 0.37, fg);
-            line(buffer, 0.69, 0.70, 0.69, 0.63, fg);
-        }
-        super::theme::DocKind::Word => {
-            let bg = if dark_ui { 0x000E_3A56 } else { 0x00E0_F2FE };
-            let fg = if dark_ui { 0x0038_BDF8 } else { 0x0003_69A1 };
-            let bx = x + (s * 0.05).round() as i32;
-            let by = y + (s * 0.11).round() as i32;
-            let bw = (s * 0.90).round().max(4.0) as u32;
-            let bh = (s * 0.78).round().max(4.0) as u32;
-            fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, rad, bg);
-            stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, rad, fg);
-            // Crisp 'W' Word document emblem
-            line(buffer, 0.20, 0.31, 0.31, 0.69, fg);
-            line(buffer, 0.31, 0.69, 0.50, 0.42, fg);
-            line(buffer, 0.50, 0.42, 0.69, 0.69, fg);
-            line(buffer, 0.69, 0.69, 0.80, 0.31, fg);
-        }
-        super::theme::DocKind::Comic => {
-            let bg = if dark_ui { 0x004A_1725 } else { 0x00FF_E4E6 };
-            let fg = if dark_ui { 0x00FB_7185 } else { 0x00E1_1D48 };
-            let bx = x + (s * 0.05).round() as i32;
-            let by = y + (s * 0.11).round() as i32;
-            let bw = (s * 0.90).round().max(4.0) as u32;
-            let bh = (s * 0.78).round().max(4.0) as u32;
-            fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, rad, bg);
-            stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, rad, fg);
-            // Staggered comic-panel grid gutters
-            line(buffer, 0.08, 0.48, 0.92, 0.48, fg);
-            line(buffer, 0.45, 0.14, 0.45, 0.48, fg);
-            line(buffer, 0.62, 0.48, 0.62, 0.86, fg);
-        }
+    let bx = x + (s * 0.04).round() as i32;
+    let by = y + (s * 0.06).round() as i32;
+    let bw = (s * 0.92).round().max(6.0) as u32;
+    let bh = (s * 0.88).round().max(6.0) as u32;
+
+    fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, rad, fill);
+    stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, rad, border);
+
+    // Subtle book-spine accent on EPUB left edge
+    if matches!(kind, super::theme::DocKind::Epub) && bw >= 12 {
+        let spine_w = (s * 0.14).round().max(2.0) as u32;
+        fill_rounded_rect(
+            buffer,
+            buf_w,
+            buf_h,
+            bx + 1,
+            by + 1,
+            spine_w,
+            bh.saturating_sub(2),
+            (rad * 0.6).max(1.0),
+            border,
+        );
     }
+
+    // Use compact single-letter label on small tab icons (<= 19px) and full label on sidebar badges (>= 20px)
+    let use_wide = size >= 20 && wide_lbl.len() > 1;
+    let lbl = if use_wide { wide_lbl } else { short_lbl };
+    let font_sz = if !use_wide {
+        (s * 0.62).clamp(9.5, 16.0)
+    } else if lbl.len() >= 3 {
+        (s * 0.36).clamp(8.5, 12.5)
+    } else {
+        (s * 0.45).clamp(9.5, 14.0)
+    };
+    let text_w = measure_text(lbl, font_sz, true);
+    let spine_off = if matches!(kind, super::theme::DocKind::Epub) && bw >= 12 {
+        (s * 0.06).round() as i32
+    } else {
+        0
+    };
+    let tx = bx + spine_off + (((bw as f32 - spine_off as f32) - text_w) * 0.5).round() as i32;
+    draw_text_vcenter(
+        buffer,
+        buf_w,
+        buf_h,
+        tx,
+        by,
+        bh,
+        bx + bw as i32,
+        lbl,
+        font_sz,
+        0x00FF_FFFF,
+        true,
+    );
 }
 
 /// Draws a subtle vertical book-spine crease shadow centered at `spine_x` over `[top_y, top_y + height)`.
