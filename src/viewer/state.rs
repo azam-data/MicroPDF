@@ -1952,6 +1952,76 @@ pub(super) struct IncrementalSearchState {
     pub(super) jumped_to_first: bool,
 }
 
+/// Self-contained text search & find-bar state (A1-b).
+#[derive(Default)]
+pub(super) struct SearchState {
+    pub(super) query: String,
+    pub(super) case_sensitive: bool,
+    pub(super) whole_word: bool,
+    pub(super) matches: Vec<SearchMatch>,
+    pub(super) current_match: usize,
+    pub(super) incremental: Option<IncrementalSearchState>,
+    /// True while floating Find bar has active keyboard focus; false renders at 50% opacity while keeping controls clickable.
+    pub(super) bar_focused: bool,
+}
+
+/// Self-contained Thumbnail Grid View state & bounded thumbnail cache (A1-b).
+#[derive(Default)]
+pub(super) struct GridState {
+    pub(super) thumbnail_cache: HashMap<u16, ThumbnailEntry>,
+    pub(super) scroll_y: f32,
+    pub(super) hovered_thumb: Option<u16>,
+    pub(super) drag_page: Option<(u16, f64, f64)>,
+    pub(super) last_thumb_click: Option<(u16, Instant)>,
+    pub(super) selected_thumbs: HashSet<u16>,
+    pub(super) last_thumb_anchor: Option<u16>,
+    pub(super) context_menu: Option<ThumbContextMenuState>,
+}
+
+/// Self-contained `.cbz` comic archive & strictly bounded LRU pixel caches (A1-b).
+#[derive(Default)]
+pub(super) struct ComicReaderState {
+    pub(super) doc: Option<crate::comic::ComicArchive>,
+    pub(super) prefs: ComicPrefs,
+    pub(super) page_cache: HashMap<usize, ComicCachedEntry>,
+    pub(super) scaled_cache: Vec<ComicScaledEntry>,
+    pub(super) thumb_cache: HashMap<usize, ComicCachedEntry>,
+    pub(super) page_dims: HashMap<usize, (u32, u32)>,
+    pub(super) lru_tick: u64,
+    pub(super) strip_rects: Vec<(usize, (i32, i32, u32, u32))>,
+    pub(super) scrubber_drag: bool,
+    pub(super) sidebar_scroll: usize,
+}
+
+/// Self-contained background worker channel & in-flight job tracking (A1-b).
+pub(super) struct BackgroundJobsState {
+    pub(super) tx: std::sync::mpsc::Sender<(u64, BackgroundJobResult)>,
+    pub(super) rx: std::sync::mpsc::Receiver<(u64, BackgroundJobResult)>,
+    pub(super) active: Vec<(u64, String)>,
+    pub(super) next_id: u64,
+    /// `Some(job_id)` when the currently active tab is a placeholder loading in the background.
+    pub(super) active_loading_job_id: Option<u64>,
+    #[cfg(test)]
+    pub(super) force_bg_open_in_tests: bool,
+}
+
+impl BackgroundJobsState {
+    pub(super) fn new(
+        tx: std::sync::mpsc::Sender<(u64, BackgroundJobResult)>,
+        rx: std::sync::mpsc::Receiver<(u64, BackgroundJobResult)>,
+    ) -> Self {
+        Self {
+            tx,
+            rx,
+            active: Vec::new(),
+            next_id: 1,
+            active_loading_job_id: None,
+            #[cfg(test)]
+            force_bg_open_in_tests: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum PendingDialog {
     Open,
@@ -2029,8 +2099,6 @@ pub struct PdfViewerApp<'a> {
     pub(super) md_image_cache: MdDecodedImageCache,
     pub(super) md_search_matches: Vec<MdSearchMatch>,
     pub(super) md_active_hits: Vec<super::markdown_view::MdHitRect>,
-    /// True while floating Find bar has active keyboard focus; false renders at 50% opacity while keeping controls clickable.
-    pub(super) search_bar_focused: bool,
     /// Separate Code & Preview font sizes + Line / Word / Paragraph spacing for Markdown & LaTeX.
     pub(super) md_code_font_px: f32,
     pub(super) md_preview_font_px: f32,
@@ -2053,17 +2121,8 @@ pub struct PdfViewerApp<'a> {
     pub(super) epub_word_rects: Vec<EpubWordHit>,
     pub(super) epub_selection_drag: Option<((usize, usize), (usize, usize))>,
     pub(super) epub_selection_pill_rect: Option<(i32, i32, u32, u32)>,
-    /// Active `.cbz` comic archive and strictly bounded LRU pixel caches.
-    pub(super) comic_doc: Option<crate::comic::ComicArchive>,
-    pub(super) comic_prefs: ComicPrefs,
-    pub(super) comic_page_cache: HashMap<usize, ComicCachedEntry>,
-    pub(super) comic_scaled_cache: Vec<ComicScaledEntry>,
-    pub(super) comic_thumb_cache: HashMap<usize, ComicCachedEntry>,
-    pub(super) comic_page_dims: HashMap<usize, (u32, u32)>,
-    pub(super) comic_lru_tick: u64,
-    pub(super) comic_strip_rects: Vec<(usize, (i32, i32, u32, u32))>,
-    pub(super) comic_scrubber_drag: bool,
-    pub(super) comic_sidebar_scroll: usize,
+    /// Active `.cbz` comic archive and strictly bounded LRU pixel caches (A1-b).
+    pub(super) comic: ComicReaderState,
     pub(super) file_path: PathBuf,
     pub(super) current_page_index: u16,
     pub(super) roman_end: usize,
@@ -2179,36 +2238,16 @@ pub struct PdfViewerApp<'a> {
     pub(super) show_reading_mode_popover: bool,
     /// True when the bottom-bar Scroll Mode picker popover is open.
     pub(super) show_scroll_mode_popover: bool,
-    /// Active text search state (`Ctrl+F` / `Cmd+F`, `F3` / `Shift+F3` / `Ctrl+G`).
-    pub(super) search_query: String,
-    pub(super) search_case_sensitive: bool,
-    pub(super) search_whole_word: bool,
-    pub(super) search_matches: Vec<SearchMatch>,
-    pub(super) current_search_match: usize,
-    /// Time-sliced (~8 ms/frame) incremental search state on the main thread (`Esc` cancels).
-    pub(super) incremental_search: Option<IncrementalSearchState>,
+    /// Active text search & find-bar state (A1-b).
+    pub(super) search: SearchState,
     /// Active Side-by-Side Compare Mode state (0 bytes when closed).
     pub(super) compare_mode: Option<CompareModeState<'a>>,
     /// Active Page Deskew control bar state (0 bytes when closed).
     pub(super) deskew_bar: Option<DeskewBarState>,
     /// Incremental PDF optimization job driven one `step()` per event-loop iteration (`Esc` cancels).
     pub(super) optimize_job: Option<ActiveOptimizeJob>,
-    /// Lightweight thumbnail cache populated ONLY when `view_mode == ViewMode::ThumbnailGrid`.
-    pub(super) thumbnail_cache: HashMap<u16, ThumbnailEntry>,
-    /// Vertical scroll offset in physical pixels for Thumbnail Grid View.
-    pub(super) grid_scroll_y: f32,
-    /// Currently hovered thumbnail index in Grid View.
-    pub(super) hovered_thumb: Option<u16>,
-    /// Active drag-and-drop page reorder state in Grid View: `Some((source_page_idx, start_x, start_y))`
-    pub(super) grid_drag_page: Option<(u16, f64, f64)>,
-    /// Last double-click tracking in Grid View: `(page_idx, timestamp)`.
-    pub(super) last_thumb_click: Option<(u16, Instant)>,
-    /// Multi-selected thumbnail page indices (`Ctrl+Click` / `Shift+Click`) for batch operations.
-    pub(super) selected_thumbs: HashSet<u16>,
-    /// Anchor page index for `Shift+Click` range selection in Thumbnail Grid.
-    pub(super) last_thumb_anchor: Option<u16>,
-    /// Right-click context menu on a thumbnail card in Grid View.
-    pub(super) thumb_context_menu: Option<ThumbContextMenuState>,
+    /// Thumbnail Grid View state & bounded thumbnail cache (A1-b).
+    pub(super) grid: GridState,
     /// Left Bookmark Sidebar (`B` to toggle).
     pub(super) show_bookmarks: bool,
     pub(super) bookmarks: Vec<Bookmark>,
@@ -2332,15 +2371,8 @@ pub struct PdfViewerApp<'a> {
     pub(super) ipc_wake_rx: Option<std::sync::mpsc::Receiver<PathBuf>>,
     pub(super) ipc_lock_cleanup: Option<(u16, String, PathBuf)>,
     pub(super) event_loop_proxy: Option<winit::event_loop::EventLoopProxy<()>>,
-    pub(super) bg_job_tx: std::sync::mpsc::Sender<(u64, BackgroundJobResult)>,
-    pub(super) bg_job_rx: std::sync::mpsc::Receiver<(u64, BackgroundJobResult)>,
-    pub(super) bg_jobs_active: Vec<(u64, String)>,
-    pub(super) next_bg_job_id: u64,
+    pub(super) bg_jobs: BackgroundJobsState,
     pub(super) next_tab_id: u64,
-    /// `Some(job_id)` when the currently active tab is a placeholder loading in the background.
-    pub(super) active_loading_job_id: Option<u64>,
-    #[cfg(test)]
-    pub(super) force_bg_open_in_tests: bool,
     pub(super) session_dirty_at: Option<Instant>,
     pub(super) config_fallback_notice_shown: bool,
     /// Declared in strict drop order: `surface` drops first, then `context`, then `window`.
@@ -2373,7 +2405,7 @@ impl<'a> PdfViewerApp<'a> {
 
     pub(super) fn active_doc_kind(&self) -> DocKind {
         let by_path = DocKind::from_path(&self.file_path);
-        if self.comic_doc.is_some() && by_path == DocKind::Pdf {
+        if self.comic.doc.is_some() && by_path == DocKind::Pdf {
             DocKind::Comic
         } else if self.markdown_doc.is_some() && by_path == DocKind::Pdf {
             DocKind::Markdown
@@ -2456,7 +2488,7 @@ impl<'a> PdfViewerApp<'a> {
         }
         if !self.view_mode.is_page_view() {
             self.view_mode = self.last_page_view_mode;
-            self.thumbnail_cache.clear();
+            self.grid.thumbnail_cache.clear();
             self.cached_text_view = None;
         }
         self.scroll_mode = mode;
@@ -2556,7 +2588,7 @@ impl<'a> PdfViewerApp<'a> {
         if self.is_markdown_tab() {
             self.md_search_matches.len()
         } else {
-            self.search_matches.len()
+            self.search.matches.len()
         }
     }
 
@@ -2599,7 +2631,6 @@ impl<'a> PdfViewerApp<'a> {
             md_image_cache: MdDecodedImageCache::default(),
             md_search_matches: Vec::new(),
             md_active_hits: Vec::new(),
-            search_bar_focused: false,
             md_code_font_px: 13.5,
             md_preview_font_px: 14.5,
             md_line_spacing: 1.56,
@@ -2620,16 +2651,7 @@ impl<'a> PdfViewerApp<'a> {
             epub_word_rects: Vec::new(),
             epub_selection_drag: None,
             epub_selection_pill_rect: None,
-            comic_doc: None,
-            comic_prefs: ComicPrefs::default(),
-            comic_page_cache: HashMap::new(),
-            comic_scaled_cache: Vec::new(),
-            comic_thumb_cache: HashMap::new(),
-            comic_page_dims: HashMap::new(),
-            comic_lru_tick: 0,
-            comic_strip_rects: Vec::new(),
-            comic_scrubber_drag: false,
-            comic_sidebar_scroll: 0,
+            comic: ComicReaderState::default(),
             file_path: initial_path.clone().unwrap_or_default(),
             current_page_index: 0,
             roman_end: 0,
@@ -2697,23 +2719,11 @@ impl<'a> PdfViewerApp<'a> {
             reading_filter: ReadingFilter::Normal,
             show_reading_mode_popover: false,
             show_scroll_mode_popover: false,
-            search_query: String::new(),
-            search_case_sensitive: false,
-            search_whole_word: false,
-            search_matches: Vec::new(),
-            current_search_match: 0,
-            incremental_search: None,
+            search: SearchState::default(),
             compare_mode: None,
             deskew_bar: None,
             optimize_job: None,
-            thumbnail_cache: HashMap::new(),
-            grid_scroll_y: 0.0,
-            hovered_thumb: None,
-            grid_drag_page: None,
-            last_thumb_click: None,
-            selected_thumbs: HashSet::new(),
-            last_thumb_anchor: None,
-            thumb_context_menu: None,
+            grid: GridState::default(),
             show_bookmarks: false,
             bookmarks: Vec::new(),
             selected_bookmark: None,
@@ -2792,14 +2802,8 @@ impl<'a> PdfViewerApp<'a> {
             ipc_wake_rx: None,
             ipc_lock_cleanup: None,
             event_loop_proxy: None,
-            bg_job_tx,
-            bg_job_rx,
-            bg_jobs_active: Vec::new(),
-            next_bg_job_id: 1,
+            bg_jobs: BackgroundJobsState::new(bg_job_tx, bg_job_rx),
             next_tab_id: 1,
-            active_loading_job_id: None,
-            #[cfg(test)]
-            force_bg_open_in_tests: false,
             session_dirty_at: None,
             config_fallback_notice_shown: false,
             surface: None,
@@ -2855,7 +2859,7 @@ impl<'a> PdfViewerApp<'a> {
         self.open_menu.is_some()
             || self.show_tab_list_popover
             || self.tab_context_menu.is_some()
-            || self.thumb_context_menu.is_some()
+            || self.grid.context_menu.is_some()
             || self.annot_context_menu.is_some()
             || self.show_reading_mode_popover
             || self.show_scroll_mode_popover
@@ -2869,7 +2873,7 @@ impl<'a> PdfViewerApp<'a> {
         self.open_menu = None;
         self.show_tab_list_popover = false;
         self.tab_context_menu = None;
-        self.thumb_context_menu = None;
+        self.grid.context_menu = None;
         self.annot_context_menu = None;
         self.show_reading_mode_popover = false;
         self.show_scroll_mode_popover = false;
@@ -3452,7 +3456,7 @@ impl<'a> PdfViewerApp<'a> {
             vault_stealth_on_wrong_pw: self.vault.stealth_on_wrong_pw,
             quran_pane_slots: self.quran.pane_slots,
             epub_prefs: self.epub_prefs.clone(),
-            comic_prefs: self.comic_prefs.clone(),
+            comic_prefs: self.comic.prefs.clone(),
             md_code_font_px: self.md_code_font_px,
             md_preview_font_px: self.md_preview_font_px,
             md_line_spacing: self.md_line_spacing,
@@ -3561,7 +3565,7 @@ impl<'a> PdfViewerApp<'a> {
         self.vault.stealth_on_wrong_pw = cfg.vault_stealth_on_wrong_pw;
         self.favorites = cfg.favorites;
         self.epub_prefs = cfg.epub_prefs;
-        self.comic_prefs = cfg.comic_prefs;
+        self.comic.prefs = cfg.comic_prefs;
         self.md_code_font_px = cfg.md_code_font_px;
         self.md_preview_font_px = cfg.md_preview_font_px;
         self.md_line_spacing = cfg.md_line_spacing;
@@ -3926,18 +3930,18 @@ impl<'a> PdfViewerApp<'a> {
 
     #[cfg(test)]
     pub(super) fn has_active_bg_jobs(&self) -> bool {
-        !self.bg_jobs_active.is_empty()
+        !self.bg_jobs.active.is_empty()
     }
 
     pub(super) fn bg_job_status_summary(&self) -> Option<String> {
-        let (_, first_label) = self.bg_jobs_active.first()?;
+        let (_, first_label) = self.bg_jobs.active.first()?;
         let trimmed = first_label.trim_end_matches('.');
-        if self.bg_jobs_active.len() == 1 {
+        if self.bg_jobs.active.len() == 1 {
             Some(format!("{trimmed}..."))
         } else {
             Some(format!(
                 "{trimmed}... (+{} more)",
-                self.bg_jobs_active.len() - 1
+                self.bg_jobs.active.len() - 1
             ))
         }
     }
@@ -3948,12 +3952,12 @@ impl<'a> PdfViewerApp<'a> {
     where
         F: FnOnce() -> BackgroundJobResult + Send + 'static,
     {
-        let job_id = self.next_bg_job_id;
-        self.next_bg_job_id = self.next_bg_job_id.wrapping_add(1).max(1);
+        let job_id = self.bg_jobs.next_id;
+        self.bg_jobs.next_id = self.bg_jobs.next_id.wrapping_add(1).max(1);
         let label_str = label.into();
-        self.bg_jobs_active.push((job_id, label_str));
+        self.bg_jobs.active.push((job_id, label_str));
         self.status_notice = self.bg_job_status_summary();
-        let tx = self.bg_job_tx.clone();
+        let tx = self.bg_jobs.tx.clone();
         let proxy = self.event_loop_proxy.clone();
         std::thread::spawn(move || {
             let result = f();
@@ -3969,10 +3973,10 @@ impl<'a> PdfViewerApp<'a> {
     /// Polls all completed background worker jobs and applies their results to UI state.
     pub(super) fn poll_background_jobs(&mut self) -> bool {
         let mut processed_any = false;
-        while let Ok((job_id, result)) = self.bg_job_rx.try_recv() {
+        while let Ok((job_id, result)) = self.bg_jobs.rx.try_recv() {
             processed_any = true;
-            if let Some(pos) = self.bg_jobs_active.iter().position(|(id, _)| *id == job_id) {
-                self.bg_jobs_active.remove(pos);
+            if let Some(pos) = self.bg_jobs.active.iter().position(|(id, _)| *id == job_id) {
+                self.bg_jobs.active.remove(pos);
             }
             match result {
                 BackgroundJobResult::MarkdownExportDone {
@@ -4058,14 +4062,14 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn is_comic_tab(&self) -> bool {
-        self.comic_doc.is_some()
+        self.comic.doc.is_some()
     }
 
     pub(super) fn has_any_document(&self) -> bool {
         self.doc.is_some()
             || self.is_markdown_tab()
             || self.is_comic_tab()
-            || self.active_loading_job_id.is_some()
+            || self.bg_jobs.active_loading_job_id.is_some()
     }
 
     pub(super) fn is_showing_landing_page(&self) -> bool {
@@ -4114,7 +4118,7 @@ impl<'a> PdfViewerApp<'a> {
         if self.markdown_doc.is_some() {
             return self.reload_active_markdown(false);
         }
-        if self.comic_doc.is_some() {
+        if self.comic.doc.is_some() {
             return self.reload_active_comic();
         }
 
@@ -4134,8 +4138,8 @@ impl<'a> PdfViewerApp<'a> {
             PdfEngine::load_bookmarks_with_skip(&new_doc, &self.file_path, skip_pages, roman_end);
 
         self.invalidate_page_caches();
-        self.thumbnail_cache.clear();
-        self.thumbnail_cache.shrink_to_fit();
+        self.grid.thumbnail_cache.clear();
+        self.grid.thumbnail_cache.shrink_to_fit();
 
         self.doc = Some(new_doc);
         // v1.2.1: snapshots from before the reload must not be restorable, otherwise Ctrl+Z
@@ -4226,16 +4230,16 @@ impl<'a> PdfViewerApp<'a> {
         }
         self.tile_cache.shrink_to_fit();
         self.tile_form_copy = None;
-        self.comic_page_cache.clear();
-        self.comic_page_cache.shrink_to_fit();
-        self.comic_scaled_cache.clear();
-        self.comic_scaled_cache.shrink_to_fit();
-        self.comic_thumb_cache.clear();
-        self.comic_thumb_cache.shrink_to_fit();
-        self.comic_page_dims.clear();
-        self.comic_page_dims.shrink_to_fit();
-        self.comic_strip_rects.clear();
-        self.comic_strip_rects.shrink_to_fit();
+        self.comic.page_cache.clear();
+        self.comic.page_cache.shrink_to_fit();
+        self.comic.scaled_cache.clear();
+        self.comic.scaled_cache.shrink_to_fit();
+        self.comic.thumb_cache.clear();
+        self.comic.thumb_cache.shrink_to_fit();
+        self.comic.page_dims.clear();
+        self.comic.page_dims.shrink_to_fit();
+        self.comic.strip_rects.clear();
+        self.comic.strip_rects.shrink_to_fit();
         // RAM rule: Character boxes for the current page only; free immediately on page/cache invalidation.
         self.cached_char_boxes = None;
         self.cached_text_view = None;
@@ -4324,7 +4328,7 @@ impl<'a> PdfViewerApp<'a> {
             }
             self.doc = Some(restored_doc);
             self.invalidate_page_caches();
-            self.thumbnail_cache.clear();
+            self.grid.thumbnail_cache.clear();
         }
         self.bookmarks = snap.bookmarks;
         self.selected_bookmark = self
@@ -4337,7 +4341,7 @@ impl<'a> PdfViewerApp<'a> {
         self.redacted = snap.redacted;
         self.undo_generation = snap.generation;
         self.has_unsaved_edits = self.undo_generation != self.saved_undo_generation;
-        self.selected_thumbs.clear();
+        self.grid.selected_thumbs.clear();
 
         if let Some(cur) = current_snap {
             let target_stack = if push_target_is_redo {
@@ -4402,7 +4406,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn total_pages(&self) -> u16 {
-        if let Some(ref c) = self.comic_doc {
+        if let Some(ref c) = self.comic.doc {
             c.page_count().min(u16::MAX as usize) as u16
         } else {
             self.doc.as_ref().map(|d| d.pages().len()).unwrap_or(0)
@@ -4672,7 +4676,7 @@ impl<'a> PdfViewerApp<'a> {
 
         let title = if !self.has_any_document() {
             "MicroPDF".to_string()
-        } else if self.doc.is_some() || self.comic_doc.is_some() {
+        } else if self.doc.is_some() || self.comic.doc.is_some() {
             let filename = self.filename_display();
             let dirty = if self.has_unsaved_edits { "• " } else { "" };
             let total = self.total_pages();

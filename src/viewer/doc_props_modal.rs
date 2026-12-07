@@ -858,7 +858,7 @@ impl<'a> PdfViewerApp<'a> {
                     match PdfEngine::recolor_annotation_at(doc, st.page_idx, st.annot_idx, color) {
                         Ok(()) => {
                             self.invalidate_page_caches();
-                            self.thumbnail_cache.remove(&st.page_idx);
+                            self.grid.thumbnail_cache.remove(&st.page_idx);
                             self.status_notice = Some(format!(
                                 "Changed {} color to {} (Ctrl+Z to undo)",
                                 st.label,
@@ -881,7 +881,7 @@ impl<'a> PdfViewerApp<'a> {
                     match PdfEngine::delete_annotation_at(doc, st.page_idx, st.annot_idx) {
                         Ok(()) => {
                             self.invalidate_page_caches();
-                            self.thumbnail_cache.remove(&st.page_idx);
+                            self.grid.thumbnail_cache.remove(&st.page_idx);
                             self.status_notice = Some(format!(
                                 "Deleted {} on Page {} (Ctrl+Z to undo)",
                                 st.label,
@@ -1095,7 +1095,7 @@ impl<'a> PdfViewerApp<'a> {
                     match PdfEngine::delete_annotation_at(doc, note.page_idx, note.annot_idx) {
                         Ok(()) => {
                             self.invalidate_page_caches();
-                            self.thumbnail_cache.remove(&note.page_idx);
+                            self.grid.thumbnail_cache.remove(&note.page_idx);
                             self.status_notice = Some(format!(
                                 "Deleted Sticky Note on Page {} (Ctrl+Z to undo)",
                                 note.page_idx + 1

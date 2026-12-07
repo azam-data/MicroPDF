@@ -1033,7 +1033,7 @@ impl<'a> PdfViewerApp<'a> {
                 self.watermark_modal = None;
                 self.has_unsaved_edits = true;
                 self.invalidate_page_caches();
-                self.thumbnail_cache.clear();
+                self.grid.thumbnail_cache.clear();
                 self.status_notice = Some(format!(
                     "Applied watermark '{}' ({}) to {} page(s) — Ctrl+Z to undo, S to save",
                     cfg.text.trim(),

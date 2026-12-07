@@ -1759,9 +1759,9 @@ impl<'a> PdfViewerApp<'a> {
             && !Self::is_word_path(&self.file_path)
         {
             if let Some(ref mut ed) = self.md_editor {
-                let q = self.search_query.clone();
+                let q = self.search.query.clone();
                 if !q.is_empty() {
-                    let cs = self.search_case_sensitive;
+                    let cs = self.search.case_sensitive;
                     let q_cmp = if cs { q.clone() } else { q.to_lowercase() };
                     let mut seen = 0usize;
                     for (li, line) in ed.lines.iter().enumerate() {
@@ -2054,7 +2054,7 @@ impl<'a> PdfViewerApp<'a> {
                     let bookmarks = self.epub_book_data.bookmarks.clone();
                     let spread_x = preview_x0 + ((preview_w.saturating_sub(spread_w)) / 2) as i32;
                     let active_search_idx = if !self.md_search_matches.is_empty() {
-                        Some(self.current_search_match.min(self.md_search_matches.len() - 1))
+                        Some(self.search.current_match.min(self.md_search_matches.len() - 1))
                     } else {
                         None
                     };
@@ -2209,7 +2209,7 @@ impl<'a> PdfViewerApp<'a> {
                     let view_bot = scroll_y + (content_bottom - content_top) as f32;
                     let highlights = self.epub_book_data.highlights.clone();
                     let active_search_idx = if !self.md_search_matches.is_empty() {
-                        Some(self.current_search_match.min(self.md_search_matches.len() - 1))
+                        Some(self.search.current_match.min(self.md_search_matches.len() - 1))
                     } else {
                         None
                     };
@@ -2296,7 +2296,7 @@ impl<'a> PdfViewerApp<'a> {
                 let is_magazine = self.effective_scroll_mode() == super::state::ScrollMode::MagazineBook
                     && self.md_editor_mode == MdEditorMode::Preview;
                 let active_search_idx = if !self.md_search_matches.is_empty() {
-                    Some(self.current_search_match.min(self.md_search_matches.len() - 1))
+                    Some(self.search.current_match.min(self.md_search_matches.len() - 1))
                 } else {
                     None
                 };

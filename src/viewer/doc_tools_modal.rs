@@ -261,7 +261,7 @@ impl<'a> PdfViewerApp<'a> {
         self.show_reading_mode_popover = false;
         self.show_tab_list_popover = false;
         self.tab_context_menu = None;
-        self.thumb_context_menu = None;
+        self.grid.context_menu = None;
         self.print_preview = None;
         self.combine_modal = None;
         self.page_number_modal = None;
@@ -1062,7 +1062,7 @@ impl<'a> PdfViewerApp<'a> {
                     Ok(()) => {
                         self.has_unsaved_edits = true;
                         self.invalidate_page_caches();
-                        self.thumbnail_cache.clear();
+                        self.grid.thumbnail_cache.clear();
                         let what = match hit {
                             HeaderFooterHit::ClearHeader => "Headers",
                             HeaderFooterHit::ClearFooter => "Footers",
@@ -1139,7 +1139,7 @@ impl<'a> PdfViewerApp<'a> {
                 self.has_unsaved_edits = true;
                 self.header_footer_modal = None;
                 self.invalidate_page_caches();
-                self.thumbnail_cache.clear();
+                self.grid.thumbnail_cache.clear();
                 self.status_notice = Some(format!(
                     "Applied Header/Footer to {} page(s) (press S to save)",
                     pages.len()
@@ -1175,7 +1175,7 @@ impl<'a> PdfViewerApp<'a> {
         self.show_reading_mode_popover = false;
         self.show_tab_list_popover = false;
         self.tab_context_menu = None;
-        self.thumb_context_menu = None;
+        self.grid.context_menu = None;
         self.print_preview = None;
         self.combine_modal = None;
         self.header_footer_modal = None;
@@ -1742,7 +1742,7 @@ impl<'a> PdfViewerApp<'a> {
                     Ok(()) => {
                         self.has_unsaved_edits = true;
                         self.invalidate_page_caches();
-                        self.thumbnail_cache.clear();
+                        self.grid.thumbnail_cache.clear();
                         if let Some(m) = self.page_number_modal.as_mut() {
                             m.preview_cache = None;
                             m.status_msg = Some(("Cleared existing page numbers.".to_string(), false));
@@ -1790,7 +1790,7 @@ impl<'a> PdfViewerApp<'a> {
                 self.has_unsaved_edits = true;
                 self.page_number_modal = None;
                 self.invalidate_page_caches();
-                self.thumbnail_cache.clear();
+                self.grid.thumbnail_cache.clear();
                 self.status_notice = Some(format!(
                     "Applied Page Numbers ({}, {}) — press S to save",
                     cfg.position.label(),
