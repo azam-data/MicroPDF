@@ -534,42 +534,56 @@ impl<'a> PdfViewerApp<'a> {
             let rss_str = get_current_rss_mb()
                 .map(|mb| format!("{mb:.1} MB"))
                 .unwrap_or_default();
-            let tool_str = self.mouse_mode.short_label();
-            let right_txt = if rss_str.is_empty() {
-                tool_str.to_string()
+            let show_pdf_tool = self.active_screen() == super::screen::ActiveScreen::Document
+                && self.doc.is_some()
+                && !self.is_markdown_tab()
+                && !self.is_comic_tab();
+            let right_txt = if show_pdf_tool {
+                let tool_str = self.mouse_mode.short_label();
+                if rss_str.is_empty() {
+                    tool_str.to_string()
+                } else {
+                    format!("{tool_str}  ·  {rss_str}")
+                }
             } else {
-                format!("{tool_str}  ·  {rss_str}")
+                rss_str.clone()
             };
-            let show_swatch = self.mouse_mode.uses_annotation_color();
-            let swatch_extra = if show_swatch { (14.0 * s).round() as i32 } else { 0 };
-            let full_w = measure_text(&right_txt, small_sz, false).ceil() as i32 + swatch_extra;
-            let text_to_draw = if full_w <= right_avail {
-                right_txt
-            } else if !rss_str.is_empty() && (measure_text(&rss_str, small_sz, false).ceil() as i32) <= right_avail {
-                rss_str
-            } else {
-                truncate_ellipsis(&right_txt, right_avail as f32, small_sz, false)
-            };
-            let tw = measure_text(&text_to_draw, small_sz, false).ceil() as i32;
-            let rx = (buf_w as i32 - pad_x - tw).max(right_min_x);
-            if show_swatch && rx - swatch_extra >= right_min_x {
-                let dot_r = (4.0 * s).clamp(3.0, 6.5);
-                fill_circle_aa(
-                    buffer,
-                    buf_w,
-                    buf_h,
-                    (rx - (8.0 * s).round() as i32) as f32,
-                    top_y as f32 + bar_h as f32 * 0.5,
-                    dot_r,
-                    self.annotation_color.u32_rgb(),
-                );
+            if !right_txt.is_empty() {
+                let show_swatch = show_pdf_tool && self.mouse_mode.uses_annotation_color();
+                let swatch_extra = if show_swatch { (14.0 * s).round() as i32 } else { 0 };
+                let full_w = measure_text(&right_txt, small_sz, false).ceil() as i32 + swatch_extra;
+                let text_to_draw = if full_w <= right_avail {
+                    right_txt
+                } else if !rss_str.is_empty() && (measure_text(&rss_str, small_sz, false).ceil() as i32) <= right_avail {
+                    rss_str
+                } else {
+                    truncate_ellipsis(&right_txt, right_avail as f32, small_sz, false)
+                };
+                let tw = measure_text(&text_to_draw, small_sz, false).ceil() as i32;
+                let rx = (buf_w as i32 - pad_x - tw).max(right_min_x);
+                if show_swatch && rx - swatch_extra >= right_min_x {
+                    let dot_r = (4.0 * s).clamp(3.0, 6.5);
+                    fill_circle_aa(
+                        buffer,
+                        buf_w,
+                        buf_h,
+                        (rx - (8.0 * s).round() as i32) as f32,
+                        top_y as f32 + bar_h as f32 * 0.5,
+                        dot_r,
+                        self.annotation_color.u32_rgb(),
+                    );
+                }
+                let r_col = if !show_pdf_tool {
+                    theme.text_muted
+                } else {
+                    match self.mouse_mode {
+                        MouseMode::Redact => theme.danger,
+                        MouseMode::Select => theme.text_muted,
+                        _ => theme.accent_soft_fg,
+                    }
+                };
+                draw_text_vcenter(buffer, buf_w, buf_h, rx, top_y, bar_h, buf_w as i32 - pad_x + 2, &text_to_draw, small_sz, r_col, false);
             }
-            let r_col = match self.mouse_mode {
-                MouseMode::Redact => theme.danger,
-                MouseMode::Select => theme.text_muted,
-                _ => theme.accent_soft_fg,
-            };
-            draw_text_vcenter(buffer, buf_w, buf_h, rx, top_y, bar_h, buf_w as i32 - pad_x + 2, &text_to_draw, small_sz, r_col, false);
         }
     }
 

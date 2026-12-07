@@ -3328,22 +3328,6 @@ impl<'a> PdfViewerApp<'a> {
         self.request_redraw();
     }
 
-    /// `Z`: optimize images (Balanced preset: 200 dpi, JPEG 70, scan cleanup) and write
-    /// `<name>_optimized.pdf` next to the original. The open document and the original file
-    /// are never modified. Nothing is written when optimizing would not make the file smaller.
-    pub(super) fn compress_current_pdf(&mut self) {
-        self.optimize_current_pdf(crate::optimize::OptimizeOptions::default());
-    }
-
-    pub(super) fn optimize_current_pdf(&mut self, opts: crate::optimize::OptimizeOptions) {
-        self.start_optimize_job(opts);
-        if self.window.is_none() {
-            while self.optimize_job.is_some() {
-                self.step_optimize_job();
-            }
-        }
-    }
-
     /// Starts an incremental `OptimizeJob` to be stepped one image per event-loop iteration.
     pub(super) fn start_optimize_job(&mut self, opts: crate::optimize::OptimizeOptions) {
         let Some(doc) = self.doc.as_ref() else {
@@ -5502,7 +5486,7 @@ impl<'a> PdfViewerApp<'a> {
                     } else if s.eq_ignore_ascii_case("o") {
                         if self.shift_pressed || s == "O" {
                             if self.doc.is_some() {
-                                self.compress_current_pdf();
+                                self.open_optimize_prompt();
                             }
                         } else {
                             self.pending_dialog = Some(PendingDialog::Open);
@@ -6412,11 +6396,17 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
             if still_searching {
                 event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
             }
-        } else if self.page_turn_anim.is_some() {
-            self.request_redraw();
-            event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
-                Instant::now() + Duration::from_millis(16),
-            ));
+        } else if let Some(ref anim) = self.page_turn_anim {
+            let elapsed_ms = anim.started_at.elapsed().as_millis() as u32;
+            if u64::from(elapsed_ms) >= anim.duration_ms.max(1) {
+                self.page_turn_anim = None;
+                self.request_redraw();
+            } else {
+                self.request_redraw();
+                event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
+                    Instant::now() + Duration::from_millis(16),
+                ));
+            }
         } else if sending_to_lp && self.optimize_job.is_none() && !printing {
             // `lp` is still running: check it again soon.
             event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(

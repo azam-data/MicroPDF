@@ -817,15 +817,15 @@ impl<'a> PdfViewerApp<'a> {
             ("Shift+M / X", "Combine PDFs / Split & Extract Pages"),
             ("N / H / P", "Page Numbers / Header & Footer / Stamps & Signatures"),
             ("Ctrl+Shift+O", "Optimize / Compress PDF (also Tools -> Optimize)"),
-            ("Ctrl+R / Del", "Rotate 90° (Ctrl+R) / Delete Page (Shift+Delete)"),
+            ("Ctrl+R / Shift+Del", "Rotate 90° (Ctrl+R) / Delete Page (Shift+Delete)"),
             ("Ctrl+Shift+I/K", "Insert Blank Page (Ctrl+Shift+I) / Page B&W (Ctrl+Shift+K)"),
             ("Help Menu", "12-Ch User Guide, Today Vault, Landing Page & UI Skin"),
         ];
 
         let col_w = (cw.saturating_sub((pad * 3) as u32)) / 2;
-        let row_h = (35.0 * s).round() as i32;
+        let row_h = (31.0 * s).round() as i32;
         let start_y = cy + (54.0 * s).round() as i32;
-        let key_w = (96.0 * s).round().min((col_w as f32 * 0.34).round()) as u32;
+        let key_w = (108.0 * s).round().min((col_w as f32 * 0.36).round()) as u32;
         let key_h = (22.0 * s).round() as u32;
 
         for (col_idx, list) in [left_items, right_items].iter().enumerate() {
@@ -850,7 +850,7 @@ impl<'a> PdfViewerApp<'a> {
         let s = sf as f32;
         blend_rect_rgba(buffer, buf_w, buf_h, 0, 0, buf_w, buf_h, theme.modal_scrim);
 
-        let cw = ((380.0 * s).round() as u32).min(buf_w.saturating_sub(28));
+        let cw = ((460.0 * s).round() as u32).min(buf_w.saturating_sub(28));
         let ch = ((240.0 * s).round() as u32).min(buf_h.saturating_sub(28));
         let cx = (buf_w.saturating_sub(cw) / 2) as i32;
         let cy = (buf_h.saturating_sub(ch) / 2) as i32;

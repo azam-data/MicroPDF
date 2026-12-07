@@ -1322,18 +1322,75 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         let copy_len = (end_col - start_col) as usize;
-        for row in start_row..end_row {
-            let dst_y = (draw_y + row as i32) as u32;
-            let dst_x = (draw_x + start_col as i32) as u32;
-            let src_idx = (row * bmp_w + start_col) as usize;
-            let dst_idx = (dst_y * buf_w + dst_x) as usize;
-
-            if filter == ReadingFilter::Normal {
-                buffer[dst_idx..dst_idx + copy_len]
-                    .copy_from_slice(&pixels[src_idx..src_idx + copy_len]);
-            } else {
-                for i in 0..copy_len {
-                    buffer[dst_idx + i] = Self::apply_reading_filter_pixel(pixels[src_idx + i], filter);
+        match filter {
+            ReadingFilter::Normal => {
+                for row in start_row..end_row {
+                    let dst_y = (draw_y + row as i32) as u32;
+                    let dst_x = (draw_x + start_col as i32) as u32;
+                    let src_idx = (row * bmp_w + start_col) as usize;
+                    let dst_idx = (dst_y * buf_w + dst_x) as usize;
+                    buffer[dst_idx..dst_idx + copy_len]
+                        .copy_from_slice(&pixels[src_idx..src_idx + copy_len]);
+                }
+            }
+            ReadingFilter::PaperEInk => {
+                for row in start_row..end_row {
+                    let dst_y = (draw_y + row as i32) as u32;
+                    let dst_x = (draw_x + start_col as i32) as u32;
+                    let src_idx = (row * bmp_w + start_col) as usize;
+                    let dst_idx = (dst_y * buf_w + dst_x) as usize;
+                    let src_row = &pixels[src_idx..src_idx + copy_len];
+                    let dst_row = &mut buffer[dst_idx..dst_idx + copy_len];
+                    for (dst_px, &px) in dst_row.iter_mut().zip(src_row.iter()) {
+                        let r = (px >> 16) & 0xFF;
+                        let g = (px >> 8) & 0xFF;
+                        let b = px & 0xFF;
+                        let lum = (77 * r + 150 * g + 29 * b) >> 8;
+                        let lum4 = lum << 2;
+                        let dr = ((lum4 + r) * 205) >> 10;
+                        let dg = ((lum4 + g) * 205) >> 10;
+                        let db = ((lum4 + b) * 205) >> 10;
+                        let nr = 30 + ((dr * 204) >> 8);
+                        let ng = 31 + ((dg * 204) >> 8);
+                        let nb = 29 + ((db * 201) >> 8);
+                        *dst_px = (nr << 16) | (ng << 8) | nb;
+                    }
+                }
+            }
+            ReadingFilter::WarmSepia
+            | ReadingFilter::SageEyeCare
+            | ReadingFilter::DarkInvert
+            | ReadingFilter::NightAmber => {
+                // Pure per-channel affine maps: precompute 3x256 LUTs (3 KB, L1-resident).
+                let (invert, base_r, mul_r, base_g, mul_g, base_b, mul_b): (bool, u32, u32, u32, u32, u32, u32) =
+                    match filter {
+                        ReadingFilter::WarmSepia => (false, 43, 204, 35, 205, 24, 199),
+                        ReadingFilter::SageEyeCare => (false, 29, 204, 39, 203, 31, 203),
+                        ReadingFilter::DarkInvert => (true, 30, 186, 32, 188, 36, 190),
+                        ReadingFilter::NightAmber => (true, 26, 203, 23, 184, 19, 149),
+                        _ => unreachable!(),
+                    };
+                let mut lut_r = [0u32; 256];
+                let mut lut_g = [0u32; 256];
+                let mut lut_b = [0u32; 256];
+                for v in 0..256u32 {
+                    let c = if invert { 255 - v } else { v };
+                    lut_r[v as usize] = (base_r + ((c * mul_r) >> 8)) << 16;
+                    lut_g[v as usize] = (base_g + ((c * mul_g) >> 8)) << 8;
+                    lut_b[v as usize] = base_b + ((c * mul_b) >> 8);
+                }
+                for row in start_row..end_row {
+                    let dst_y = (draw_y + row as i32) as u32;
+                    let dst_x = (draw_x + start_col as i32) as u32;
+                    let src_idx = (row * bmp_w + start_col) as usize;
+                    let dst_idx = (dst_y * buf_w + dst_x) as usize;
+                    let src_row = &pixels[src_idx..src_idx + copy_len];
+                    let dst_row = &mut buffer[dst_idx..dst_idx + copy_len];
+                    for (dst_px, &px) in dst_row.iter_mut().zip(src_row.iter()) {
+                        *dst_px = lut_r[((px >> 16) & 0xFF) as usize]
+                            | lut_g[((px >> 8) & 0xFF) as usize]
+                            | lut_b[(px & 0xFF) as usize];
+                    }
                 }
             }
         }
@@ -1509,7 +1566,7 @@ impl<'a> PdfViewerApp<'a> {
         status_bar_h: u32,
         scale_factor: f64,
     ) -> Option<(i32, i32, u32, u32, i32, u32)> {
-        if !self.has_any_document() || self.is_presentation {
+        if self.active_screen() != super::screen::ActiveScreen::Document || !self.has_any_document() || self.is_presentation {
             return None;
         }
         let s = scale_factor as f32;
@@ -1689,7 +1746,7 @@ impl<'a> PdfViewerApp<'a> {
 
     /// Computes `(max_pan_x, visible_ratio)` for horizontal panning in both Normal Window and Compare Window.
     pub(super) fn horizontal_pan_metrics(&self, buf_w: u32, scale_factor: f64) -> Option<(f32, f32)> {
-        if self.doc.is_none() || self.is_presentation {
+        if self.active_screen() != super::screen::ActiveScreen::Document || self.doc.is_none() || self.is_presentation {
             return None;
         }
         let sidebar_w = self.sidebar_width_px(scale_factor).min(buf_w.saturating_sub(64));

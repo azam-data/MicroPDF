@@ -579,22 +579,23 @@ impl<'a> PdfViewerApp<'a> {
                         .as_ref()
                         .map_or(true, |d| d.0 != idx_a || d.1 != idx_b || d.2 != lb.width || d.3 != lb.height);
                     if diff_stale {
-                        let right_aligned: Vec<u32> = if rb.width == lb.width && rb.height == lb.height {
-                            rb.pixels.clone()
-                        } else {
-                            let mut resized = vec![0x00FF_FFFFu32; (lb.width * lb.height) as usize];
-                            for y in 0..lb.height {
-                                let sy = ((y as u64 * rb.height as u64) / lb.height.max(1) as u64)
-                                    .min(rb.height.saturating_sub(1) as u64) as u32;
-                                for x in 0..lb.width {
-                                    let sx = ((x as u64 * rb.width as u64) / lb.width.max(1) as u64)
-                                        .min(rb.width.saturating_sub(1) as u64) as u32;
-                                    resized[(y * lb.width + x) as usize] =
-                                        rb.pixels[(sy * rb.width + sx) as usize];
+                        let right_aligned: std::borrow::Cow<'_, [u32]> =
+                            if rb.width == lb.width && rb.height == lb.height {
+                                std::borrow::Cow::Borrowed(&rb.pixels)
+                            } else {
+                                let mut resized = vec![0x00FF_FFFFu32; (lb.width * lb.height) as usize];
+                                for y in 0..lb.height {
+                                    let sy = ((y as u64 * rb.height as u64) / lb.height.max(1) as u64)
+                                        .min(rb.height.saturating_sub(1) as u64) as u32;
+                                    for x in 0..lb.width {
+                                        let sx = ((x as u64 * rb.width as u64) / lb.width.max(1) as u64)
+                                            .min(rb.width.saturating_sub(1) as u64) as u32;
+                                        resized[(y * lb.width + x) as usize] =
+                                            rb.pixels[(sy * rb.width + sx) as usize];
+                                    }
                                 }
-                            }
-                            resized
-                        };
+                                std::borrow::Cow::Owned(resized)
+                            };
                         let (diff_px, pct) = compute_visual_diff_buffer(&lb.pixels, &right_aligned);
                         cmp.cached_diff = Some((idx_a, idx_b, lb.width, lb.height, diff_px, pct));
                     }

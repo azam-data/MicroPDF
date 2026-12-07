@@ -2449,11 +2449,8 @@ impl<'a> PdfViewerApp<'a> {
         sf: f64,
     ) {
         let s = sf as f32;
-        let pal = DashboardPalette::from_reading_filter(self.reading_filter);
-        let dark = matches!(
-            self.reading_filter,
-            super::state::ReadingFilter::DarkInvert | super::state::ReadingFilter::NightAmber
-        );
+        let pal = DashboardPalette::from_reading_filter_and_theme(self.reading_filter, self.ui_theme_mode);
+        let dark = DashboardPalette::is_dark(self.reading_filter, self.ui_theme_mode);
         let lay = self.layout_today_page(buf_w, buf_h, top_bars_h, status_bar_h, sf);
         let avail_h = buf_h.saturating_sub(top_bars_h + status_bar_h);
         let rail_w = self.format_rail_width_px(sf);

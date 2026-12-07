@@ -1328,6 +1328,7 @@ impl<'a> PdfViewerApp<'a> {
         self.input_mode = InputMode::Normal;
         self.drag_start = None;
         self.grid.drag_page = None;
+        self.sync_epub_tab_resources();
         self.ensure_active_tab_scrolled_into_view();
 
         self.update_title_bar();
@@ -1425,6 +1426,7 @@ impl<'a> PdfViewerApp<'a> {
         self.input_mode = InputMode::Normal;
         self.drag_start = None;
         self.grid.drag_page = None;
+        self.sync_epub_tab_resources();
         self.ensure_active_tab_scrolled_into_view();
 
         self.update_title_bar();
@@ -1454,7 +1456,13 @@ impl<'a> PdfViewerApp<'a> {
         self.invalidate_page_caches();
         self.grid.thumbnail_cache.clear();
         self.grid.thumbnail_cache.shrink_to_fit();
+        self.compare_mode = None;
         self.drag_start = None;
+        self.dragging_annotation = None;
+        self.ink_stroke_screen_pts.clear();
+        self.hand_pan_drag_last = None;
+        self.scrollbar_drag = false;
+        self.hscrollbar_drag = false;
         self.grid.drag_page = None;
         self.grid.hovered_thumb = None;
         self.grid.selected_thumbs.clear();
@@ -1462,6 +1470,10 @@ impl<'a> PdfViewerApp<'a> {
         self.grid.context_menu = None;
         self.annot_context_menu = None;
         self.deskew_bar = None;
+        self.open_menu = None;
+        self.show_reading_mode_popover = false;
+        self.show_scroll_mode_popover = false;
+        self.show_notifications = false;
         self.show_tab_list_popover = false;
         self.tab_context_menu = None;
         self.input_mode = InputMode::Normal;

@@ -1983,7 +1983,7 @@ impl<'a> PdfViewerApp<'a> {
         sf: f64,
     ) {
         let s = sf as f32;
-        let pal = DashboardPalette::from_reading_filter(self.reading_filter);
+        let pal = DashboardPalette::from_reading_filter_and_theme(self.reading_filter, self.ui_theme_mode);
         let lay = self.layout_quran_landing(buf_w, buf_h, top_bars_h, status_bar_h, sf);
 
         let rail_w = self.format_rail_width_px(sf);
@@ -2068,7 +2068,7 @@ impl<'a> PdfViewerApp<'a> {
             fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 6.0, pal.accent);
             let lbl = "Open Document (O)";
             let lw = measure_text(lbl, body_sz, true);
-            draw_text(buffer, buf_w, buf_h, b.x + ((b.w as f32 - lw) * 0.5).round() as i32, b.y + (8.0 * s).round() as i32, lbl, body_sz, 0x00FFFFFF, true);
+            draw_text(buffer, buf_w, buf_h, b.x + ((b.w as f32 - lw) * 0.5).round() as i32, b.y + (8.0 * s).round() as i32, lbl, body_sz, pal.accent_fg, true);
         }
         if let Some(b) = fav_hit {
             fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 6.0, pal.card_inner);
@@ -2241,7 +2241,7 @@ impl<'a> PdfViewerApp<'a> {
                 } else if lang != QuranLang::En {
                     fill_rect(buffer, buf_w, buf_h, b.x, b.y + 6, 1, b.h.saturating_sub(12), pal.border);
                 }
-                let col = if active { 0x00FFFFFF } else { pal.muted };
+                let col = if active { pal.accent_fg } else { pal.muted };
                 if lang == QuranLang::Bn {
                     let lw = measure_shaped_text(lbl, small_sz);
                     draw_shaped_text_clipped(buffer, buf_w, buf_h, b.x + ((b.w as f32 - lw) * 0.5).round() as i32, b.y + (6.0 * s).round() as i32, b.x + b.w as i32 - 2, b.y, b.y + b.h as i32, lbl, small_sz, col, false);
@@ -2361,10 +2361,7 @@ impl<'a> PdfViewerApp<'a> {
             s,
             hdr_h: (32.0 * s).round() as i32,
             foot_h: (24.0 * s).round() as i32,
-            gold_marker_col: if matches!(
-                self.reading_filter,
-                super::state::ReadingFilter::DarkInvert | super::state::ReadingFilter::NightAmber
-            ) {
+            gold_marker_col: if DashboardPalette::is_dark(self.reading_filter, self.ui_theme_mode) {
                 0x00F59E0B
             } else {
                 0x00D97706
@@ -2402,7 +2399,7 @@ impl<'a> PdfViewerApp<'a> {
                         let lbl = other.label();
                         fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 5.0, if on { pal.accent } else { pal.card_inner });
                         let lw = measure_text(lbl, tiny_sz, true);
-                        draw_text(buffer, buf_w, buf_h, b.x + ((b.w as f32 - lw) * 0.5).round() as i32, b.y + (5.0 * s).round() as i32, lbl, tiny_sz, if on { 0x00FFFFFF } else { pal.muted }, true);
+                        draw_text(buffer, buf_w, buf_h, b.x + ((b.w as f32 - lw) * 0.5).round() as i32, b.y + (5.0 * s).round() as i32, lbl, tiny_sz, if on { pal.accent_fg } else { pal.muted }, true);
                     }
                 }
             }
@@ -2583,8 +2580,8 @@ impl<'a> PdfViewerApp<'a> {
                     let lw = measure_text(lbl, tiny_sz, true);
                     let total_w = dot_sz as f32 + 4.0 * s + lw;
                     let sx_p = b.x + ((b.w as f32 - total_w) * 0.5).round() as i32;
-                    fill_rounded_rect(buffer, buf_w, buf_h, sx_p, b.y + ((b.h.saturating_sub(dot_sz)) / 2) as i32, dot_sz, dot_sz, (dot_sz as f32) * 0.5, if on { 0x00FFFFFF } else { pal.muted });
-                    draw_text(buffer, buf_w, buf_h, sx_p + dot_sz as i32 + (4.0 * s).round() as i32, b.y + (4.0 * s).round() as i32, lbl, tiny_sz, if on { 0x00FFFFFF } else { pal.muted }, true);
+                    fill_rounded_rect(buffer, buf_w, buf_h, sx_p, b.y + ((b.h.saturating_sub(dot_sz)) / 2) as i32, dot_sz, dot_sz, (dot_sz as f32) * 0.5, if on { pal.accent_fg } else { pal.muted });
+                    draw_text(buffer, buf_w, buf_h, sx_p + dot_sz as i32 + (4.0 * s).round() as i32, b.y + (4.0 * s).round() as i32, lbl, tiny_sz, if on { pal.accent_fg } else { pal.muted }, true);
                 }
             }
             if kind == QuranPaneKind::Arabic {

@@ -3158,10 +3158,11 @@ mod tests {
         }
 
         let txt = format_full_user_guide_txt();
-        assert!(txt.contains("MicroPDF v1.4 — Step-by-Step User Guide"));
+        assert!(txt.contains("MicroPDF v1.9.0 — Step-by-Step User Guide"));
         assert!(txt.contains("CHAPTER 1:"));
         assert!(txt.contains("CHAPTER 10:"));
         assert!(txt.contains("CHAPTER 11:"));
+        assert!(txt.contains("CHAPTER 12:"));
         assert!(txt.contains("Step 1:"));
         assert!(txt.contains("[TIP]"));
         assert!(txt.contains("Create PDF from Images"));

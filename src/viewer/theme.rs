@@ -650,6 +650,25 @@ pub struct DashboardPalette {
 }
 
 impl DashboardPalette {
+    pub fn is_dark(filter: super::state::ReadingFilter, ui_mode: UiThemeMode) -> bool {
+        use super::state::ReadingFilter;
+        matches!(filter, ReadingFilter::DarkInvert | ReadingFilter::NightAmber)
+            || (filter == ReadingFilter::Normal && ui_mode == UiThemeMode::Dark)
+    }
+
+    pub fn from_reading_filter_and_theme(
+        filter: super::state::ReadingFilter,
+        ui_mode: UiThemeMode,
+    ) -> Self {
+        use super::state::ReadingFilter;
+        let effective = if filter == ReadingFilter::Normal && ui_mode == UiThemeMode::Dark {
+            ReadingFilter::DarkInvert
+        } else {
+            filter
+        };
+        Self::from_reading_filter(effective)
+    }
+
     pub fn from_reading_filter(filter: super::state::ReadingFilter) -> Self {
         use super::state::ReadingFilter;
         match filter {

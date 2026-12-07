@@ -339,7 +339,7 @@ impl<'a> PdfViewerApp<'a> {
                     } else {
                         theme.surface_elevated
                     };
-                    let fg = if active { 0x00FF_FFFF } else { theme.text_primary };
+                    let fg = if active { theme.text_on_accent } else { theme.text_primary };
                     fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, btn_rad, bg);
                     stroke_rounded_rect(
                         buffer,
@@ -385,7 +385,7 @@ impl<'a> PdfViewerApp<'a> {
                     } else {
                         theme.surface_elevated
                     };
-                    let fg = if active { 0x00FF_FFFF } else { theme.text_primary };
+                    let fg = if active { theme.text_on_accent } else { theme.text_primary };
                     fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, btn_rad, bg);
                     stroke_rounded_rect(
                         buffer,
@@ -472,8 +472,8 @@ impl<'a> PdfViewerApp<'a> {
                         let x2 = cb_x as f32 + cb_sz as f32 * 0.80;
                         let y2 = cb_y as f32 + cb_sz as f32 * 0.28;
                         let thick = (1.9 * s).max(1.4);
-                        draw_line_aa(buffer, buf_w, buf_h, x0, y0, x1, y1, thick, 0x00FF_FFFF);
-                        draw_line_aa(buffer, buf_w, buf_h, x1, y1, x2, y2, thick, 0x00FF_FFFF);
+                        draw_line_aa(buffer, buf_w, buf_h, x0, y0, x1, y1, thick, theme.text_on_accent);
+                        draw_line_aa(buffer, buf_w, buf_h, x1, y1, x2, y2, thick, theme.text_on_accent);
                     }
                     draw_text_vcenter(
                         buffer,
@@ -541,7 +541,7 @@ impl<'a> PdfViewerApp<'a> {
                         b.x + b.w as i32,
                         label,
                         11.5 * s,
-                        0x00FF_FFFF,
+                        theme.text_on_accent,
                         true,
                     );
                 }

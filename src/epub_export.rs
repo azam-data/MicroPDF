@@ -33,6 +33,7 @@ pub fn export_markdown_doc_to_epub_with_base(
     Ok(())
 }
 
+#[cfg(test)]
 pub fn export_markdown_doc_to_epub_bytes(doc: &MarkdownDoc) -> Vec<u8> {
     export_markdown_doc_to_epub_bytes_with_base(doc, None)
 }

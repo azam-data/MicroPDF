@@ -4424,6 +4424,39 @@ impl PdfEngine {
             return Vec::new();
         };
 
+        // Fast bulk pre-filter: avoid per-character `loose_bounds()` FFI calls on non-matching pages.
+        let bulk = text_page.all();
+        if bulk.is_empty() {
+            return Vec::new();
+        }
+        let mut norm_bulk = String::with_capacity(bulk.len());
+        let mut last_was_space = false;
+        for uc in bulk.chars() {
+            if uc == '\r' || uc == '\n' {
+                if !last_was_space {
+                    norm_bulk.push(' ');
+                    last_was_space = true;
+                }
+            } else if !uc.is_control() {
+                if case_sensitive {
+                    norm_bulk.push(uc);
+                } else {
+                    for lc in uc.to_lowercase() {
+                        norm_bulk.push(lc);
+                    }
+                }
+                last_was_space = uc == ' ';
+            }
+        }
+        let needle: String = if case_sensitive {
+            q_chars.iter().collect()
+        } else {
+            q_chars.iter().flat_map(|c| c.to_lowercase()).collect()
+        };
+        if !norm_bulk.contains(&needle) {
+            return Vec::new();
+        }
+
         let mut page_chars: Vec<(char, Option<PdfRect>)> = Vec::new();
         for ch in text_page.chars().iter() {
             let Some(uc) = ch.unicode_char() else {
