@@ -127,6 +127,61 @@ pub struct MarkdownDoc {
     pub book_meta: Option<BookMetadata>,
 }
 
+/// Resolves a non-embedded local image path strictly within `base_dir`.
+///
+/// Rejects UNC/network paths (`\\...`, `//...`), NUL bytes, Windows drive prefixes on
+/// relative paths, `..` traversal components, symlinks escaping `base_dir`, and files
+/// exceeding 32 MiB — preventing Windows SMB/NTLM credential leaks and arbitrary local
+/// file reads when opening or exporting untrusted `.md`/`.tex` documents.
+pub fn resolve_safe_local_image_path(
+    raw: &str,
+    base_dir: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    use std::path::{Component, Path};
+
+    const MAX_LOCAL_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\0')
+        || trimmed.starts_with("\\\\")
+        || trimmed.starts_with("//")
+    {
+        return None;
+    }
+    let base = base_dir?;
+    if base.as_os_str().is_empty() {
+        return None;
+    }
+    let canon_base = std::fs::canonicalize(base).ok()?;
+    let p = Path::new(trimmed);
+    let candidate = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        // Reject any `..`, root, or drive prefix components in relative paths.
+        for comp in p.components() {
+            match comp {
+                Component::Normal(_) | Component::CurDir => {}
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+            }
+        }
+        // Also reject Windows drive-relative paths like `C:foo.png` on non-Windows hosts.
+        if trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':' && trimmed.as_bytes()[0].is_ascii_alphabetic() {
+            return None;
+        }
+        base.join(p)
+    };
+    let canon = std::fs::canonicalize(&candidate).ok()?;
+    if !canon.starts_with(&canon_base) {
+        return None;
+    }
+    let meta = std::fs::metadata(&canon).ok()?;
+    if !meta.is_file() || meta.len() > MAX_LOCAL_IMAGE_BYTES {
+        return None;
+    }
+    Some(canon)
+}
+
 #[derive(Default)]
 struct InlineCtx {
     bold: usize,
@@ -631,5 +686,23 @@ fn main() { println!(\"hi\"); }
             .any(|b| matches!(b, MdBlock::MathBlock(t) if t.contains("\\frac{1}{2}")));
         assert!(has_inline, "expected InlineSpan::Math in paragraph");
         assert!(has_display, "expected MdBlock::MathBlock for $$...$$");
+    }
+
+    #[test]
+    fn test_resolve_safe_local_image_path_confinement() {
+        let base = std::env::temp_dir().join(format!("micropdf_img_confine_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("sub")).unwrap();
+        let ok_img = base.join("sub").join("pic.png");
+        std::fs::write(&ok_img, b"dummy").unwrap();
+
+        assert!(resolve_safe_local_image_path("sub/pic.png", Some(&base)).is_some());
+        assert!(resolve_safe_local_image_path("sub/pic.png", None).is_none());
+        assert!(resolve_safe_local_image_path("../etc/passwd", Some(&base)).is_none());
+        assert!(resolve_safe_local_image_path("\\\\attacker\\share\\x.png", Some(&base)).is_none());
+        assert!(resolve_safe_local_image_path("//attacker/share/x.png", Some(&base)).is_none());
+        assert!(resolve_safe_local_image_path("/etc/passwd", Some(&base)).is_none());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

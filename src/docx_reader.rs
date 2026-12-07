@@ -125,7 +125,7 @@ fn read_xml_string(zip: &ZipReader<'_>, path: &str) -> Option<String> {
 
 fn resolve_main_document_path(zip: &ZipReader<'_>) -> String {
     if let Some(rels_xml) = read_xml_string(zip, "_rels/.rels") {
-        if let Ok(doc) = roxmltree::Document::parse(&rels_xml) {
+        if let Some(doc) = crate::epub::parse_xml_bounded(&rels_xml) {
             for node in doc.descendants() {
                 if is_tag(node, "Relationship") {
                     let rtype = attr_local(node, "Type").unwrap_or_default();
@@ -148,7 +148,7 @@ fn parse_core_props(zip: &ZipReader<'_>) -> (Option<String>, Option<String>, Opt
     let Some(xml) = read_xml_string(zip, "docProps/core.xml") else {
         return (None, None, None);
     };
-    let Ok(doc) = roxmltree::Document::parse(&xml) else {
+    let Some(doc) = crate::epub::parse_xml_bounded(&xml) else {
         return (None, None, None);
     };
     let mut title = None;
@@ -184,7 +184,7 @@ fn parse_relationships(zip: &ZipReader<'_>, doc_path: &str) -> HashMap<String, R
     let Some(xml) = read_xml_string(zip, &rels_path) else {
         return map;
     };
-    let Ok(doc) = roxmltree::Document::parse(&xml) else {
+    let Some(doc) = crate::epub::parse_xml_bounded(&xml) else {
         return map;
     };
     for node in doc.descendants() {
@@ -244,7 +244,7 @@ fn parse_styles(zip: &ZipReader<'_>) -> HashMap<String, StyleInfo> {
     let Some(xml) = read_xml_string(zip, "word/styles.xml") else {
         return styles;
     };
-    let Ok(doc) = roxmltree::Document::parse(&xml) else {
+    let Some(doc) = crate::epub::parse_xml_bounded(&xml) else {
         return styles;
     };
     for node in doc.descendants() {
@@ -323,7 +323,7 @@ fn parse_numbering(zip: &ZipReader<'_>) -> HashMap<(String, u8), NumberingLevel>
     let Some(xml) = read_xml_string(zip, "word/numbering.xml") else {
         return out;
     };
-    let Ok(doc) = roxmltree::Document::parse(&xml) else {
+    let Some(doc) = crate::epub::parse_xml_bounded(&xml) else {
         return out;
     };
 
@@ -563,6 +563,9 @@ fn collect_run_items<'a>(
     }
 }
 
+const MAX_DOCX_DOM_DEPTH: usize = 64;
+
+#[allow(clippy::too_many_arguments)]
 fn collect_inline_from_container<'a>(
     container: roxmltree::Node<'a, 'a>,
     styles: &HashMap<String, StyleInfo>,
@@ -574,7 +577,11 @@ fn collect_inline_from_container<'a>(
     max_sz_half_pt: &mut Option<u32>,
     all_runs_bold: &mut bool,
     saw_text_run: &mut bool,
+    depth: usize,
 ) {
+    if depth >= MAX_DOCX_DOM_DEPTH {
+        return;
+    }
     for child in container.children().filter(|c| c.is_element()) {
         match child.tag_name().name() {
             "r" => collect_run_items(
@@ -602,6 +609,7 @@ fn collect_inline_from_container<'a>(
                     max_sz_half_pt,
                     all_runs_bold,
                     saw_text_run,
+                    depth + 1,
                 );
                 let mut label = String::new();
                 for item in &sub {
@@ -634,6 +642,7 @@ fn collect_inline_from_container<'a>(
                     max_sz_half_pt,
                     all_runs_bold,
                     saw_text_run,
+                    depth + 1,
                 );
             }
             // Gracefully ignore deleted track changes, comments, bookmarks, and proof errors
@@ -798,6 +807,7 @@ fn parse_table_block<'a>(
                     &mut max_sz,
                     &mut all_bold,
                     &mut saw_text,
+                    0,
                 );
                 let mut para_spans = Vec::new();
                 for item in raw_items {
@@ -873,6 +883,9 @@ pub fn parse_docx_bytes(data: &[u8], fallback_title: &str) -> Result<MarkdownDoc
     let doc_path = resolve_main_document_path(&zip);
     let doc_xml = read_xml_string(&zip, &doc_path)
         .ok_or_else(|| anyhow::anyhow!("Invalid Word document: missing {doc_path}"))?;
+    if !crate::epub::xml_nesting_within_limit(&doc_xml, 96) {
+        anyhow::bail!("DOCX document.xml exceeds maximum safe XML nesting depth");
+    }
     let xml_doc = roxmltree::Document::parse(&doc_xml)
         .map_err(|e| anyhow::anyhow!("Failed to parse Word document XML: {e}"))?;
 
@@ -953,6 +966,7 @@ pub fn parse_docx_bytes(data: &[u8], fallback_title: &str) -> Result<MarkdownDoc
                     &mut max_sz_half_pt,
                     &mut all_runs_bold,
                     &mut saw_text_run,
+                    0,
                 );
 
                 if page_break_before && !blocks.is_empty() {
@@ -1112,6 +1126,7 @@ pub fn parse_docx_bytes(data: &[u8], fallback_title: &str) -> Result<MarkdownDoc
                             &mut max_sz,
                             &mut all_bold,
                             &mut saw_text,
+                            0,
                         );
                         let mut spans = Vec::new();
                         for it in items {

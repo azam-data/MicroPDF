@@ -1365,7 +1365,7 @@ impl TextEditorState {
                 if trimmed.starts_with("<!-- ") && trimmed.ends_with(" -->") && trimmed.len() >= 9 {
                     let inner = trimmed[5..trimmed.len() - 4].to_string();
                     self.lines[r] = inner;
-                    self.cursor.1 = self.cursor.1.min(self.lines[r].len());
+                    self.cursor.1 = self.cursor.1.saturating_sub(5).min(self.lines[r].len());
                 } else {
                     let cur = self.lines[r].clone();
                     self.lines[r] = format!("<!-- {cur} -->");
@@ -1373,6 +1373,7 @@ impl TextEditorState {
                 }
             }
         }
+        self.clamp_cursor();
         self.sel_anchor = None;
         self.bump_gen();
     }
@@ -2153,5 +2154,19 @@ mod tests {
         );
         assert!(ed.undo.len() >= 1 && ed.undo.len() < 20);
         assert!(ed.undo(), "Most recent edit must still be undoable");
+    }
+
+    #[test]
+    fn test_toggle_comment_utf8_cursor_safety() {
+        let mut ed = TextEditorState::from_text("<!-- éééé -->");
+        ed.cursor = (0, 7); // byte 7 is valid boundary after first 'é' inside comment
+        ed.toggle_comment(EditorSyntax::Markdown);
+        assert_eq!(ed.lines[0], "éééé");
+        assert!(
+            ed.lines[0].is_char_boundary(ed.cursor.1),
+            "cursor byte {} must lie on a UTF-8 char boundary of {:?}",
+            ed.cursor.1,
+            ed.lines[0]
+        );
     }
 }

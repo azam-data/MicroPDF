@@ -23,13 +23,15 @@ pub(crate) fn is_encrypted_config(raw: &str) -> bool {
     raw.trim_start().starts_with(ENCRYPTED_PREFIX)
 }
 
-pub(crate) fn encrypt_config(plain: &str) -> String {
-    let (enc_key, mac_key) = derive_keys();
-    let nonce = generate_nonce();
+pub(crate) fn encrypt_config(plain: &str) -> Result<String> {
+    let (mut enc_key, mut mac_key) = derive_keys();
+    let nonce = generate_nonce()?;
     let mut ciphertext = plain.as_bytes().to_vec();
     chacha20_xor_in_place(&enc_key, &nonce, 1, &mut ciphertext);
 
     let tag = compute_tag(&mac_key, &nonce, &ciphertext);
+    zeroize_bytes(&mut enc_key);
+    zeroize_bytes(&mut mac_key);
 
     let mut blob = Vec::with_capacity(NONCE_LEN + TAG_LEN + ciphertext.len());
     blob.extend_from_slice(&nonce);
@@ -40,7 +42,7 @@ pub(crate) fn encrypt_config(plain: &str) -> String {
     out.push_str(ENCRYPTED_PREFIX);
     out.push_str(&base64_encode(&blob));
     out.push('\n');
-    out
+    Ok(out)
 }
 
 pub(crate) fn decrypt_config(raw: &str) -> Result<String> {
@@ -56,13 +58,16 @@ pub(crate) fn decrypt_config(raw: &str) -> Result<String> {
     let tag: [u8; TAG_LEN] = blob[NONCE_LEN..NONCE_LEN + TAG_LEN].try_into().unwrap();
     let mut plaintext = blob[NONCE_LEN + TAG_LEN..].to_vec();
 
-    let (enc_key, mac_key) = derive_keys();
+    let (mut enc_key, mut mac_key) = derive_keys();
     let expected_tag = compute_tag(&mac_key, &nonce, &plaintext);
+    zeroize_bytes(&mut mac_key);
     if !constant_time_eq(&tag, &expected_tag) {
+        zeroize_bytes(&mut enc_key);
         bail!("Encrypted config failed integrity verification");
     }
 
     chacha20_xor_in_place(&enc_key, &nonce, 1, &mut plaintext);
+    zeroize_bytes(&mut enc_key);
     String::from_utf8(plaintext).map_err(|_| anyhow::anyhow!("Decrypted config is not valid UTF-8"))
 }
 
@@ -79,15 +84,41 @@ fn compute_tag(mac_key: &[u8; 32], nonce: &[u8; NONCE_LEN], ciphertext: &[u8]) -
     hmac_sha256(mac_key, &msg)
 }
 
-fn fill_os_random(out: &mut [u8]) -> bool {
+/// Overwrites `buf` with zeros using volatile writes + a compiler fence so LTO/DSE
+/// cannot elide scrubbing of cryptographic keys or passwords.
+pub(crate) fn zeroize_bytes(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        // SAFETY: `b` is a valid, aligned, mutable reference within `buf`.
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Scrubs the backing UTF-8 byte buffer of `s` with volatile zeros before clearing it.
+pub(crate) fn zeroize_string(s: &mut String) {
+    // SAFETY: Writing all-zero bytes leaves valid UTF-8 (`\0` is valid UTF-8),
+    // and we immediately `.clear()` the string right afterward.
+    unsafe {
+        zeroize_bytes(s.as_bytes_mut());
+    }
+    s.clear();
+}
+
+/// Fills `out` with cryptographically secure random bytes from the OS CSPRNG.
+/// Fails closed if the OS CSPRNG is unavailable — never falls back to predictable
+/// timestamps or process IDs.
+pub(crate) fn fill_os_random(out: &mut [u8]) -> Result<()> {
+    if out.is_empty() {
+        return Ok(());
+    }
     #[cfg(unix)]
     {
         use std::io::Read;
-        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-            if f.read_exact(out).is_ok() {
-                return true;
-            }
-        }
+        let mut f = std::fs::File::open("/dev/urandom")
+            .map_err(|e| anyhow::anyhow!("OS CSPRNG (/dev/urandom) unavailable: {e}"))?;
+        f.read_exact(out)
+            .map_err(|e| anyhow::anyhow!("Failed to read from /dev/urandom: {e}"))?;
+        Ok(())
     }
     #[cfg(windows)]
     {
@@ -101,35 +132,31 @@ fn fill_os_random(out: &mut [u8]) -> bool {
                 dw_flags: u32,
             ) -> i32;
         }
+        let len = u32::try_from(out.len())
+            .map_err(|_| anyhow::anyhow!("CSPRNG request exceeds u32::MAX bytes"))?;
         let status = unsafe {
             BCryptGenRandom(
                 std::ptr::null_mut(),
                 out.as_mut_ptr(),
-                out.len() as u32,
+                len,
                 BCRYPT_USE_SYSTEM_PREFERRED_RNG,
             )
         };
         if status == 0 {
-            return true;
+            return Ok(());
         }
+        bail!("OS CSPRNG (BCryptGenRandom) failed with NTSTATUS 0x{:08x}", status as u32);
     }
-    false
+    #[cfg(not(any(unix, windows)))]
+    {
+        bail!("OS CSPRNG is not supported on this platform");
+    }
 }
 
-pub(crate) fn generate_nonce() -> [u8; NONCE_LEN] {
+pub(crate) fn generate_nonce() -> Result<[u8; NONCE_LEN]> {
     let mut nonce = [0u8; NONCE_LEN];
-    if !fill_os_random(&mut nonce) {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let mut seed = Vec::with_capacity(20);
-        seed.extend_from_slice(&nanos.to_le_bytes());
-        seed.extend_from_slice(&std::process::id().to_le_bytes());
-        let digest = sha256(&seed);
-        nonce.copy_from_slice(&digest[..NONCE_LEN]);
-    }
-    nonce
+    fill_os_random(&mut nonce)?;
+    Ok(nonce)
 }
 
 pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -138,9 +165,9 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     }
     let mut diff = 0u8;
     for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
+        diff |= std::hint::black_box(x ^ y);
     }
-    diff == 0
+    std::hint::black_box(diff) == 0
 }
 
 // ---------------------------------------------------------------------------
@@ -190,15 +217,23 @@ fn chacha20_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64] {
         let word = working[i].wrapping_add(state[i]).to_le_bytes();
         out[i * 4..i * 4 + 4].copy_from_slice(&word);
     }
+    for w in &mut state {
+        unsafe { std::ptr::write_volatile(w, 0) };
+    }
+    for w in &mut working {
+        unsafe { std::ptr::write_volatile(w, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
     out
 }
 
 pub(crate) fn chacha20_xor_in_place(key: &[u8; 32], nonce: &[u8; 12], mut counter: u32, data: &mut [u8]) {
     for chunk in data.chunks_mut(64) {
-        let block = chacha20_block(key, counter, nonce);
+        let mut block = chacha20_block(key, counter, nonce);
         for (b, k) in chunk.iter_mut().zip(block.iter()) {
             *b ^= *k;
         }
+        zeroize_bytes(&mut block);
         counter = counter.wrapping_add(1);
     }
 }
@@ -287,8 +322,9 @@ pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
 pub(crate) fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     let mut k_block = [0u8; 64];
     if key.len() > 64 {
-        let hk = sha256(key);
+        let mut hk = sha256(key);
         k_block[..32].copy_from_slice(&hk);
+        zeroize_bytes(&mut hk);
     } else {
         k_block[..key.len()].copy_from_slice(key);
     }
@@ -298,14 +334,19 @@ pub(crate) fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
         inner.push(b ^ 0x36);
     }
     inner.extend_from_slice(msg);
-    let inner_hash = sha256(&inner);
+    let mut inner_hash = sha256(&inner);
+    zeroize_bytes(&mut inner);
 
     let mut outer = Vec::with_capacity(64 + 32);
     for &b in &k_block {
         outer.push(b ^ 0x5c);
     }
     outer.extend_from_slice(&inner_hash);
-    sha256(&outer)
+    let tag = sha256(&outer);
+    zeroize_bytes(&mut k_block);
+    zeroize_bytes(&mut inner_hash);
+    zeroize_bytes(&mut outer);
+    tag
 }
 
 // ---------------------------------------------------------------------------
@@ -345,12 +386,16 @@ fn base64_decode(s: &str) -> Result<Vec<u8>> {
     if bytes.len() % 4 != 0 {
         bail!("Invalid Base64 length");
     }
-    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    for chunk in bytes.chunks_exact(4) {
+    let total_chunks = bytes.len() / 4;
+    let mut out = Vec::with_capacity(total_chunks * 3);
+    for (ci, chunk) in bytes.chunks_exact(4).enumerate() {
         let a = base64_val(chunk[0]).ok_or_else(|| anyhow::anyhow!("Invalid Base64 char"))?;
         let b = base64_val(chunk[1]).ok_or_else(|| anyhow::anyhow!("Invalid Base64 char"))?;
         let pad_c = chunk[2] == b'=';
         let pad_d = chunk[3] == b'=';
+        if (pad_c && !pad_d) || ((pad_c || pad_d) && ci + 1 != total_chunks) {
+            bail!("Invalid Base64 padding");
+        }
         let c = if pad_c { 0 } else { base64_val(chunk[2]).ok_or_else(|| anyhow::anyhow!("Invalid Base64 char"))? };
         let d = if pad_d { 0 } else { base64_val(chunk[3]).ok_or_else(|| anyhow::anyhow!("Invalid Base64 char"))? };
         let n = ((a as u32) << 18) | ((b as u32) << 12) | ((c as u32) << 6) | (d as u32);
@@ -372,8 +417,8 @@ mod tests {
     #[test]
     fn test_config_crypto_roundtrip_and_tamper_rejection() {
         let plain = "ui_theme=dark\nui_scale=1.20\nrecent=C:\\Secret\\Report.pdf\n";
-        let enc1 = encrypt_config(plain);
-        let enc2 = encrypt_config(plain);
+        let enc1 = encrypt_config(plain).expect("encrypt 1");
+        let enc2 = encrypt_config(plain).expect("encrypt 2");
 
         assert!(is_encrypted_config(&enc1));
         assert!(!is_encrypted_config(plain));
@@ -391,5 +436,9 @@ mod tests {
         tampered_bytes[last] = if tampered_bytes[last] == b'A' { b'B' } else { b'A' };
         let tampered = String::from_utf8(tampered_bytes).unwrap();
         assert!(decrypt_config(&tampered).is_err());
+
+        // Mid-string Base64 padding must be rejected
+        assert!(base64_decode("AA==AAAA").is_err());
+        assert!(base64_decode("AA=A").is_err());
     }
 }

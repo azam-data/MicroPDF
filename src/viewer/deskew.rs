@@ -655,8 +655,12 @@ impl<'a> PdfViewerApp<'a> {
                 let pill = format!("Snap {axis_ch}: {deg:+.1}°");
                 let pw = (measure_text(&pill, small_sz, true).ceil() as u32) + (14.0 * s).round() as u32;
                 let ph = (20.0 * s).round() as u32;
-                let mx = ((x0 + x1) / 2 - (pw as i32 / 2)).clamp(sidebar_w as i32 + 6, (buf_w as i32 - pw as i32 - 6).max(6));
-                let my = ((y0 + y1) / 2 - ph as i32 - 8).clamp(content_top + 4, (bottom_limit as i32 - ph as i32 - 4).max(content_top + 4));
+                let lo_x = sidebar_w as i32 + 6;
+                let hi_x = (buf_w as i32 - pw as i32 - 6).max(lo_x);
+                let mx = ((x0 + x1) / 2 - (pw as i32 / 2)).clamp(lo_x, hi_x);
+                let lo_y = content_top + 4;
+                let hi_y = (bottom_limit as i32 - ph as i32 - 4).max(lo_y);
+                let my = ((y0 + y1) / 2 - ph as i32 - 8).clamp(lo_y, hi_y);
                 fill_rounded_rect(buffer, buf_w, bottom_limit, mx, my, pw, ph, 5.0, 0x001E_293B);
                 stroke_rounded_rect(buffer, buf_w, bottom_limit, mx, my, pw, ph, 5.0, 0x00F5_9E0B);
                 let tw = measure_text(&pill, small_sz, true);

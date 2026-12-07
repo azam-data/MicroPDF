@@ -507,6 +507,7 @@ pub(super) struct MdDecodedImageCache {
     pub(super) entries: HashMap<(String, u32, u32), (u32, u32, Vec<u32>)>,
     pub(super) total_bytes: usize,
     pub(super) dims: HashMap<String, (u32, u32)>,
+    pub(super) base_dir: Option<PathBuf>,
 }
 
 impl MdDecodedImageCache {
@@ -514,10 +515,15 @@ impl MdDecodedImageCache {
         self.entries.clear();
         self.total_bytes = 0;
         self.dims.clear();
+        self.base_dir = None;
     }
 
     pub(super) fn insert_decoded(&mut self, key: (String, u32, u32), w: u32, h: u32, px: Vec<u32>) {
         let bytes = px.len() * std::mem::size_of::<u32>() + 64;
+        if let Some((_, _, old_px)) = self.entries.remove(&key) {
+            let old_bytes = old_px.len() * std::mem::size_of::<u32>() + 64;
+            self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+        }
         if self.total_bytes + bytes > MAX_MD_IMAGE_CACHE_BYTES {
             self.entries.clear();
             self.total_bytes = 0;
@@ -1403,7 +1409,7 @@ pub(super) enum VaultModalHit {
     Close,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(super) struct VaultModalState {
     pub(super) mode: VaultModalMode,
     pub(super) field1: String,
@@ -1411,6 +1417,13 @@ pub(super) struct VaultModalState {
     pub(super) active_field: u8,
     pub(super) show_chars: bool,
     pub(super) status_msg: Option<String>,
+}
+
+impl Drop for VaultModalState {
+    fn drop(&mut self) {
+        crate::config_crypto::zeroize_string(&mut self.field1);
+        crate::config_crypto::zeroize_string(&mut self.field2);
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -1908,8 +1921,12 @@ impl Default for TodayScreenState {
 
 impl TodayScreenState {
     pub(super) fn reset_on_lock(&mut self) {
-        self.todo_input.clear();
-        self.diary_input.clear();
+        crate::config_crypto::zeroize_string(&mut self.todo_input);
+        crate::config_crypto::zeroize_string(&mut self.diary_input);
+        crate::config_crypto::zeroize_string(&mut self.scratch_last_saved);
+        for q in &mut self.finder_queries {
+            crate::config_crypto::zeroize_string(q);
+        }
         self.focus = HomeFocusField::None;
         self.prayer_modal = None;
         self.mark_finished_modal = None;
@@ -3463,14 +3480,17 @@ impl<'a> PdfViewerApp<'a> {
         };
         let ini_text = Self::serialize_session_ini(&cfg);
         let payload = if self.encrypt_config {
-            crate::config_crypto::encrypt_config(&ini_text)
+            match crate::config_crypto::encrypt_config(&ini_text) {
+                Ok(enc) => enc,
+                Err(_) => return,
+            }
         } else {
             ini_text
         };
         let primary_path = self.portable_session_ini_path();
         self.session_dirty_at = None;
 
-        if std::fs::write(&primary_path, payload.as_bytes()).is_ok() {
+        if PdfEngine::write_atomic_private(&primary_path, payload.as_bytes()).is_ok() {
             return;
         }
 
@@ -3484,12 +3504,7 @@ impl<'a> PdfViewerApp<'a> {
                 let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
             }
         }
-        if std::fs::write(&fallback_path, payload.as_bytes()).is_ok() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&fallback_path, std::fs::Permissions::from_mode(0o600));
-            }
+        if PdfEngine::write_atomic_private(&fallback_path, payload.as_bytes()).is_ok() {
             if !self.config_fallback_notice_shown {
                 self.config_fallback_notice_shown = true;
                 self.status_notice = Some(format!(

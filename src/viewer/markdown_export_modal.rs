@@ -261,12 +261,21 @@ impl<'a> PdfViewerApp<'a> {
             return;
         };
 
+        let source_dir = self
+            .file_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(|p| p.to_path_buf());
         self.markdown_export_modal = None;
         self.status_notice = Some(format!("Exporting EPUB '{default_name}' in background..."));
         self.update_title_bar();
         self.request_redraw();
         self.spawn_background_job(format!("Exporting EPUB '{default_name}'..."), move || {
-            let result = crate::epub_export::export_markdown_doc_to_epub(&md_clone, &save_path);
+            let result = crate::epub_export::export_markdown_doc_to_epub_with_base(
+                &md_clone,
+                source_dir.as_deref(),
+                &save_path,
+            );
             super::state::BackgroundJobResult::MarkdownExportDone {
                 kind_label: "EPUB",
                 save_path,

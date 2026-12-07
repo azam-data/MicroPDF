@@ -464,14 +464,16 @@ impl<'a> PdfViewerApp<'a> {
             .set_reverse_byte_order(false)
             .reset_matrix(PdfMatrix::new(sx, 0.0, 0.0, sy, shift_x, shift_y))
             .ok()?;
-        let byte_slice: &mut [u8] = unsafe {
-            std::slice::from_raw_parts_mut(pixels.as_mut_ptr() as *mut u8, pixel_count * 4)
-        };
-        let mut bitmap = unsafe {
-            PdfBitmap::from_bytes(rw as i32, rh as i32, PdfBitmapFormat::BGRx, byte_slice, bindings)
+        {
+            let byte_slice: &mut [u8] = unsafe {
+                std::slice::from_raw_parts_mut(pixels.as_mut_ptr() as *mut u8, pixel_count * 4)
+            };
+            let mut bitmap = unsafe {
+                PdfBitmap::from_bytes(rw as i32, rh as i32, PdfBitmapFormat::BGRx, byte_slice, bindings)
+            }
+            .ok()?;
+            target_page.render_into_bitmap_with_config(&mut bitmap, &cfg).ok()?;
         }
-        .ok()?;
-        target_page.render_into_bitmap_with_config(&mut bitmap, &cfg).ok()?;
 
         if opts.grayscale {
             for px in &mut pixels {
