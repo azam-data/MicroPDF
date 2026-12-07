@@ -5445,13 +5445,17 @@ impl<'a> PdfViewerApp<'a> {
             return;
         }
 
-        // 2a. Open EPUB Aa System Font Dropdown keyboard navigation (Up/Down/Enter/Esc)
+        // 2a. Open EPUB Aa curated OS Serif Font Dropdown keyboard navigation (Up/Down/Enter/Esc)
         if self.show_aa_popover && self.epub_font_dropdown.open {
             let cur = match &self.epub_prefs.font_choice {
                 super::book_ui::EpubFontChoice::OsSerif(n) => n.clone(),
                 _ => String::new(),
             };
-            if let Some(picked) = self.epub_font_dropdown.handle_key(&logical_key, &cur) {
+            if let Some(picked) = self.epub_font_dropdown.handle_key_with_items(
+                &logical_key,
+                &cur,
+                super::book_ui::curated_os_book_fonts(),
+            ) {
                 if let Some(chosen) = picked {
                     super::ui_draw::set_custom_os_font(Some(&chosen));
                     self.epub_prefs.font_choice = super::book_ui::EpubFontChoice::OsSerif(chosen);

@@ -34,13 +34,33 @@ impl FontDropdownState {
         }
     }
 
+    pub(super) fn toggle_with_items(&mut self, current_font: &str, items: &[String]) {
+        if self.open {
+            self.close();
+        } else {
+            self.open = true;
+            self.hover_idx = None;
+            let total = items.len();
+            let vis = FONT_DROPDOWN_MAX_ROWS.min(total).max(1);
+            let idx = items
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case(current_font))
+                .unwrap_or(0);
+            let max_off = total.saturating_sub(vis);
+            self.scroll_offset = idx.saturating_sub(vis / 2).min(max_off);
+        }
+    }
+
     pub(super) fn close(&mut self) {
         self.open = false;
         self.hover_idx = None;
     }
 
     pub(super) fn scroll_by(&mut self, delta_rows: isize) {
-        let total = crate::fonts::global_system_fonts().len();
+        self.scroll_by_len(delta_rows, crate::fonts::global_system_fonts().len());
+    }
+
+    pub(super) fn scroll_by_len(&mut self, delta_rows: isize, total: usize) {
         let vis = FONT_DROPDOWN_MAX_ROWS.min(total).max(1);
         let max_off = total.saturating_sub(vis) as isize;
         let next = (self.scroll_offset as isize + delta_rows).clamp(0, max_off);
@@ -102,6 +122,58 @@ impl FontDropdownState {
             _ => None,
         }
     }
+
+    pub(super) fn handle_key_with_items(
+        &mut self,
+        key: &winit::keyboard::Key,
+        current_font: &str,
+        items: &[String],
+    ) -> Option<Option<String>> {
+        use winit::keyboard::{Key, NamedKey};
+        if !self.open {
+            return None;
+        }
+        let total = items.len();
+        let vis = FONT_DROPDOWN_MAX_ROWS.min(total).max(1);
+        let cur_idx = self.hover_idx.unwrap_or_else(|| {
+            items
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case(current_font))
+                .unwrap_or(0)
+        });
+        match key {
+            Key::Named(NamedKey::Escape) => {
+                self.close();
+                Some(None)
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                if total > 0 {
+                    let next = (cur_idx + 1).min(total - 1);
+                    self.hover_idx = Some(next);
+                    if next >= self.scroll_offset + vis {
+                        self.scroll_offset = (next + 1).saturating_sub(vis);
+                    }
+                }
+                Some(None)
+            }
+            Key::Named(NamedKey::ArrowUp) => {
+                if total > 0 {
+                    let prev = cur_idx.saturating_sub(1);
+                    self.hover_idx = Some(prev);
+                    if prev < self.scroll_offset {
+                        self.scroll_offset = prev;
+                    }
+                }
+                Some(None)
+            }
+            Key::Named(NamedKey::Enter) => {
+                let picked = items.get(cur_idx).cloned();
+                self.close();
+                Some(picked)
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -129,7 +201,7 @@ pub(super) struct FontPopupGeom {
     pub(super) thumb_h: u32,
 }
 
-pub(super) fn compute_font_popup_geom(
+pub(super) fn compute_font_popup_geom_for_len(
     anchor_x: i32,
     anchor_y: i32,
     anchor_w: u32,
@@ -138,9 +210,9 @@ pub(super) fn compute_font_popup_geom(
     buf_h: u32,
     sf: f64,
     scroll_offset: usize,
+    total_items: usize,
 ) -> FontPopupGeom {
     let s = sf as f32;
-    let total_items = crate::fonts::global_system_fonts().len();
     let visible_rows = FONT_DROPDOWN_MAX_ROWS.min(total_items).max(1);
     let row_h = (23.0 * s).round() as u32;
     let pad = (4.0 * s).round() as i32;
@@ -275,11 +347,78 @@ pub(super) fn draw_font_dropdown_popup(
     current_font: &str,
     theme: &UiTheme,
 ) {
+    let catalog = crate::fonts::global_system_fonts();
+    draw_font_dropdown_popup_with(
+        buffer,
+        buf_w,
+        buf_h,
+        anchor_x,
+        anchor_y,
+        anchor_w,
+        anchor_h,
+        sf,
+        state,
+        current_font,
+        theme,
+        catalog.len(),
+        |idx| catalog.get(idx).map(|e| e.display_name.as_str()),
+    );
+}
+
+pub(super) fn draw_font_dropdown_popup_items(
+    buffer: &mut [u32],
+    buf_w: u32,
+    buf_h: u32,
+    anchor_x: i32,
+    anchor_y: i32,
+    anchor_w: u32,
+    anchor_h: u32,
+    sf: f64,
+    state: &FontDropdownState,
+    current_font: &str,
+    items: &[String],
+    theme: &UiTheme,
+) {
+    draw_font_dropdown_popup_with(
+        buffer,
+        buf_w,
+        buf_h,
+        anchor_x,
+        anchor_y,
+        anchor_w,
+        anchor_h,
+        sf,
+        state,
+        current_font,
+        theme,
+        items.len(),
+        |idx| items.get(idx).map(|s| s.as_str()),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_font_dropdown_popup_with<'a, F>(
+    buffer: &mut [u32],
+    buf_w: u32,
+    buf_h: u32,
+    anchor_x: i32,
+    anchor_y: i32,
+    anchor_w: u32,
+    anchor_h: u32,
+    sf: f64,
+    state: &FontDropdownState,
+    current_font: &str,
+    theme: &UiTheme,
+    total_items: usize,
+    item_at: F,
+) where
+    F: Fn(usize) -> Option<&'a str>,
+{
     if !state.open {
         return;
     }
     let s = sf as f32;
-    let g = compute_font_popup_geom(
+    let g = compute_font_popup_geom_for_len(
         anchor_x,
         anchor_y,
         anchor_w,
@@ -288,6 +427,7 @@ pub(super) fn draw_font_dropdown_popup(
         buf_h,
         sf,
         state.scroll_offset,
+        total_items,
     );
     let rad = 6.0 * s;
     draw_soft_shadow(
@@ -307,19 +447,17 @@ pub(super) fn draw_font_dropdown_popup(
     fill_rounded_rect(buffer, buf_w, buf_h, g.x, g.y, g.w, g.h, rad, theme.surface_elevated);
     stroke_rounded_rect(buffer, buf_w, buf_h, g.x, g.y, g.w, g.h, rad, theme.input_border);
 
-    let catalog = crate::fonts::global_system_fonts();
     let row_x = g.x + g.pad;
     let row_w = (g.w as i32 - g.pad * 2 - if g.has_scrollbar { g.track_w as i32 + 4 } else { 0 }).max(40) as u32;
     let font_sz = 11.5 * s;
 
     for vis_i in 0..g.visible_rows {
         let idx = state.scroll_offset + vis_i;
-        if idx >= catalog.len() {
+        let Some(name) = item_at(idx) else {
             break;
-        }
+        };
         let ry = g.y + g.pad + (vis_i as u32 * g.row_h) as i32;
-        let entry = &catalog[idx];
-        let is_selected = entry.display_name.eq_ignore_ascii_case(current_font);
+        let is_selected = name.eq_ignore_ascii_case(current_font);
         let is_hovered = state.hover_idx == Some(idx);
 
         if is_selected {
@@ -329,7 +467,7 @@ pub(super) fn draw_font_dropdown_popup(
         }
 
         let text_col = if is_selected { theme.text_on_accent } else { theme.text_primary };
-        let clipped = truncate_ellipsis(&entry.display_name, (row_w.saturating_sub(14)) as f32, font_sz, is_selected);
+        let clipped = truncate_ellipsis(name, (row_w.saturating_sub(14)) as f32, font_sz, is_selected);
         draw_text_vcenter(
             buffer,
             buf_w,
@@ -384,10 +522,39 @@ pub(super) fn hit_test_font_dropdown_popup(
     sf: f64,
     state: &FontDropdownState,
 ) -> Option<FontDropdownHit> {
+    hit_test_font_dropdown_popup_len(
+        px,
+        py,
+        anchor_x,
+        anchor_y,
+        anchor_w,
+        anchor_h,
+        buf_w,
+        buf_h,
+        sf,
+        state,
+        crate::fonts::global_system_fonts().len(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn hit_test_font_dropdown_popup_len(
+    px: i32,
+    py: i32,
+    anchor_x: i32,
+    anchor_y: i32,
+    anchor_w: u32,
+    anchor_h: u32,
+    buf_w: u32,
+    buf_h: u32,
+    sf: f64,
+    state: &FontDropdownState,
+    total_items: usize,
+) -> Option<FontDropdownHit> {
     if !state.open {
         return None;
     }
-    let g = compute_font_popup_geom(
+    let g = compute_font_popup_geom_for_len(
         anchor_x,
         anchor_y,
         anchor_w,
@@ -396,6 +563,7 @@ pub(super) fn hit_test_font_dropdown_popup(
         buf_h,
         sf,
         state.scroll_offset,
+        total_items,
     );
     if px < g.x || px >= g.x + g.w as i32 || py < g.y || py >= g.y + g.h as i32 {
         return None;
