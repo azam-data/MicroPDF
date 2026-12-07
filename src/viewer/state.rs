@@ -1439,6 +1439,7 @@ pub(super) enum PrayerModalHit {
     ToggleDst,
     Save,
     Close,
+    InsideModal,
 }
 
 #[derive(Clone, Debug)]
@@ -1461,6 +1462,7 @@ pub(super) enum MarkFinishedHit {
     Star(u8),
     Save,
     Cancel,
+    InsideModal,
 }
 
 #[derive(Clone, Debug)]

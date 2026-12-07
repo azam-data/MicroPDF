@@ -33,14 +33,14 @@ impl<'a> PdfViewerApp<'a> {
             .sum()
     }
 
-    fn evict_comic_page_cache_if_needed(&mut self, protect_idx: usize) {
+    fn evict_comic_page_cache_if_needed(&mut self, protect_indices: &[usize]) {
         while self.comic.page_cache.len() > COMIC_PAGE_CACHE_MAX_COUNT
             || self.comic_page_cache_bytes() > COMIC_PAGE_CACHE_MAX_BYTES
         {
             let evict_key = self
                 .comic.page_cache
                 .iter()
-                .filter(|(k, _)| **k != protect_idx || self.comic.page_cache.len() > 1)
+                .filter(|(k, _)| !protect_indices.contains(k))
                 .min_by_key(|(_, v)| v.last_tick)
                 .map(|(k, _)| *k);
             let Some(k) = evict_key else {
@@ -57,7 +57,7 @@ impl<'a> PdfViewerApp<'a> {
             let evict_key = self
                 .comic.thumb_cache
                 .iter()
-                .filter(|(k, _)| **k != protect_idx || self.comic.thumb_cache.len() > 1)
+                .filter(|(k, _)| **k != protect_idx)
                 .min_by_key(|(_, v)| v.last_tick)
                 .map(|(k, _)| *k);
             let Some(k) = evict_key else {
@@ -68,6 +68,14 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn ensure_comic_page_cached(&mut self, page_idx: usize) -> Option<&ComicPageBitmap> {
+        self.ensure_comic_page_cached_protecting(page_idx, None)
+    }
+
+    pub(super) fn ensure_comic_page_cached_protecting(
+        &mut self,
+        page_idx: usize,
+        partner_idx: Option<usize>,
+    ) -> Option<&ComicPageBitmap> {
         self.comic.lru_tick = self.comic.lru_tick.wrapping_add(1);
         let tick = self.comic.lru_tick;
         if let Some(entry) = self.comic.page_cache.get_mut(&page_idx) {
@@ -84,7 +92,11 @@ impl<'a> PdfViewerApp<'a> {
                 last_tick: tick,
             },
         );
-        self.evict_comic_page_cache_if_needed(page_idx);
+        if let Some(p) = partner_idx {
+            self.evict_comic_page_cache_if_needed(&[page_idx, p]);
+        } else {
+            self.evict_comic_page_cache_if_needed(&[page_idx]);
+        }
         self.comic.page_cache.get(&page_idx).map(|e| &e.bitmap)
     }
 
@@ -1020,7 +1032,7 @@ impl<'a> PdfViewerApp<'a> {
                 };
                 let _ = self.ensure_comic_page_cached(l_idx);
                 if let Some(r_idx) = right_opt {
-                    let _ = self.ensure_comic_page_cached(r_idx);
+                    let _ = self.ensure_comic_page_cached_protecting(r_idx, Some(l_idx));
                 }
 
                 let l_dims = self

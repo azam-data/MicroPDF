@@ -476,17 +476,18 @@ impl<'a> PdfViewerApp<'a> {
             (MenuCategory::View, 17) => self.is_presentation,
             (MenuCategory::View, 18) => self.show_toolbar,
             (MenuCategory::View, 23) => self.ui_theme_mode == super::theme::UiThemeMode::Dark,
-            (MenuCategory::Edit, 3) => self.mouse_mode == MouseMode::Select,
-            (MenuCategory::Edit, 4) => self.mouse_mode == MouseMode::Highlight,
-            (MenuCategory::Edit, 5) => self.mouse_mode == MouseMode::Underline,
-            (MenuCategory::Edit, 6) => self.mouse_mode == MouseMode::Strikethrough,
-            (MenuCategory::Edit, 7) => self.mouse_mode == MouseMode::StickyNote,
-            (MenuCategory::Edit, 8) => self.mouse_mode == MouseMode::InkPen,
-            (MenuCategory::Edit, 9) => self.mouse_mode == MouseMode::FreeText,
-            (MenuCategory::Edit, 10) => self.mouse_mode == MouseMode::RectShape,
-            (MenuCategory::Edit, 11) => self.mouse_mode == MouseMode::ArrowShape,
-            (MenuCategory::Edit, 13) => self.mouse_mode == MouseMode::Redact,
-            (MenuCategory::Edit, 14) => self.mouse_mode == MouseMode::Crop,
+            (MenuCategory::Edit, 4) => self.mouse_mode == MouseMode::Select,
+            (MenuCategory::Edit, 5) => self.mouse_mode == MouseMode::Highlight,
+            (MenuCategory::Edit, 6) => self.mouse_mode == MouseMode::Underline,
+            (MenuCategory::Edit, 7) => self.mouse_mode == MouseMode::Strikethrough,
+            (MenuCategory::Edit, 8) => self.mouse_mode == MouseMode::StickyNote,
+            (MenuCategory::Edit, 9) => self.mouse_mode == MouseMode::InkPen,
+            (MenuCategory::Edit, 10) => self.mouse_mode == MouseMode::FreeText,
+            (MenuCategory::Edit, 11) => self.mouse_mode == MouseMode::RectShape,
+            (MenuCategory::Edit, 12) => self.mouse_mode == MouseMode::ArrowShape,
+            (MenuCategory::Edit, 14) => self.mouse_mode == MouseMode::Measure,
+            (MenuCategory::Edit, 15) => self.mouse_mode == MouseMode::Redact,
+            (MenuCategory::Edit, 16) => self.mouse_mode == MouseMode::Crop,
             (MenuCategory::Help, 3) => self.ui_skin == super::theme::UiSkin::Distinct,
             (MenuCategory::Help, 4) => self.should_show_quran_landing(),
             (MenuCategory::Help, 6) => self.show_bottom_bar_in_home_and_quran,
@@ -590,9 +591,9 @@ impl<'a> PdfViewerApp<'a> {
         for (idx, item_str) in items.iter().enumerate() {
             let ry = drop_y + pad_v + (idx as i32) * (row_h as i32);
             // Draw subtle group separators between logical menu sections
-            if (cat == MenuCategory::File && (idx == 3 || idx == 5 || idx == 6 || idx == 11 || idx == file_base_len))
-                || (cat == MenuCategory::View && (idx == 4 || idx == 7 || idx == 8 || idx == 11 || idx == 14 || idx == 16 || idx == 18))
-                || (cat == MenuCategory::Edit && (idx == 3 || idx == 13))
+            if (cat == MenuCategory::File && (idx == 3 || idx == 5 || idx == 7 || idx == 11 || idx == file_base_len))
+                || (cat == MenuCategory::View && (idx == 4 || idx == 10 || idx == 13 || idx == 16 || idx == 18))
+                || (cat == MenuCategory::Edit && (idx == 4 || idx == 14))
                 || (cat == MenuCategory::Page && (idx == 2 || idx == 5))
                 || (cat == MenuCategory::Export && idx == 2)
                 || (cat == MenuCategory::Help && idx == 3)

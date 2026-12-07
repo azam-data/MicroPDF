@@ -98,14 +98,36 @@ fn latex_symbol_to_unicode(cmd: &str) -> Option<&'static str> {
         "land" => "∧",
         "lor" => "∨",
         "neg" => "¬",
-        "cdots" | "dots" => "…",
+        "cdots" | "dots" | "ldots" => "…",
+        "hbar" => "ℏ",
+        "langle" => "⟨",
+        "rangle" => "⟩",
+        "dagger" => "†",
+        "ddagger" => "‡",
+        "ell" => "ℓ",
+        "propto" => "∝",
+        "simeq" => "≃",
+        "cong" => "≅",
+        "emptyset" | "varnothing" => "∅",
+        "otimes" => "⊗",
+        "oplus" => "⊕",
+        "circ" => "∘",
+        "perp" => "⊥",
+        "parallel" => "∥",
+        "mapsto" => "↦",
+        "lfloor" => "⌊",
+        "rfloor" => "⌋",
+        "lceil" => "⌈",
+        "rceil" => "⌉",
+        "|" => "‖",
         "quad" => "  ",
         "qquad" => "    ",
         "{" => "{",
         "}" => "}",
         "%" => "%",
         "&" => "&",
-        " " | "," | ";" => " ",
+        "!" => "",
+        " " | "," | ";" | ":" => " ",
         _ => return None,
     })
 }
@@ -169,7 +191,9 @@ pub fn parse_math_nodes(tex: &str) -> Vec<MathNode> {
                 let sym = chars[i].to_string();
                 i += 1;
                 if let Some(u) = latex_symbol_to_unicode(&sym) {
-                    out.push(MathNode::Text(u.to_string()));
+                    if !u.is_empty() {
+                        out.push(MathNode::Text(u.to_string()));
+                    }
                 } else {
                     out.push(MathNode::Text(sym));
                 }
@@ -228,22 +252,88 @@ pub fn parse_math_nodes(tex: &str) -> Vec<MathNode> {
                         out.push(MathNode::Matrix { rows, open, close });
                     }
                 }
-                "text" | "mathrm" | "mathbf" | "mathit" | "operatorname" => {
+                "hat" | "widehat" | "bar" | "overline" | "vec" | "tilde" | "widetilde" | "dot" | "ddot" => {
+                    let inner = read_braced(&chars, &mut i);
+                    let base = math_to_readable_text(&inner);
+                    let comb = match cmd.as_str() {
+                        "hat" | "widehat" => '\u{0302}',
+                        "bar" | "overline" => '\u{0304}',
+                        "vec" => '\u{20D7}',
+                        "tilde" | "widetilde" => '\u{0303}',
+                        "dot" => '\u{0307}',
+                        "ddot" => '\u{0308}',
+                        _ => '\u{0302}',
+                    };
+                    let mut accented = String::with_capacity(base.len() + 3);
+                    if let Some(first) = base.chars().next() {
+                        accented.push(first);
+                        accented.push(comb);
+                        accented.push_str(&base[first.len_utf8()..]);
+                    }
+                    if !accented.is_empty() {
+                        out.push(MathNode::Text(accented));
+                    }
+                }
+                "text" | "mathrm" | "operatorname" => {
                     let inner = read_braced(&chars, &mut i);
                     out.push(MathNode::Text(inner));
                 }
+                "mathbf" | "mathit" | "mathbb" | "mathcal" | "mathfrak" | "mathsf" | "boldsymbol" | "bm" => {
+                    let inner = read_braced(&chars, &mut i);
+                    let parsed = parse_math_nodes(&inner);
+                    if parsed.len() == 1 {
+                        out.extend(parsed);
+                    } else if !parsed.is_empty() {
+                        out.push(MathNode::Group(parsed));
+                    }
+                }
                 "left" | "right" => {
-                    if i < chars.len() {
-                        let d = chars[i];
+                    while i < chars.len() && chars[i].is_whitespace() {
                         i += 1;
-                        if d != '.' {
-                            out.push(MathNode::Text(d.to_string()));
+                    }
+                    if i < chars.len() {
+                        if chars[i] == '\\' {
+                            i += 1;
+                            if i < chars.len() {
+                                if !chars[i].is_ascii_alphabetic() {
+                                    let sym = chars[i].to_string();
+                                    i += 1;
+                                    if let Some(u) = latex_symbol_to_unicode(&sym) {
+                                        if !u.is_empty() {
+                                            out.push(MathNode::Text(u.to_string()));
+                                        }
+                                    } else {
+                                        out.push(MathNode::Text(sym));
+                                    }
+                                } else {
+                                    let d_start = i;
+                                    while i < chars.len() && chars[i].is_ascii_alphabetic() {
+                                        i += 1;
+                                    }
+                                    let d_cmd: String = chars[d_start..i].iter().collect();
+                                    if let Some(u) = latex_symbol_to_unicode(&d_cmd) {
+                                        if !u.is_empty() {
+                                            out.push(MathNode::Text(u.to_string()));
+                                        }
+                                    } else {
+                                        out.push(MathNode::Text(d_cmd));
+                                    }
+                                }
+                            }
+                        } else {
+                            let d = chars[i];
+                            i += 1;
+                            if d != '.' {
+                                out.push(MathNode::Text(d.to_string()));
+                            }
                         }
                     }
                 }
                 _ => {
                     if let Some(u) = latex_symbol_to_unicode(&cmd) {
-                        out.push(MathNode::Text(u.to_string()));
+                        if !u.is_empty() {
+                            out.push(MathNode::Text(u.to_string()));
+                        }
                     } else {
                         out.push(MathNode::Text(cmd));
                     }
@@ -560,5 +650,17 @@ mod tests {
         assert!(readable.contains('α'));
         assert!(readable.contains('β'));
         assert!(readable.contains("^2"));
+    }
+
+    #[test]
+    fn test_latex_math_quantum_symbols_and_left_right_delimiters() {
+        let s1 = math_to_readable_text(r"\hat{H}\psi = -\frac{\hbar^2}{2m}\nabla^2\psi");
+        assert!(s1.contains('ℏ'), "expected \\hbar -> ℏ in {s1:?}");
+        assert!(!s1.contains("hat"), "expected \\hat accent, not literal 'hat' in {s1:?}");
+        assert!(!s1.contains("hbar"), "expected ℏ, not literal 'hbar' in {s1:?}");
+
+        let s2 = math_to_readable_text(r"\left\langle \phi | \hat{H} | \phi \right\rangle");
+        assert!(s2.contains('⟨') && s2.contains('⟩'), "expected ⟨ and ⟩ in {s2:?}");
+        assert!(!s2.contains("langle") && !s2.contains("rangle"), "literal delimiter command leaked in {s2:?}");
     }
 }

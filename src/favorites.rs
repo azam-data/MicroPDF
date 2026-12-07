@@ -464,14 +464,14 @@ impl FavoritesTree {
                     Self::write_ini_nodes(children, *id, out);
                 }
                 FavNode::Doc { id, title, path } => {
-                    let p_str = path.to_string_lossy().replace('\n', "").replace('\r', "");
+                    let p_str = path.to_string_lossy().replace(['\n', '\r'], "");
                     if !p_str.is_empty() {
                         out.push(format!(
                             "fav_doc={}|{}|{}|{}",
                             id,
                             parent_id,
                             Self::escape_ini_field(title),
-                            p_str
+                            Self::escape_ini_field(&p_str)
                         ));
                     }
                 }
@@ -482,6 +482,7 @@ impl FavoritesTree {
     pub(crate) fn from_ini_entries(entries: &[&str]) -> Self {
         let mut tree = Self::default();
         let mut max_id = 0u64;
+        let mut seen_ids = std::collections::HashSet::new();
         for raw in entries {
             let line = raw.trim();
             if let Some(val) = line.strip_prefix("fav_folder=") {
@@ -491,7 +492,7 @@ impl FavoritesTree {
                     let parent_id = parts[1].trim().parse::<u64>().unwrap_or(0);
                     let expanded = parts[2].trim() != "0";
                     let name = parts[3].clone();
-                    if id > 0 {
+                    if id > 0 && id < u64::MAX && seen_ids.insert(id) {
                         max_id = max_id.max(id);
                         let node = FavNode::Folder {
                             id,
@@ -511,7 +512,7 @@ impl FavoritesTree {
                     let parent_id = parts[1].trim().parse::<u64>().unwrap_or(0);
                     let title = parts[2].clone();
                     let path = PathBuf::from(parts[3].trim());
-                    if id > 0 && !path.as_os_str().is_empty() {
+                    if id > 0 && id < u64::MAX && !path.as_os_str().is_empty() && seen_ids.insert(id) {
                         max_id = max_id.max(id);
                         let node = FavNode::Doc { id, title, path };
                         if parent_id == 0 || !Self::insert_into_folder(&mut tree.root, parent_id, node.clone()) {
@@ -521,7 +522,7 @@ impl FavoritesTree {
                 }
             }
         }
-        tree.next_id = max_id + 1;
+        tree.next_id = max_id.saturating_add(1);
         tree
     }
 }
@@ -567,5 +568,20 @@ mod tests {
         assert!(fav2.delete_node(taxes_id));
         assert!(!fav2.is_starred(Path::new("/docs/return.pdf")));
         assert!(!fav2.is_starred(Path::new("/docs/notes.md")));
+    }
+
+    #[test]
+    fn test_favorites_windows_backslash_p_and_unc_paths_roundtrip() {
+        let mut fav = FavoritesTree::default();
+        let win_path = PathBuf::from(r"C:\Users\paul\pdf\project.pdf");
+        let unc_path = PathBuf::from(r"\\fileserver\public\report.pdf");
+        fav.add_doc(None, "Win".to_string(), win_path.clone());
+        fav.add_doc(None, "UNC".to_string(), unc_path.clone());
+
+        let lines = fav.to_ini_lines();
+        let refs: Vec<&str> = lines.iter().map(|s| s.as_str()).collect();
+        let loaded = FavoritesTree::from_ini_entries(&refs);
+        assert!(loaded.is_starred(&win_path), "Windows \\p path was corrupted: {loaded:?}");
+        assert!(loaded.is_starred(&unc_path), "UNC path was corrupted: {loaded:?}");
     }
 }

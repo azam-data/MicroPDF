@@ -473,8 +473,41 @@ fn parse_latex_body(
             i += "\\hrule".len();
             continue;
         }
-        if rest.starts_with("\\maketitle") || rest.starts_with("\\tableofcontents") {
-            i += if rest.starts_with("\\maketitle") { 10 } else { 16 };
+        // Skip preamble/metadata declarations so \title/\author/\date are not duplicated in body text.
+        for meta_cmd in [
+            "\\title",
+            "\\author",
+            "\\date",
+            "\\documentclass",
+            "\\usepackage",
+            "\\pagestyle",
+            "\\bibliographystyle",
+        ] {
+            if rest.starts_with(meta_cmd)
+                && rest[meta_cmd.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c == '{' || c == '[' || c.is_whitespace())
+            {
+                if let Some((_, next_i)) = extract_braced_at(src, i + meta_cmd.len()) {
+                    flush_para(&mut para_buf, &mut blocks);
+                    i = next_i;
+                    continue 'outer;
+                }
+            }
+        }
+        if rest.starts_with("\\maketitle")
+            && !rest[10..].chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        {
+            flush_para(&mut para_buf, &mut blocks);
+            i += 10;
+            continue;
+        }
+        if rest.starts_with("\\tableofcontents")
+            && !rest[16..].chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        {
+            flush_para(&mut para_buf, &mut blocks);
+            i += 16;
             continue;
         }
 
@@ -736,5 +769,17 @@ e^{i\pi} + 1 = 0
             paras.iter().any(|p| p.contains("—emdash")),
             "Multi-byte UTF-8 immediately after \\subsection must not panic or drop text: {paras:?}"
         );
+    }
+
+    #[test]
+    fn test_latex_title_author_not_duplicated_in_body() {
+        let tex = "\\title{Variational Principles}\n\\author{Dr. Elena Vance}\n\\section{Intro}\nIn quantum mechanics.\n";
+        let doc = parse_latex(tex, "q.tex", None);
+        let body_mentions = doc
+            .blocks
+            .iter()
+            .filter(|b| matches!(b, MdBlock::Paragraph(s) if spans_to_plain_text(s).contains("Variational Principles")))
+            .count();
+        assert_eq!(body_mentions, 0, "\\title must not be duplicated into a body paragraph");
     }
 }

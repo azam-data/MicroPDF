@@ -1143,6 +1143,36 @@ fn prepare_xml_for_roxmltree(src: &str) -> String {
     let bytes = s.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
+        // Strip `<!DOCTYPE ...>` (including optional internal `[...]` subset) so roxmltree
+        // parses standard EPUB 2 XHTML files instead of rejecting the DTD and falling back.
+        if bytes[i] == b'<'
+            && i + 9 <= bytes.len()
+            && bytes[i..i + 9].eq_ignore_ascii_case(b"<!doctype")
+        {
+            let mut j = i + 9;
+            let mut in_bracket = false;
+            let mut quote: u8 = 0;
+            while j < bytes.len() {
+                let c = bytes[j];
+                if quote != 0 {
+                    if c == quote {
+                        quote = 0;
+                    }
+                } else if c == b'"' || c == b'\'' {
+                    quote = c;
+                } else if c == b'[' {
+                    in_bracket = true;
+                } else if c == b']' && in_bracket {
+                    in_bracket = false;
+                } else if c == b'>' && !in_bracket {
+                    j += 1;
+                    break;
+                }
+                j += 1;
+            }
+            i = j;
+            continue;
+        }
         if bytes[i] == b'&' {
             let end_win = (i + 13).min(bytes.len());
             if let Some(semi) = bytes[i..end_win].iter().position(|&b| b == b';') {
@@ -2776,5 +2806,11 @@ mod tests {
         zw.add_deflated("OEBPS/deep.xhtml", deep_html.as_bytes());
         let doc = parse_epub_bytes(&zw.finish(), "Deep").expect("deep EPUB must parse safely");
         assert_eq!(doc.title, "Deep");
+
+        // 3. EPUB 2 DOCTYPE stripping: roxmltree must parse standard EPUB 2 XHTML cleanly.
+        let epub2 = "<?xml version=\"1.0\"?>\n<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.1//EN\" \"http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd\">\n<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p>Hello &mdash; world</p></body></html>";
+        let prepared = prepare_xml_for_roxmltree(epub2);
+        assert!(!prepared.contains("<!DOCTYPE"), "DOCTYPE must be stripped: {prepared}");
+        assert!(parse_xml_bounded(&prepared).is_some(), "EPUB 2 XHTML must parse with roxmltree");
     }
 }

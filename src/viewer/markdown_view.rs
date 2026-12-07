@@ -1567,13 +1567,33 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
-    /// Cached page info used by the Distinct EPUB bottom strip & sidebar (`1`-based).
+    /// Cached page info used by the Distinct EPUB bottom strip & sidebar (`1`-based content locations,
+    /// excluding Cover and End-of-Book pages so status bar, page footers, and bookmark ribbons agree).
     pub(super) fn epub_book_page_info_cached(&self) -> Option<(usize, Option<usize>, usize)> {
         let cache = self.md_layout.as_ref()?;
         if !cache.book_mode || cache.book_pages.is_empty() {
             return None;
         }
-        let total = cache.book_pages.len().max(1);
+        let total_pages = cache.book_pages.len().max(1);
+        let has_cover = cache.book_pages.first().is_some_and(|p| p.is_cover);
+        let total_content = cache
+            .book_pages
+            .iter()
+            .filter(|p| !p.is_cover && !p.is_finish_page)
+            .count()
+            .max(1);
+        let content_loc = |idx: usize| -> usize {
+            let pg = &cache.book_pages[idx];
+            if pg.is_cover {
+                0
+            } else if pg.is_finish_page {
+                total_content
+            } else if has_cover {
+                idx.clamp(1, total_content)
+            } else {
+                (idx + 1).clamp(1, total_content)
+            }
+        };
         let mut page_idx = 0usize;
         for (i, pg) in cache.book_pages.iter().enumerate() {
             if pg.start_y <= self.view.scroll_y + 0.5 {
@@ -1584,10 +1604,19 @@ impl<'a> PdfViewerApp<'a> {
         }
         if self.epub_prefs.two_page_spread {
             let spread_idx = md_magazine_spread_for_page(page_idx);
-            let (left_idx, right_idx_opt) = md_magazine_pages_for_spread(spread_idx, total);
-            Some((left_idx + 1, right_idx_opt.map(|r| r + 1), total))
+            let (left_idx, right_idx_opt) = md_magazine_pages_for_spread(spread_idx, total_pages);
+            let l_loc = content_loc(left_idx);
+            let r_loc = right_idx_opt.and_then(|r| {
+                let pg = &cache.book_pages[r];
+                if pg.is_cover || pg.is_finish_page {
+                    None
+                } else {
+                    Some(content_loc(r))
+                }
+            });
+            Some((l_loc, r_loc, total_content))
         } else {
-            Some((page_idx + 1, None, total))
+            Some((content_loc(page_idx), None, total_content))
         }
     }
 

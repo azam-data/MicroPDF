@@ -131,7 +131,9 @@ impl<'a> PdfViewerApp<'a> {
                 return (p_idx, rect);
             }
         }
-        if self.view.view_mode == ViewMode::TwoPageSpread {
+        if self.view.view_mode == ViewMode::TwoPageSpread
+            || self.effective_scroll_mode() == ScrollMode::MagazineBook
+        {
             if let (Some(second_cache), Some(second_rect)) =
                 (&self.cached_second_page, self.second_page_draw_rect)
             {
@@ -140,6 +142,12 @@ impl<'a> PdfViewerApp<'a> {
                     return (second_cache.page_index, second_rect);
                 }
             }
+            let left_idx = self
+                .cached_page
+                .as_ref()
+                .map(|c| c.page_index)
+                .unwrap_or(self.view.current_page_index);
+            return (left_idx, self.page_draw_rect);
         }
         (self.view.current_page_index, self.page_draw_rect)
     }
@@ -4534,8 +4542,8 @@ impl<'a> PdfViewerApp<'a> {
                                 DeskewTextFocus::None => {}
                             }
                             self.request_redraw();
-                            return;
                         }
+                        return;
                     }
                 }
             }
@@ -5577,9 +5585,9 @@ impl<'a> PdfViewerApp<'a> {
                                 q.push_str(&clean);
                             }
                             self.request_redraw();
-                            return;
                         }
                     }
+                    return;
                 }
             }
         }

@@ -3121,17 +3121,17 @@ impl<'a> PdfViewerApp<'a> {
                 fill_rounded_rect(buffer, buf_w, buf_h, rx, ry + 1, rw, rh, rad, theme.hover_bg);
             }
 
-            let indent = ((bm.level.saturating_sub(1).min(3) as f32) * 11.0 * s).round() as i32;
+            let indent = ((bm.level.min(3) as f32) * 11.0 * s).round() as i32;
             let tag = if is_tex {
                 match bm.level {
-                    1 => "§",
-                    2 => "§§",
+                    0 => "§",
+                    1 => "§§",
                     _ => "•",
                 }
             } else {
                 match bm.level {
-                    1 => "H1",
-                    2 => "H2",
+                    0 => "H1",
+                    1 => "H2",
                     _ => "H3",
                 }
             };
@@ -3155,7 +3155,7 @@ impl<'a> PdfViewerApp<'a> {
                     &bm.title,
                     text_sz,
                     title_col,
-                    is_active || bm.level <= 1,
+                    is_active || bm.level == 0,
                 );
             }
         }
@@ -3426,7 +3426,7 @@ impl<'a> PdfViewerApp<'a> {
                 fill_rounded_rect(buffer, buf_w, buf_h, rx, ry + 1, rw, rh, rad, theme.hover_bg);
             }
 
-            let indent = ((bm.level.saturating_sub(1).min(3) as f32) * 11.0 * s).round() as i32;
+            let indent = ((bm.level.min(3) as f32) * 11.0 * s).round() as i32;
             let tag = match bm.level {
                 0 => "H1",
                 1 => "H2",
