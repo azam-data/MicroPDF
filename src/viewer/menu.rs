@@ -11,7 +11,7 @@ impl<'a> PdfViewerApp<'a> {
         let font_sz = (12.0 * s).clamp(10.5, 26.0);
         let pad_x = (9.0 * s).round() as i32;
         let gap = (2.0 * s).round() as i32;
-        let mut cur_x = (8.0 * s).round() as i32;
+        let mut cur_x = self.menu_bar_left_inset_px(sf) + (4.0 * s).round() as i32;
         for c in MenuCategory::ALL {
             let tw = measure_text(c.label(), font_sz, false).ceil() as i32;
             let w = tw + pad_x * 2;
@@ -28,6 +28,168 @@ impl<'a> PdfViewerApp<'a> {
     pub(super) fn toolbar_start_x(&self, sf: f64) -> i32 {
         let (_, help_x1) = self.menu_header_x_range(MenuCategory::Help, sf);
         help_x1 + (6.0 * sf as f32).round() as i32
+    }
+
+    /// Hit-tests the right-aligned custom window control buttons (Minimize / Maximize / Close)
+    /// on Windows and Linux. Returns `None` on macOS or in fullscreen/presentation mode.
+    pub(super) fn hit_test_window_control(
+        &self,
+        mx: f64,
+        my: f64,
+        buf_w: u32,
+        menu_bar_h: u32,
+        sf: f64,
+    ) -> Option<WindowControlAction> {
+        if !self.uses_custom_titlebar_controls() || menu_bar_h == 0 {
+            return None;
+        }
+        let y = my as i32;
+        if y < 0 || y >= menu_bar_h as i32 {
+            return None;
+        }
+        let btn_w = (38.0 * sf).round() as i32;
+        let close_x0 = buf_w as i32 - btn_w;
+        let max_x0 = close_x0 - btn_w;
+        let min_x0 = max_x0 - btn_w;
+        let x = mx as i32;
+        if x >= close_x0 && x < buf_w as i32 {
+            Some(WindowControlAction::Close)
+        } else if x >= max_x0 && x < close_x0 {
+            Some(WindowControlAction::MaximizeRestore)
+        } else if x >= min_x0 && x < max_x0 {
+            Some(WindowControlAction::Minimize)
+        } else {
+            None
+        }
+    }
+
+    fn draw_window_controls(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        menu_bar_h: u32,
+        scale_factor: f64,
+    ) {
+        if !self.uses_custom_titlebar_controls() || menu_bar_h == 0 {
+            return;
+        }
+        let theme = self.ui_theme();
+        let s = scale_factor as f32;
+
+        // Left: compact crisp MicroPDF brand emblem
+        let badge_sz = (18.0 * s).round().clamp(14.0, (menu_bar_h.saturating_sub(8) as f32).max(14.0)) as u32;
+        let badge_x = (8.0 * s).round() as i32;
+        let badge_y = ((menu_bar_h.saturating_sub(badge_sz)) / 2) as i32;
+        let badge_rad = (4.0 * s).clamp(2.5, 6.0);
+        fill_rounded_rect(buffer, buf_w, buf_h, badge_x, badge_y, badge_sz, badge_sz, badge_rad, 0x00DC_2626);
+        let m_sz = (badge_sz as f32 * 0.62).clamp(9.5, 16.0);
+        let mw = measure_text("M", m_sz, true);
+        draw_text_vcenter(
+            buffer,
+            buf_w,
+            buf_h,
+            badge_x + ((badge_sz as f32 - mw) * 0.5).round() as i32,
+            badge_y,
+            badge_sz,
+            badge_x + badge_sz as i32,
+            "M",
+            m_sz,
+            0x00FF_FFFF,
+            true,
+        );
+
+        // Right: subtle vertical separator + Minimize / Maximize-Restore / Close buttons
+        let btn_w = (38.0 * scale_factor).round() as i32;
+        let close_x0 = buf_w as i32 - btn_w;
+        let max_x0 = close_x0 - btn_w;
+        let min_x0 = max_x0 - btn_w;
+        let sep_x = min_x0 - (3.0 * s).round() as i32;
+        let sep_h = menu_bar_h.saturating_sub((12.0 * s).round() as u32);
+        let sep_y = ((menu_bar_h.saturating_sub(sep_h)) / 2) as i32;
+        if sep_x > 0 && sep_h > 2 {
+            fill_rect_clipped(buffer, buf_w, buf_h, sep_x, sep_y, 1, sep_h, theme.topbar_border);
+        }
+
+        let is_max = self.window.as_ref().is_some_and(|w| w.is_maximized());
+        let btn_h = menu_bar_h.saturating_sub(1);
+        let cy = (btn_h / 2) as i32;
+        let glyph_w = (10.0 * s).round().max(8.0) as i32;
+        let glyph_h = (9.0 * s).round().max(7.0) as i32;
+        let stroke = (1.3 * s).clamp(1.1, 2.2);
+
+        for (action, x0) in [
+            (WindowControlAction::Minimize, min_x0),
+            (WindowControlAction::MaximizeRestore, max_x0),
+            (WindowControlAction::Close, close_x0),
+        ] {
+            let hov = self.hovered_widget == Some(UiHit::WindowControl(action));
+            if hov {
+                let bg = if action == WindowControlAction::Close {
+                    0x00E8_1123
+                } else {
+                    theme.hover_bg
+                };
+                fill_rect_clipped(buffer, buf_w, buf_h, x0, 0, btn_w as u32, btn_h, bg);
+            }
+            let fg = if hov && action == WindowControlAction::Close {
+                0x00FF_FFFF
+            } else if hov {
+                theme.text_primary
+            } else {
+                theme.text_secondary
+            };
+            let cx = x0 + btn_w / 2;
+            match action {
+                WindowControlAction::Minimize => {
+                    let y0 = cy + (1.0 * s).round() as i32;
+                    fill_rect_clipped(
+                        buffer,
+                        buf_w,
+                        buf_h,
+                        cx - glyph_w / 2,
+                        y0,
+                        glyph_w as u32,
+                        stroke.round().max(1.0) as u32,
+                        fg,
+                    );
+                }
+                WindowControlAction::MaximizeRestore => {
+                    if is_max {
+                        let rw = (glyph_w - (2.0 * s).round() as i32).max(6) as u32;
+                        let rh = (glyph_h - (2.0 * s).round() as i32).max(5) as u32;
+                        let fx = cx - (rw as i32) / 2 - (1.0 * s).round() as i32;
+                        let fy = cy - (rh as i32) / 2 + (1.0 * s).round() as i32;
+                        let off = (2.0 * s).round().max(2.0) as i32;
+                        // Back square (top-right)
+                        stroke_rounded_rect(buffer, buf_w, buf_h, fx + off, fy - off, rw, rh, 1.0, fg);
+                        // Front square (bottom-left)
+                        let front_bg = if hov { theme.hover_bg } else { theme.topbar_bg };
+                        fill_rect_clipped(buffer, buf_w, buf_h, fx, fy, rw, rh, front_bg);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, fx, fy, rw, rh, 1.0, fg);
+                    } else {
+                        stroke_rounded_rect(
+                            buffer,
+                            buf_w,
+                            buf_h,
+                            cx - glyph_w / 2,
+                            cy - glyph_h / 2,
+                            glyph_w as u32,
+                            glyph_h as u32,
+                            1.0,
+                            fg,
+                        );
+                    }
+                }
+                WindowControlAction::Close => {
+                    let half = (4.5 * s).max(3.5);
+                    let fcx = cx as f32;
+                    let fcy = cy as f32;
+                    draw_line_aa(buffer, buf_w, buf_h, fcx - half, fcy - half, fcx + half, fcy + half, stroke, fg);
+                    draw_line_aa(buffer, buf_w, buf_h, fcx + half, fcy - half, fcx - half, fcy + half, stroke, fg);
+                }
+            }
+        }
     }
 
     pub(super) fn draw_menu_bar(
@@ -105,6 +267,9 @@ impl<'a> PdfViewerApp<'a> {
         // Inline customizable icon toolbar directly beside Help
         let tb_x = self.toolbar_start_x(scale_factor);
         self.draw_inline_toolbar(buffer, buf_w, buf_h, tb_x, menu_bar_h, scale_factor);
+
+        // Unified Title Bar brand emblem (left) + Window Controls (right) on Windows/Linux
+        self.draw_window_controls(buffer, buf_w, buf_h, menu_bar_h, scale_factor);
     }
 
     pub(super) fn menu_item_enabled(&self, cat: MenuCategory, idx: usize) -> bool {

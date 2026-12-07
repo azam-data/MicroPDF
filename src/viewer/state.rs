@@ -1015,12 +1015,20 @@ pub(super) enum SidebarHit {
     BookmarkRow { index: usize, on_delete: bool },
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum WindowControlAction {
+    Minimize,
+    MaximizeRestore,
+    Close,
+}
+
 /// Unified hovered UI widget identifier so `CursorMoved` only redraws when hover actually changes.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum UiHit {
     MenuHeader(MenuCategory),
     MenuItem(usize),
     Toolbar(ToolbarAction),
+    WindowControl(WindowControlAction),
     BottomBar(BottomBarAction),
     Tab(usize),
     TabFavorite(usize),
@@ -2311,6 +2319,7 @@ pub struct PdfViewerApp<'a> {
     // --- Pinned Today Tab, Encrypted Vault & Dual Landing Page (A1 sub-states) ---
     pub(super) landing_page_mode: LandingPageMode,
     pub(super) show_bottom_bar_in_home_and_quran: bool,
+    pub(super) last_titlebar_click: Option<std::time::Instant>,
     pub(super) showing_today_tab: bool,
     pub(super) showing_landing_tab: bool,
     pub(super) vault: VaultState,
@@ -2770,6 +2779,7 @@ impl<'a> PdfViewerApp<'a> {
             spare_pixel_buf: Vec::new(),
             landing_page_mode: LandingPageMode::Classic,
             show_bottom_bar_in_home_and_quran: false,
+            last_titlebar_click: None,
             showing_today_tab: false,
             showing_landing_tab: false,
             vault: VaultState::default(),
@@ -4499,6 +4509,36 @@ impl<'a> PdfViewerApp<'a> {
             return 0;
         }
         ((MENU_BAR_HEIGHT_LOGICAL as f64) * scale_factor).round() as u32
+    }
+
+    pub(super) fn uses_custom_titlebar_controls(&self) -> bool {
+        !cfg!(target_os = "macos") && !self.is_fullscreen && !self.is_presentation
+    }
+
+    /// Left horizontal inset on the unified Title + Menu + Toolbar bar:
+    /// - macOS: clears native traffic-light window buttons (~76px logical).
+    /// - Windows/Linux: reserves space for the mini MicroPDF app emblem (~30px logical).
+    pub(super) fn menu_bar_left_inset_px(&self, scale_factor: f64) -> i32 {
+        if self.is_fullscreen || self.is_presentation {
+            return 0;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            (76.0 * scale_factor).round() as i32
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            (30.0 * scale_factor).round() as i32
+        }
+    }
+
+    /// Right-side width reserved for custom Minimize / Maximize / Close buttons on Windows & Linux.
+    pub(super) fn window_controls_width_px(&self, scale_factor: f64) -> i32 {
+        if !self.uses_custom_titlebar_controls() {
+            return 0;
+        }
+        let btn_w = (38.0 * scale_factor).round() as i32;
+        btn_w * 3 + (6.0 * scale_factor).round() as i32
     }
 
     pub(super) fn tab_bar_height_px(&self, scale_factor: f64) -> u32 {

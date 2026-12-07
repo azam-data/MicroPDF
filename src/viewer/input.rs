@@ -6236,6 +6236,46 @@ impl<'a> PdfViewerApp<'a> {
             _ => {}
         }
     }
+
+    /// Returns the window edge/corner `ResizeDirection` if `(mx, my)` is within the outer
+    /// resize border of a non-maximized borderless window (Windows/Linux).
+    pub(super) fn window_resize_direction_at_edge(
+        &self,
+        mx: f64,
+        my: f64,
+        win_w: u32,
+        win_h: u32,
+        sf: f64,
+    ) -> Option<winit::window::ResizeDirection> {
+        use winit::window::ResizeDirection;
+        if !self.uses_custom_titlebar_controls() {
+            return None;
+        }
+        if self.window.as_ref().is_some_and(|w| w.is_maximized()) {
+            return None;
+        }
+        let b = (5.0 * sf).max(4.0);
+        let w = win_w as f64;
+        let h = win_h as f64;
+        if w < b * 4.0 || h < b * 4.0 {
+            return None;
+        }
+        let left = mx < b;
+        let right = mx >= w - b;
+        let top = my < b;
+        let bottom = my >= h - b;
+        match (left, right, top, bottom) {
+            (true, _, true, _) => Some(ResizeDirection::NorthWest),
+            (_, true, true, _) => Some(ResizeDirection::NorthEast),
+            (true, _, _, true) => Some(ResizeDirection::SouthWest),
+            (_, true, _, true) => Some(ResizeDirection::SouthEast),
+            (_, _, true, _) => Some(ResizeDirection::North),
+            (_, _, _, true) => Some(ResizeDirection::South),
+            (true, _, _, _) => Some(ResizeDirection::West),
+            (_, true, _, _) => Some(ResizeDirection::East),
+            _ => None,
+        }
+    }
 }
 
 impl<'a> ApplicationHandler for PdfViewerApp<'a> {
@@ -6248,10 +6288,22 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                 .with_inner_size(LogicalSize::new(1024.0, 1080.0))
                 .with_maximized(true)
                 .with_window_icon(icon.clone());
+            #[cfg(not(target_os = "macos"))]
+            {
+                win_attrs = win_attrs.with_decorations(false);
+            }
             #[cfg(target_os = "windows")]
             {
                 use winit::platform::windows::WindowAttributesExtWindows;
                 win_attrs = win_attrs.with_taskbar_icon(icon);
+            }
+            #[cfg(target_os = "macos")]
+            {
+                use winit::platform::macos::WindowAttributesExtMacOS;
+                win_attrs = win_attrs
+                    .with_titlebar_transparent(true)
+                    .with_fullsize_content_view(true)
+                    .with_title_hidden(true);
             }
 
             let window = Rc::new(
@@ -7366,7 +7418,9 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                         }
                     }
                     if new_hover.is_none() && (position.y as i32) < menu_bar_h as i32 {
-                        if let Some(cat) = self.hit_test_menu_bar_header(position.x, position.y, menu_bar_h, sf) {
+                        if let Some(wc) = self.hit_test_window_control(position.x, position.y, win_w, menu_bar_h, sf) {
+                            new_hover = Some(UiHit::WindowControl(wc));
+                        } else if let Some(cat) = self.hit_test_menu_bar_header(position.x, position.y, menu_bar_h, sf) {
                             new_hover = Some(UiHit::MenuHeader(cat));
                         } else {
                             let tb_x = self.toolbar_start_x(sf);
@@ -7560,6 +7614,18 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                         });
                     }
                     self.request_redraw();
+                }
+                if let Some(dir) = self.window_resize_direction_at_edge(position.x, position.y, win_w, win_h, sf) {
+                    if let Some(w) = self.window.as_ref() {
+                        use winit::window::ResizeDirection;
+                        w.set_cursor(match dir {
+                            ResizeDirection::North | ResizeDirection::South => CursorIcon::NsResize,
+                            ResizeDirection::East | ResizeDirection::West => CursorIcon::EwResize,
+                            ResizeDirection::NorthWest | ResizeDirection::SouthEast => CursorIcon::NwseResize,
+                            ResizeDirection::NorthEast | ResizeDirection::SouthWest => CursorIcon::NeswResize,
+                        });
+                    }
+                    return;
                 }
 
                 if self.has_blocking_modal() || self.has_open_popover() {
@@ -7777,6 +7843,22 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                             STATUS_BAR_HEIGHT_LOGICAL,
                         )
                     };
+
+                // Borderless window outer-edge resize (Windows/Linux, non-maximized)
+                if state == ElementState::Pressed && button == MouseButton::Left {
+                    if let Some(dir) = self.window_resize_direction_at_edge(
+                        self.cursor_pos.0,
+                        self.cursor_pos.1,
+                        win_w,
+                        win_h,
+                        scale_factor,
+                    ) {
+                        if let Some(w) = self.window.as_ref() {
+                            let _ = w.drag_resize_window(dir);
+                        }
+                        return;
+                    }
+                }
 
                 // Highest-priority modal: Unsaved Changes Confirmation Dialog
                 if self.unsaved_changes_modal.is_some() {
@@ -8476,9 +8558,39 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                     }
                 }
 
-                // 0b. Unified Top Bar clicks (Menus on left + Inline Customizable Toolbar beside Help)
+                // 0b. Unified Top Bar clicks (Brand + Menus + Inline Toolbar + Window Controls + Drag)
                 if (self.cursor_pos.1 as i32) < menu_bar_h as i32 {
                     if state == ElementState::Pressed && button == MouseButton::Left {
+                        if let Some(wc) = self.hit_test_window_control(
+                            self.cursor_pos.0,
+                            self.cursor_pos.1,
+                            win_w,
+                            menu_bar_h,
+                            scale_factor,
+                        ) {
+                            match wc {
+                                WindowControlAction::Minimize => {
+                                    if let Some(w) = self.window.as_ref() {
+                                        w.set_minimized(true);
+                                    }
+                                }
+                                WindowControlAction::MaximizeRestore => {
+                                    if let Some(w) = self.window.as_ref() {
+                                        w.set_maximized(!w.is_maximized());
+                                    }
+                                    self.invalidate_page_caches();
+                                    self.request_redraw();
+                                }
+                                WindowControlAction::Close => {
+                                    if self.request_close_action(
+                                        super::doc_props_modal::PendingCloseAction::ExitApp,
+                                    ) {
+                                        self.pending_app_exit = true;
+                                    }
+                                }
+                            }
+                            return;
+                        }
                         if let Some(cat) = self.hit_test_menu_bar_header(
                             self.cursor_pos.0,
                             self.cursor_pos.1,
@@ -8499,6 +8611,25 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                             scale_factor,
                         ) {
                             self.execute_toolbar_action(action);
+                            return;
+                        }
+                        // Empty titlebar space: double-click toggles maximize; single drag moves window
+                        let now = std::time::Instant::now();
+                        let is_double = self
+                            .last_titlebar_click
+                            .is_some_and(|prev| now.duration_since(prev).as_millis() <= 400);
+                        if is_double {
+                            self.last_titlebar_click = None;
+                            if let Some(w) = self.window.as_ref() {
+                                w.set_maximized(!w.is_maximized());
+                            }
+                            self.invalidate_page_caches();
+                            self.request_redraw();
+                        } else {
+                            self.last_titlebar_click = Some(now);
+                            if let Some(w) = self.window.as_ref() {
+                                let _ = w.drag_window();
+                            }
                         }
                     }
                     return;
