@@ -5445,6 +5445,24 @@ impl<'a> PdfViewerApp<'a> {
             return;
         }
 
+        // 2a. Open EPUB Aa System Font Dropdown keyboard navigation (Up/Down/Enter/Esc)
+        if self.show_aa_popover && self.epub_font_dropdown.open {
+            let cur = match &self.epub_prefs.font_choice {
+                super::book_ui::EpubFontChoice::OsSerif(n) => n.clone(),
+                _ => String::new(),
+            };
+            if let Some(picked) = self.epub_font_dropdown.handle_key(&logical_key, &cur) {
+                if let Some(chosen) = picked {
+                    super::ui_draw::set_custom_os_font(Some(&chosen));
+                    self.epub_prefs.font_choice = super::book_ui::EpubFontChoice::OsSerif(chosen);
+                    self.md_layout = None;
+                    self.mark_session_dirty();
+                }
+                self.request_redraw();
+                return;
+            }
+        }
+
         // 2b. Markdown / LaTeX live editor (Split or Edit mode)
         if self.is_markdown_tab()
             && self.md_editor_mode != super::text_editor::MdEditorMode::Preview
@@ -5678,8 +5696,12 @@ impl<'a> PdfViewerApp<'a> {
                 } else if self.annot_context_menu.is_some() {
                     self.annot_context_menu = None;
                     self.request_redraw();
+                } else if self.show_aa_popover && self.epub_font_dropdown.open {
+                    self.epub_font_dropdown.close();
+                    self.request_redraw();
                 } else if self.show_aa_popover || self.book_info_popover {
                     self.show_aa_popover = false;
+                    self.epub_font_dropdown.close();
                     self.book_info_popover = false;
                     self.request_redraw();
                 } else if self.epub_selection_drag.is_some() {

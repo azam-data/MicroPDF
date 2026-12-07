@@ -2179,6 +2179,7 @@ pub struct PdfViewerApp<'a> {
     pub(super) book_toc_search: Option<String>,
     pub(super) book_info_popover: bool,
     pub(super) show_aa_popover: bool,
+    pub(super) epub_font_dropdown: super::font_dropdown::FontDropdownState,
     pub(super) aa_margins_submenu: bool,
     pub(super) epub_margin_slider_drag: Option<u8>,
     pub(super) epub_scrubber_drag: bool,
@@ -2680,6 +2681,7 @@ impl<'a> PdfViewerApp<'a> {
             book_toc_search: None,
             book_info_popover: false,
             show_aa_popover: false,
+            epub_font_dropdown: super::font_dropdown::FontDropdownState::default(),
             aa_margins_submenu: false,
             epub_margin_slider_drag: None,
             epub_scrubber_drag: false,
@@ -2898,6 +2900,7 @@ impl<'a> PdfViewerApp<'a> {
         self.show_scroll_mode_popover = false;
         self.show_notifications = false;
         self.show_aa_popover = false;
+        self.epub_font_dropdown.close();
         self.aa_margins_submenu = false;
         self.book_info_popover = false;
         self.active_note_popover = None;

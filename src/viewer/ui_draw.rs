@@ -697,7 +697,7 @@ pub fn draw_text_styled_clipped(
     let mut prev_gid: Option<u16> = None;
 
     let bank = font_bank();
-    let custom_guard = if style.family == FontFamily::CustomOs {
+    let mut custom_guard = if style.family == FontFamily::CustomOs {
         bank.custom_os.lock().ok()
     } else {
         None
@@ -721,13 +721,20 @@ pub fn draw_text_styled_clipped(
             italic: style.italic,
         };
         if !cache.entries.contains_key(&key) {
-            // Drop cache lock while rasterizing so OS fallback font I/O never stalls cache waiters.
+            // Drop BOTH locks before rasterizing: rasterize_glyph_styled locks `custom_os`
+            // for `FontFamily::CustomOs` and may perform OS fallback font I/O.
             drop(cache);
+            drop(custom_guard);
             let glyph = rasterize_glyph_styled(ch, snapped_px, style);
             let bytes = glyph.alpha.len()
                 + std::mem::size_of::<CachedGlyph>()
                 + std::mem::size_of::<GlyphKey>()
                 + 16;
+            custom_guard = if style.family == FontFamily::CustomOs {
+                bank.custom_os.lock().ok()
+            } else {
+                None
+            };
             cache = bank.cache.lock().unwrap_or_else(|e| e.into_inner());
             if cache.total_bytes + bytes > MAX_GLYPH_CACHE_BYTES {
                 cache.entries.clear();

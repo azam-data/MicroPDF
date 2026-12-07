@@ -401,8 +401,10 @@ impl Eq for BookSidebarHit {}
 pub(super) enum AaPopoverHit {
     FontBookSerif,
     FontUiSans,
-    FontOsPrev,
-    FontOsNext,
+    FontDropdownToggle,
+    FontDropdownRow(usize),
+    FontDropdownPageUp,
+    FontDropdownPageDown,
     SizeMinus,
     SizePlus,
     CodeSizeMinus,
@@ -610,45 +612,6 @@ pub(super) fn parse_books_ini(content: &str) -> BTreeMap<String, EpubBookData> {
         }
     }
     map
-}
-
-pub(super) fn curated_os_book_fonts() -> Vec<String> {
-    let preferred = [
-        "georgia",
-        "palatino",
-        "charter",
-        "garamond",
-        "baskerville",
-        "bookerly",
-        "literata",
-        "iowan",
-        "hoefler",
-        "times new roman",
-        "liberation serif",
-        "dejavu serif",
-        "noto serif",
-        "cambria",
-    ];
-    let catalog = crate::fonts::global_system_fonts();
-    let mut out = Vec::new();
-    for entry in catalog {
-        if entry.path.is_none() {
-            continue;
-        }
-        let lower = entry.display_name.to_ascii_lowercase();
-        if lower.contains("bold") || lower.contains("italic") || lower.contains("oblique") {
-            continue;
-        }
-        if preferred.iter().any(|p| lower.contains(p)) {
-            out.push(entry.display_name.clone());
-        }
-    }
-    if out.is_empty() {
-        for entry in catalog.iter().filter(|e| e.path.is_some()).take(8) {
-            out.push(entry.display_name.clone());
-        }
-    }
-    out
 }
 
 fn flatten_toc<'a>(
@@ -1980,21 +1943,31 @@ impl<'a> PdfViewerApp<'a> {
         draw_chip(buffer, px + pad + half_w as i32 + gap, cy, inner_w - half_w - gap as u32, row_h, "UI Sans", matches!(self.epub_prefs.font_choice, EpubFontChoice::UiSans), AaPopoverHit::FontUiSans);
         cy += row_h as i32 + gap;
 
-        // Row 2: Curated OS Font Stepper (`<  OS Font / Georgia  >`)
-        let step_w = (32.0 * s).round() as u32;
-        let os_lbl_w = inner_w.saturating_sub(step_w * 2 + gap as u32 * 2);
-        draw_chip(buffer, px + pad, cy, step_w, row_h, "<", false, AaPopoverHit::FontOsPrev);
+        // Row 2: Clickable scrollable System Font Dropdown (`System Font... ▾` / active OS font)
+        let font_dd_x = px + pad;
+        let font_dd_y = cy;
+        let font_dd_w = inner_w;
+        let font_dd_h = row_h;
         let os_name = match &self.epub_prefs.font_choice {
-            EpubFontChoice::OsSerif(n) => n.clone(),
-            _ => "OS Serif Font...".to_string(),
+            EpubFontChoice::OsSerif(n) => n.as_str(),
+            _ => "System Font...",
         };
-        let os_active = matches!(self.epub_prefs.font_choice, EpubFontChoice::OsSerif(_));
-        fill_rounded_rect(buffer, buf_w, buf_h, px + pad + step_w as i32 + gap, cy, os_lbl_w, row_h, btn_rad, if os_active { theme.accent_soft_bg } else { theme.input_bg });
-        stroke_rounded_rect(buffer, buf_w, buf_h, px + pad + step_w as i32 + gap, cy, os_lbl_w, row_h, btn_rad, if os_active { theme.accent } else { theme.border_subtle });
-        let clipped_os = truncate_ellipsis(&os_name, (os_lbl_w as f32 - 12.0).max(20.0), lbl_sz, os_active);
-        let osw = measure_text(&clipped_os, lbl_sz, os_active);
-        draw_text_vcenter(buffer, buf_w, buf_h, px + pad + step_w as i32 + gap + ((os_lbl_w as f32 - osw) * 0.5).round() as i32, cy, row_h, px + pad + step_w as i32 + gap + os_lbl_w as i32 - 3, &clipped_os, lbl_sz, if os_active { theme.accent_soft_fg } else { theme.text_secondary }, os_active);
-        draw_chip(buffer, px + pad + (step_w + os_lbl_w) as i32 + gap * 2, cy, step_w, row_h, ">", false, AaPopoverHit::FontOsNext);
+        let os_hov = self.hovered_widget == Some(UiHit::AaPopover(AaPopoverHit::FontDropdownToggle));
+        super::font_dropdown::draw_font_dropdown_button(
+            buffer,
+            buf_w,
+            buf_h,
+            font_dd_x,
+            font_dd_y,
+            font_dd_w,
+            font_dd_h,
+            os_name,
+            None,
+            self.epub_font_dropdown.open,
+            os_hov,
+            &theme,
+            s,
+        );
         cy += row_h as i32 + gap;
 
         // Row 3: Font Size (`A-` | `17 px` | `A+`)
@@ -2065,6 +2038,27 @@ impl<'a> PdfViewerApp<'a> {
 
         // Row 10: 6 Paper Theme Swatches
         draw_swatches_row(buffer, cy);
+
+        // Floating scrollable System Font Dropdown popup (drawn last so it overlaps rows below)
+        if self.epub_font_dropdown.open {
+            let cur_font = match &self.epub_prefs.font_choice {
+                EpubFontChoice::OsSerif(n) => n.as_str(),
+                _ => "",
+            };
+            super::font_dropdown::draw_font_dropdown_popup(
+                buffer,
+                buf_w,
+                buf_h,
+                font_dd_x,
+                font_dd_y,
+                font_dd_w,
+                font_dd_h,
+                sf,
+                &self.epub_font_dropdown,
+                cur_font,
+                &theme,
+            );
+        }
     }
 
     pub(super) fn hit_test_aa_popover(&self, mx: f64, my: f64, buf_w: u32, buf_h: u32, status_bar_h: u32, sf: f64) -> Option<AaPopoverHit> {
@@ -2076,9 +2070,6 @@ impl<'a> PdfViewerApp<'a> {
         let (px, py, pw, ph) = self.aa_popover_rect(buf_w, buf_h, status_bar_h, sf);
         let ix = mx.round() as i32;
         let iy = my.round() as i32;
-        if ix < px || ix >= px + pw as i32 || iy < py || iy >= py + ph as i32 {
-            return None;
-        }
         let row_count = if !is_epub {
             6
         } else if self.aa_margins_submenu {
@@ -2091,6 +2082,33 @@ impl<'a> PdfViewerApp<'a> {
         let row_h = row_h_u as i32;
         let inner_w = pw as i32 - pad * 2;
         let mut cy = py + hdr_offset;
+
+        if is_epub && !self.aa_margins_submenu && self.epub_font_dropdown.open {
+            let font_dd_y = cy + row_h + gap;
+            if let Some(fh) = super::font_dropdown::hit_test_font_dropdown_popup(
+                ix,
+                iy,
+                px + pad,
+                font_dd_y,
+                inner_w.max(1) as u32,
+                row_h_u,
+                buf_w,
+                buf_h,
+                sf,
+                &self.epub_font_dropdown,
+            ) {
+                return Some(match fh {
+                    super::font_dropdown::FontDropdownHit::Row(idx) => AaPopoverHit::FontDropdownRow(idx),
+                    super::font_dropdown::FontDropdownHit::TrackPageUp => AaPopoverHit::FontDropdownPageUp,
+                    super::font_dropdown::FontDropdownHit::TrackPageDown => AaPopoverHit::FontDropdownPageDown,
+                    super::font_dropdown::FontDropdownHit::InsidePopup => AaPopoverHit::InsidePopover,
+                });
+            }
+        }
+
+        if ix < px || ix >= px + pw as i32 || iy < py || iy >= py + ph as i32 {
+            return None;
+        }
 
         let half_w = (inner_w - gap) / 2;
         let tri_w = (inner_w - gap * 2) / 3;
@@ -2177,9 +2195,6 @@ impl<'a> PdfViewerApp<'a> {
             return Some(AaPopoverHit::InsidePopover);
         }
 
-        let step_w = (32.0 * s).round() as i32;
-        let os_lbl_w = inner_w - step_w * 2 - gap * 2;
-
         // Row 1: Font family
         if iy >= cy && iy < cy + row_h {
             if ix >= px + pad && ix < px + pad + half_w {
@@ -2190,12 +2205,10 @@ impl<'a> PdfViewerApp<'a> {
         }
         cy += row_h + gap;
 
-        // Row 2: OS font stepper
+        // Row 2: System Font Dropdown toggle
         if iy >= cy && iy < cy + row_h {
-            if ix >= px + pad && ix < px + pad + step_w {
-                return Some(AaPopoverHit::FontOsPrev);
-            } else if ix >= px + pad + step_w + os_lbl_w + gap * 2 && ix < px + pad + inner_w {
-                return Some(AaPopoverHit::FontOsNext);
+            if ix >= px + pad && ix < px + pad + inner_w {
+                return Some(AaPopoverHit::FontDropdownToggle);
             }
             return Some(AaPopoverHit::InsidePopover);
         }
@@ -2294,33 +2307,46 @@ impl<'a> PdfViewerApp<'a> {
         let mut prefs_changed = false;
         match hit {
             AaPopoverHit::FontBookSerif => {
+                self.epub_font_dropdown.close();
                 self.epub_prefs.font_choice = EpubFontChoice::BookSerif;
                 set_custom_os_font(None);
                 prefs_changed = true;
             }
             AaPopoverHit::FontUiSans => {
+                self.epub_font_dropdown.close();
                 self.epub_prefs.font_choice = EpubFontChoice::UiSans;
                 set_custom_os_font(None);
                 prefs_changed = true;
             }
-            AaPopoverHit::FontOsPrev | AaPopoverHit::FontOsNext => {
-                let candidates = curated_os_book_fonts();
-                if candidates.is_empty() {
-                    self.status_notice = Some("No OS serif fonts found".to_string());
-                } else {
-                    let delta: isize = if hit == AaPopoverHit::FontOsNext { 1 } else { -1 };
-                    let next_idx = match &self.epub_prefs.font_choice {
-                        EpubFontChoice::OsSerif(cur) => {
-                            let pos = candidates.iter().position(|n| n.eq_ignore_ascii_case(cur)).unwrap_or(0);
-                            (pos as isize + delta).rem_euclid(candidates.len() as isize) as usize
-                        }
-                        _ => 0,
-                    };
-                    let chosen = candidates[next_idx].clone();
+            AaPopoverHit::FontDropdownToggle => {
+                let cur = match &self.epub_prefs.font_choice {
+                    EpubFontChoice::OsSerif(n) => n.clone(),
+                    _ => String::new(),
+                };
+                self.epub_font_dropdown.toggle(&cur);
+                self.request_redraw();
+                return;
+            }
+            AaPopoverHit::FontDropdownRow(idx) => {
+                if let Some(entry) = crate::fonts::global_system_fonts().get(idx) {
+                    let chosen = entry.display_name.clone();
                     set_custom_os_font(Some(&chosen));
                     self.epub_prefs.font_choice = EpubFontChoice::OsSerif(chosen);
+                    self.epub_font_dropdown.close();
                     prefs_changed = true;
                 }
+            }
+            AaPopoverHit::FontDropdownPageUp => {
+                self.epub_font_dropdown
+                    .scroll_by(-(super::font_dropdown::FONT_DROPDOWN_MAX_ROWS as isize));
+                self.request_redraw();
+                return;
+            }
+            AaPopoverHit::FontDropdownPageDown => {
+                self.epub_font_dropdown
+                    .scroll_by(super::font_dropdown::FONT_DROPDOWN_MAX_ROWS as isize);
+                self.request_redraw();
+                return;
             }
             AaPopoverHit::SizeMinus => {
                 if is_epub {
