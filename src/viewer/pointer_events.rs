@@ -239,7 +239,10 @@ impl<'a> PdfViewerApp<'a> {
         }
         if self.show_aa_popover && self.epub_font_dropdown.open {
             if dy.abs() > 0.1 {
-                self.epub_font_dropdown.scroll_by(if dy < 0.0 { 2 } else { -2 });
+                self.epub_font_dropdown.scroll_by_len(
+                    if dy < 0.0 { 2 } else { -2 },
+                    super::book_ui::curated_os_book_fonts().len(),
+                );
                 self.request_redraw();
             }
             return;
