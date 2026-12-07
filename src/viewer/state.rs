@@ -1322,6 +1322,7 @@ pub(super) enum QuranHit {
     TafsirScroll,
     LibraryScroll,
     SwapPaneSlot(QuranPaneKind, usize),
+    ImportDataset,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -1882,6 +1883,7 @@ pub(super) struct QuranScreenState {
     pub(super) drag_splitter: Option<QuranSplitter>,
     pub(super) pane_slots: [QuranPaneKind; 3],
     pub(super) active_pane: QuranPaneKind,
+    pub(super) dataset_is_external: bool,
 }
 
 impl Default for QuranScreenState {
@@ -1913,6 +1915,7 @@ impl Default for QuranScreenState {
                 QuranPaneKind::Tafsir,
             ],
             active_pane: QuranPaneKind::Arabic,
+            dataset_is_external: false,
         }
     }
 }

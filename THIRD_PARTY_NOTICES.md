@@ -24,6 +24,7 @@ MicroPDF depends on the following components. Each keeps its own license.
 | unicode-bidi | MIT OR Apache-2.0 | Unicode Bidirectional Algorithm for RTL Arabic text |
 | Amiri (`assets/arabic_regular.ttf.z`) | SIL Open Font License 1.1 | Embedded classical Naskh Arabic font for Quran & RTL text |
 | Kalpurush (`assets/bangla_regular.ttf.z`) | GNU GPL v2+ with Font Exception (OmicronLab) | Embedded Unicode Bangla font for Quran translations, tafsir, and UI text |
-| Ampara (Juz 30) Dataset (`assets/ampara_juz30.bin.z`) | Quran.com API v4 | Uthmani Arabic, Saheeh International (EN), Taisirul Quran (BN), Tafsir Ibn Kathir (EN & BN; Ma'arif al-Qur'an fallback for Surah 105) |
+| Tanzil Quran Text — Uthmani (`assets/ampara_juz30.bin.z`, Juz 30) | Creative Commons Attribution 3.0 (CC-BY 3.0) | Copyright (C) 2007-2026 Tanzil Project (`https://tanzil.net`). Verbatim unmodified Arabic Uthmani text; Tanzil copyright notice preserved in the dataset header. |
+| Marmaduke Pickthall English Quran Translation (`assets/ampara_juz30.bin.z`, Juz 30) | Public Domain | *The Meaning of the Glorious Qur'an* (1930, author died 1936), sourced via `https://tanzil.net/trans/`. Users may optionally build and import a local external pack (`ampara_juz30.bin.z` / `.txt`) via `scripts/build_quran_dataset.py` for personal Bangla/Tafsir reading. |
 
 Run `cargo tree` for the full dependency list. Tools such as `cargo-about` can generate a complete notice file for release builds.

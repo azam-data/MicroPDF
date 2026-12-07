@@ -5,7 +5,8 @@
 
 use crate::prayer_times::local_now_civil;
 use crate::quran_data::{
-    daily_surah_num, load_ampara_surahs, surah_revelation_and_page, to_arabic_digits, QuranSurah,
+    daily_surah_num, load_ampara_from_path, load_ampara_with_override, surah_revelation_and_page,
+    to_arabic_digits, QuranDatasetSource, QuranSurah, EXTERNAL_PACK_PLAIN, EXTERNAL_PACK_ZLIB,
 };
 
 use super::bidi_shaper::{draw_shaped_text_clipped, measure_shaped_text};
@@ -420,15 +421,100 @@ impl<'a> PdfViewerApp<'a> {
         self.landing_page_mode == LandingPageMode::QuranAmpara
     }
 
+    pub(super) fn quran_dataset_search_dirs(&self) -> Vec<std::path::PathBuf> {
+        let mut dirs = Vec::new();
+        if let Some(p) = self.portable_session_ini_path().parent() {
+            if !p.as_os_str().is_empty() {
+                dirs.push(p.to_path_buf());
+            }
+        }
+        if let Some(p) = Self::fallback_os_config_ini_path().parent() {
+            if !p.as_os_str().is_empty() && !dirs.iter().any(|d| d == p) {
+                dirs.push(p.to_path_buf());
+            }
+        }
+        dirs
+    }
+
     pub(super) fn ensure_quran_loaded(&mut self) {
         if !self.quran.surahs.is_empty() {
             return;
         }
-        self.quran.surahs = load_ampara_surahs();
+        let (surahs, src) = load_ampara_with_override(&self.quran_dataset_search_dirs());
+        self.quran.surahs = surahs;
+        self.quran.dataset_is_external = matches!(src, QuranDatasetSource::External(_));
         if self.quran.active_surah == 0 {
             let (y, m, d, _, _) = local_now_civil();
             self.quran.active_surah = daily_surah_num(y, m, d, &self.quran.surahs);
         }
+    }
+
+    pub(super) fn import_quran_dataset_from_path(
+        &mut self,
+        src_path: &std::path::Path,
+    ) -> Result<usize, String> {
+        let surahs = load_ampara_from_path(src_path)?;
+        let raw = std::fs::read(src_path)
+            .map_err(|e| format!("Could not read {}: {e}", src_path.display()))?;
+        let is_plain = src_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("txt"))
+            .unwrap_or(false);
+        let target_name = if is_plain {
+            EXTERNAL_PACK_PLAIN
+        } else {
+            EXTERNAL_PACK_ZLIB
+        };
+
+        let mut saved_to: Option<std::path::PathBuf> = None;
+        let mut last_err = String::new();
+        for dir in self.quran_dataset_search_dirs() {
+            let _ = std::fs::create_dir_all(&dir);
+            let dst = dir.join(target_name);
+            // If user picked a file already at destination, keep it in place
+            if dst == src_path {
+                saved_to = Some(dst);
+                break;
+            }
+            match crate::engine::PdfEngine::write_atomic(&dst, &raw) {
+                Ok(()) => {
+                    // Remove the alternate filename if present so the newly imported pack wins
+                    let alt = dir.join(if is_plain {
+                        EXTERNAL_PACK_ZLIB
+                    } else {
+                        EXTERNAL_PACK_PLAIN
+                    });
+                    if alt.exists() {
+                        let _ = std::fs::remove_file(&alt);
+                    }
+                    saved_to = Some(dst);
+                    break;
+                }
+                Err(e) => {
+                    last_err = format!("{e}");
+                }
+            }
+        }
+        let Some(dst_path) = saved_to else {
+            return Err(format!("Could not save imported pack: {last_err}"));
+        };
+
+        let count = surahs.len();
+        self.quran.surahs = surahs;
+        self.quran.dataset_is_external = true;
+        self.quran.ar_scroll = 0.0;
+        self.quran.tr_scroll = 0.0;
+        self.quran.tj_scroll = 0.0;
+        if !self.quran.surahs.iter().any(|s| s.num == self.quran.active_surah) {
+            self.quran.active_surah = self.quran.surahs.first().map(|s| s.num).unwrap_or(78);
+            self.quran.selected_ayah = 0;
+        }
+        self.status_notice = Some(format!(
+            "Imported Ampara pack ({count} surahs) to {}",
+            dst_path.display()
+        ));
+        Ok(count)
     }
 
     pub(super) fn drop_quran_if_unused(&mut self) {
@@ -924,6 +1010,11 @@ impl<'a> PdfViewerApp<'a> {
         hits.push(QuranHitBox { x: r_cur, y: ctrl_y, w: sz_w, h: ctrl_h, hit: UiHit::Quran(QuranHit::ArabicSize(1)) });
         r_cur -= sz_w as i32;
         hits.push(QuranHitBox { x: r_cur, y: ctrl_y, w: sz_w, h: ctrl_h, hit: UiHit::Quran(QuranHit::ArabicSize(-1)) });
+        r_cur -= (7.0 * s).round() as i32;
+
+        let pack_w = (58.0 * s).round() as u32;
+        r_cur -= pack_w as i32;
+        hits.push(QuranHitBox { x: r_cur, y: ctrl_y, w: pack_w, h: ctrl_h, hit: UiHit::Quran(QuranHit::ImportDataset) });
         r_cur -= (7.0 * s).round() as i32;
 
         let bm_lib_w = (106.0 * s).round() as u32;
@@ -1563,6 +1654,18 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
             }
+            QuranHit::ImportDataset => {
+                self.quran.dropdown_open = false;
+                let picked = rfd::FileDialog::new()
+                    .set_title("Import Ampara Quran Pack (ampara_juz30.bin.z or .txt)")
+                    .add_filter("MicroPDF Quran Pack", &["z", "txt"])
+                    .pick_file();
+                if let Some(path) = picked {
+                    if let Err(err) = self.import_quran_dataset_from_path(&path) {
+                        self.status_notice = Some(err);
+                    }
+                }
+            }
         }
         self.request_redraw();
     }
@@ -2179,6 +2282,47 @@ impl<'a> PdfViewerApp<'a> {
             draw_text(buffer, buf_w, buf_h, px_c + ((cw_pill as f32 - cnt_w) * 0.5).round() as i32, py_c + (2.0 * s).round() as i32, &cnt, tiny_sz, pal.bookmark, true);
         }
 
+        // Pack (Import External Dataset) Button
+        if let Some(b) = lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::ImportDataset)) {
+            let ext = self.quran.dataset_is_external;
+            let hov = self.hovered_widget == Some(UiHit::Quran(QuranHit::ImportDataset));
+            fill_rounded_rect(
+                buffer,
+                buf_w,
+                buf_h,
+                b.x,
+                b.y,
+                b.w,
+                b.h,
+                6.0,
+                if ext || hov { pal.accent_soft } else { pal.card_inner },
+            );
+            stroke_rounded_rect(
+                buffer,
+                buf_w,
+                buf_h,
+                b.x,
+                b.y,
+                b.w,
+                b.h,
+                6.0,
+                if ext || hov { pal.accent } else { pal.border },
+            );
+            let lbl = if ext { "Pack*" } else { "Pack" };
+            let lw = measure_text(lbl, small_sz, ext);
+            draw_text(
+                buffer,
+                buf_w,
+                buf_h,
+                b.x + ((b.w as f32 - lw) * 0.5).round() as i32,
+                b.y + ctrl_text_y_off,
+                lbl,
+                small_sz,
+                if ext { pal.accent } else { pal.fg },
+                ext,
+            );
+        }
+
         // Connected A- | A+ Stepper
         if let (Some(minus_b), Some(plus_b)) = (
             lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::ArabicSize(-1))),
@@ -2597,6 +2741,20 @@ impl<'a> PdfViewerApp<'a> {
         let pad_v = (9.0 * s).round() as i32;
         let card_hdr_h = (20.0 * s).round() as i32;
 
+        if self.quran.lang == QuranLang::Bn && !surah.has_bangla_trans() {
+            self.draw_quran_pack_hint_card(
+                buffer,
+                buf_w,
+                buf_h,
+                pal,
+                (card_x, body_y + (8.0 * s).round() as i32, card_w, body_h.saturating_sub((16.0 * s).round() as u32)),
+                "Bangla translation not in built-in open pack",
+                "The built-in pack includes open-licensed Arabic (Tanzil) + English (Pickthall). To add Bangla & Tafsir locally, run scripts/build_quran_dataset.py --mode full and click 'Pack' above (see Help -> User Guide -> Today & Ampara).",
+                s,
+                small_sz,
+                tiny_sz,
+            );
+        } else {
         for mut c in cards {
             c.y -= scroll_off;
             if c.y + c.h as i32 <= body_y || c.y >= clip_bot {
@@ -2639,6 +2797,7 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
         }
+        }
         let tr_sb_active = self.quran.drag_splitter == Some(QuranSplitter::Scrollbar(QuranScrollTarget::Translation))
             || self.hovered_widget == Some(UiHit::Quran(QuranHit::DragScrollbar(QuranScrollTarget::Translation)));
         draw_pane_scrollbar(
@@ -2660,6 +2819,53 @@ impl<'a> PdfViewerApp<'a> {
         fill_rect(buffer, buf_w, buf_h, tx + 1, fy, tw.saturating_sub(2), 1, pal.border);
         let fl = format!("{} Verses Translated", surah.ayahs.len());
         draw_text(buffer, buf_w, buf_h, tx + (12.0 * s).round() as i32, fy + (6.0 * s).round() as i32, &fl, tiny_sz, pal.muted, false);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_quran_pack_hint_card(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        pal: &DashboardPalette,
+        (x, y, w, h): (i32, i32, u32, u32),
+        title: &str,
+        body: &str,
+        s: f32,
+        title_sz: f32,
+        body_sz: f32,
+    ) {
+        if w < 40 || h < 40 {
+            return;
+        }
+        let pad = (14.0 * s).round() as i32;
+        let max_w = (w as f32 - (pad * 2) as f32).max(60.0);
+        let lines = wrap_text_lines(body, max_w, body_sz);
+        let lh = (body_sz * 1.50).round().max(15.0) as i32;
+        let card_h = ((pad * 2) + (24.0 * s).round() as i32 + (lines.len() as i32 * lh)).min(h as i32).max(60) as u32;
+        fill_rounded_rect(buffer, buf_w, buf_h, x, y, w, card_h, 8.0, pal.card_inner);
+        stroke_rounded_rect(buffer, buf_w, buf_h, x, y, w, card_h, 8.0, pal.border);
+        fill_rect(buffer, buf_w, buf_h, x, y + 3, 4, card_h.saturating_sub(6), pal.accent);
+        draw_text_clipped(
+            buffer,
+            buf_w,
+            buf_h,
+            x + pad,
+            y + pad,
+            x + w as i32 - pad,
+            title,
+            title_sz,
+            pal.accent,
+            true,
+        );
+        let mut ly = y + pad + (22.0 * s).round() as i32;
+        let clip_bot = y + card_h as i32 - (4.0 * s).round() as i32;
+        for ln in &lines {
+            if ly + lh <= clip_bot {
+                draw_text_clipped(buffer, buf_w, buf_h, x + pad, ly, x + w as i32 - pad, ln, body_sz, pal.muted, false);
+            }
+            ly += lh;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2697,6 +2903,21 @@ impl<'a> PdfViewerApp<'a> {
         let callout_border = if matches!(self.reading_filter, super::state::ReadingFilter::DarkInvert | super::state::ReadingFilter::NightAmber) { pal.border } else { 0x00FDE68A };
         let sel_en = surah.tafsir_group_start(sel_idx, false);
         let sel_bn = surah.tafsir_group_start(sel_idx, true);
+
+        if cards.is_empty() {
+            self.draw_quran_pack_hint_card(
+                buffer,
+                buf_w,
+                buf_h,
+                pal,
+                (card_x, body_y + (8.0 * s).round() as i32, card_w, body_h.saturating_sub((16.0 * s).round() as u32)),
+                "Optional Tafsir Pack Not Loaded",
+                "Built-in pack: Arabic (Tanzil CC-BY 3.0) + English (Pickthall, Public Domain). To add Tafsir & Bangla locally, run scripts/build_quran_dataset.py --mode full and click 'Pack' in the top bar (see Help -> User Guide -> Today & Ampara).",
+                s,
+                small_sz,
+                tiny_sz,
+            );
+        }
 
         for (ci, mut c) in cards.into_iter().enumerate() {
             c.y -= scroll_off;
@@ -2996,14 +3217,33 @@ mod tests {
         let Ok(engine) = PdfEngine::new() else {
             return;
         };
-        let tmp_ini = std::env::temp_dir().join(format!("micropdf_quran_test_{}.ini", std::process::id()));
+        let tmp_dir = std::env::temp_dir().join(format!("micropdf_quran_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let tmp_ini = tmp_dir.join("micropdf.ini");
         let mut app = PdfViewerApp::new(&engine, None).expect("app");
         app.custom_session_ini_path = Some(tmp_ini.clone());
         app.quran.pane_slots = [QuranPaneKind::Arabic, QuranPaneKind::Translation, QuranPaneKind::Tafsir];
         app.landing_page_mode = LandingPageMode::QuranAmpara;
         assert!(app.should_show_quran_landing(), "Quran landing shows even with vault stealth hidden");
 
+        // 0. Built-in open-licensed pack loads 37 surahs without external files
         app.ensure_quran_loaded();
+        assert_eq!(app.quran.surahs.len(), 37);
+        assert!(!app.quran.dataset_is_external);
+
+        // Import an external pack containing Surah 78 with Bangla translation & Bangla Tafsir
+        let mut ext_payload = String::from("S|78|النبإ|An-Naba|The Tidings|Makkah\n");
+        for i in 1..=25u16 {
+            ext_payload.push_str(&format!(
+                "A|{i}|عَمَّ يَتَسَاءَلُونَ عَنِ النَّبَإِ الْعَظِيمِ|Of what are they asking one another? About the great news.|English tafsir commentary for verse {i} explaining the context and meaning in detail.|তারা একে অপরকে কিসের বিষয়ে জিজ্ঞাসা করছে? মহাসংবাদ সম্পর্কে যে বিষয়ে তারা মতবিরোধ করছে।|এই আয়াতে কিয়ামতের মহাসংবাদ এবং পুনরুত্থানের সত্যতা সম্পর্কে বিস্তারিত তাফসীর ও ব্যাখ্যা প্রদান করা হয়েছে যাতে পাঠক স্পষ্টভাবে বুঝতে পারেন।\n"
+            ));
+        }
+        let ext_src = tmp_dir.join("custom_pack.txt");
+        std::fs::write(&ext_src, &ext_payload).unwrap();
+        assert_eq!(app.import_quran_dataset_from_path(&ext_src).expect("import pack"), 1);
+        assert!(app.quran.dataset_is_external);
+
         app.quran.active_surah = 78; // Long surah for scrolling tests
         app.quran.lang = QuranLang::Bn;
         let surah = app.active_surah().cloned().expect("surah 78");
@@ -3120,7 +3360,7 @@ mod tests {
             lay_with_rail.left_recent_rect
         );
         let _ = std::fs::remove_file(&tmp_md);
-        let _ = std::fs::remove_file(&tmp_ini);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
 
