@@ -1412,6 +1412,7 @@ pub(super) enum VaultModalHit {
 #[derive(Clone)]
 pub(super) struct VaultModalState {
     pub(super) mode: VaultModalMode,
+    pub(super) current_pw: String,
     pub(super) field1: String,
     pub(super) field2: String,
     pub(super) active_field: u8,
@@ -1421,6 +1422,7 @@ pub(super) struct VaultModalState {
 
 impl Drop for VaultModalState {
     fn drop(&mut self) {
+        crate::config_crypto::zeroize_string(&mut self.current_pw);
         crate::config_crypto::zeroize_string(&mut self.field1);
         crate::config_crypto::zeroize_string(&mut self.field2);
     }
@@ -3789,6 +3791,13 @@ impl<'a> PdfViewerApp<'a> {
                                 let path = PathBuf::from(path_str);
                                 if is_acceptable_forwarded_document(&path) && tx.send(path).is_ok()
                                 {
+                                    use std::io::Write;
+                                    let _ = stream.set_write_timeout(Some(
+                                        std::time::Duration::from_millis(80),
+                                    ));
+                                    let ack = format!("OK|{token}\n");
+                                    let _ = stream.write_all(ack.as_bytes());
+                                    let _ = stream.flush();
                                     let _ = proxy.send_event(());
                                 }
                             }
@@ -3879,6 +3888,9 @@ impl<'a> PdfViewerApp<'a> {
                             if tokens_match(tok.as_bytes(), expected_token.as_bytes())
                                 && !path_str.is_empty()
                             {
+                                use std::io::Write;
+                                let ack = format!("OK|{expected_token}\n");
+                                let _ = conn.stream.write_all(ack.as_bytes());
                                 received_paths.push(PathBuf::from(path_str));
                             }
                         }

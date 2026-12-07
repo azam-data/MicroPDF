@@ -308,6 +308,24 @@ pub struct VaultKey {
     p_cost: u32,
 }
 
+impl VaultKey {
+    /// Re-derives the Argon2id key with the stored salt/parameters and compares
+    /// in constant time against this active key.
+    pub fn verify_password(&self, candidate: &str) -> bool {
+        let Ok(derived) = derive_vault_key_with_params(
+            candidate,
+            &self.salt,
+            self.m_cost_kib,
+            self.t_cost,
+            self.p_cost,
+        ) else {
+            return false;
+        };
+        constant_time_eq(&self.enc_key, &derived.enc_key)
+            && constant_time_eq(&self.mac_key, &derived.mac_key)
+    }
+}
+
 impl Drop for VaultKey {
     fn drop(&mut self) {
         zeroize_bytes(&mut self.enc_key);
