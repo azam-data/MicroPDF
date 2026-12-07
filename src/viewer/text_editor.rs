@@ -1448,7 +1448,7 @@ impl TextEditorState {
 
         let (mut r, mut c) = self.cursor;
         if dr != 0 && !self.visual_rows.is_empty() {
-            let cur_vi = self.cursor_visual_row();
+            let cur_vi = self.cursor_visual_row().min(self.visual_rows.len() - 1);
             let cur_vr = &self.visual_rows[cur_vi];
             let rel_bytes = c.saturating_sub(cur_vr.start_byte);
             let target_vi = if dr < 0 {
@@ -1457,8 +1457,17 @@ impl TextEditorState {
                 (cur_vi + dr as usize).min(self.visual_rows.len().saturating_sub(1))
             };
             let target_vr = &self.visual_rows[target_vi];
-            r = target_vr.line_idx;
-            c = (target_vr.start_byte + rel_bytes).min(target_vr.end_byte);
+            if target_vr.line_idx < self.lines.len() {
+                r = target_vr.line_idx;
+                let line_len = self.lines[r].len();
+                c = (target_vr.start_byte + rel_bytes).min(target_vr.end_byte).min(line_len);
+            } else if dr < 0 {
+                r = r.saturating_sub((-dr) as usize);
+                c = c.min(self.lines[r].len());
+            } else {
+                r = (r + dr as usize).min(self.lines.len().saturating_sub(1));
+                c = c.min(self.lines[r].len());
+            }
         } else if dr < 0 {
             r = r.saturating_sub((-dr) as usize);
             c = c.min(self.lines[r].len());
@@ -1503,11 +1512,15 @@ impl TextEditorState {
             self.sel_anchor = None;
         }
         if !self.visual_rows.is_empty() {
-            let vi = self.cursor_visual_row();
-            let sb = self.visual_rows[vi].start_byte;
-            if self.cursor.1 != sb {
-                self.cursor.1 = sb;
-                return;
+            let vi = self.cursor_visual_row().min(self.visual_rows.len() - 1);
+            let vr = &self.visual_rows[vi];
+            if vr.line_idx == self.cursor.0 && self.cursor.0 < self.lines.len() {
+                let sb = vr.start_byte.min(self.lines[self.cursor.0].len());
+                if self.cursor.1 != sb {
+                    self.cursor.1 = sb;
+                    self.clamp_cursor();
+                    return;
+                }
             }
         }
         self.cursor.1 = 0;
@@ -1519,12 +1532,26 @@ impl TextEditorState {
         } else if !extend_sel {
             self.sel_anchor = None;
         }
-        if !self.visual_rows.is_empty() {
-            let vi = self.cursor_visual_row();
-            let eb = self.visual_rows[vi].end_byte;
-            if self.cursor.1 != eb {
-                self.cursor.1 = eb;
-                return;
+        if !self.visual_rows.is_empty() && self.cursor.0 < self.lines.len() {
+            let vi = self.cursor_visual_row().min(self.visual_rows.len() - 1);
+            let vr = &self.visual_rows[vi];
+            let line = &self.lines[self.cursor.0];
+            if vr.line_idx == self.cursor.0 {
+                let mut eb = vr.end_byte.min(line.len());
+                // On a soft-wrapped visual row, `vr.end_byte` equals the next visual row's
+                // `start_byte`; step back one char so cursor stays visually at the end of this row.
+                if eb < line.len() && eb > vr.start_byte {
+                    let mut prev = eb - 1;
+                    while prev > vr.start_byte && !line.is_char_boundary(prev) {
+                        prev -= 1;
+                    }
+                    eb = prev;
+                }
+                if self.cursor.1 != eb {
+                    self.cursor.1 = eb;
+                    self.clamp_cursor();
+                    return;
+                }
             }
         }
         self.cursor.1 = self.lines[self.cursor.0].len();
@@ -1707,9 +1734,6 @@ impl TextEditorState {
             }
             EditorBarAction::Link => {
                 let sel = self.selected_text().unwrap_or_else(|| "link text".to_string());
-                if self.selected_text().is_some() {
-                    self.delete_selection();
-                }
                 self.insert_str(&format!("[{sel}](https://example.com)"));
                 true
             }

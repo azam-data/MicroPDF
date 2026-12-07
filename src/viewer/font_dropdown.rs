@@ -46,6 +46,62 @@ impl FontDropdownState {
         let next = (self.scroll_offset as isize + delta_rows).clamp(0, max_off);
         self.scroll_offset = next as usize;
     }
+
+    /// Handles keyboard navigation while the font dropdown is open.
+    /// Returns `None` if the dropdown is closed (not handled), `Some(None)` if
+    /// handled without picking a font (Escape/Up/Down), or `Some(Some(font))`
+    /// if Enter confirmed a font choice.
+    pub(super) fn handle_key(
+        &mut self,
+        key: &winit::keyboard::Key,
+        current_font: &str,
+    ) -> Option<Option<String>> {
+        use winit::keyboard::{Key, NamedKey};
+        if !self.open {
+            return None;
+        }
+        let catalog = crate::fonts::global_system_fonts();
+        let total = catalog.len();
+        let vis = FONT_DROPDOWN_MAX_ROWS.min(total).max(1);
+        let cur_idx = self.hover_idx.unwrap_or_else(|| {
+            catalog
+                .iter()
+                .position(|e| e.display_name.eq_ignore_ascii_case(current_font))
+                .unwrap_or(0)
+        });
+        match key {
+            Key::Named(NamedKey::Escape) => {
+                self.close();
+                Some(None)
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                if total > 0 {
+                    let next = (cur_idx + 1).min(total - 1);
+                    self.hover_idx = Some(next);
+                    if next >= self.scroll_offset + vis {
+                        self.scroll_offset = (next + 1).saturating_sub(vis);
+                    }
+                }
+                Some(None)
+            }
+            Key::Named(NamedKey::ArrowUp) => {
+                if total > 0 {
+                    let prev = cur_idx.saturating_sub(1);
+                    self.hover_idx = Some(prev);
+                    if prev < self.scroll_offset {
+                        self.scroll_offset = prev;
+                    }
+                }
+                Some(None)
+            }
+            Key::Named(NamedKey::Enter) => {
+                let picked = catalog.get(cur_idx).map(|e| e.display_name.clone());
+                self.close();
+                Some(picked)
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

@@ -2700,8 +2700,19 @@ impl<'a> PdfViewerApp<'a> {
             }
             MarkdownHit::CodeScrollRight(idx) => {
                 if let Some(ref mut cache) = self.md_layout {
+                    let inner_w = (cache.col_w as f32 - 24.0).max(40.0);
+                    let max_off = cache
+                        .blocks
+                        .iter()
+                        .find_map(|b| match b {
+                            LaidOutBlock::CodeBlock { code_idx, max_line_w, .. } if *code_idx == idx => {
+                                Some((*max_line_w - inner_w).max(0.0))
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or(0.0);
                     if let Some(off) = cache.code_h_scroll.get_mut(idx) {
-                        *off += 80.0;
+                        *off = (*off + 80.0).min(max_off);
                     }
                 }
                 self.request_redraw();
@@ -4126,15 +4137,37 @@ fn draw_laid_out_block(
             let h_off = code_h_scroll.get(*code_idx).copied().unwrap_or(0.0);
             let max_off = (*max_line_w - (col_w - 24.0 * s)).max(0.0);
             let h_off = h_off.clamp(0.0, max_off);
-            let text_x = col_x + (12.0 * s).round() as i32 - h_off.round() as i32;
+            let left_x = col_x + (12.0 * s).round() as i32;
             let text_y0 = sy + hdr_h as i32 + (10.0 * s).round() as i32;
             for (li, line) in lines.iter().enumerate() {
                 let ly = text_y0 + (li as f32 * *line_h).round() as i32;
                 if ly >= clip_top && ly + (*line_h).round() as i32 <= clip_bot {
-                    if rctx.book_mode {
-                        draw_text_styled_clipped(buffer, buf_w, buf_h, text_x.max(col_x + 8), ly, col_x + cw as i32 - 8, line, TextStyle::mono(*font_sz), theme.text_primary);
+                    let visible = if h_off <= 0.5 {
+                        line.as_str()
                     } else {
-                        draw_text_clipped(buffer, buf_w, buf_h, text_x.max(col_x + 8), ly, col_x + cw as i32 - 8, line, *font_sz, theme.text_primary, false);
+                        let mut acc = 0.0f32;
+                        let mut start_byte = line.len();
+                        for (bi, ch) in line.char_indices() {
+                            if acc >= h_off {
+                                start_byte = bi;
+                                break;
+                            }
+                            let mut buf = [0u8; 4];
+                            let cs = ch.encode_utf8(&mut buf);
+                            acc += if rctx.book_mode {
+                                measure_text_styled(cs, TextStyle::mono(*font_sz))
+                            } else {
+                                measure_text(cs, *font_sz, false)
+                            };
+                        }
+                        &line[start_byte..]
+                    };
+                    if !visible.is_empty() {
+                        if rctx.book_mode {
+                            draw_text_styled_clipped(buffer, buf_w, buf_h, left_x, ly, col_x + cw as i32 - 8, visible, TextStyle::mono(*font_sz), theme.text_primary);
+                        } else {
+                            draw_text_clipped(buffer, buf_w, buf_h, left_x, ly, col_x + cw as i32 - 8, visible, *font_sz, theme.text_primary, false);
+                        }
                     }
                 }
             }

@@ -167,10 +167,13 @@ hr { border: none; border-top: 1px solid #d1d5db; margin: 1.2em 0; }
             xml_escape(&ch.file)
         ));
     }
+    let uid = epub_unique_id(&doc.title, chapters.len());
+    let modified_utc = utc_iso8601_now();
+
     let toc_ncx = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\">\n\
-           <head><meta name=\"dtb:uid\" content=\"urn:micropdf:epub\"/></head>\n\
+           <head><meta name=\"dtb:uid\" content=\"{uid}\"/></head>\n\
            <docTitle><text>{}</text></docTitle>\n\
            <navMap>\n{ncx_points}  </navMap>\n</ncx>\n",
         xml_escape(&doc.title)
@@ -204,10 +207,11 @@ hr { border: none; border-top: 1px solid #d1d5db; margin: 1.2em 0; }
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\">\n\
            <metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n\
-             <dc:identifier id=\"uid\">urn:micropdf:epub</dc:identifier>\n\
+             <dc:identifier id=\"uid\">{uid}</dc:identifier>\n\
              <dc:title>{}</dc:title>\n\
              <dc:language>en</dc:language>\n\
              <dc:creator>MicroPDF</dc:creator>\n\
+             <meta property=\"dcterms:modified\">{modified_utc}</meta>\n\
            </metadata>\n\
            <manifest>\n{manifest_items}  </manifest>\n\
            <spine toc=\"ncx\">\n{spine_items}  </spine>\n\
@@ -380,6 +384,45 @@ fn align_style(align: MdAlign) -> &'static str {
     }
 }
 
+fn epub_unique_id(title: &str, chapter_count: usize) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in title.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h ^= chapter_count as u64;
+    h = h.wrapping_mul(0x100000001b3);
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("urn:micropdf:epub:{h:016x}-{secs:x}")
+}
+
+fn utc_iso8601_now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hh = rem / 3_600;
+    let mm = (rem % 3_600) / 60;
+    let ss = rem % 60;
+    // Howard Hinnant's civil_from_days algorithm (exact UTC Gregorian date).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z")
+}
+
 fn xml_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
@@ -389,6 +432,8 @@ fn xml_escape(s: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
+            '\t' | '\n' | '\r' => out.push(ch),
+            c if (c as u32) < 0x20 || c == '\u{FFFE}' || c == '\u{FFFF}' => {}
             _ => out.push(ch),
         }
     }

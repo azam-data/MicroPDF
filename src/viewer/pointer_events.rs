@@ -194,6 +194,18 @@ impl<'a> PdfViewerApp<'a> {
             self.request_redraw();
             return;
         }
+        if let Some(ref mut st) = self.create_pdf_images_modal {
+            if dy.abs() > 0.1 && !st.entries.is_empty() {
+                let max_off = st.entries.len().saturating_sub(1);
+                if dy < 0.0 {
+                    st.scroll_offset = (st.scroll_offset + 1).min(max_off);
+                } else {
+                    st.scroll_offset = st.scroll_offset.saturating_sub(1);
+                }
+                self.request_redraw();
+            }
+            return;
+        }
         if self.user_guide_modal.is_some() {
             self.scroll_user_guide((-dy) as f32);
             return;
@@ -2095,12 +2107,31 @@ impl<'a> PdfViewerApp<'a> {
                     }
                     self.handle_overlay_click(oh);
                     return;
-                } else if matches!(self.input_mode, InputMode::SearchText { .. })
-                    && self.search.bar_focused
-                {
-                    self.search.bar_focused = false;
-                    self.request_redraw();
+                } else if matches!(self.input_mode, InputMode::SearchText { .. }) {
+                    if self.search.bar_focused {
+                        self.search.bar_focused = false;
+                        self.request_redraw();
+                    }
+                } else {
+                    // Blocking prompt card (Jump, ConfirmExternalUrl, Optimize, etc.):
+                    // never leak clicks outside the card to menus, tabs, or canvas.
+                    return;
                 }
+            }
+        }
+
+        // Always release active chrome/canvas drags on Left button release, even if the cursor
+        // moved onto the top bar, tab bar, or status bar before releasing.
+        if state == ElementState::Released && button == MouseButton::Left {
+            let had_drag = self.scrollbar_drag
+                || self.hscrollbar_drag
+                || self.hand_pan_drag_last.is_some();
+            if had_drag && ((self.cursor_pos.1 as i32) < menu_bar_h as i32 || (self.cursor_pos.1 as i32) >= win_h.saturating_sub(status_bar_h) as i32) {
+                self.scrollbar_drag = false;
+                self.hscrollbar_drag = false;
+                self.hand_pan_drag_last = None;
+                self.request_redraw();
+                return;
             }
         }
 

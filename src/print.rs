@@ -707,7 +707,7 @@ where
             .set_fixed_height(strip_h as i32)
             .render_form_data(false)
             .render_annotations(opts.include_annotations)
-            .use_print_quality(!opts.include_annotations)
+            .use_print_quality(true)
             .limit_render_image_cache_size(true)
             .set_reverse_byte_order(false)
             .reset_matrix(PdfMatrix::new(
@@ -2160,7 +2160,8 @@ pub mod gdi {
                         );
                         if res > 0 {
                             let dm = dm_ptr as *mut DevModeWPrefix;
-                            (*dm).dm_fields |= DM_DUPLEX;
+                            (*dm).dm_fields |= DM_DUPLEX | DM_COPIES;
+                            (*dm).dm_copies = 1;
                             (*dm).dm_duplex = match duplex {
                                 DuplexMode::Off => DMDUP_SIMPLEX,
                                 DuplexMode::LongEdge => DMDUP_VERTICAL,
@@ -2212,7 +2213,7 @@ pub mod gdi {
                 std::ptr::null_mut()
             };
             let dc = CreateDCW(std::ptr::null(), name_w.as_ptr(), std::ptr::null(), dm_ptr);
-            if !h_dev_mode.is_null() {
+            if !dm_ptr.is_null() {
                 GlobalUnlock(h_dev_mode);
             }
             dc
@@ -2389,6 +2390,16 @@ pub mod gdi {
         }
 
         fn draw_strip(&mut self, x: u32, y: u32, w: u32, h: u32, pixels: &[u32]) -> Result<()> {
+            let pixel_count = (w as usize)
+                .checked_mul(h as usize)
+                .context("Print strip dimensions overflow")?;
+            if pixels.len() < pixel_count {
+                anyhow::bail!("Print strip pixel buffer too small ({} < {})", pixels.len(), pixel_count);
+            }
+            let bi_size_image = w
+                .checked_mul(h)
+                .and_then(|n| n.checked_mul(4))
+                .context("Print strip byte size overflow")?;
             let bmi = BitmapInfo {
                 bmi_header: BitmapInfoHeader {
                     bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
@@ -2398,7 +2409,7 @@ pub mod gdi {
                     bi_planes: 1,
                     bi_bit_count: 32,
                     bi_compression: BI_RGB,
-                    bi_size_image: w * h * 4,
+                    bi_size_image,
                     bi_x_pels_per_meter: 0,
                     bi_y_pels_per_meter: 0,
                     bi_clr_used: 0,

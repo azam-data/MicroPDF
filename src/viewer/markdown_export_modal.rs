@@ -89,11 +89,23 @@ impl<'a> PdfViewerApp<'a> {
         hits.push(MdExpBox { x: ix, y: cy, w: iw, h: row_h, hit: MarkdownExportHit::ToggleOpenInNewTab });
         cy += row_h as i32 + (14.0 * s).round() as i32;
 
+        let kind = self.active_doc_kind();
+        let show_docx = kind != super::theme::DocKind::Word;
+        let show_epub = kind != super::theme::DocKind::Epub;
         let btn_h = (32.0 * s).round() as u32;
-        hits.push(MdExpBox { x: ix, y: cy, w: half_w, h: btn_h, hit: MarkdownExportHit::ExportPdf });
-        hits.push(MdExpBox { x: ix + half_w as i32 + gap, y: cy, w: iw - half_w - gap as u32, h: btn_h, hit: MarkdownExportHit::ExportDocx });
-        cy += btn_h as i32 + (8.0 * s).round() as i32;
-        hits.push(MdExpBox { x: ix, y: cy, w: iw, h: btn_h, hit: MarkdownExportHit::ExportEpub });
+        if show_docx {
+            hits.push(MdExpBox { x: ix, y: cy, w: half_w, h: btn_h, hit: MarkdownExportHit::ExportPdf });
+            hits.push(MdExpBox { x: ix + half_w as i32 + gap, y: cy, w: iw - half_w - gap as u32, h: btn_h, hit: MarkdownExportHit::ExportDocx });
+            if show_epub {
+                cy += btn_h as i32 + (8.0 * s).round() as i32;
+                hits.push(MdExpBox { x: ix, y: cy, w: iw, h: btn_h, hit: MarkdownExportHit::ExportEpub });
+            }
+        } else if show_epub {
+            hits.push(MdExpBox { x: ix, y: cy, w: half_w, h: btn_h, hit: MarkdownExportHit::ExportPdf });
+            hits.push(MdExpBox { x: ix + half_w as i32 + gap, y: cy, w: iw - half_w - gap as u32, h: btn_h, hit: MarkdownExportHit::ExportEpub });
+        } else {
+            hits.push(MdExpBox { x: ix, y: cy, w: iw, h: btn_h, hit: MarkdownExportHit::ExportPdf });
+        }
 
         let cancel_w = (90.0 * s).round() as u32;
         let cancel_y = my + mh as i32 - p - (28.0 * s).round() as i32;
@@ -145,7 +157,13 @@ impl<'a> PdfViewerApp<'a> {
         stroke_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, rad, theme.border_subtle);
 
         let p = (16.0 * s).round() as i32;
-        draw_text(buffer, buf_w, buf_h, mx + p, my + p, "Export / Print Markdown", 14.0 * s, theme.text_primary, true);
+        let modal_title = match self.active_doc_kind() {
+            super::theme::DocKind::Word => "Export / Print Word Document",
+            super::theme::DocKind::Epub => "Export / Print EPUB E-Book",
+            super::theme::DocKind::LaTeX => "Export / Print LaTeX",
+            _ => "Export / Print Markdown",
+        };
+        draw_text(buffer, buf_w, buf_h, mx + p, my + p, modal_title, 14.0 * s, theme.text_primary, true);
         draw_text(buffer, buf_w, buf_h, mx + p, my + (40.0 * s).round() as i32, "PDF Page Size", 10.5 * s, theme.text_muted, true);
 
         let find = |target: MarkdownExportHit| hits.iter().find(|b| b.hit == target).copied();

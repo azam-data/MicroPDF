@@ -658,6 +658,12 @@ impl<'a> PdfViewerApp<'a> {
                 self.request_redraw();
             }
             DocPropsHit::ScrubMetadata => {
+                let can_scrub = self.doc_props_modal.as_ref().is_some_and(|m| {
+                    !m.info.is_encrypted && (m.info.has_info_dict || m.info.has_xmp_metadata)
+                });
+                if !can_scrub {
+                    return;
+                }
                 let Some(doc) = self.doc.as_ref() else {
                     return;
                 };
