@@ -2392,14 +2392,14 @@ pub mod gdi {
         fn draw_strip(&mut self, x: u32, y: u32, w: u32, h: u32, pixels: &[u32]) -> Result<()> {
             let pixel_count = (w as usize)
                 .checked_mul(h as usize)
-                .context("Print strip dimensions overflow")?;
+                .ok_or_else(|| anyhow::anyhow!("Print strip dimensions overflow"))?;
             if pixels.len() < pixel_count {
                 anyhow::bail!("Print strip pixel buffer too small ({} < {})", pixels.len(), pixel_count);
             }
             let bi_size_image = w
                 .checked_mul(h)
                 .and_then(|n| n.checked_mul(4))
-                .context("Print strip byte size overflow")?;
+                .ok_or_else(|| anyhow::anyhow!("Print strip byte size overflow"))?;
             let bmi = BitmapInfo {
                 bmi_header: BitmapInfoHeader {
                     bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
