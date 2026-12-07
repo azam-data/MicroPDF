@@ -117,6 +117,7 @@ impl<'a> PdfViewerApp<'a> {
         if self.vault.unlocked {
             self.vault.modal = Some(VaultModalState {
                 mode: VaultModalMode::Manage,
+                current_pw: String::new(),
                 field1: String::new(),
                 field2: String::new(),
                 active_field: 0,
@@ -126,6 +127,7 @@ impl<'a> PdfViewerApp<'a> {
         } else if self.resolve_existing_vault_path().is_some() {
             self.vault.modal = Some(VaultModalState {
                 mode: VaultModalMode::Unlock,
+                current_pw: String::new(),
                 field1: String::new(),
                 field2: String::new(),
                 active_field: 0,
@@ -135,6 +137,7 @@ impl<'a> PdfViewerApp<'a> {
         } else {
             self.vault.modal = Some(VaultModalState {
                 mode: VaultModalMode::Setup,
+                current_pw: String::new(),
                 field1: String::new(),
                 field2: String::new(),
                 active_field: 0,
@@ -246,6 +249,20 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             VaultModalMode::Manage => {
+                let verified = self
+                    .vault
+                    .key
+                    .as_ref()
+                    .is_some_and(|k| k.verify_password(&modal.current_pw));
+                if !verified {
+                    if let Some(ref mut m) = self.vault.modal {
+                        m.current_pw.clear();
+                        m.active_field = 0;
+                        m.status_msg = Some("Current password is incorrect.".to_string());
+                    }
+                    self.request_redraw();
+                    return;
+                }
                 if modal.field1.chars().count() < 6 {
                     if let Some(ref mut m) = self.vault.modal {
                         m.status_msg = Some("New password must be at least 6 characters.".to_string());
@@ -284,7 +301,7 @@ impl<'a> PdfViewerApp<'a> {
         let mh = match mode {
             VaultModalMode::Setup => (316.0 * s).round() as u32,
             VaultModalMode::Unlock => (212.0 * s).round() as u32,
-            VaultModalMode::Manage => (326.0 * s).round() as u32,
+            VaultModalMode::Manage => (380.0 * s).round() as u32,
             VaultModalMode::ConfirmReset => (195.0 * s).round() as u32,
         }
         .min(buf_h.saturating_sub(32));
@@ -297,7 +314,7 @@ impl<'a> PdfViewerApp<'a> {
         let mut hits = Vec::new();
 
         match mode {
-            VaultModalMode::Setup | VaultModalMode::Manage => {
+            VaultModalMode::Setup => {
                 let y1 = my + (74.0 * s).round() as i32;
                 let y2 = y1 + fh as i32 + (24.0 * s).round() as i32;
                 let mask_w = (48.0 * s).round() as u32;
@@ -313,15 +330,31 @@ impl<'a> PdfViewerApp<'a> {
                 let by = my + mh as i32 - pad - btn_h as i32;
                 let bw = (112.0 * s).round() as u32;
                 hits.push((mx + pad + iw as i32 - bw as i32, by, bw, btn_h, VaultModalHit::Submit));
-                if mode == VaultModalMode::Setup {
-                    let sw = (106.0 * s).round() as u32;
-                    hits.push((mx + pad, by, sw, btn_h, VaultModalHit::CancelOrSkip));
-                } else {
-                    let lw = (88.0 * s).round() as u32;
-                    let rw = (88.0 * s).round() as u32;
-                    hits.push((mx + pad, by, lw, btn_h, VaultModalHit::LockNow));
-                    hits.push((mx + pad + lw as i32 + 8, by, rw, btn_h, VaultModalHit::RequestReset));
-                }
+                let sw = (106.0 * s).round() as u32;
+                hits.push((mx + pad, by, sw, btn_h, VaultModalHit::CancelOrSkip));
+            }
+            VaultModalMode::Manage => {
+                let y0 = my + (74.0 * s).round() as i32;
+                let y1 = y0 + fh as i32 + (22.0 * s).round() as i32;
+                let y2 = y1 + fh as i32 + (22.0 * s).round() as i32;
+                let mask_w = (48.0 * s).round() as u32;
+                hits.push((mx + pad, y0, iw.saturating_sub(mask_w + 6), fh, VaultModalHit::Field(0)));
+                hits.push((mx + pad + iw as i32 - mask_w as i32, y0, mask_w, fh, VaultModalHit::ToggleMask));
+                hits.push((mx + pad, y1, iw, fh, VaultModalHit::Field(1)));
+                hits.push((mx + pad, y2, iw, fh, VaultModalHit::Field(2)));
+
+                let stealth_y = y2 + fh as i32 + (12.0 * s).round() as i32;
+                let stealth_h = (22.0 * s).round() as u32;
+                hits.push((mx + pad, stealth_y, iw, stealth_h, VaultModalHit::ToggleStealth));
+
+                let btn_h = (30.0 * s).round() as u32;
+                let by = my + mh as i32 - pad - btn_h as i32;
+                let bw = (112.0 * s).round() as u32;
+                hits.push((mx + pad + iw as i32 - bw as i32, by, bw, btn_h, VaultModalHit::Submit));
+                let lw = (88.0 * s).round() as u32;
+                let rw = (88.0 * s).round() as u32;
+                hits.push((mx + pad, by, lw, btn_h, VaultModalHit::LockNow));
+                hits.push((mx + pad + lw as i32 + 8, by, rw, btn_h, VaultModalHit::RequestReset));
             }
             VaultModalMode::Unlock => {
                 let y1 = my + (76.0 * s).round() as i32;
@@ -394,8 +427,9 @@ impl<'a> PdfViewerApp<'a> {
                 VaultModalHit::Field(idx) => {
                     let active = modal.active_field == idx;
                     let lbl = match (modal.mode, idx) {
-                        (VaultModalMode::Manage, 0) => "New Password",
-                        (VaultModalMode::Manage, 1) => "Confirm New Password",
+                        (VaultModalMode::Manage, 0) => "Current Password",
+                        (VaultModalMode::Manage, 1) => "New Password",
+                        (VaultModalMode::Manage, 2) => "Confirm New Password",
                         (_, 0) => "Password",
                         _ => "Confirm Password",
                     };
@@ -405,7 +439,13 @@ impl<'a> PdfViewerApp<'a> {
                         buffer, buf_w, buf_h, rx, ry, rw, rh, (6.0 * s).max(4.0),
                         if active { theme.input_focus_border } else { theme.input_border },
                     );
-                    let raw = if idx == 0 { &modal.field1 } else { &modal.field2 };
+                    let raw = match (modal.mode, idx) {
+                        (VaultModalMode::Manage, 0) => &modal.current_pw,
+                        (VaultModalMode::Manage, 1) => &modal.field1,
+                        (VaultModalMode::Manage, _) => &modal.field2,
+                        (_, 0) => &modal.field1,
+                        _ => &modal.field2,
+                    };
                     let shown = if modal.show_chars {
                         raw.clone()
                     } else {
@@ -608,6 +648,37 @@ impl<'a> PdfViewerApp<'a> {
         if event.state != winit::event::ElementState::Pressed {
             return true;
         }
+        fn active_target(m: &mut VaultModalState) -> &mut String {
+            match (m.mode, m.active_field) {
+                (VaultModalMode::Manage, 0) => &mut m.current_pw,
+                (VaultModalMode::Manage, 1) => &mut m.field1,
+                (VaultModalMode::Manage, _) => &mut m.field2,
+                (_, 0) => &mut m.field1,
+                _ => &mut m.field2,
+            }
+        }
+        if self.cmd_or_ctrl_pressed || self.ctrl_pressed {
+            if let Key::Character(ch) = &event.logical_key {
+                if ch.eq_ignore_ascii_case("v") {
+                    if let Ok(clip) = Self::read_text_from_os_clipboard() {
+                        let clean: String = clip.chars().filter(|c| !c.is_control()).collect();
+                        if !clean.is_empty() {
+                            let target = active_target(modal);
+                            let avail = 128usize.saturating_sub(target.len());
+                            for c in clean.chars() {
+                                if target.len() + c.len_utf8() > target.len().saturating_add(avail) || target.len() >= 128 {
+                                    break;
+                                }
+                                target.push(c);
+                            }
+                            modal.status_msg = None;
+                            self.request_redraw();
+                        }
+                    }
+                    return true;
+                }
+            }
+        }
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => {
                 self.handle_vault_modal_click(VaultModalHit::CancelOrSkip);
@@ -618,15 +689,21 @@ impl<'a> PdfViewerApp<'a> {
                 return true;
             }
             Key::Named(NamedKey::Tab) => {
-                if matches!(modal.mode, VaultModalMode::Setup | VaultModalMode::Manage) {
-                    modal.active_field = if modal.active_field == 0 { 1 } else { 0 };
-                    self.request_redraw();
+                match modal.mode {
+                    VaultModalMode::Setup => {
+                        modal.active_field = if modal.active_field == 0 { 1 } else { 0 };
+                        self.request_redraw();
+                    }
+                    VaultModalMode::Manage => {
+                        modal.active_field = (modal.active_field + 1) % 3;
+                        self.request_redraw();
+                    }
+                    _ => {}
                 }
                 return true;
             }
             Key::Named(NamedKey::Backspace) => {
-                let target = if modal.active_field == 0 { &mut modal.field1 } else { &mut modal.field2 };
-                target.pop();
+                active_target(modal).pop();
                 modal.status_msg = None;
                 self.request_redraw();
                 return true;
@@ -636,7 +713,7 @@ impl<'a> PdfViewerApp<'a> {
                     if let Some(txt) = &event.text {
                         let clean: String = txt.chars().filter(|c| !c.is_control()).collect();
                         if !clean.is_empty() {
-                            let target = if modal.active_field == 0 { &mut modal.field1 } else { &mut modal.field2 };
+                            let target = active_target(modal);
                             if target.len() < 128 {
                                 target.push_str(&clean);
                             }

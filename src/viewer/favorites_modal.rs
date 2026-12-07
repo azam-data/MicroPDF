@@ -360,6 +360,19 @@ impl<'a> PdfViewerApp<'a> {
         };
         let clipped_s = truncate_ellipsis(stxt, search_w as f32 - 26.0 * s, body_sz, false);
         draw_text_vcenter(buffer, buf_w, buf_h, mx + pad + (8.0 * s).round() as i32, bar_y, bar_h, mx + pad + search_w as i32 - 22, &clipped_s, body_sz, scol, false);
+        if let Some(cs_h) = hits.iter().find(|h| h.hit == FavHit::ClearSearch) {
+            let ic = (10.0 * s).round() as u32;
+            draw_icon(
+                buffer,
+                buf_w,
+                buf_h,
+                UiIcon::Close,
+                cs_h.x + ((cs_h.w.saturating_sub(ic)) / 2) as i32,
+                cs_h.y + ((cs_h.h.saturating_sub(ic)) / 2) as i32,
+                ic,
+                theme.text_muted,
+            );
+        }
 
         // Top action buttons
         for (lbl, hit, primary) in [
@@ -692,25 +705,51 @@ impl<'a> PdfViewerApp<'a> {
     fn commit_favorites_inline_edit(&mut self) {
         let edit = self.favorites_modal.as_mut().and_then(|m| m.inline_edit.take());
         let Some(ed) = edit else { return };
+        let trimmed = ed.text.trim();
+        if trimmed.is_empty() {
+            self.status_notice = Some("Name cannot be empty".to_string());
+            return;
+        }
         match ed.kind {
             FavEditKind::NewFolder(parent) => {
-                let id = self.favorites.add_folder(parent, ed.text);
+                let id = self.favorites.add_folder(parent, trimmed.to_string());
                 if let Some(ref mut m) = self.favorites_modal {
                     m.selected_id = Some(id);
                 }
             }
             FavEditKind::Rename(id) => {
-                self.favorites.rename_node(id, ed.text);
+                self.favorites.rename_node(id, trimmed.to_string());
             }
         }
         self.save_session_to_ini();
     }
 
     pub(super) fn handle_favorites_key(&mut self, key: &Key, text: Option<&str>) -> bool {
+        let ctrl = self.ctrl_pressed;
+        let sf = self
+            .window
+            .as_ref()
+            .map(|w| self.effective_scale_factor(w.scale_factor()) as f32)
+            .unwrap_or(1.0);
+        let row_h = (28.0 * sf).round().max(16.0);
+        let vis_h = (340.0 * sf).max(row_h * 4.0);
         let Some(ref mut modal) = self.favorites_modal else {
             return false;
         };
         if let Some(ref mut ed) = modal.inline_edit {
+            if ctrl {
+                if let Key::Character(ch) = key {
+                    if ch.eq_ignore_ascii_case("v") {
+                        if let Ok(clip) = Self::read_text_from_os_clipboard() {
+                            for c in clip.chars().filter(|c| !c.is_control()) {
+                                ed.text.push(c);
+                            }
+                            self.request_redraw();
+                        }
+                        return true;
+                    }
+                }
+            }
             match key {
                 Key::Named(NamedKey::Escape) => {
                     modal.inline_edit = None;
@@ -722,15 +761,32 @@ impl<'a> PdfViewerApp<'a> {
                     ed.text.pop();
                 }
                 _ => {
-                    if let Some(t) = text {
-                        for c in t.chars().filter(|c| !c.is_control()) {
-                            ed.text.push(c);
+                    if !ctrl {
+                        if let Some(t) = text {
+                            for c in t.chars().filter(|c| !c.is_control()) {
+                                ed.text.push(c);
+                            }
                         }
                     }
                 }
             }
             self.request_redraw();
             return true;
+        }
+
+        if ctrl {
+            if let Key::Character(ch) = key {
+                if ch.eq_ignore_ascii_case("v") {
+                    if let Ok(clip) = Self::read_text_from_os_clipboard() {
+                        for c in clip.chars().filter(|c| !c.is_control()) {
+                            modal.search_query.push(c);
+                        }
+                        modal.scroll_y = 0.0;
+                        self.request_redraw();
+                    }
+                    return true;
+                }
+            }
         }
 
         match key {
@@ -765,6 +821,10 @@ impl<'a> PdfViewerApp<'a> {
                         None => 0,
                     };
                     modal.selected_id = Some(rows[next].id);
+                    let row_bot = (next + 1) as f32 * row_h;
+                    if row_bot > modal.scroll_y + vis_h {
+                        modal.scroll_y = (row_bot - vis_h).max(0.0);
+                    }
                 }
             }
             Key::Named(NamedKey::ArrowUp) => {
@@ -775,13 +835,19 @@ impl<'a> PdfViewerApp<'a> {
                         None => 0,
                     };
                     modal.selected_id = Some(rows[prev].id);
+                    let row_top = prev as f32 * row_h;
+                    if row_top < modal.scroll_y {
+                        modal.scroll_y = row_top;
+                    }
                 }
             }
             _ => {
-                if let Some(t) = text {
-                    for c in t.chars().filter(|c| !c.is_control()) {
-                        modal.search_query.push(c);
-                        modal.scroll_y = 0.0;
+                if !ctrl {
+                    if let Some(t) = text {
+                        for c in t.chars().filter(|c| !c.is_control()) {
+                            modal.search_query.push(c);
+                            modal.scroll_y = 0.0;
+                        }
                     }
                 }
             }

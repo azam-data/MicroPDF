@@ -194,6 +194,18 @@ impl<'a> PdfViewerApp<'a> {
             self.request_redraw();
             return;
         }
+        if let Some(ref mut st) = self.create_pdf_images_modal {
+            if dy.abs() > 0.1 && !st.entries.is_empty() {
+                let max_off = st.entries.len().saturating_sub(1);
+                if dy < 0.0 {
+                    st.scroll_offset = (st.scroll_offset + 1).min(max_off);
+                } else {
+                    st.scroll_offset = st.scroll_offset.saturating_sub(1);
+                }
+                self.request_redraw();
+            }
+            return;
+        }
         if self.user_guide_modal.is_some() {
             self.scroll_user_guide((-dy) as f32);
             return;
@@ -1226,34 +1238,39 @@ impl<'a> PdfViewerApp<'a> {
                 self.request_redraw();
             }
         } else if self.compare_mode.is_none() && self.view.view_mode.is_page_view() && new_hover.is_none() {
-            let new_link = self.resolve_link_at_screen_pos(position.x, position.y);
-            let new_form = if new_link.is_none() && self.mouse_mode == MouseMode::Select {
-                self.screen_point_to_pdf_point(position.x, position.y).and_then(|(page_idx, pt_x, pt_y)| {
-                    let doc = self.doc.as_ref()?;
-                    let page = doc.pages().get(page_idx).ok()?;
-                    PdfEngine::find_form_field_at_point(&page, pt_x.value, pt_y.value)
-                        .map(|f| (page_idx, f.bounds))
-                })
-            } else {
-                None
-            };
-            let form_changed = new_form != self.hovered_form_field;
-            let link_changed = new_link != self.hovered_link;
-            if link_changed || form_changed {
-                let is_interactive = new_link.is_some() || new_form.is_some();
-                self.hovered_link = new_link;
-                self.hovered_form_field = new_form;
-                if let Some(w) = self.window.as_ref() {
-                    w.set_cursor(if is_interactive {
-                        CursorIcon::Pointer
-                    } else if self.mouse_mode == MouseMode::Hand {
-                        CursorIcon::Grab
-                    } else {
-                        CursorIcon::Default
-                    });
-                }
-                if form_changed {
-                    self.request_redraw();
+            let dx_p = position.x - self.last_hover_probe_pos.0;
+            let dy_p = position.y - self.last_hover_probe_pos.1;
+            if dx_p * dx_p + dy_p * dy_p >= 16.0 {
+                self.last_hover_probe_pos = (position.x, position.y);
+                let new_link = self.resolve_link_at_screen_pos(position.x, position.y);
+                let new_form = if new_link.is_none() && self.mouse_mode == MouseMode::Select {
+                    self.screen_point_to_pdf_point(position.x, position.y).and_then(|(page_idx, pt_x, pt_y)| {
+                        let doc = self.doc.as_ref()?;
+                        let page = doc.pages().get(page_idx).ok()?;
+                        PdfEngine::find_form_field_at_point(&page, pt_x.value, pt_y.value)
+                            .map(|f| (page_idx, f.bounds))
+                    })
+                } else {
+                    None
+                };
+                let form_changed = new_form != self.hovered_form_field;
+                let link_changed = new_link != self.hovered_link;
+                if link_changed || form_changed {
+                    let is_interactive = new_link.is_some() || new_form.is_some();
+                    self.hovered_link = new_link;
+                    self.hovered_form_field = new_form;
+                    if let Some(w) = self.window.as_ref() {
+                        w.set_cursor(if is_interactive {
+                            CursorIcon::Pointer
+                        } else if self.mouse_mode == MouseMode::Hand {
+                            CursorIcon::Grab
+                        } else {
+                            CursorIcon::Default
+                        });
+                    }
+                    if form_changed {
+                        self.request_redraw();
+                    }
                 }
             }
         } else if self.view.view_mode == ViewMode::ThumbnailGrid {
@@ -2095,12 +2112,31 @@ impl<'a> PdfViewerApp<'a> {
                     }
                     self.handle_overlay_click(oh);
                     return;
-                } else if matches!(self.input_mode, InputMode::SearchText { .. })
-                    && self.search.bar_focused
-                {
-                    self.search.bar_focused = false;
-                    self.request_redraw();
+                } else if matches!(self.input_mode, InputMode::SearchText { .. }) {
+                    if self.search.bar_focused {
+                        self.search.bar_focused = false;
+                        self.request_redraw();
+                    }
+                } else {
+                    // Blocking prompt card (Jump, ConfirmExternalUrl, Optimize, etc.):
+                    // never leak clicks outside the card to menus, tabs, or canvas.
+                    return;
                 }
+            }
+        }
+
+        // Always release active chrome/canvas drags on Left button release, even if the cursor
+        // moved onto the top bar, tab bar, or status bar before releasing.
+        if state == ElementState::Released && button == MouseButton::Left {
+            let had_drag = self.scrollbar_drag
+                || self.hscrollbar_drag
+                || self.hand_pan_drag_last.is_some();
+            if had_drag && ((self.cursor_pos.1 as i32) < menu_bar_h as i32 || (self.cursor_pos.1 as i32) >= win_h.saturating_sub(status_bar_h) as i32) {
+                self.scrollbar_drag = false;
+                self.hscrollbar_drag = false;
+                self.hand_pan_drag_last = None;
+                self.request_redraw();
+                return;
             }
         }
 

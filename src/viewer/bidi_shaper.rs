@@ -4,7 +4,7 @@
 //! buffer using `ab_glyph`, with a strictly bounded glyph-alpha cache and lazy
 //! embedded font decompression (zero idle RAM when unused).
 
-use ab_glyph::{Font, FontVec, Glyph, GlyphId, PxScale, ScaleFont};
+use ab_glyph::{Font, FontRef, Glyph, GlyphId, PxScale, ScaleFont};
 use std::collections::HashMap;
 use std::io::Read;
 use std::sync::{Mutex, OnceLock};
@@ -21,8 +21,8 @@ pub enum ScriptKind {
 }
 
 struct ScriptFontSlot {
-    raw: Vec<u8>,
-    ab_font: FontVec,
+    ab_font: FontRef<'static>,
+    rb_face: rustybuzz::Face<'static>,
 }
 
 static ARABIC_FONT: OnceLock<Option<ScriptFontSlot>> = OnceLock::new();
@@ -51,24 +51,31 @@ struct ShapedCache {
 
 static SHAPED_CACHE: OnceLock<Mutex<ShapedCache>> = OnceLock::new();
 
+fn build_script_font_slot(raw: Vec<u8>) -> Option<ScriptFontSlot> {
+    // Validate before leaking into the process-lifetime OnceLock slot.
+    if FontRef::try_from_slice_and_index(&raw, 0).is_err()
+        || rustybuzz::Face::from_slice(&raw, 0).is_none()
+    {
+        return None;
+    }
+    let leaked: &'static [u8] = Box::leak(raw.into_boxed_slice());
+    let ab_font = FontRef::try_from_slice_and_index(leaked, 0).ok()?;
+    let rb_face = rustybuzz::Face::from_slice(leaked, 0)?;
+    Some(ScriptFontSlot { ab_font, rb_face })
+}
+
 fn try_load_embedded_font(compressed: &[u8]) -> Option<ScriptFontSlot> {
     let mut decoder = flate2::read::ZlibDecoder::new(compressed);
     let mut raw = Vec::new();
     decoder.read_to_end(&mut raw).ok()?;
-    let ab_font = FontVec::try_from_vec_and_index(raw.clone(), 0).ok()?;
-    if rustybuzz::Face::from_slice(&raw, 0).is_some() {
-        return Some(ScriptFontSlot { raw, ab_font });
-    }
-    None
+    build_script_font_slot(raw)
 }
 
 fn try_load_font_paths(paths: &[&str]) -> Option<ScriptFontSlot> {
     for p in paths {
         if let Ok(raw) = std::fs::read(p) {
-            if let Ok(ab_font) = FontVec::try_from_vec_and_index(raw.clone(), 0) {
-                if rustybuzz::Face::from_slice(&raw, 0).is_some() {
-                    return Some(ScriptFontSlot { raw, ab_font });
-                }
+            if let Some(slot) = build_script_font_slot(raw) {
+                return Some(slot);
             }
         }
     }
@@ -152,9 +159,7 @@ fn shape_run(text: &str, script: ScriptKind, size_px: f32, rtl: bool) -> Vec<(u1
     let Some(slot) = get_script_font(script) else {
         return Vec::new();
     };
-    let Some(face) = rustybuzz::Face::from_slice(&slot.raw, 0) else {
-        return Vec::new();
-    };
+    let face = &slot.rb_face;
     let mut buf = rustybuzz::UnicodeBuffer::new();
     buf.push_str(text);
     buf.set_direction(if rtl {

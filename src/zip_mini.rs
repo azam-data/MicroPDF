@@ -68,7 +68,9 @@ fn read_u64_le(data: &[u8], off: usize) -> Result<u64> {
 
 #[derive(Clone, Debug)]
 struct ZipEntryMeta {
+    flags: u16,
     method: u16,
+    crc32: u32,
     comp_size: u64,
     uncomp_size: u64,
     local_header_offset: u64,
@@ -143,7 +145,9 @@ fn parse_central_directory(cd_slice: &[u8]) -> Result<(HashMap<String, ZipEntryM
         if order.len() >= MAX_CENTRAL_DIR_ENTRIES {
             bail!("ZIP archive exceeds maximum entry count ({MAX_CENTRAL_DIR_ENTRIES})");
         }
+        let flags = read_u16_le(cd_slice, pos + 8)?;
         let method = read_u16_le(cd_slice, pos + 10)?;
+        let crc32 = read_u32_le(cd_slice, pos + 16)?;
         let comp_32 = read_u32_le(cd_slice, pos + 20)?;
         let uncomp_32 = read_u32_le(cd_slice, pos + 24)?;
         let name_len = read_u16_le(cd_slice, pos + 28)? as usize;
@@ -163,7 +167,9 @@ fn parse_central_directory(cd_slice: &[u8]) -> Result<(HashMap<String, ZipEntryM
         entries.insert(
             name.clone(),
             ZipEntryMeta {
+                flags,
                 method,
+                crc32,
                 comp_size,
                 uncomp_size,
                 local_header_offset,
@@ -177,6 +183,7 @@ fn parse_central_directory(cd_slice: &[u8]) -> Result<(HashMap<String, ZipEntryM
 
 fn decode_entry_payload(
     method: u16,
+    expected_crc32: u32,
     uncomp_size: u64,
     raw: &[u8],
     norm: &str,
@@ -190,7 +197,7 @@ fn decode_entry_payload(
         bail!("ZIP archive exceeds total decompression budget reading {norm}");
     }
     let hard_limit = uncomp_size.min(max_entry_bytes).min(remaining_archive_budget);
-    match method {
+    let out = match method {
         0 => {
             let actual = raw.len() as u64;
             if actual > max_entry_bytes || actual > remaining_archive_budget {
@@ -199,7 +206,7 @@ fn decode_entry_payload(
             if uncomp_size > 0 && actual != uncomp_size {
                 bail!("ZIP stored entry {norm} length mismatch ({actual} != {uncomp_size})");
             }
-            Ok(raw.to_vec())
+            raw.to_vec()
         }
         8 => {
             let mut dec = DeflateDecoder::new(raw).take(hard_limit.saturating_add(1));
@@ -209,10 +216,15 @@ fn decode_entry_payload(
             if out.len() as u64 > hard_limit {
                 bail!("ZIP entry {norm} expands beyond limit ({hard_limit} bytes; possible zip bomb)");
             }
-            Ok(out)
+            out
         }
         other => bail!("Unsupported ZIP compression method {other} for {norm}"),
+    };
+    let actual_crc = crc32_ieee(&out);
+    if actual_crc != expected_crc32 {
+        bail!("ZIP entry {norm} CRC-32 mismatch (expected {expected_crc32:#010x}, got {actual_crc:#010x})");
     }
+    Ok(out)
 }
 
 pub(crate) struct ZipReader<'a> {
@@ -292,6 +304,10 @@ impl<'a> ZipReader<'a> {
         if lh_end > self.data.len() || read_u32_le(self.data, lh)? != LOCAL_FILE_HEADER_SIG {
             bail!("Invalid ZIP local file header for {norm}");
         }
+        let local_flags = read_u16_le(self.data, lh + 6)?;
+        if (meta.flags & 1) != 0 || (local_flags & 1) != 0 {
+            bail!("Encrypted ZIP entry {norm} is not supported");
+        }
         let name_len = read_u16_le(self.data, lh + 26)? as usize;
         let extra_len = read_u16_le(self.data, lh + 28)? as usize;
         let data_start = lh_end
@@ -310,6 +326,7 @@ impl<'a> ZipReader<'a> {
         let remaining = MAX_TOTAL_ARCHIVE_BYTES.saturating_sub(used);
         let out = decode_entry_payload(
             meta.method,
+            meta.crc32,
             meta.uncomp_size,
             &self.data[data_start..data_end],
             norm,
@@ -425,6 +442,10 @@ impl ZipFileReader {
         if read_u32_le(&lfh, 0)? != LOCAL_FILE_HEADER_SIG {
             bail!("Invalid ZIP local file header for {norm}");
         }
+        let local_flags = read_u16_le(&lfh, 6)?;
+        if (meta.flags & 1) != 0 || (local_flags & 1) != 0 {
+            bail!("Encrypted ZIP entry {norm} is not supported");
+        }
         let name_len = read_u16_le(&lfh, 26)? as u64;
         let extra_len = read_u16_le(&lfh, 28)? as u64;
         let data_start = lh
@@ -449,6 +470,7 @@ impl ZipFileReader {
         let remaining = MAX_TOTAL_ARCHIVE_BYTES.saturating_sub(self.total_decompressed);
         let out = decode_entry_payload(
             meta.method,
+            meta.crc32,
             meta.uncomp_size,
             &raw,
             norm,

@@ -1412,6 +1412,7 @@ pub(super) enum VaultModalHit {
 #[derive(Clone)]
 pub(super) struct VaultModalState {
     pub(super) mode: VaultModalMode,
+    pub(super) current_pw: String,
     pub(super) field1: String,
     pub(super) field2: String,
     pub(super) active_field: u8,
@@ -1421,6 +1422,7 @@ pub(super) struct VaultModalState {
 
 impl Drop for VaultModalState {
     fn drop(&mut self) {
+        crate::config_crypto::zeroize_string(&mut self.current_pw);
         crate::config_crypto::zeroize_string(&mut self.field1);
         crate::config_crypto::zeroize_string(&mut self.field2);
     }
@@ -2408,6 +2410,8 @@ pub struct PdfViewerApp<'a> {
     pub(super) next_tab_id: u64,
     pub(super) session_dirty_at: Option<Instant>,
     pub(super) config_fallback_notice_shown: bool,
+    pub(super) last_window_title: std::cell::RefCell<String>,
+    pub(super) last_hover_probe_pos: (f64, f64),
     /// Declared in strict drop order: `surface` drops first, then `context`, then `window`.
     pub(super) surface: Option<Surface<Rc<Window>, Rc<Window>>>,
     pub(super) context: Option<SoftContext<Rc<Window>>>,
@@ -2819,6 +2823,8 @@ impl<'a> PdfViewerApp<'a> {
             next_tab_id: 1,
             session_dirty_at: None,
             config_fallback_notice_shown: false,
+            last_window_title: std::cell::RefCell::new(String::new()),
+            last_hover_probe_pos: (-1e9, -1e9),
             surface: None,
             context: None,
             window: None,
@@ -3785,6 +3791,13 @@ impl<'a> PdfViewerApp<'a> {
                                 let path = PathBuf::from(path_str);
                                 if is_acceptable_forwarded_document(&path) && tx.send(path).is_ok()
                                 {
+                                    use std::io::Write;
+                                    let _ = stream.set_write_timeout(Some(
+                                        std::time::Duration::from_millis(80),
+                                    ));
+                                    let ack = format!("OK|{token}\n");
+                                    let _ = stream.write_all(ack.as_bytes());
+                                    let _ = stream.flush();
                                     let _ = proxy.send_event(());
                                 }
                             }
@@ -3875,6 +3888,9 @@ impl<'a> PdfViewerApp<'a> {
                             if tokens_match(tok.as_bytes(), expected_token.as_bytes())
                                 && !path_str.is_empty()
                             {
+                                use std::io::Write;
+                                let ack = format!("OK|{expected_token}\n");
+                                let _ = conn.stream.write_all(ack.as_bytes());
                                 received_paths.push(PathBuf::from(path_str));
                             }
                         }
@@ -4701,7 +4717,11 @@ impl<'a> PdfViewerApp<'a> {
             format!("{dirty}{filename} — MicroPDF")
         };
 
-        window.set_title(&title);
+        let mut last = self.last_window_title.borrow_mut();
+        if *last != title {
+            window.set_title(&title);
+            *last = title;
+        }
     }
 
     pub(super) fn request_redraw(&self) {

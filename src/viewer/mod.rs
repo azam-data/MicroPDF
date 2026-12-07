@@ -192,13 +192,44 @@ pub fn try_forward_to_running_instance(doc_path: &Path, custom_lock_path: Option
     let _ = stream.set_write_timeout(Some(Duration::from_millis(80)));
 
     let abs_path = std::fs::canonicalize(doc_path).unwrap_or_else(|_| doc_path.to_path_buf());
+    let tok_trimmed = token.trim();
     let payload = format!(
         "{}|{}\n",
-        token.trim(),
+        tok_trimmed,
         abs_path.to_string_lossy().replace('\n', "").replace('\r', "")
     );
     if stream.write_all(payload.as_bytes()).is_err() || stream.flush().is_err() {
         return false;
+    }
+    if custom_lock_path.is_none() {
+        use std::io::Read;
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(120)));
+        let expected_ack = format!("OK|{tok_trimmed}");
+        let mut ack_buf = [0u8; 256];
+        let mut n_total = 0usize;
+        while n_total < ack_buf.len() {
+            match stream.read(&mut ack_buf[n_total..]) {
+                Ok(0) => break,
+                Ok(n) => {
+                    n_total += n;
+                    if ack_buf[..n_total].contains(&b'\n') {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let ack_line = std::str::from_utf8(&ack_buf[..n_total])
+            .unwrap_or("")
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('\r');
+        let _ = stream.shutdown(Shutdown::Both);
+        return crate::config_crypto::constant_time_eq(
+            ack_line.as_bytes(),
+            expected_ack.as_bytes(),
+        );
     }
     let _ = stream.shutdown(Shutdown::Both);
     true
@@ -4694,6 +4725,7 @@ By probing image headers during layout and decoding visible figures into a bound
         // N5: Vault password enforces >= 6 Unicode chars (2 Bangla chars = 6 bytes must be rejected)
         app.vault.modal = Some(super::state::VaultModalState {
             mode: super::state::VaultModalMode::Setup,
+            current_pw: String::new(),
             field1: "অআ".to_string(),
             field2: "অআ".to_string(),
             active_field: 0,
@@ -4712,6 +4744,7 @@ By probing image headers during layout and decoding visible figures into a bound
         // Create vault with valid 6-char password & verify N3 revision increments
         app.vault.modal = Some(super::state::VaultModalState {
             mode: super::state::VaultModalMode::Setup,
+            current_pw: String::new(),
             field1: "secret1".to_string(),
             field2: "secret1".to_string(),
             active_field: 0,

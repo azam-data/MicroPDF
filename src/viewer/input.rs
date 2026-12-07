@@ -4397,6 +4397,32 @@ impl<'a> PdfViewerApp<'a> {
                         super::image_tools_modal::CreatePdfImagesHit::CreateNow,
                     );
                 }
+                Key::Named(NamedKey::ArrowDown) => {
+                    if let Some(ref mut st) = self.create_pdf_images_modal {
+                        let max_off = st.entries.len().saturating_sub(1);
+                        st.scroll_offset = (st.scroll_offset + 1).min(max_off);
+                    }
+                    self.request_redraw();
+                }
+                Key::Named(NamedKey::ArrowUp) => {
+                    if let Some(ref mut st) = self.create_pdf_images_modal {
+                        st.scroll_offset = st.scroll_offset.saturating_sub(1);
+                    }
+                    self.request_redraw();
+                }
+                Key::Named(NamedKey::PageDown) => {
+                    if let Some(ref mut st) = self.create_pdf_images_modal {
+                        let max_off = st.entries.len().saturating_sub(1);
+                        st.scroll_offset = (st.scroll_offset + 5).min(max_off);
+                    }
+                    self.request_redraw();
+                }
+                Key::Named(NamedKey::PageUp) => {
+                    if let Some(ref mut st) = self.create_pdf_images_modal {
+                        st.scroll_offset = st.scroll_offset.saturating_sub(5);
+                    }
+                    self.request_redraw();
+                }
                 _ => {}
             }
             return;
@@ -4592,16 +4618,19 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
             }
+            if let Some(m) = self.header_footer_modal.as_mut() {
+                let cur_font = m.profile.font_name.clone();
+                if let Some(picked) = m.font_dropdown.handle_key(&logical_key, &cur_font) {
+                    if let Some(name) = picked {
+                        m.profile.font_name = name;
+                    }
+                    self.request_redraw();
+                    return;
+                }
+            }
             match logical_key {
                 Key::Named(NamedKey::Escape) => {
-                    if self.header_footer_modal.as_ref().is_some_and(|m| m.font_dropdown.open) {
-                        if let Some(m) = self.header_footer_modal.as_mut() {
-                            m.font_dropdown.close();
-                        }
-                        self.request_redraw();
-                    } else {
-                        self.handle_header_footer_click(HeaderFooterHit::Cancel);
-                    }
+                    self.handle_header_footer_click(HeaderFooterHit::Cancel);
                 }
                 Key::Named(NamedKey::Enter) => {
                     self.handle_header_footer_click(HeaderFooterHit::Apply);
@@ -4709,17 +4738,20 @@ impl<'a> PdfViewerApp<'a> {
         // 0e. Page Numbering visual modal
         if self.page_number_modal.is_some() {
             use super::doc_tools_modal::{PageNumberHit, PnNumericFocus};
+            if let Some(m) = self.page_number_modal.as_mut() {
+                let cur_font = m.config.font_name.clone();
+                if let Some(picked) = m.font_dropdown.handle_key(&logical_key, &cur_font) {
+                    if let Some(name) = picked {
+                        m.config.font_name = name;
+                    }
+                    self.request_redraw();
+                    return;
+                }
+            }
             let total = self.total_pages().max(1);
             match logical_key {
                 Key::Named(NamedKey::Escape) => {
-                    if self.page_number_modal.as_ref().is_some_and(|m| m.font_dropdown.open) {
-                        if let Some(m) = self.page_number_modal.as_mut() {
-                            m.font_dropdown.close();
-                        }
-                        self.request_redraw();
-                    } else {
-                        self.handle_page_number_click(PageNumberHit::Cancel);
-                    }
+                    self.handle_page_number_click(PageNumberHit::Cancel);
                 }
                 Key::Named(NamedKey::Enter) => {
                     self.handle_page_number_click(PageNumberHit::Apply);
@@ -5456,43 +5488,54 @@ impl<'a> PdfViewerApp<'a> {
                     } else if s.eq_ignore_ascii_case("c") {
                         self.copy_selected_text_to_clipboard();
                     } else if s.eq_ignore_ascii_case("f") {
-                        self.input_mode = InputMode::SearchText {
-                            query_input: self.search.query.clone(),
-                        };
-                        self.search.bar_focused = true;
-                        self.status_notice = None;
-                        self.update_title_bar();
-                        self.request_redraw();
+                        if self.active_screen() == super::screen::ActiveScreen::Document {
+                            self.input_mode = InputMode::SearchText {
+                                query_input: self.search.query.clone(),
+                            };
+                            self.search.bar_focused = true;
+                            self.status_notice = None;
+                            self.update_title_bar();
+                            self.request_redraw();
+                        }
                     } else if s.eq_ignore_ascii_case("g") {
-                        if self.shift_pressed || s == "G" {
-                            self.jump_to_prev_search_match();
-                        } else {
-                            self.jump_to_next_search_match();
+                        if self.active_screen() == super::screen::ActiveScreen::Document {
+                            if self.shift_pressed || s == "G" {
+                                self.jump_to_prev_search_match();
+                            } else {
+                                self.jump_to_next_search_match();
+                            }
                         }
                     } else if s.eq_ignore_ascii_case("p") {
                         if self.shift_pressed || s == "P" {
                             self.open_command_palette();
-                        } else {
+                        } else if self.active_screen() == super::screen::ActiveScreen::Document {
                             self.trigger_print();
                         }
                     } else if s.eq_ignore_ascii_case("s") {
-                        if self.shift_pressed || s == "S" {
-                            self.pending_dialog = Some(PendingDialog::SaveAs);
-                        } else {
-                            self.pending_dialog = Some(PendingDialog::Save);
+                        if self.active_screen() == super::screen::ActiveScreen::Document {
+                            if self.shift_pressed || s == "S" {
+                                self.pending_dialog = Some(PendingDialog::SaveAs);
+                            } else {
+                                self.pending_dialog = Some(PendingDialog::Save);
+                            }
                         }
                     } else if s.eq_ignore_ascii_case("d") {
                         self.open_favorites_modal();
                     } else if s.eq_ignore_ascii_case("o") {
                         if self.shift_pressed || s == "O" {
-                            if self.doc.is_some() {
+                            if self.active_screen() == super::screen::ActiveScreen::Document
+                                && self.doc.is_some()
+                            {
                                 self.open_optimize_prompt();
                             }
                         } else {
                             self.pending_dialog = Some(PendingDialog::Open);
                         }
                     } else if s.eq_ignore_ascii_case("r") {
-                        if self.doc.is_some() && !self.is_comic_tab() {
+                        if self.active_screen() == super::screen::ActiveScreen::Document
+                            && self.doc.is_some()
+                            && !self.is_comic_tab()
+                        {
                             let target_page = if self.view.view_mode == ViewMode::ThumbnailGrid {
                                 self.grid.hovered_thumb.unwrap_or(self.view.current_page_index)
                             } else {
@@ -5501,7 +5544,10 @@ impl<'a> PdfViewerApp<'a> {
                             self.rotate_page_clockwise(target_page);
                         }
                     } else if s.eq_ignore_ascii_case("k") && (self.shift_pressed || s == "K") {
-                        if self.doc.is_some() && !self.is_comic_tab() {
+                        if self.active_screen() == super::screen::ActiveScreen::Document
+                            && self.doc.is_some()
+                            && !self.is_comic_tab()
+                        {
                             let target_page = if self.view.view_mode == ViewMode::ThumbnailGrid {
                                 self.grid.hovered_thumb.unwrap_or(self.view.current_page_index)
                             } else {
@@ -5510,11 +5556,16 @@ impl<'a> PdfViewerApp<'a> {
                             self.convert_page_to_bw_in_place(target_page);
                         }
                     } else if s.eq_ignore_ascii_case("i") && (self.shift_pressed || s == "I") {
-                        if self.doc.is_some() && !self.is_comic_tab() {
+                        if self.active_screen() == super::screen::ActiveScreen::Document
+                            && self.doc.is_some()
+                            && !self.is_comic_tab()
+                        {
                             self.insert_blank_page_after_current();
                         }
                     } else if s.eq_ignore_ascii_case("w") {
-                        if !self.tabs.is_empty() {
+                        if self.active_screen() == super::screen::ActiveScreen::Document
+                            && !self.tabs.is_empty()
+                        {
                             let _ = self.request_close_action(
                                 super::doc_props_modal::PendingCloseAction::CloseTab(self.active_tab),
                             );
@@ -5715,6 +5766,9 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             Key::Named(NamedKey::Delete) => {
+                if self.active_screen() != super::screen::ActiveScreen::Document {
+                    return;
+                }
                 if self.shift_pressed && self.doc.is_some() && !self.is_comic_tab() {
                     self.delete_current_page();
                 } else if self.show_bookmarks {
@@ -5939,6 +5993,12 @@ impl<'a> PdfViewerApp<'a> {
                 if s == "?" || s == "/" {
                     self.show_help_overlay = !self.show_help_overlay;
                     self.request_redraw();
+                } else if self.active_screen() != super::screen::ActiveScreen::Document {
+                    if s.eq_ignore_ascii_case("o") {
+                        self.pending_dialog = Some(PendingDialog::Open);
+                    } else if s.eq_ignore_ascii_case("v") {
+                        self.set_reading_filter(self.reading_filter.next());
+                    }
                 } else if s == "1" {
                     self.set_view_mode(ViewMode::FitPage);
                 } else if s == "2" {

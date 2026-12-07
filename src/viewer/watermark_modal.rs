@@ -940,15 +940,19 @@ impl<'a> PdfViewerApp<'a> {
 
     pub(super) fn handle_watermark_key(&mut self, key: &winit::keyboard::Key, text: Option<&str>) {
         use winit::keyboard::{Key, NamedKey};
+        if let Some(m) = self.watermark_modal.as_mut() {
+            let cur_font = m.cfg.font_name.clone();
+            if let Some(picked) = m.font_dropdown.handle_key(key, &cur_font) {
+                if let Some(name) = picked {
+                    m.cfg.font_name = name;
+                }
+                self.request_redraw();
+                return;
+            }
+        }
         match key {
             Key::Named(NamedKey::Escape) => {
-                if self.watermark_modal.as_ref().is_some_and(|m| m.font_dropdown.open) {
-                    if let Some(m) = self.watermark_modal.as_mut() {
-                        m.font_dropdown.close();
-                    }
-                } else {
-                    self.watermark_modal = None;
-                }
+                self.watermark_modal = None;
                 self.request_redraw();
             }
             Key::Named(NamedKey::Enter) => {
