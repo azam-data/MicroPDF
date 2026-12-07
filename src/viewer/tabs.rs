@@ -24,21 +24,10 @@ impl<'a> PdfViewerApp<'a> {
             slot.scroll_x = self.scroll_x;
             slot.nav_back_stack = std::mem::take(&mut self.nav_back_stack);
             slot.nav_forward_stack = std::mem::take(&mut self.nav_forward_stack);
-            slot.roman_end = self.roman_end;
-            slot.skip_pages = self.skip_pages;
-            slot.bookmarks = self.bookmarks.clone();
-            slot.selected_bookmark = self.selected_bookmark;
-            slot.bookmark_scroll_y = self.bookmark_scroll_y;
             slot.grid_scroll_y = self.grid.scroll_y;
-            slot.bw_pages = self.bw_pages.clone();
-            // v1.1: move, don't deep-clone, up to 8 full-document snapshots on every tab switch.
-            slot.undo_stack = std::mem::take(&mut self.undo_stack);
-            slot.redo_stack = std::mem::take(&mut self.redo_stack);
-            slot.undo_generation = self.undo_generation;
-            slot.saved_undo_generation = self.saved_undo_generation;
-            slot.redacted = self.redacted;
-            slot.has_unsaved_edits = self.has_unsaved_edits;
-            slot.last_file_mtime = self.last_file_mtime;
+            // A2-1: O(1) move of shared outline & history structs (zero clones, impossible to forget a field).
+            slot.outline = std::mem::take(&mut self.outline);
+            slot.history = std::mem::take(&mut self.history);
             slot.markdown_doc = self.markdown_doc.take();
             slot.md_source = self.md_source.take();
             slot.md_editor_mode = self.md_editor_mode;
@@ -156,20 +145,9 @@ impl<'a> PdfViewerApp<'a> {
             self.hovered_link = None;
             self.hovered_form_field = None;
             self.last_measurement = None;
-            self.roman_end = slot.roman_end;
-            self.skip_pages = slot.skip_pages;
-            self.bookmarks = slot.bookmarks.clone();
-            self.selected_bookmark = slot.selected_bookmark;
-            self.bookmark_scroll_y = slot.bookmark_scroll_y;
             self.grid.scroll_y = slot.grid_scroll_y;
-            self.bw_pages = slot.bw_pages.clone();
-            self.undo_stack = std::mem::take(&mut slot.undo_stack);
-            self.redo_stack = std::mem::take(&mut slot.redo_stack);
-            self.undo_generation = slot.undo_generation;
-            self.saved_undo_generation = slot.saved_undo_generation;
-            self.redacted = slot.redacted;
-            self.has_unsaved_edits = slot.has_unsaved_edits;
-            self.last_file_mtime = slot.last_file_mtime;
+            self.outline = std::mem::take(&mut slot.outline);
+            self.history = std::mem::take(&mut slot.history);
             self.flatten_confirm_at = None;
             self.grid.selected_thumbs.clear();
             self.grid.last_thumb_anchor = None;
@@ -283,16 +261,16 @@ impl<'a> PdfViewerApp<'a> {
         self.markdown_doc = Some(parsed);
         self.md_doc_gen = self.md_doc_gen.wrapping_add(1);
         self.md_layout = None;
-        self.bookmarks = bms;
-        if let Some(sel) = self.selected_bookmark {
-            if sel >= self.bookmarks.len() {
-                self.selected_bookmark = self.bookmarks.len().checked_sub(1);
+        self.outline.bookmarks = bms;
+        if let Some(sel) = self.outline.selected_bookmark {
+            if sel >= self.outline.bookmarks.len() {
+                self.outline.selected_bookmark = self.outline.bookmarks.len().checked_sub(1);
             }
         }
-        self.has_unsaved_edits = true;
+        self.history.has_unsaved_edits = true;
         if self.active_tab < self.tabs.len() {
-            self.tabs[self.active_tab].has_unsaved_edits = true;
-            self.tabs[self.active_tab].bookmarks = self.bookmarks.clone();
+            self.tabs[self.active_tab].history.has_unsaved_edits = true;
+            self.tabs[self.active_tab].outline.bookmarks = self.outline.bookmarks.clone();
         }
         self.update_title_bar();
         self.request_redraw();
@@ -316,11 +294,11 @@ impl<'a> PdfViewerApp<'a> {
         match crate::engine::PdfEngine::write_atomic(&self.file_path, text.as_bytes()) {
             Ok(()) => {
                 let mtime = Self::read_file_mtime(&self.file_path);
-                self.has_unsaved_edits = false;
-                self.last_file_mtime = mtime;
+                self.history.has_unsaved_edits = false;
+                self.history.last_file_mtime = mtime;
                 if self.active_tab < self.tabs.len() {
-                    self.tabs[self.active_tab].has_unsaved_edits = false;
-                    self.tabs[self.active_tab].last_file_mtime = mtime;
+                    self.tabs[self.active_tab].history.has_unsaved_edits = false;
+                    self.tabs[self.active_tab].history.last_file_mtime = mtime;
                 }
                 let fname = self
                     .file_path
@@ -341,7 +319,7 @@ impl<'a> PdfViewerApp<'a> {
         if !self.is_markdown_tab() || self.file_path.as_os_str().is_empty() {
             return false;
         }
-        if !force && self.has_unsaved_edits {
+        if !force && self.history.has_unsaved_edits {
             return false;
         }
         let fallback = self
@@ -402,17 +380,17 @@ impl<'a> PdfViewerApp<'a> {
 
         self.md_source = raw_opt;
         self.md_editor = None;
-        self.has_unsaved_edits = false;
+        self.history.has_unsaved_edits = false;
         self.markdown_doc = Some(parsed);
         self.md_doc_gen = self.md_doc_gen.wrapping_add(1);
         self.md_layout = None;
-        self.bookmarks = bms;
-        self.selected_bookmark = if self.bookmarks.is_empty() { None } else { Some(0) };
-        self.last_file_mtime = mtime;
+        self.outline.bookmarks = bms;
+        self.outline.selected_bookmark = if self.outline.bookmarks.is_empty() { None } else { Some(0) };
+        self.history.last_file_mtime = mtime;
         if self.active_tab < self.tabs.len() {
-            self.tabs[self.active_tab].last_file_mtime = mtime;
-            self.tabs[self.active_tab].bookmarks = self.bookmarks.clone();
-            self.tabs[self.active_tab].has_unsaved_edits = false;
+            self.tabs[self.active_tab].history.last_file_mtime = mtime;
+            self.tabs[self.active_tab].outline.bookmarks = self.outline.bookmarks.clone();
+            self.tabs[self.active_tab].history.has_unsaved_edits = false;
         }
         self.status_notice = Some(if is_epub {
             "Reloaded EPUB document".to_string()
@@ -548,16 +526,16 @@ impl<'a> PdfViewerApp<'a> {
         self.last_measurement = None;
         self.compare_mode = None;
         self.deskew_bar = None;
-        self.roman_end = 0;
-        self.skip_pages = 0;
-        self.bw_pages.clear();
-        self.undo_stack.clear();
-        self.redo_stack.clear();
-        self.undo_generation = 0;
-        self.saved_undo_generation = 0;
-        self.redacted = false;
-        self.has_unsaved_edits = false;
-        self.last_file_mtime = None;
+        self.outline.roman_end = 0;
+        self.outline.skip_pages = 0;
+        self.history.bw_pages.clear();
+        self.history.undo_stack.clear();
+        self.history.redo_stack.clear();
+        self.history.undo_generation = 0;
+        self.history.saved_undo_generation = 0;
+        self.history.redacted = false;
+        self.history.has_unsaved_edits = false;
+        self.history.last_file_mtime = None;
         self.flatten_confirm_at = None;
         self.input_mode = InputMode::Normal;
         self.drag_start = None;
@@ -569,9 +547,9 @@ impl<'a> PdfViewerApp<'a> {
         self.search.matches.clear();
         self.search.current_match = 0;
         self.search.incremental = None;
-        self.bookmarks.clear();
-        self.selected_bookmark = None;
-        self.bookmark_scroll_y = 0;
+        self.outline.bookmarks.clear();
+        self.outline.selected_bookmark = None;
+        self.outline.bookmark_scroll_y = 0;
         self.md_editor_mode = super::text_editor::MdEditorMode::Preview;
 
         let slot = DocumentTab {
@@ -590,20 +568,24 @@ impl<'a> PdfViewerApp<'a> {
             scroll_x: 0.0,
             nav_back_stack: VecDeque::new(),
             nav_forward_stack: Vec::new(),
-            roman_end: 0,
-            skip_pages: 0,
-            bookmarks: Vec::new(),
-            selected_bookmark: None,
-            bookmark_scroll_y: 0,
             grid_scroll_y: 0.0,
-            bw_pages: HashSet::new(),
-            undo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
-            redo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
-            undo_generation: 0,
-            saved_undo_generation: 0,
-            redacted: false,
-            has_unsaved_edits: false,
-            last_file_mtime: None,
+            outline: TabBookmarksState {
+                roman_end: 0,
+                skip_pages: 0,
+                bookmarks: Vec::new(),
+                selected_bookmark: None,
+                bookmark_scroll_y: 0,
+            },
+            history: TabHistoryState {
+                undo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
+                redo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
+                undo_generation: 0,
+                saved_undo_generation: 0,
+                redacted: false,
+                has_unsaved_edits: false,
+                last_file_mtime: None,
+                bw_pages: HashSet::new(),
+            },
             markdown_doc: None,
             md_source: None,
             md_editor_mode: super::text_editor::MdEditorMode::Preview,
@@ -665,10 +647,10 @@ impl<'a> PdfViewerApp<'a> {
             self.pan_x = 0.0;
             self.scroll_y = restored_scroll;
             self.scroll_x = 0.0;
-            self.last_file_mtime = file_mtime;
-            self.bookmarks = loaded_bookmarks.clone();
-            self.selected_bookmark = selected_bm;
-            self.bookmark_scroll_y = 0;
+            self.history.last_file_mtime = file_mtime;
+            self.outline.bookmarks = loaded_bookmarks.clone();
+            self.outline.selected_bookmark = selected_bm;
+            self.outline.bookmark_scroll_y = 0;
             self.markdown_doc = Some(parsed);
             self.md_source = Some(String::new());
             self.md_editor = None;
@@ -704,9 +686,9 @@ impl<'a> PdfViewerApp<'a> {
             slot.last_page_view_mode = restored_last_page_vm;
             slot.zoom_level = restored_zoom;
             slot.scroll_y = restored_scroll;
-            slot.bookmarks = loaded_bookmarks;
-            slot.selected_bookmark = selected_bm;
-            slot.last_file_mtime = file_mtime;
+            slot.outline.bookmarks = loaded_bookmarks;
+            slot.outline.selected_bookmark = selected_bm;
+            slot.history.last_file_mtime = file_mtime;
             slot.markdown_doc = None;
             slot.md_source = None;
             slot.md_editor_mode = super::text_editor::MdEditorMode::Preview;
@@ -723,9 +705,9 @@ impl<'a> PdfViewerApp<'a> {
             slot.last_page_view_mode = restored_last_page_vm;
             slot.zoom_level = restored_zoom;
             slot.scroll_y = restored_scroll;
-            slot.bookmarks = loaded_bookmarks;
-            slot.selected_bookmark = selected_bm;
-            slot.last_file_mtime = file_mtime;
+            slot.outline.bookmarks = loaded_bookmarks;
+            slot.outline.selected_bookmark = selected_bm;
+            slot.history.last_file_mtime = file_mtime;
             slot.markdown_doc = Some(parsed);
             slot.md_source = Some(String::new());
             slot.md_editor_mode = super::text_editor::MdEditorMode::Preview;
@@ -793,16 +775,16 @@ impl<'a> PdfViewerApp<'a> {
         self.last_measurement = None;
         self.compare_mode = None;
         self.deskew_bar = None;
-        self.roman_end = 0;
-        self.skip_pages = 0;
-        self.bw_pages.clear();
-        self.undo_stack.clear();
-        self.redo_stack.clear();
-        self.undo_generation = 0;
-        self.saved_undo_generation = 0;
-        self.redacted = false;
-        self.has_unsaved_edits = false;
-        self.last_file_mtime = file_mtime;
+        self.outline.roman_end = 0;
+        self.outline.skip_pages = 0;
+        self.history.bw_pages.clear();
+        self.history.undo_stack.clear();
+        self.history.redo_stack.clear();
+        self.history.undo_generation = 0;
+        self.history.saved_undo_generation = 0;
+        self.history.redacted = false;
+        self.history.has_unsaved_edits = false;
+        self.history.last_file_mtime = file_mtime;
         self.flatten_confirm_at = None;
         self.input_mode = InputMode::Normal;
         self.drag_start = None;
@@ -814,9 +796,9 @@ impl<'a> PdfViewerApp<'a> {
         self.search.matches.clear();
         self.search.current_match = 0;
         self.search.incremental = None;
-        self.bookmarks = loaded_bookmarks.clone();
-        self.selected_bookmark = if self.bookmarks.is_empty() { None } else { Some(0) };
-        self.bookmark_scroll_y = 0;
+        self.outline.bookmarks = loaded_bookmarks.clone();
+        self.outline.selected_bookmark = if self.outline.bookmarks.is_empty() { None } else { Some(0) };
+        self.outline.bookmark_scroll_y = 0;
         let initial_mode = if self.ui_skin == UiSkin::Distinct && !is_epub && !is_word {
             super::text_editor::MdEditorMode::Split
         } else {
@@ -867,20 +849,24 @@ impl<'a> PdfViewerApp<'a> {
             scroll_x: 0.0,
             nav_back_stack: VecDeque::new(),
             nav_forward_stack: Vec::new(),
-            roman_end: 0,
-            skip_pages: 0,
-            bookmarks: loaded_bookmarks,
-            selected_bookmark: self.selected_bookmark,
-            bookmark_scroll_y: 0,
             grid_scroll_y: 0.0,
-            bw_pages: HashSet::new(),
-            undo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
-            redo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
-            undo_generation: 0,
-            saved_undo_generation: 0,
-            redacted: false,
-            has_unsaved_edits: false,
-            last_file_mtime: file_mtime,
+            outline: TabBookmarksState {
+                roman_end: 0,
+                skip_pages: 0,
+                bookmarks: loaded_bookmarks,
+                selected_bookmark: self.outline.selected_bookmark,
+                bookmark_scroll_y: 0,
+            },
+            history: TabHistoryState {
+                undo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
+                redo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
+                undo_generation: 0,
+                saved_undo_generation: 0,
+                redacted: false,
+                has_unsaved_edits: false,
+                last_file_mtime: file_mtime,
+                bw_pages: HashSet::new(),
+            },
             markdown_doc: None,
             md_source: None,
             md_editor_mode: initial_mode,
@@ -925,9 +911,9 @@ impl<'a> PdfViewerApp<'a> {
             self.current_page_index = 0;
         }
         let mtime = Self::read_file_mtime(&self.file_path);
-        self.last_file_mtime = mtime;
+        self.history.last_file_mtime = mtime;
         if self.active_tab < self.tabs.len() {
-            self.tabs[self.active_tab].last_file_mtime = mtime;
+            self.tabs[self.active_tab].history.last_file_mtime = mtime;
             self.tabs[self.active_tab].current_page_index = self.current_page_index;
         }
         self.status_notice = Some("Reloaded Comic archive".to_string());
@@ -989,16 +975,16 @@ impl<'a> PdfViewerApp<'a> {
         self.last_measurement = None;
         self.compare_mode = None;
         self.deskew_bar = None;
-        self.roman_end = 0;
-        self.skip_pages = 0;
-        self.bw_pages.clear();
-        self.undo_stack.clear();
-        self.redo_stack.clear();
-        self.undo_generation = 0;
-        self.saved_undo_generation = 0;
-        self.redacted = false;
-        self.has_unsaved_edits = false;
-        self.last_file_mtime = file_mtime;
+        self.outline.roman_end = 0;
+        self.outline.skip_pages = 0;
+        self.history.bw_pages.clear();
+        self.history.undo_stack.clear();
+        self.history.redo_stack.clear();
+        self.history.undo_generation = 0;
+        self.history.saved_undo_generation = 0;
+        self.history.redacted = false;
+        self.history.has_unsaved_edits = false;
+        self.history.last_file_mtime = file_mtime;
         self.flatten_confirm_at = None;
         self.input_mode = InputMode::Normal;
         self.drag_start = None;
@@ -1010,9 +996,9 @@ impl<'a> PdfViewerApp<'a> {
         self.search.matches.clear();
         self.search.current_match = 0;
         self.search.incremental = None;
-        self.bookmarks.clear();
-        self.selected_bookmark = None;
-        self.bookmark_scroll_y = 0;
+        self.outline.bookmarks.clear();
+        self.outline.selected_bookmark = None;
+        self.outline.bookmark_scroll_y = 0;
         self.comic.scrubber_drag = false;
         self.comic.sidebar_scroll = 0;
         self.comic.doc = Some(archive);
@@ -1037,20 +1023,24 @@ impl<'a> PdfViewerApp<'a> {
             scroll_x: 0.0,
             nav_back_stack: VecDeque::new(),
             nav_forward_stack: Vec::new(),
-            roman_end: 0,
-            skip_pages: 0,
-            bookmarks: Vec::new(),
-            selected_bookmark: None,
-            bookmark_scroll_y: 0,
             grid_scroll_y: 0.0,
-            bw_pages: HashSet::new(),
-            undo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
-            redo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
-            undo_generation: 0,
-            saved_undo_generation: 0,
-            redacted: false,
-            has_unsaved_edits: false,
-            last_file_mtime: file_mtime,
+            outline: TabBookmarksState {
+                roman_end: 0,
+                skip_pages: 0,
+                bookmarks: Vec::new(),
+                selected_bookmark: None,
+                bookmark_scroll_y: 0,
+            },
+            history: TabHistoryState {
+                undo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
+                redo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
+                undo_generation: 0,
+                saved_undo_generation: 0,
+                redacted: false,
+                has_unsaved_edits: false,
+                last_file_mtime: file_mtime,
+                bw_pages: HashSet::new(),
+            },
             markdown_doc: None,
             md_source: None,
             md_editor_mode: super::text_editor::MdEditorMode::Preview,
@@ -1123,16 +1113,16 @@ impl<'a> PdfViewerApp<'a> {
         self.last_measurement = None;
         self.compare_mode = None;
         self.deskew_bar = None;
-        self.roman_end = roman_end;
-        self.skip_pages = skip_pages;
-        self.bw_pages.clear();
-        self.undo_stack.clear();
-        self.redo_stack.clear();
-        self.undo_generation = 0;
-        self.saved_undo_generation = 0;
-        self.redacted = false;
-        self.has_unsaved_edits = false;
-        self.last_file_mtime = file_mtime;
+        self.outline.roman_end = roman_end;
+        self.outline.skip_pages = skip_pages;
+        self.history.bw_pages.clear();
+        self.history.undo_stack.clear();
+        self.history.redo_stack.clear();
+        self.history.undo_generation = 0;
+        self.history.saved_undo_generation = 0;
+        self.history.redacted = false;
+        self.history.has_unsaved_edits = false;
+        self.history.last_file_mtime = file_mtime;
         self.flatten_confirm_at = None;
         self.input_mode = InputMode::Normal;
         self.drag_start = None;
@@ -1144,13 +1134,13 @@ impl<'a> PdfViewerApp<'a> {
         self.search.matches.clear();
         self.search.current_match = 0;
         self.search.incremental = None;
-        self.bookmarks = loaded_bookmarks;
-        self.selected_bookmark = if self.bookmarks.is_empty() {
+        self.outline.bookmarks = loaded_bookmarks;
+        self.outline.selected_bookmark = if self.outline.bookmarks.is_empty() {
             None
         } else {
             Some(0)
         };
-        self.bookmark_scroll_y = 0;
+        self.outline.bookmark_scroll_y = 0;
         self.doc = Some(loaded);
         self.sync_epub_tab_resources();
 
@@ -1174,20 +1164,24 @@ impl<'a> PdfViewerApp<'a> {
                 scroll_x: 0.0,
                 nav_back_stack: VecDeque::new(),
                 nav_forward_stack: Vec::new(),
-                roman_end,
-                skip_pages,
-                bookmarks: self.bookmarks.clone(),
-                selected_bookmark: self.selected_bookmark,
-                bookmark_scroll_y: 0,
+                outline: TabBookmarksState {
+                    roman_end,
+                    skip_pages,
+                    bookmarks: self.outline.bookmarks.clone(),
+                    selected_bookmark: self.outline.selected_bookmark,
+                    bookmark_scroll_y: 0,
+                },
                 grid_scroll_y: 0.0,
-                bw_pages: HashSet::new(),
-                undo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
-                redo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
-                undo_generation: 0,
-                saved_undo_generation: 0,
-                redacted: false,
-                has_unsaved_edits: false,
-                last_file_mtime: file_mtime,
+                history: TabHistoryState {
+                    bw_pages: HashSet::new(),
+                    undo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
+                    redo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
+                    undo_generation: 0,
+                    saved_undo_generation: 0,
+                    redacted: false,
+                    has_unsaved_edits: false,
+                    last_file_mtime: file_mtime,
+                },
                 markdown_doc: None,
                 md_source: None,
                 md_editor_mode: super::text_editor::MdEditorMode::Preview,
@@ -1196,30 +1190,29 @@ impl<'a> PdfViewerApp<'a> {
             self.active_tab = 0;
             self.tab_scroll_offset = 0;
         } else if self.active_tab < self.tabs.len() {
-            self.tabs[self.active_tab].loading_job_id = None;
-            self.tabs[self.active_tab].pending_restore = None;
-            self.tabs[self.active_tab].file_path = path;
-            self.tabs[self.active_tab].current_page_index = restored_page;
-            self.tabs[self.active_tab].zoom_level = restored_zoom;
-            self.tabs[self.active_tab].pan_x = 0.0;
-            self.tabs[self.active_tab].scroll_y = 0.0;
-            self.tabs[self.active_tab].scroll_x = 0.0;
-            self.tabs[self.active_tab].nav_back_stack.clear();
-            self.tabs[self.active_tab].nav_forward_stack.clear();
-            self.tabs[self.active_tab].roman_end = roman_end;
-            self.tabs[self.active_tab].skip_pages = skip_pages;
-            self.tabs[self.active_tab].bookmarks = self.bookmarks.clone();
-            self.tabs[self.active_tab].selected_bookmark = self.selected_bookmark;
-            self.tabs[self.active_tab].bookmark_scroll_y = 0;
-            self.tabs[self.active_tab].grid_scroll_y = 0.0;
-            self.tabs[self.active_tab].bw_pages.clear();
-            self.tabs[self.active_tab].undo_stack.clear();
-            self.tabs[self.active_tab].redo_stack.clear();
-            self.tabs[self.active_tab].undo_generation = 0;
-            self.tabs[self.active_tab].saved_undo_generation = 0;
-            self.tabs[self.active_tab].redacted = false;
-            self.tabs[self.active_tab].has_unsaved_edits = false;
-            self.tabs[self.active_tab].last_file_mtime = file_mtime;
+            let slot = &mut self.tabs[self.active_tab];
+            slot.loading_job_id = None;
+            slot.pending_restore = None;
+            slot.file_path = path;
+            slot.current_page_index = restored_page;
+            slot.zoom_level = restored_zoom;
+            slot.pan_x = 0.0;
+            slot.scroll_y = 0.0;
+            slot.scroll_x = 0.0;
+            slot.nav_back_stack.clear();
+            slot.nav_forward_stack.clear();
+            slot.outline = TabBookmarksState {
+                roman_end,
+                skip_pages,
+                bookmarks: self.outline.bookmarks.clone(),
+                selected_bookmark: self.outline.selected_bookmark,
+                bookmark_scroll_y: 0,
+            };
+            slot.grid_scroll_y = 0.0;
+            slot.history = TabHistoryState {
+                last_file_mtime: file_mtime,
+                ..TabHistoryState::default()
+            };
         }
 
         self.update_title_bar();
@@ -1295,20 +1288,24 @@ impl<'a> PdfViewerApp<'a> {
             scroll_x: 0.0,
             nav_back_stack: VecDeque::new(),
             nav_forward_stack: Vec::new(),
-            roman_end,
-            skip_pages,
-            bookmarks: loaded_bookmarks.clone(),
-            selected_bookmark,
-            bookmark_scroll_y: 0,
+            outline: TabBookmarksState {
+                roman_end,
+                skip_pages,
+                bookmarks: loaded_bookmarks.clone(),
+                selected_bookmark,
+                bookmark_scroll_y: 0,
+            },
             grid_scroll_y: 0.0,
-            bw_pages: HashSet::new(),
-            undo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
-            redo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
-            undo_generation: 0,
-            saved_undo_generation: 0,
-            redacted: false,
-            has_unsaved_edits: false,
-            last_file_mtime: file_mtime,
+            history: TabHistoryState {
+                bw_pages: HashSet::new(),
+                undo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
+                redo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
+                undo_generation: 0,
+                saved_undo_generation: 0,
+                redacted: false,
+                has_unsaved_edits: false,
+                last_file_mtime: file_mtime,
+            },
             markdown_doc: None,
             md_source: None,
             md_editor_mode: super::text_editor::MdEditorMode::Preview,
@@ -1337,20 +1334,20 @@ impl<'a> PdfViewerApp<'a> {
         self.last_measurement = None;
         self.compare_mode = None;
         self.deskew_bar = None;
-        self.roman_end = roman_end;
-        self.skip_pages = skip_pages;
-        self.bookmarks = loaded_bookmarks;
-        self.selected_bookmark = selected_bookmark;
-        self.bookmark_scroll_y = 0;
+        self.outline.roman_end = roman_end;
+        self.outline.skip_pages = skip_pages;
+        self.outline.bookmarks = loaded_bookmarks;
+        self.outline.selected_bookmark = selected_bookmark;
+        self.outline.bookmark_scroll_y = 0;
         self.grid.scroll_y = 0.0;
-        self.bw_pages.clear();
-        self.undo_stack.clear();
-        self.redo_stack.clear();
-        self.undo_generation = 0;
-        self.saved_undo_generation = 0;
-        self.redacted = false;
-        self.has_unsaved_edits = false;
-        self.last_file_mtime = file_mtime;
+        self.history.bw_pages.clear();
+        self.history.undo_stack.clear();
+        self.history.redo_stack.clear();
+        self.history.undo_generation = 0;
+        self.history.saved_undo_generation = 0;
+        self.history.redacted = false;
+        self.history.has_unsaved_edits = false;
+        self.history.last_file_mtime = file_mtime;
         self.flatten_confirm_at = None;
         self.grid.selected_thumbs.clear();
         self.grid.last_thumb_anchor = None;
@@ -1394,20 +1391,24 @@ impl<'a> PdfViewerApp<'a> {
             scroll_x: 0.0,
             nav_back_stack: VecDeque::new(),
             nav_forward_stack: Vec::new(),
-            roman_end: 0,
-            skip_pages: 0,
-            bookmarks: Vec::new(),
-            selected_bookmark: None,
-            bookmark_scroll_y: 0,
             grid_scroll_y: 0.0,
-            bw_pages: HashSet::new(),
-            undo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
-            redo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
-            undo_generation: 1,
-            saved_undo_generation: 0,
-            redacted: false,
-            has_unsaved_edits: true,
-            last_file_mtime: None,
+            outline: TabBookmarksState {
+                roman_end: 0,
+                skip_pages: 0,
+                bookmarks: Vec::new(),
+                selected_bookmark: None,
+                bookmark_scroll_y: 0,
+            },
+            history: TabHistoryState {
+                undo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
+                redo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
+                undo_generation: 1,
+                saved_undo_generation: 0,
+                redacted: false,
+                has_unsaved_edits: true,
+                last_file_mtime: None,
+                bw_pages: HashSet::new(),
+            },
             markdown_doc: None,
             md_source: None,
             md_editor_mode: super::text_editor::MdEditorMode::Preview,
@@ -1436,20 +1437,20 @@ impl<'a> PdfViewerApp<'a> {
         self.last_measurement = None;
         self.compare_mode = None;
         self.deskew_bar = None;
-        self.roman_end = 0;
-        self.skip_pages = 0;
-        self.bookmarks.clear();
-        self.selected_bookmark = None;
-        self.bookmark_scroll_y = 0;
+        self.outline.roman_end = 0;
+        self.outline.skip_pages = 0;
+        self.outline.bookmarks.clear();
+        self.outline.selected_bookmark = None;
+        self.outline.bookmark_scroll_y = 0;
         self.grid.scroll_y = 0.0;
-        self.bw_pages.clear();
-        self.undo_stack.clear();
-        self.redo_stack.clear();
-        self.undo_generation = 1;
-        self.saved_undo_generation = 0;
-        self.redacted = false;
-        self.has_unsaved_edits = true;
-        self.last_file_mtime = None;
+        self.history.bw_pages.clear();
+        self.history.undo_stack.clear();
+        self.history.redo_stack.clear();
+        self.history.undo_generation = 1;
+        self.history.saved_undo_generation = 0;
+        self.history.redacted = false;
+        self.history.has_unsaved_edits = true;
+        self.history.last_file_mtime = None;
         self.flatten_confirm_at = None;
         self.grid.selected_thumbs.clear();
         self.grid.last_thumb_anchor = None;
@@ -1548,20 +1549,20 @@ impl<'a> PdfViewerApp<'a> {
         self.nav_back_stack.clear();
         self.nav_forward_stack.clear();
         self.hovered_link = None;
-        self.roman_end = 0;
-        self.skip_pages = 0;
-        self.bookmarks.clear();
-        self.selected_bookmark = None;
-        self.bookmark_scroll_y = 0;
+        self.outline.roman_end = 0;
+        self.outline.skip_pages = 0;
+        self.outline.bookmarks.clear();
+        self.outline.selected_bookmark = None;
+        self.outline.bookmark_scroll_y = 0;
         self.grid.scroll_y = 0.0;
-        self.bw_pages.clear();
-        self.undo_stack.clear();
-        self.redo_stack.clear();
-        self.undo_generation = 0;
-        self.saved_undo_generation = 0;
-        self.redacted = false;
-        self.has_unsaved_edits = false;
-        self.last_file_mtime = None;
+        self.history.bw_pages.clear();
+        self.history.undo_stack.clear();
+        self.history.redo_stack.clear();
+        self.history.undo_generation = 0;
+        self.history.saved_undo_generation = 0;
+        self.history.redacted = false;
+        self.history.has_unsaved_edits = false;
+        self.history.last_file_mtime = None;
         self.flatten_confirm_at = None;
         self.grid.selected_thumbs.clear();
         self.grid.last_thumb_anchor = None;
@@ -1995,9 +1996,9 @@ impl<'a> PdfViewerApp<'a> {
             }
 
             let is_dirty = if is_active {
-                self.has_unsaved_edits
+                self.history.has_unsaved_edits
             } else {
-                self.tabs.get(idx).map(|t| t.has_unsaved_edits).unwrap_or(false)
+                self.tabs.get(idx).map(|t| t.history.has_unsaved_edits).unwrap_or(false)
             };
 
             let tab_path = if is_active {
@@ -2346,9 +2347,9 @@ impl<'a> PdfViewerApp<'a> {
                         .to_string()
                 };
                 let is_dirty = if is_active {
-                    self.has_unsaved_edits
+                    self.history.has_unsaved_edits
                 } else {
-                    self.tabs[idx].has_unsaved_edits
+                    self.tabs[idx].history.has_unsaved_edits
                 };
                 let is_dark = self.ui_theme_mode == super::theme::UiThemeMode::Dark;
                 let doc_kind = self.tab_doc_kind(idx);

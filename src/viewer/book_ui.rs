@@ -1239,7 +1239,7 @@ impl<'a> PdfViewerApp<'a> {
                         }
                     }
 
-                    let start = self.bookmark_scroll_y.min(rows.len().saturating_sub(1));
+                    let start = self.outline.bookmark_scroll_y.min(rows.len().saturating_sub(1));
                     for (vis_i, row) in rows.iter().enumerate().skip(start) {
                         let ry = list_top_y + (vis_i - start) as i32 * row_h as i32;
                         if ry + row_h as i32 > list_bot_y {
@@ -1292,7 +1292,7 @@ impl<'a> PdfViewerApp<'a> {
                 } else {
                     let del_sz = (18.0 * s).round() as u32;
                     let del_ic = (10.0 * s).round() as u32;
-                    let start = self.bookmark_scroll_y.min(self.epub_book_data.highlights.len().saturating_sub(1));
+                    let start = self.outline.bookmark_scroll_y.min(self.epub_book_data.highlights.len().saturating_sub(1));
                     for (vis_i, hl) in self.epub_book_data.highlights.iter().enumerate().skip(start) {
                         let ry = list_top_y + (vis_i - start) as i32 * list_item_h as i32;
                         if ry + list_item_h as i32 > list_bot_y {
@@ -1333,7 +1333,7 @@ impl<'a> PdfViewerApp<'a> {
                 } else {
                     let del_sz = (18.0 * s).round() as u32;
                     let del_ic = (10.0 * s).round() as u32;
-                    let start = self.bookmark_scroll_y.min(self.epub_book_data.bookmarks.len().saturating_sub(1));
+                    let start = self.outline.bookmark_scroll_y.min(self.epub_book_data.bookmarks.len().saturating_sub(1));
                     for (vis_i, bm) in self.epub_book_data.bookmarks.iter().enumerate().skip(start) {
                         let ry = list_top_y + (vis_i - start) as i32 * row_h as i32;
                         if ry + row_h as i32 > list_bot_y {
@@ -1373,7 +1373,7 @@ impl<'a> PdfViewerApp<'a> {
             let track_h = avail_h.saturating_sub((8.0 * s).round() as u32).max(16);
             fill_rounded_rect(buffer, buf_w, buf_h, track_x, track_y, sb_w, track_h, sb_w as f32 * 0.5, theme.surface_elevated);
             let max_scroll = list_total.saturating_sub(visible_rows).max(1);
-            let start = self.bookmark_scroll_y.min(max_scroll);
+            let start = self.outline.bookmark_scroll_y.min(max_scroll);
             let thumb_h = ((track_h as f32 * visible_rows as f32 / list_total as f32).round() as u32).clamp((22.0 * s).round() as u32, track_h);
             let travel = track_h.saturating_sub(thumb_h) as f32;
             let thumb_y = track_y + ((start as f32 / max_scroll as f32) * travel).round() as i32;
@@ -1468,7 +1468,7 @@ impl<'a> PdfViewerApp<'a> {
 
         let content_right = panel_w as i32 - if has_scrollbar { (14.0 * s).round() as i32 } else { (6.0 * s).round() as i32 };
         let item_h = item_h_u as i32;
-        let start = self.bookmark_scroll_y.min(total_items.saturating_sub(1));
+        let start = self.outline.bookmark_scroll_y.min(total_items.saturating_sub(1));
         let vis_idx = ((iy - list_top_y) / item_h.max(1)) as usize;
         let row_idx = start + vis_idx;
         let left_margin = (18.0 * s).round() as i32;
@@ -1530,7 +1530,7 @@ impl<'a> PdfViewerApp<'a> {
                     Some(String::new())
                 };
                 self.book_sidebar_tab = BookSidebarTab::Contents;
-                self.bookmark_scroll_y = 0;
+                self.outline.bookmark_scroll_y = 0;
             }
             BookSidebarHit::ToggleExpandAll => {
                 if !self.book_toc_collapsed.is_empty() {
@@ -1561,13 +1561,13 @@ impl<'a> PdfViewerApp<'a> {
             }
             BookSidebarHit::Tab(tab) => {
                 self.book_sidebar_tab = tab;
-                self.bookmark_scroll_y = 0;
+                self.outline.bookmark_scroll_y = 0;
             }
             BookSidebarHit::ScrollbarTrack(ratio) => {
                 let (_, _, _, total_items, visible_items) =
                     self.epub_sidebar_list_metrics(buf_h, top_bars_h, scale_factor);
                 let max_scroll = total_items.saturating_sub(visible_items);
-                self.bookmark_scroll_y = ((max_scroll as f32) * ratio).round() as usize;
+                self.outline.bookmark_scroll_y = ((max_scroll as f32) * ratio).round() as usize;
             }
             BookSidebarHit::TocToggle(row_idx) => {
                 let toc: &[TocEntry] = self
@@ -3030,7 +3030,7 @@ impl<'a> PdfViewerApp<'a> {
                 .unwrap_or(0);
             format!("{eq_cnt} eq")
         } else {
-            format!("{} H", self.bookmarks.len())
+            format!("{} H", self.outline.bookmarks.len())
         };
         let bw = (measure_text(&badge_txt, badge_sz, true).ceil() as u32 + (12.0 * s).round() as u32)
             .max((30.0 * s).round() as u32);
@@ -3068,7 +3068,7 @@ impl<'a> PdfViewerApp<'a> {
         );
 
         let list_y = top_y + hdr_h as i32 + (4.0 * s).round() as i32;
-        if self.bookmarks.is_empty() {
+        if self.outline.bookmarks.is_empty() {
             let hint_sz = (11.0 * s).clamp(9.0, 18.0);
             let hint = if is_tex { "No \\section headings" } else { "No # headings yet" };
             draw_text_clipped(
@@ -3090,23 +3090,23 @@ impl<'a> PdfViewerApp<'a> {
         let cur_blk = self.epub_book_current_first_block();
         let active_idx = cur_blk
             .and_then(|blk| {
-                self.bookmarks
+                self.outline.bookmarks
                     .iter()
                     .enumerate()
                     .filter(|(_, bm)| bm.page_index <= blk)
                     .max_by_key(|(_, bm)| bm.page_index)
                     .map(|(i, _)| i)
             })
-            .or(self.selected_bookmark);
+            .or(self.outline.selected_bookmark);
 
         let text_sz = (11.5 * s).clamp(9.5, 20.0);
         let tag_sz = (9.5 * s).clamp(8.0, 16.0);
         let rad = (5.0 * s).clamp(3.0, 8.0);
         let max_rows = ((buf_h as i32 - list_y).max(0) as u32 / row_h.max(1)) as usize;
-        let start = self.bookmark_scroll_y.min(self.bookmarks.len().saturating_sub(1));
+        let start = self.outline.bookmark_scroll_y.min(self.outline.bookmarks.len().saturating_sub(1));
 
-        for (vis_i, bm_idx) in (start..self.bookmarks.len()).take(max_rows).enumerate() {
-            let bm = &self.bookmarks[bm_idx];
+        for (vis_i, bm_idx) in (start..self.outline.bookmarks.len()).take(max_rows).enumerate() {
+            let bm = &self.outline.bookmarks[bm_idx];
             let ry = list_y + (vis_i as u32 * row_h) as i32;
             let rx = panel_x + (6.0 * s).round() as i32;
             let rw = panel_w.saturating_sub((14.0 * s).round() as u32);
@@ -3178,12 +3178,12 @@ impl<'a> PdfViewerApp<'a> {
         let s = scale_factor as f32;
         let (hdr_h, row_h, _) = Self::distinct_outline_metrics(s);
         let list_y = top_bars_h as i32 + hdr_h as i32 + (4.0 * s).round() as i32;
-        if iy < list_y || self.bookmarks.is_empty() {
+        if iy < list_y || self.outline.bookmarks.is_empty() {
             return None;
         }
         let vis_i = ((iy - list_y) as u32 / row_h.max(1)) as usize;
-        let idx = self.bookmark_scroll_y + vis_i;
-        if idx < self.bookmarks.len() {
+        let idx = self.outline.bookmark_scroll_y + vis_i;
+        if idx < self.outline.bookmarks.len() {
             Some(SidebarHit::BookmarkRow {
                 index: idx,
                 on_delete: false,
@@ -3242,7 +3242,7 @@ impl<'a> PdfViewerApp<'a> {
 
         let title_sz = (12.0 * s).clamp(10.0, 20.0);
         let badge_sz = (10.0 * s).clamp(8.5, 16.0);
-        let badge_txt = format!("{} H", self.bookmarks.len());
+        let badge_txt = format!("{} H", self.outline.bookmarks.len());
         let bw = (measure_text(&badge_txt, badge_sz, true).ceil() as u32 + (12.0 * s).round() as u32)
             .max((30.0 * s).round() as u32);
         let bh = (18.0 * s).round().clamp(14.0, (hdr_h as f32 - 6.0).max(14.0)) as u32;
@@ -3375,7 +3375,7 @@ impl<'a> PdfViewerApp<'a> {
         );
 
         let list_y = sec_y + sec_h as i32 + (2.0 * s).round() as i32;
-        if self.bookmarks.is_empty() {
+        if self.outline.bookmarks.is_empty() {
             let hint_sz = (11.0 * s).clamp(9.0, 18.0);
             draw_text_clipped(
                 buffer,
@@ -3395,23 +3395,23 @@ impl<'a> PdfViewerApp<'a> {
         let cur_blk = self.epub_book_current_first_block();
         let active_idx = cur_blk
             .and_then(|blk| {
-                self.bookmarks
+                self.outline.bookmarks
                     .iter()
                     .enumerate()
                     .filter(|(_, bm)| bm.page_index <= blk)
                     .max_by_key(|(_, bm)| bm.page_index)
                     .map(|(i, _)| i)
             })
-            .or(self.selected_bookmark);
+            .or(self.outline.selected_bookmark);
 
         let text_sz = (11.5 * s).clamp(9.5, 20.0);
         let tag_sz = (9.5 * s).clamp(8.0, 16.0);
         let rad = (5.0 * s).clamp(3.0, 8.0);
         let max_rows = ((buf_h as i32 - list_y).max(0) as u32 / row_h.max(1)) as usize;
-        let start = self.bookmark_scroll_y.min(self.bookmarks.len().saturating_sub(1));
+        let start = self.outline.bookmark_scroll_y.min(self.outline.bookmarks.len().saturating_sub(1));
 
-        for (vis_i, bm_idx) in (start..self.bookmarks.len()).take(max_rows).enumerate() {
-            let bm = &self.bookmarks[bm_idx];
+        for (vis_i, bm_idx) in (start..self.outline.bookmarks.len()).take(max_rows).enumerate() {
+            let bm = &self.outline.bookmarks[bm_idx];
             let ry = list_y + (vis_i as u32 * row_h) as i32;
             let rx = panel_x + (6.0 * s).round() as i32;
             let rw = panel_w.saturating_sub((14.0 * s).round() as u32);
@@ -3482,12 +3482,12 @@ impl<'a> PdfViewerApp<'a> {
             + (8.0 * s).round() as i32
             + sec_h as i32
             + (2.0 * s).round() as i32;
-        if iy < list_y || self.bookmarks.is_empty() {
+        if iy < list_y || self.outline.bookmarks.is_empty() {
             return None;
         }
         let vis_i = ((iy - list_y) as u32 / row_h.max(1)) as usize;
-        let idx = self.bookmark_scroll_y + vis_i;
-        if idx < self.bookmarks.len() {
+        let idx = self.outline.bookmark_scroll_y + vis_i;
+        if idx < self.outline.bookmarks.len() {
             Some(SidebarHit::BookmarkRow {
                 index: idx,
                 on_delete: false,

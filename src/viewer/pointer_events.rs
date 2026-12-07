@@ -143,13 +143,14 @@ impl<'a> PdfViewerApp<'a> {
             {
                 Ok(inserted_count) => {
                     PdfEngine::remap_bookmarks_after_insert(
-                        &mut self.bookmarks,
+                        &mut self.outline.bookmarks,
                         target_idx as usize,
                         inserted_count as usize,
-                        self.skip_pages,
-                        self.roman_end,
+                        self.outline.skip_pages,
+                        self.outline.roman_end,
                     );
                     let next_bw: HashSet<u16> = self
+                        .history
                         .bw_pages
                         .iter()
                         .map(|&p| {
@@ -160,10 +161,10 @@ impl<'a> PdfViewerApp<'a> {
                             }
                         })
                         .collect();
-                    self.bw_pages = next_bw;
+                    self.history.bw_pages = next_bw;
                     self.search.matches.clear();
                     self.search.current_match = 0;
-                    self.has_unsaved_edits = true;
+                    self.history.has_unsaved_edits = true;
                     self.current_page_index = target_idx;
                     self.invalidate_page_caches();
                     self.grid.thumbnail_cache.clear();
@@ -175,7 +176,7 @@ impl<'a> PdfViewerApp<'a> {
                     self.request_redraw();
                 }
                 Err(e) => {
-                    let _ = self.undo_stack.pop_back();
+                    let _ = self.history.undo_stack.pop_back();
                     self.status_notice = Some(format!("Drop insert failed: {e}"));
                     self.update_title_bar();
                 }
@@ -324,9 +325,9 @@ impl<'a> PdfViewerApp<'a> {
                     let max_scroll = total_items.saturating_sub(visible_items);
                     if max_scroll > 0 && dy.abs() > 0.5 {
                         if dy < 0.0 {
-                            self.bookmark_scroll_y = (self.bookmark_scroll_y + 2).min(max_scroll);
+                            self.outline.bookmark_scroll_y = (self.outline.bookmark_scroll_y + 2).min(max_scroll);
                         } else {
-                            self.bookmark_scroll_y = self.bookmark_scroll_y.saturating_sub(2);
+                            self.outline.bookmark_scroll_y = self.outline.bookmark_scroll_y.saturating_sub(2);
                         }
                         self.request_redraw();
                     }
@@ -339,11 +340,11 @@ impl<'a> PdfViewerApp<'a> {
                     && cy >= top_bars_h as i32
                     && cy < sz.height.saturating_sub(status_bar_h) as i32
                 {
-                    if dy < -0.5 && self.bookmark_scroll_y + 1 < self.bookmarks.len() {
-                        self.bookmark_scroll_y += 1;
+                    if dy < -0.5 && self.outline.bookmark_scroll_y + 1 < self.outline.bookmarks.len() {
+                        self.outline.bookmark_scroll_y += 1;
                         self.request_redraw();
-                    } else if dy > 0.5 && self.bookmark_scroll_y > 0 {
-                        self.bookmark_scroll_y -= 1;
+                    } else if dy > 0.5 && self.outline.bookmark_scroll_y > 0 {
+                        self.outline.bookmark_scroll_y -= 1;
                         self.request_redraw();
                     }
                     return;
@@ -439,11 +440,11 @@ impl<'a> PdfViewerApp<'a> {
                     }
                     return;
                 }
-                if dy < -4.0 && self.bookmark_scroll_y + 1 < self.bookmarks.len() {
-                    self.bookmark_scroll_y += 1;
+                if dy < -4.0 && self.outline.bookmark_scroll_y + 1 < self.outline.bookmarks.len() {
+                    self.outline.bookmark_scroll_y += 1;
                     self.request_redraw();
-                } else if dy > 4.0 && self.bookmark_scroll_y > 0 {
-                    self.bookmark_scroll_y -= 1;
+                } else if dy > 4.0 && self.outline.bookmark_scroll_y > 0 {
+                    self.outline.bookmark_scroll_y -= 1;
                     self.request_redraw();
                 }
                 return;
@@ -549,7 +550,7 @@ impl<'a> PdfViewerApp<'a> {
                 self.epub_sidebar_list_metrics(win_h.saturating_sub(status_bar_h), top_bars_h, sf);
             let ratio = ((position.y as f32 - list_top_y as f32) / (list_bot_y - list_top_y).max(1) as f32).clamp(0.0, 1.0);
             let max_scroll = total_items.saturating_sub(visible_items);
-            self.bookmark_scroll_y = ((max_scroll as f32) * ratio).round() as usize;
+            self.outline.bookmark_scroll_y = ((max_scroll as f32) * ratio).round() as usize;
             self.request_redraw();
             return;
         }
@@ -2805,12 +2806,12 @@ impl<'a> PdfViewerApp<'a> {
                             MouseButton::Left => {
                                 if on_delete {
                                     self.push_metadata_undo_snapshot();
-                                    let removed = self.bookmarks.remove(bm_idx);
-                                    if self.bookmarks.is_empty() {
-                                        self.selected_bookmark = None;
-                                    } else if bm_idx >= self.bookmarks.len() {
-                                        self.selected_bookmark =
-                                            Some(self.bookmarks.len() - 1);
+                                    let removed = self.outline.bookmarks.remove(bm_idx);
+                                    if self.outline.bookmarks.is_empty() {
+                                        self.outline.selected_bookmark = None;
+                                    } else if bm_idx >= self.outline.bookmarks.len() {
+                                        self.outline.selected_bookmark =
+                                            Some(self.outline.bookmarks.len() - 1);
                                     }
                                     self.persist_bookmarks();
                                     self.status_notice = Some(format!(
@@ -2820,13 +2821,13 @@ impl<'a> PdfViewerApp<'a> {
                                     self.update_title_bar();
                                     self.request_redraw();
                                 } else if self.is_markdown_tab() {
-                                    self.selected_bookmark = Some(bm_idx);
-                                    let block_idx = self.bookmarks[bm_idx].page_index;
+                                    self.outline.selected_bookmark = Some(bm_idx);
+                                    let block_idx = self.outline.bookmarks[bm_idx].page_index;
                                     self.scroll_to_md_heading(block_idx);
                                 } else {
-                                    self.selected_bookmark = Some(bm_idx);
+                                    self.outline.selected_bookmark = Some(bm_idx);
                                     let target_page =
-                                        self.bookmarks[bm_idx].page_index as u16;
+                                        self.outline.bookmarks[bm_idx].page_index as u16;
                                     self.push_nav_history();
                                     self.current_page_index = target_page
                                         .min(self.total_pages().saturating_sub(1));
@@ -2838,10 +2839,10 @@ impl<'a> PdfViewerApp<'a> {
                             }
                             MouseButton::Right => {
                                 // Right-click bookmark row to Edit Bookmark Title
-                                self.selected_bookmark = Some(bm_idx);
+                                self.outline.selected_bookmark = Some(bm_idx);
                                 self.input_mode = InputMode::EditBookmark {
                                     bookmark_idx: bm_idx,
-                                    title_input: self.bookmarks[bm_idx].title.clone(),
+                                    title_input: self.outline.bookmarks[bm_idx].title.clone(),
                                 };
                                 self.update_title_bar();
                                 self.request_redraw();
@@ -2849,12 +2850,12 @@ impl<'a> PdfViewerApp<'a> {
                             MouseButton::Middle => {
                                 // Middle-click bookmark row to Delete Bookmark
                                 self.push_metadata_undo_snapshot();
-                                let removed = self.bookmarks.remove(bm_idx);
-                                if self.bookmarks.is_empty() {
-                                    self.selected_bookmark = None;
-                                } else if bm_idx >= self.bookmarks.len() {
-                                    self.selected_bookmark =
-                                        Some(self.bookmarks.len() - 1);
+                                let removed = self.outline.bookmarks.remove(bm_idx);
+                                if self.outline.bookmarks.is_empty() {
+                                    self.outline.selected_bookmark = None;
+                                } else if bm_idx >= self.outline.bookmarks.len() {
+                                    self.outline.selected_bookmark =
+                                        Some(self.outline.bookmarks.len() - 1);
                                 }
                                 self.persist_bookmarks();
                                 self.status_notice =
@@ -2970,13 +2971,14 @@ impl<'a> PdfViewerApp<'a> {
                                         ) {
                                             Ok(()) => {
                                                 PdfEngine::remap_bookmarks_after_move(
-                                                    &mut self.bookmarks,
+                                                    &mut self.outline.bookmarks,
                                                     src_idx as usize,
                                                     dst_idx as usize,
-                                                    self.skip_pages,
-                                                    self.roman_end,
+                                                    self.outline.skip_pages,
+                                                    self.outline.roman_end,
                                                 );
                                                 let next_bw: HashSet<u16> = self
+                                                    .history
                                                     .bw_pages
                                                     .iter()
                                                     .map(|&p| {
@@ -2997,10 +2999,10 @@ impl<'a> PdfViewerApp<'a> {
                                                         }
                                                     })
                                                     .collect();
-                                                self.bw_pages = next_bw;
+                                                self.history.bw_pages = next_bw;
                                                 self.search.matches.clear();
                                                 self.search.current_match = 0;
-                                                self.has_unsaved_edits = true;
+                                                self.history.has_unsaved_edits = true;
                                                 self.current_page_index = dst_idx;
                                                 self.invalidate_page_caches();
                                                 self.grid.thumbnail_cache.clear();
@@ -3011,7 +3013,7 @@ impl<'a> PdfViewerApp<'a> {
                                                 ));
                                             }
                                             Err(e) => {
-                                                let _ = self.undo_stack.pop_back();
+                                                let _ = self.history.undo_stack.pop_back();
                                                 self.status_notice = Some(format!(
                                                     "Move page failed: {e}"
                                                 ));
@@ -3208,7 +3210,7 @@ impl<'a> PdfViewerApp<'a> {
                                             dy,
                                         ) {
                                             Ok(()) => {
-                                                self.has_unsaved_edits = true;
+                                                self.history.has_unsaved_edits = true;
                                                 self.invalidate_page_caches();
                                                 self.grid.thumbnail_cache.remove(&drag.page_index);
                                                 let kind = if drag.is_sticky_note {
@@ -3222,7 +3224,7 @@ impl<'a> PdfViewerApp<'a> {
                                                 ));
                                             }
                                             Err(e) => {
-                                                let _ = self.undo_stack.pop_back();
+                                                let _ = self.history.undo_stack.pop_back();
                                                 self.status_notice = Some(format!("Move annotation error: {e}"));
                                             }
                                         }
@@ -3278,7 +3280,7 @@ impl<'a> PdfViewerApp<'a> {
                                                 doc, page_idx, &pdf_pts, color, 2.0,
                                             ) {
                                                 Ok(()) => {
-                                                    self.has_unsaved_edits = true;
+                                                    self.history.has_unsaved_edits = true;
                                                     self.invalidate_page_caches();
                                                     self.grid.thumbnail_cache.remove(&page_idx);
                                                     self.status_notice = Some(format!(
@@ -3288,7 +3290,7 @@ impl<'a> PdfViewerApp<'a> {
                                                     ));
                                                 }
                                                 Err(e) => {
-                                                    let _ = self.undo_stack.pop_back();
+                                                    let _ = self.history.undo_stack.pop_back();
                                                     self.status_notice = Some(format!("Ink pen error: {e}"));
                                                 }
                                             }
@@ -3397,7 +3399,7 @@ impl<'a> PdfViewerApp<'a> {
                                                 doc, p1, x1.value, y1.value, x2.value, y2.value, color, 2.0,
                                             ) {
                                                 Ok(()) => {
-                                                    self.has_unsaved_edits = true;
+                                                    self.history.has_unsaved_edits = true;
                                                     self.invalidate_page_caches();
                                                     self.grid.thumbnail_cache.remove(&p1);
                                                     self.status_notice = Some(format!(
@@ -3407,7 +3409,7 @@ impl<'a> PdfViewerApp<'a> {
                                                     ));
                                                 }
                                                 Err(e) => {
-                                                    let _ = self.undo_stack.pop_back();
+                                                    let _ = self.history.undo_stack.pop_back();
                                                     self.status_notice = Some(format!("Arrow error: {e}"));
                                                 }
                                             }
@@ -3507,7 +3509,7 @@ impl<'a> PdfViewerApp<'a> {
                                                             ));
                                                         }
                                                         Err(e) => {
-                                                            let _ = self.undo_stack.pop_back();
+                                                            let _ = self.history.undo_stack.pop_back();
                                                             self.status_notice = Some(format!(
                                                                 "Form toggle failed: {e}"
                                                             ));
@@ -3599,7 +3601,7 @@ impl<'a> PdfViewerApp<'a> {
                                                 doc, page_idx, x1, y1, x2, y2, color,
                                             ) {
                                                 Ok(count) if count > 0 => {
-                                                    self.has_unsaved_edits = true;
+                                                    self.history.has_unsaved_edits = true;
                                                     self.invalidate_page_caches();
                                                     self.grid.thumbnail_cache.remove(&page_idx);
                                                     self.status_notice = Some(format!(
@@ -3609,10 +3611,10 @@ impl<'a> PdfViewerApp<'a> {
                                                     ));
                                                 }
                                                 Ok(_) => {
-                                                    let _ = self.undo_stack.pop_back();
+                                                    let _ = self.history.undo_stack.pop_back();
                                                 }
                                                 Err(e) => {
-                                                    let _ = self.undo_stack.pop_back();
+                                                    let _ = self.history.undo_stack.pop_back();
                                                     self.status_notice =
                                                         Some(format!("Highlight error: {e}"));
                                                 }
@@ -3628,7 +3630,7 @@ impl<'a> PdfViewerApp<'a> {
                                                 doc, page_idx, x1, y1, x2, y2, color,
                                             ) {
                                                 Ok(count) if count > 0 => {
-                                                    self.has_unsaved_edits = true;
+                                                    self.history.has_unsaved_edits = true;
                                                     self.invalidate_page_caches();
                                                     self.grid.thumbnail_cache.remove(&page_idx);
                                                     self.status_notice = Some(format!(
@@ -3638,10 +3640,10 @@ impl<'a> PdfViewerApp<'a> {
                                                     ));
                                                 }
                                                 Ok(_) => {
-                                                    let _ = self.undo_stack.pop_back();
+                                                    let _ = self.history.undo_stack.pop_back();
                                                 }
                                                 Err(e) => {
-                                                    let _ = self.undo_stack.pop_back();
+                                                    let _ = self.history.undo_stack.pop_back();
                                                     self.status_notice =
                                                         Some(format!("Underline error: {e}"));
                                                 }
@@ -3657,7 +3659,7 @@ impl<'a> PdfViewerApp<'a> {
                                                 doc, page_idx, x1, y1, x2, y2, color,
                                             ) {
                                                 Ok(count) if count > 0 => {
-                                                    self.has_unsaved_edits = true;
+                                                    self.history.has_unsaved_edits = true;
                                                     self.invalidate_page_caches();
                                                     self.grid.thumbnail_cache.remove(&page_idx);
                                                     self.status_notice = Some(format!(
@@ -3667,10 +3669,10 @@ impl<'a> PdfViewerApp<'a> {
                                                     ));
                                                 }
                                                 Ok(_) => {
-                                                    let _ = self.undo_stack.pop_back();
+                                                    let _ = self.history.undo_stack.pop_back();
                                                 }
                                                 Err(e) => {
-                                                    let _ = self.undo_stack.pop_back();
+                                                    let _ = self.history.undo_stack.pop_back();
                                                     self.status_notice =
                                                         Some(format!("Strikethrough error: {e}"));
                                                 }
@@ -3703,7 +3705,7 @@ impl<'a> PdfViewerApp<'a> {
                                             doc, page_idx, pdf_rect, color, 1.8,
                                         ) {
                                             Ok(()) => {
-                                                self.has_unsaved_edits = true;
+                                                self.history.has_unsaved_edits = true;
                                                 self.invalidate_page_caches();
                                                 self.grid.thumbnail_cache.remove(&page_idx);
                                                 self.status_notice = Some(format!(
@@ -3713,7 +3715,7 @@ impl<'a> PdfViewerApp<'a> {
                                                 ));
                                             }
                                             Err(e) => {
-                                                let _ = self.undo_stack.pop_back();
+                                                let _ = self.history.undo_stack.pop_back();
                                                 self.status_notice =
                                                     Some(format!("Rectangle error: {e}"));
                                             }
@@ -3732,7 +3734,7 @@ impl<'a> PdfViewerApp<'a> {
                                             doc, page_idx, pdf_rect,
                                         ) {
                                             Ok(removed) => {
-                                                self.redacted = true;
+                                                self.history.redacted = true;
                                                 self.invalidate_page_caches();
                                                 self.grid.thumbnail_cache.remove(&page_idx);
                                                 self.status_notice = Some(format!(
@@ -3742,7 +3744,7 @@ impl<'a> PdfViewerApp<'a> {
                                                 ));
                                             }
                                             Err(e) => {
-                                                let _ = self.undo_stack.pop_back();
+                                                let _ = self.history.undo_stack.pop_back();
                                                 self.status_notice =
                                                     Some(format!("Redaction error: {e}"));
                                             }
@@ -3775,7 +3777,7 @@ impl<'a> PdfViewerApp<'a> {
                                                         ));
                                                     }
                                                     Err(e) => {
-                                                        let _ = self.undo_stack.pop_back();
+                                                        let _ = self.history.undo_stack.pop_back();
                                                         self.status_notice = Some(format!(
                                                             "Crop reload error: {e}"
                                                         ));
@@ -3783,7 +3785,7 @@ impl<'a> PdfViewerApp<'a> {
                                                 }
                                             }
                                             Err(e) => {
-                                                let _ = self.undo_stack.pop_back();
+                                                let _ = self.history.undo_stack.pop_back();
                                                 self.status_notice =
                                                     Some(format!("Crop error: {e}"));
                                             }
@@ -3808,7 +3810,7 @@ impl<'a> PdfViewerApp<'a> {
                                                 }
                                                 Err(e) => {
                                                     self.pending_stamp_image = Some(stamp);
-                                                    let _ = self.undo_stack.pop_back();
+                                                    let _ = self.history.undo_stack.pop_back();
                                                     self.status_notice = Some(format!(
                                                         "Image stamp error: {e}"
                                                     ));

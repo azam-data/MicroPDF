@@ -442,7 +442,7 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
         if self.toolbar_config.is_enabled(ToolbarItem::Save) && !distinct_epub && !is_comic {
-            if try_push(mk_ic(ToolbarAction::Save, UiIcon::Save, self.has_unsaved_edits, self.has_unsaved_edits), &mut cur_x, &mut widgets) {
+            if try_push(mk_ic(ToolbarAction::Save, UiIcon::Save, self.history.has_unsaved_edits, self.history.has_unsaved_edits), &mut cur_x, &mut widgets) {
                 g1 += 1;
             }
         }
@@ -508,9 +508,9 @@ impl<'a> PdfViewerApp<'a> {
                 }
                 push_sep(&mut cur_x, &mut seps, g_zoom);
 
-                if !is_readonly_reflow && (self.has_unsaved_edits || self.md_editor_mode != super::text_editor::MdEditorMode::Preview) {
+                if !is_readonly_reflow && (self.history.has_unsaved_edits || self.md_editor_mode != super::text_editor::MdEditorMode::Preview) {
                     try_push(
-                        mk_pill(ToolbarAction::MdSave, "Save".to_string(), (44.0 * s).round() as u32, self.has_unsaved_edits, self.has_unsaved_edits),
+                        mk_pill(ToolbarAction::MdSave, "Save".to_string(), (44.0 * s).round() as u32, self.history.has_unsaved_edits, self.history.has_unsaved_edits),
                         &mut cur_x,
                         &mut widgets,
                     );

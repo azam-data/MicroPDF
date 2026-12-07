@@ -58,6 +58,7 @@ impl<'a> PdfViewerApp<'a> {
                 title_input,
             } => {
                 let page_num = self
+                    .outline
                     .bookmarks
                     .get(*bookmark_idx)
                     .map(|b| b.page_index + 1)

@@ -253,7 +253,7 @@ mod tests {
         if let Some(doc) = app.doc.as_mut() {
             let removed = PdfEngine::redact_rect_on_page(doc, 0, box_rect)?;
             assert!(removed >= 1);
-            app.redacted = true;
+            app.history.redacted = true;
         }
         // Check 4: Save over currently open file + verify no .micropdf-tmp left behind
         if let Some(doc) = app.doc.as_ref() {
@@ -261,9 +261,9 @@ mod tests {
                 PdfEngine::save_doc_with_metadata(
                     doc,
                     &scanned_path,
-                    app.roman_end,
-                    &app.bookmarks,
-                    app.redacted
+                    app.outline.roman_end,
+                    &app.outline.bookmarks,
+                    app.history.redacted
                 )?
                 .is_none()
             );
@@ -299,7 +299,7 @@ mod tests {
         assert_eq!(app.total_pages(), 3);
         app.insert_blank_page_after_current();
         assert_eq!(app.total_pages(), 4);
-        assert_eq!(app.undo_stack.len(), 3);
+        assert_eq!(app.history.undo_stack.len(), 3);
 
         // Open Tab B, switch back to Tab A, and undo 3 times
         app.open_document_in_new_tab(tab_b_path.clone())?;
@@ -308,7 +308,7 @@ mod tests {
         app.switch_to_tab(0);
         assert_eq!(app.active_tab, 0);
         assert_eq!(app.total_pages(), 4);
-        assert_eq!(app.undo_stack.len(), 3);
+        assert_eq!(app.history.undo_stack.len(), 3);
 
         app.perform_undo();
         assert_eq!(app.total_pages(), 3);
@@ -890,13 +890,13 @@ mod tests {
         app.navigate_to_page(2);
         app.scroll_y = 145.5;
         assert_eq!(app.total_pages(), 3);
-        assert!(!app.has_unsaved_edits);
+        assert!(!app.history.has_unsaved_edits);
 
         // Simulate external modification on disk (e.g. LaTeX recompile producing 6 pages)
         std::thread::sleep(std::time::Duration::from_millis(20));
         engine.create_sample_pdf(&tmp, 6)?;
         // Force stored mtime 2 seconds in the past so filesystem mtime granularity never flakes
-        app.last_file_mtime = Some(
+        app.history.last_file_mtime = Some(
             std::time::SystemTime::now() - std::time::Duration::from_secs(2),
         );
 
@@ -908,7 +908,7 @@ mod tests {
 
         // 2. When focused and no unsaved edits, reloads and preserves page & scroll_y
         //    v1.2.1: a stale pre-reload snapshot must not survive (Ctrl+Z would revert the change)
-        app.undo_stack.push_back(state::UndoSnapshot {
+        app.history.undo_stack.push_back(state::UndoSnapshot {
             pdf_bytes: Some(b"stale snapshot".to_vec()),
             bookmarks: Vec::new(),
             bw_pages: std::collections::HashSet::new(),
@@ -919,7 +919,7 @@ mod tests {
         });
         app.window_focused = true;
         app.poll_auto_reload_if_due();
-        assert!(app.undo_stack.is_empty(), "undo history must be cleared on auto-reload");
+        assert!(app.history.undo_stack.is_empty(), "undo history must be cleared on auto-reload");
         assert_eq!(app.total_pages(), 6, "Must auto-reload updated 6-page PDF from disk");
         assert_eq!(app.current_page_index, 2, "Must preserve current_page_index");
         assert!((app.scroll_y - 145.5).abs() < 0.01, "Must preserve scroll_y");
@@ -934,10 +934,10 @@ mod tests {
         // must NOT reload and must show status-bar notice about unsaved edits
         app.insert_blank_page_after_current();
         assert_eq!(app.total_pages(), 7);
-        assert!(app.has_unsaved_edits);
+        assert!(app.history.has_unsaved_edits);
 
         engine.create_sample_pdf(&tmp, 4)?;
-        app.last_file_mtime = Some(
+        app.history.last_file_mtime = Some(
             std::time::SystemTime::now() - std::time::Duration::from_secs(2),
         );
         app.last_mtime_poll = std::time::Instant::now() - std::time::Duration::from_secs(2);
@@ -1362,7 +1362,7 @@ mod tests {
         app.insert_blank_page_after_current();
         assert_eq!(app.total_pages(), 21);
         app.save_active_doc_to(path.clone());
-        assert!(!app.has_unsaved_edits, "save failed: {:?}", app.status_notice);
+        assert!(!app.history.has_unsaved_edits, "save failed: {:?}", app.status_notice);
         assert!(
             !PdfEngine::save_temp_path(&path).exists(),
             "atomic save must not leave its temp file behind"
@@ -1451,7 +1451,7 @@ mod tests {
         );
 
         // Auto-reload picks up the new file.
-        app.last_file_mtime = Some(std::time::SystemTime::now() - std::time::Duration::from_secs(2));
+        app.history.last_file_mtime = Some(std::time::SystemTime::now() - std::time::Duration::from_secs(2));
         app.window_focused = true;
         app.last_mtime_poll = std::time::Instant::now() - std::time::Duration::from_secs(2);
         app.poll_auto_reload_if_due();
@@ -1496,7 +1496,7 @@ mod tests {
         }
 
         // Auto-reload must leave the open document alone while the file is missing.
-        app.last_file_mtime = Some(std::time::SystemTime::now() - std::time::Duration::from_secs(2));
+        app.history.last_file_mtime = Some(std::time::SystemTime::now() - std::time::Duration::from_secs(2));
         app.window_focused = true;
         app.last_mtime_poll = std::time::Instant::now() - std::time::Duration::from_secs(2);
         app.poll_auto_reload_if_due();
@@ -1545,7 +1545,7 @@ mod tests {
         app.insert_blank_page_after_current();
         app.save_active_doc_to(path.clone());
 
-        assert!(!app.has_unsaved_edits, "save failed: {:?}", app.status_notice);
+        assert!(!app.history.has_unsaved_edits, "save failed: {:?}", app.status_notice);
         assert!(app.status_notice.as_deref().unwrap_or("").starts_with("Saved PDF"));
         assert!(!PdfEngine::save_temp_path(&path).exists(), "temp file must be renamed away");
         assert_eq!(pdf_page_count(&path, &engine)?, 21, "the file on disk is the saved version");
@@ -1593,7 +1593,7 @@ mod tests {
         assert!(notice.contains("original is unchanged"), "{notice}");
         assert!(notice.contains(&temp.display().to_string()), "must name the copy: {notice}");
         assert!(notice.contains("simulated: access denied"), "{notice}");
-        assert!(app.has_unsaved_edits, "the edits did not reach the file");
+        assert!(app.history.has_unsaved_edits, "the edits did not reach the file");
         assert_eq!(app.file_path, path, "the tab still belongs to the original file");
 
         // The tab keeps the edits and can render pages it never showed.
@@ -1604,7 +1604,7 @@ mod tests {
         // Next save on a file system that allows the rename.
         app.rename_for_save = |from, to| std::fs::rename(from, to);
         app.save_active_doc_to(path.clone());
-        assert!(!app.has_unsaved_edits, "{:?}", app.status_notice);
+        assert!(!app.history.has_unsaved_edits, "{:?}", app.status_notice);
         assert!(!temp.exists());
         assert_eq!(pdf_page_count(&path, &engine)?, 21);
         assert!(render_page_like_frame(&mut app, 20), "{:?}", app.status_notice);
@@ -1636,10 +1636,10 @@ mod tests {
 
         assert_eq!(std::fs::read(&path)?, original);
         assert!(PdfEngine::save_temp_path(&path).exists());
-        assert!(app.has_unsaved_edits);
+        assert!(app.history.has_unsaved_edits);
         assert_eq!(app.total_pages(), 19);
         app.switch_to_tab(0);
-        assert!(app.has_unsaved_edits, "the other tab's edits must survive");
+        assert!(app.history.has_unsaved_edits, "the other tab's edits must survive");
         assert_eq!(app.total_pages(), 21);
 
         drop(app);
@@ -3972,11 +3972,11 @@ By probing image headers during layout and decoding visible figures into a bound
         }
         for tab in [BookSidebarTab::Contents, BookSidebarTab::Annotations, BookSidebarTab::Bookmarks] {
             app.book_sidebar_tab = tab;
-            app.bookmark_scroll_y = 0;
+            app.outline.bookmark_scroll_y = 0;
             let (_, _, _, tot, vis) = app.epub_sidebar_list_metrics(420, 64, 1.0);
             assert!(tot > vis, "Expected overflow for scrollbar on {tab:?}");
             app.handle_distinct_epub_sidebar_click(BookSidebarHit::ScrollbarTrack(1.0), 420, 64, 1.0);
-            assert!(app.bookmark_scroll_y > 0, "Scrollbar click must scroll {tab:?}");
+            assert!(app.outline.bookmark_scroll_y > 0, "Scrollbar click must scroll {tab:?}");
         }
 
         app.ensure_md_layout(1280, 1.0);
@@ -4445,14 +4445,14 @@ By probing image headers during layout and decoding visible figures into a bound
         app.open_document_in_new_tab(md_path.clone())?;
         let edited = "# Unsaved User Edit\nImportant notes";
         app.md_source = Some(edited.to_string());
-        app.has_unsaved_edits = true;
-        app.last_file_mtime =
+        app.history.has_unsaved_edits = true;
+        app.history.last_file_mtime =
             Some(std::time::SystemTime::now() - std::time::Duration::from_secs(5));
 
         std::fs::write(&md_path, "# External Disk Change\nOverwritten")?;
         let reloaded = app.check_and_auto_reload_active_file();
         assert!(!reloaded, "Auto-reload must not overwrite dirty Markdown edits");
-        assert!(app.has_unsaved_edits, "has_unsaved_edits must remain true");
+        assert!(app.history.has_unsaved_edits, "has_unsaved_edits must remain true");
         assert_eq!(app.md_source.as_deref(), Some(edited));
         assert!(
             app.status_notice
@@ -4515,7 +4515,7 @@ By probing image headers during layout and decoding visible figures into a bound
         let mut app = PdfViewerApp::new(&engine, Some(pdf_path))?;
         assert_eq!(super::state::MAX_UNDO_STATES, 24);
         assert_eq!(app.total_pages(), 3);
-        assert!(app.undo_stack.is_empty());
+        assert!(app.history.undo_stack.is_empty());
 
         // Bare single keys and unshifted Delete must NOT trigger destructive PDF mutations
         for key_ch in ["d", "k", "r", "i"] {
@@ -4524,7 +4524,7 @@ By probing image headers during layout and decoding visible figures into a bound
         app.handle_key_input(Key::Named(NamedKey::Delete), None);
         assert_eq!(app.total_pages(), 3, "Bare keys must not delete PDF pages");
         assert!(
-            app.undo_stack.is_empty(),
+            app.history.undo_stack.is_empty(),
             "Bare keys must not mutate PDF document"
         );
 
@@ -4534,21 +4534,21 @@ By probing image headers during layout and decoding visible figures into a bound
         app.handle_key_input(Key::Character("r".into()), Some("r"));
         app.cmd_or_ctrl_pressed = false;
         app.ctrl_pressed = false;
-        assert_eq!(app.undo_stack.len(), 1);
-        assert!(app.has_unsaved_edits);
+        assert_eq!(app.history.undo_stack.len(), 1);
+        assert!(app.history.has_unsaved_edits);
 
         // Shift+Delete deletes the active page and records undo state
         app.shift_pressed = true;
         app.handle_key_input(Key::Named(NamedKey::Delete), None);
         app.shift_pressed = false;
         assert_eq!(app.total_pages(), 2);
-        assert_eq!(app.undo_stack.len(), 2);
+        assert_eq!(app.history.undo_stack.len(), 2);
 
         // Undo ring buffer holds up to MAX_UNDO_STATES (24), more than legacy 8
         for _ in 0..26 {
             app.push_undo_snapshot();
         }
-        assert_eq!(app.undo_stack.len(), 24);
+        assert_eq!(app.history.undo_stack.len(), 24);
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
@@ -4566,8 +4566,8 @@ By probing image headers during layout and decoding visible figures into a bound
         std::fs::write(&md_b, "Tab B body.\n\nBeta.")?;
 
         let mut app = PdfViewerApp::new(&engine, Some(md_a))?;
-        app.has_unsaved_edits = true;
-        app.bookmarks.push(crate::engine::Bookmark {
+        app.history.has_unsaved_edits = true;
+        app.outline.bookmarks.push(crate::engine::Bookmark {
             serial: "1".to_string(),
             title: "Alpha Mark".to_string(),
             logical_page: "1".to_string(),
@@ -4577,10 +4577,10 @@ By probing image headers during layout and decoding visible figures into a bound
 
         app.open_document_in_new_tab(md_b)?;
         assert_eq!(app.active_tab, 1);
-        assert!(!app.has_unsaved_edits, "New tab must start clean");
-        assert!(app.bookmarks.is_empty(), "New tab must have empty bookmarks");
-        app.has_unsaved_edits = true;
-        app.bookmarks.push(crate::engine::Bookmark {
+        assert!(!app.history.has_unsaved_edits, "New tab must start clean");
+        assert!(app.outline.bookmarks.is_empty(), "New tab must have empty bookmarks");
+        app.history.has_unsaved_edits = true;
+        app.outline.bookmarks.push(crate::engine::Bookmark {
             serial: "1".to_string(),
             title: "Beta Mark".to_string(),
             logical_page: "2".to_string(),
@@ -4589,14 +4589,14 @@ By probing image headers during layout and decoding visible figures into a bound
         });
 
         app.switch_to_tab(0);
-        assert!(app.has_unsaved_edits, "Tab 0 dirty flag must persist");
-        assert_eq!(app.bookmarks.len(), 1);
-        assert_eq!(app.bookmarks[0].title, "Alpha Mark");
+        assert!(app.history.has_unsaved_edits, "Tab 0 dirty flag must persist");
+        assert_eq!(app.outline.bookmarks.len(), 1);
+        assert_eq!(app.outline.bookmarks[0].title, "Alpha Mark");
 
         app.switch_to_tab(1);
-        assert!(app.has_unsaved_edits, "Tab 1 dirty flag must persist");
-        assert_eq!(app.bookmarks.len(), 1);
-        assert_eq!(app.bookmarks[0].title, "Beta Mark");
+        assert!(app.history.has_unsaved_edits, "Tab 1 dirty flag must persist");
+        assert_eq!(app.outline.bookmarks.len(), 1);
+        assert_eq!(app.outline.bookmarks[0].title, "Beta Mark");
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
@@ -4673,7 +4673,7 @@ By probing image headers during layout and decoding visible figures into a bound
         app.custom_session_ini_path = Some(dir.join("session.ini"));
         app.open_document_in_new_tab(md_path.clone())?;
         app.md_source = Some("# Unsaved User Edit".to_string());
-        app.has_unsaved_edits = true;
+        app.history.has_unsaved_edits = true;
         app.execute_toolbar_action(super::toolbar::ToolbarAction::MdReload);
         assert!(
             app.unsaved_changes_modal.is_some(),
@@ -4683,11 +4683,11 @@ By probing image headers during layout and decoding visible figures into a bound
         // Cancel keeps edits
         app.handle_unsaved_modal_click(super::doc_props_modal::UnsavedChangesHit::Cancel);
         assert!(app.unsaved_changes_modal.is_none());
-        assert!(app.has_unsaved_edits);
+        assert!(app.history.has_unsaved_edits);
         // Confirming Discard reloads disk content
         app.execute_toolbar_action(super::toolbar::ToolbarAction::MdReload);
         app.handle_unsaved_modal_click(super::doc_props_modal::UnsavedChangesHit::Discard);
-        assert!(!app.has_unsaved_edits);
+        assert!(!app.history.has_unsaved_edits);
         assert_eq!(app.md_source.as_deref(), Some("# Disk Version\nOriginal"));
 
         // N5: Vault password enforces >= 6 Unicode chars (2 Bangla chars = 6 bytes must be rejected)
@@ -4884,8 +4884,8 @@ By probing image headers during layout and decoding visible figures into a bound
         assert_eq!(app2.current_page_index, 1);
 
         // Simulate unsaved edits on the active PDF before background EPUB/DOCX finish.
-        app2.has_unsaved_edits = true;
-        app2.undo_generation = 42;
+        app2.history.has_unsaved_edits = true;
+        app2.history.undo_generation = 42;
 
         wait_all_bg(&mut app2);
         assert_eq!(app2.tabs.len(), 3);
@@ -4894,8 +4894,8 @@ By probing image headers during layout and decoding visible figures into a bound
         assert_eq!(app2.tabs[2].file_path, docx_path);
         assert_eq!(app2.active_tab, 1, "Active PDF tab must remain active");
         assert!(app2.doc.is_some(), "Active PDF doc must NOT be clobbered");
-        assert!(app2.has_unsaved_edits, "Unsaved edits on active PDF must be preserved");
-        assert_eq!(app2.undo_generation, 42);
+        assert!(app2.history.has_unsaved_edits, "Unsaved edits on active PDF must be preserved");
+        assert_eq!(app2.history.undo_generation, 42);
         assert!(app2.tabs[0].markdown_doc.is_some(), "Tab 0 EPUB must be populated in place");
         assert!(app2.tabs[2].markdown_doc.is_some(), "Tab 2 DOCX must be populated in place");
 
@@ -4903,7 +4903,7 @@ By probing image headers during layout and decoding visible figures into a bound
         let mut app3 = PdfViewerApp::new(&engine, None)?;
         app3.bg_jobs.force_bg_open_in_tests = true;
         app3.load_document(pdf_path.clone())?;
-        app3.has_unsaved_edits = true;
+        app3.history.has_unsaved_edits = true;
         assert_eq!(
             app3.open_document_with_outcome(epub_a.clone(), true)?,
             super::state::OpenOutcome::LoadingInBackground
@@ -4915,7 +4915,7 @@ By probing image headers during layout and decoding visible figures into a bound
         assert_eq!(app3.tabs.len(), 1, "Closed loading tab result must be discarded");
         assert_eq!(app3.file_path, pdf_path);
         assert!(app3.doc.is_some());
-        assert!(app3.has_unsaved_edits);
+        assert!(app3.history.has_unsaved_edits);
 
         // 4. Failed background parse removes its placeholder tab and surfaces error notice.
         assert_eq!(

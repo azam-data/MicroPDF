@@ -887,6 +887,35 @@ impl UndoSnapshot {
     }
 }
 
+/// Per-tab edit history, dirty/redaction flags, file mtime, and B/W page overrides —
+/// shared identically between `DocumentTab` and `PdfViewerApp` for 1-line `std::mem::take` tab swaps (A2-1).
+#[derive(Default)]
+pub(super) struct TabHistoryState {
+    pub(super) undo_stack: VecDeque<UndoSnapshot>,
+    pub(super) redo_stack: VecDeque<UndoSnapshot>,
+    pub(super) undo_generation: u64,
+    pub(super) saved_undo_generation: u64,
+    /// True once any redaction has been applied; forces the strict save path.
+    pub(super) redacted: bool,
+    /// True once any unsaved edit has been made to this tab since load/save.
+    pub(super) has_unsaved_edits: bool,
+    /// Last observed disk modification time of `file_path` for 1s auto-reload polling.
+    pub(super) last_file_mtime: Option<std::time::SystemTime>,
+    pub(super) bw_pages: HashSet<u16>,
+}
+
+/// Per-tab outline bookmarks & page-numbering metadata —
+/// shared identically between `DocumentTab` and `PdfViewerApp` (A2-1).
+#[derive(Default)]
+pub(super) struct TabBookmarksState {
+    pub(super) roman_end: usize,
+    /// Number of leading unnumbered cover/picture pages set via Page Numbering.
+    pub(super) skip_pages: usize,
+    pub(super) bookmarks: Vec<Bookmark>,
+    pub(super) selected_bookmark: Option<usize>,
+    pub(super) bookmark_scroll_y: usize,
+}
+
 /// Zero-RAM inactive document tab slot (never stores cached bitmaps or thumbnails).
 pub(super) struct DocumentTab<'a> {
     /// Stable monotonic identifier for this tab slot so async background opens can target it safely.
@@ -907,23 +936,9 @@ pub(super) struct DocumentTab<'a> {
     pub(super) scroll_x: f32,
     pub(super) nav_back_stack: VecDeque<(u16, f32)>,
     pub(super) nav_forward_stack: Vec<(u16, f32)>,
-    pub(super) roman_end: usize,
-    pub(super) skip_pages: usize,
-    pub(super) bookmarks: Vec<Bookmark>,
-    pub(super) selected_bookmark: Option<usize>,
-    pub(super) bookmark_scroll_y: usize,
     pub(super) grid_scroll_y: f32,
-    pub(super) bw_pages: HashSet<u16>,
-    pub(super) undo_stack: VecDeque<UndoSnapshot>,
-    pub(super) redo_stack: VecDeque<UndoSnapshot>,
-    pub(super) undo_generation: u64,
-    pub(super) saved_undo_generation: u64,
-    /// True once any redaction has been applied; forces the strict save path.
-    pub(super) redacted: bool,
-    /// True once any unsaved edit has been made to this tab since load/save.
-    pub(super) has_unsaved_edits: bool,
-    /// Last observed disk modification time of `file_path` for 1s auto-reload polling.
-    pub(super) last_file_mtime: Option<std::time::SystemTime>,
+    pub(super) outline: TabBookmarksState,
+    pub(super) history: TabHistoryState,
     /// Parsed Markdown AST when this tab is a `.md` / `.markdown` document (zero bitmaps).
     pub(super) markdown_doc: Option<crate::markdown::MarkdownDoc>,
     /// Raw Markdown/LaTeX source text when editing or inspecting source.
@@ -2125,20 +2140,8 @@ pub struct PdfViewerApp<'a> {
     pub(super) comic: ComicReaderState,
     pub(super) file_path: PathBuf,
     pub(super) current_page_index: u16,
-    pub(super) roman_end: usize,
-    /// Number of leading unnumbered cover/picture pages set via Page Numbering.
-    pub(super) skip_pages: usize,
-    pub(super) bw_pages: HashSet<u16>,
-    pub(super) undo_stack: VecDeque<UndoSnapshot>,
-    pub(super) redo_stack: VecDeque<UndoSnapshot>,
-    pub(super) undo_generation: u64,
-    pub(super) saved_undo_generation: u64,
-    /// True once any redaction has been applied to the active document.
-    pub(super) redacted: bool,
-    /// True once any unsaved edit has been made to the active document since load/save.
-    pub(super) has_unsaved_edits: bool,
-    /// Last observed disk modification time of `self.file_path` for 1s auto-reload polling.
-    pub(super) last_file_mtime: Option<std::time::SystemTime>,
+    pub(super) outline: TabBookmarksState,
+    pub(super) history: TabHistoryState,
     /// True while the MicroPDF window is focused (auto-reload mtime polling runs only while focused).
     pub(super) window_focused: bool,
     /// Timestamp of the last 1s file mtime poll.
@@ -2250,9 +2253,6 @@ pub struct PdfViewerApp<'a> {
     pub(super) grid: GridState,
     /// Left Bookmark Sidebar (`B` to toggle).
     pub(super) show_bookmarks: bool,
-    pub(super) bookmarks: Vec<Bookmark>,
-    pub(super) selected_bookmark: Option<usize>,
-    pub(super) bookmark_scroll_y: usize,
     /// Debounce timer & accumulator for MouseWheel page turning.
     pub(super) last_wheel_turn: Option<Instant>,
     pub(super) wheel_accum_y: f64,
@@ -2654,16 +2654,12 @@ impl<'a> PdfViewerApp<'a> {
             comic: ComicReaderState::default(),
             file_path: initial_path.clone().unwrap_or_default(),
             current_page_index: 0,
-            roman_end: 0,
-            skip_pages: 0,
-            bw_pages: HashSet::new(),
-            undo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
-            redo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
-            undo_generation: 0,
-            saved_undo_generation: 0,
-            redacted: false,
-            has_unsaved_edits: false,
-            last_file_mtime: None,
+            outline: TabBookmarksState::default(),
+            history: TabHistoryState {
+                undo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
+                redo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
+                ..TabHistoryState::default()
+            },
             window_focused: true,
             last_mtime_poll: Instant::now(),
             flatten_confirm_at: None,
@@ -2725,9 +2721,6 @@ impl<'a> PdfViewerApp<'a> {
             optimize_job: None,
             grid: GridState::default(),
             show_bookmarks: false,
-            bookmarks: Vec::new(),
-            selected_bookmark: None,
-            bookmark_scroll_y: 0,
             last_wheel_turn: None,
             wheel_accum_y: 0.0,
             shift_pressed: false,
@@ -4076,8 +4069,8 @@ impl<'a> PdfViewerApp<'a> {
         !self.showing_today_tab && (self.showing_landing_tab || !self.has_any_document())
     }
 
-    /// Checks if the active tab's file changed on disk (`mtime > self.last_file_mtime`).
-    /// - If `self.has_unsaved_edits` is true (for ANY document format), preserves edits and notifies the user.
+    /// Checks if the active tab's file changed on disk (`mtime > self.history.last_file_mtime`).
+    /// - If `self.history.has_unsaved_edits` is true (for ANY document format), preserves edits and notifies the user.
     /// - Otherwise reloads cleanly from disk.
     pub(super) fn check_and_auto_reload_active_file(&mut self) -> bool {
         if !self.has_any_document() || self.file_path.as_os_str().is_empty() {
@@ -4086,18 +4079,18 @@ impl<'a> PdfViewerApp<'a> {
         let Some(disk_mtime) = Self::read_file_mtime(&self.file_path) else {
             return false;
         };
-        let Some(prev_mtime) = self.last_file_mtime else {
-            self.last_file_mtime = Some(disk_mtime);
+        let Some(prev_mtime) = self.history.last_file_mtime else {
+            self.history.last_file_mtime = Some(disk_mtime);
             return false;
         };
         if disk_mtime <= prev_mtime {
             return false;
         }
 
-        if self.has_unsaved_edits {
-            self.last_file_mtime = Some(disk_mtime);
+        if self.history.has_unsaved_edits {
+            self.history.last_file_mtime = Some(disk_mtime);
             if self.active_tab < self.tabs.len() {
-                self.tabs[self.active_tab].last_file_mtime = Some(disk_mtime);
+                self.tabs[self.active_tab].history.last_file_mtime = Some(disk_mtime);
             }
             self.status_notice = Some(
                 "File changed on disk — Not auto-reloaded because you have unsaved edits (Save 'S' / Ctrl+S first)"
@@ -4144,18 +4137,18 @@ impl<'a> PdfViewerApp<'a> {
         self.doc = Some(new_doc);
         // v1.2.1: snapshots from before the reload must not be restorable, otherwise Ctrl+Z
         // would silently bring back the old file content over the external change.
-        self.undo_stack.clear();
-        self.undo_stack.shrink_to_fit();
-        self.redo_stack.clear();
-        self.redo_stack.shrink_to_fit();
-        self.undo_generation = 0;
-        self.saved_undo_generation = 0;
-        self.redacted = false;
-        self.last_file_mtime = Some(disk_mtime);
-        self.skip_pages = skip_pages;
-        self.roman_end = roman_end;
-        self.bookmarks = loaded_bookmarks;
-        self.selected_bookmark = if self.bookmarks.is_empty() {
+        self.history.undo_stack.clear();
+        self.history.undo_stack.shrink_to_fit();
+        self.history.redo_stack.clear();
+        self.history.redo_stack.shrink_to_fit();
+        self.history.undo_generation = 0;
+        self.history.saved_undo_generation = 0;
+        self.history.redacted = false;
+        self.history.last_file_mtime = Some(disk_mtime);
+        self.outline.skip_pages = skip_pages;
+        self.outline.roman_end = roman_end;
+        self.outline.bookmarks = loaded_bookmarks;
+        self.outline.selected_bookmark = if self.outline.bookmarks.is_empty() {
             None
         } else {
             Some(0)
@@ -4171,20 +4164,21 @@ impl<'a> PdfViewerApp<'a> {
         self.view_mode = saved_view_mode;
 
         if self.active_tab < self.tabs.len() {
-            self.tabs[self.active_tab].last_file_mtime = Some(disk_mtime);
-            self.tabs[self.active_tab].current_page_index = self.current_page_index;
-            self.tabs[self.active_tab].scroll_y = self.scroll_y;
-            self.tabs[self.active_tab].pan_x = self.pan_x;
-            self.tabs[self.active_tab].zoom_level = self.zoom_level;
-            self.tabs[self.active_tab].view_mode = self.view_mode;
-            self.tabs[self.active_tab].skip_pages = self.skip_pages;
-            self.tabs[self.active_tab].roman_end = self.roman_end;
-            self.tabs[self.active_tab].bookmarks = self.bookmarks.clone();
-            self.tabs[self.active_tab].undo_stack.clear();
-            self.tabs[self.active_tab].redo_stack.clear();
-            self.tabs[self.active_tab].undo_generation = 0;
-            self.tabs[self.active_tab].saved_undo_generation = 0;
-            self.tabs[self.active_tab].redacted = false;
+            let slot = &mut self.tabs[self.active_tab];
+            slot.history.last_file_mtime = Some(disk_mtime);
+            slot.current_page_index = self.current_page_index;
+            slot.scroll_y = self.scroll_y;
+            slot.pan_x = self.pan_x;
+            slot.zoom_level = self.zoom_level;
+            slot.view_mode = self.view_mode;
+            slot.outline.skip_pages = self.outline.skip_pages;
+            slot.outline.roman_end = self.outline.roman_end;
+            slot.outline.bookmarks = self.outline.bookmarks.clone();
+            slot.history.undo_stack.clear();
+            slot.history.redo_stack.clear();
+            slot.history.undo_generation = 0;
+            slot.history.saved_undo_generation = 0;
+            slot.history.redacted = false;
         }
 
         let fname = self.filename_display();
@@ -4279,25 +4273,25 @@ impl<'a> PdfViewerApp<'a> {
         };
         Some(UndoSnapshot {
             pdf_bytes,
-            bookmarks: self.bookmarks.clone(),
-            bw_pages: self.bw_pages.clone(),
-            roman_end: self.roman_end,
-            skip_pages: self.skip_pages,
-            redacted: self.redacted,
-            generation: self.undo_generation,
+            bookmarks: self.outline.bookmarks.clone(),
+            bw_pages: self.history.bw_pages.clone(),
+            roman_end: self.outline.roman_end,
+            skip_pages: self.outline.skip_pages,
+            redacted: self.history.redacted,
+            generation: self.history.undo_generation,
         })
     }
 
     /// Captures the current document's serialized PDF bytes AND metadata (`bookmarks`, `bw_pages`,
-    /// `roman_end`, `skip_pages`, `redacted`) onto `self.undo_stack` (max 8 steps) before a mutating action.
+    /// `roman_end`, `skip_pages`, `redacted`) onto `self.history.undo_stack` (max 8 steps) before a mutating action.
     pub(super) fn push_undo_snapshot(&mut self) {
         if let Some(snap) = self.capture_snapshot(true) {
-            self.redo_stack.clear();
-            self.redo_stack.shrink_to_fit();
-            self.undo_stack.push_back(snap);
-            Self::trim_snapshot_stack(&mut self.undo_stack);
-            self.undo_generation = self.undo_generation.wrapping_add(1);
-            self.has_unsaved_edits = self.undo_generation != self.saved_undo_generation;
+            self.history.redo_stack.clear();
+            self.history.redo_stack.shrink_to_fit();
+            self.history.undo_stack.push_back(snap);
+            Self::trim_snapshot_stack(&mut self.history.undo_stack);
+            self.history.undo_generation = self.history.undo_generation.wrapping_add(1);
+            self.history.has_unsaved_edits = self.history.undo_generation != self.history.saved_undo_generation;
         }
     }
 
@@ -4305,12 +4299,12 @@ impl<'a> PdfViewerApp<'a> {
     /// so metadata edits are also Undoable & Redoable without allocating PDF bytes.
     pub(super) fn push_metadata_undo_snapshot(&mut self) {
         if let Some(snap) = self.capture_snapshot(false) {
-            self.redo_stack.clear();
-            self.redo_stack.shrink_to_fit();
-            self.undo_stack.push_back(snap);
-            Self::trim_snapshot_stack(&mut self.undo_stack);
-            self.undo_generation = self.undo_generation.wrapping_add(1);
-            self.has_unsaved_edits = self.undo_generation != self.saved_undo_generation;
+            self.history.redo_stack.clear();
+            self.history.redo_stack.shrink_to_fit();
+            self.history.undo_stack.push_back(snap);
+            Self::trim_snapshot_stack(&mut self.history.undo_stack);
+            self.history.undo_generation = self.history.undo_generation.wrapping_add(1);
+            self.history.has_unsaved_edits = self.history.undo_generation != self.history.saved_undo_generation;
         }
     }
 
@@ -4330,24 +4324,25 @@ impl<'a> PdfViewerApp<'a> {
             self.invalidate_page_caches();
             self.grid.thumbnail_cache.clear();
         }
-        self.bookmarks = snap.bookmarks;
-        self.selected_bookmark = self
+        self.outline.bookmarks = snap.bookmarks;
+        self.outline.selected_bookmark = self
+            .outline
             .selected_bookmark
-            .filter(|&i| i < self.bookmarks.len())
-            .or_else(|| if self.bookmarks.is_empty() { None } else { Some(0) });
-        self.bw_pages = snap.bw_pages;
-        self.roman_end = snap.roman_end;
-        self.skip_pages = snap.skip_pages;
-        self.redacted = snap.redacted;
-        self.undo_generation = snap.generation;
-        self.has_unsaved_edits = self.undo_generation != self.saved_undo_generation;
+            .filter(|&i| i < self.outline.bookmarks.len())
+            .or_else(|| if self.outline.bookmarks.is_empty() { None } else { Some(0) });
+        self.history.bw_pages = snap.bw_pages;
+        self.outline.roman_end = snap.roman_end;
+        self.outline.skip_pages = snap.skip_pages;
+        self.history.redacted = snap.redacted;
+        self.history.undo_generation = snap.generation;
+        self.history.has_unsaved_edits = self.history.undo_generation != self.history.saved_undo_generation;
         self.grid.selected_thumbs.clear();
 
         if let Some(cur) = current_snap {
             let target_stack = if push_target_is_redo {
-                &mut self.redo_stack
+                &mut self.history.redo_stack
             } else {
-                &mut self.undo_stack
+                &mut self.history.undo_stack
             };
             target_stack.push_back(cur);
             Self::trim_snapshot_stack(target_stack);
@@ -4355,10 +4350,10 @@ impl<'a> PdfViewerApp<'a> {
         Ok(())
     }
 
-    /// Pops the latest snapshot from `self.undo_stack`, pushes the current state to `self.redo_stack`,
+    /// Pops the latest snapshot from `self.history.undo_stack`, pushes the current state to `self.history.redo_stack`,
     /// and restores both PDF bytes (when modified) and all document metadata.
     pub(super) fn perform_undo(&mut self) {
-        let Some(prev_snap) = self.undo_stack.pop_back() else {
+        let Some(prev_snap) = self.history.undo_stack.pop_back() else {
             self.status_notice = Some("Nothing to undo (0 steps left)".to_string());
             self.update_title_bar();
             self.request_redraw();
@@ -4366,10 +4361,10 @@ impl<'a> PdfViewerApp<'a> {
         };
         match self.apply_snapshot(prev_snap, true) {
             Ok(()) => {
-                let steps_left = self.undo_stack.len();
+                let steps_left = self.history.undo_stack.len();
                 self.status_notice = Some(format!(
                     "Undo successful ({steps_left} undo / {} redo)",
-                    self.redo_stack.len()
+                    self.history.redo_stack.len()
                 ));
             }
             Err(e) => {
@@ -4380,10 +4375,10 @@ impl<'a> PdfViewerApp<'a> {
         self.request_redraw();
     }
 
-    /// Pops the latest snapshot from `self.redo_stack`, pushes the current state to `self.undo_stack`,
+    /// Pops the latest snapshot from `self.history.redo_stack`, pushes the current state to `self.history.undo_stack`,
     /// and re-applies both PDF bytes (when modified) and all document metadata.
     pub(super) fn perform_redo(&mut self) {
-        let Some(next_snap) = self.redo_stack.pop_back() else {
+        let Some(next_snap) = self.history.redo_stack.pop_back() else {
             self.status_notice = Some("Nothing to redo (0 steps left)".to_string());
             self.update_title_bar();
             self.request_redraw();
@@ -4391,10 +4386,10 @@ impl<'a> PdfViewerApp<'a> {
         };
         match self.apply_snapshot(next_snap, false) {
             Ok(()) => {
-                let redo_left = self.redo_stack.len();
+                let redo_left = self.history.redo_stack.len();
                 self.status_notice = Some(format!(
                     "Redo successful ({} undo / {redo_left} redo)",
-                    self.undo_stack.len()
+                    self.history.undo_stack.len()
                 ));
             }
             Err(e) => {
@@ -4678,13 +4673,13 @@ impl<'a> PdfViewerApp<'a> {
             "MicroPDF".to_string()
         } else if self.doc.is_some() || self.comic.doc.is_some() {
             let filename = self.filename_display();
-            let dirty = if self.has_unsaved_edits { "• " } else { "" };
+            let dirty = if self.history.has_unsaved_edits { "• " } else { "" };
             let total = self.total_pages();
             let cur = if total > 0 { self.current_page_index + 1 } else { 0 };
             format!("{dirty}{filename} ({cur}/{total}) — MicroPDF")
         } else {
             let filename = self.filename_display();
-            let dirty = if self.has_unsaved_edits { "• " } else { "" };
+            let dirty = if self.history.has_unsaved_edits { "• " } else { "" };
             format!("{dirty}{filename} — MicroPDF")
         };
 

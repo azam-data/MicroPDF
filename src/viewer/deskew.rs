@@ -518,7 +518,7 @@ impl<'a> PdfViewerApp<'a> {
                 ));
             }
             Some(Err(e)) => {
-                let _ = self.undo_stack.pop_back();
+                let _ = self.history.undo_stack.pop_back();
                 self.status_notice = Some(format!("Deskew failed: {e}"));
             }
             None => {}

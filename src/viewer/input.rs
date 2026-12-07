@@ -1573,7 +1573,7 @@ impl<'a> PdfViewerApp<'a> {
             Ok(bw_bytes) => match self.engine.load_pdf_from_bytes_safe(bw_bytes) {
                 Ok(new_doc) => {
                     self.doc = Some(new_doc);
-                    self.bw_pages.insert(page_idx);
+                    self.history.bw_pages.insert(page_idx);
                     self.invalidate_page_caches();
                     self.grid.thumbnail_cache.remove(&page_idx);
                     self.status_notice = Some(format!(
@@ -1620,7 +1620,7 @@ impl<'a> PdfViewerApp<'a> {
                 }
             },
             Err(e) => {
-                let _ = self.undo_stack.pop_back();
+                let _ = self.history.undo_stack.pop_back();
                 self.status_notice = Some(format!("Reset crop failed: {e}"));
                 self.update_title_bar();
             }
@@ -1681,7 +1681,7 @@ impl<'a> PdfViewerApp<'a> {
                 }
             },
             Err(e) => {
-                let _ = self.undo_stack.pop_back();
+                let _ = self.history.undo_stack.pop_back();
                 self.status_notice = Some(format!("Flatten failed: {e}"));
                 self.update_title_bar();
             }
@@ -1708,13 +1708,14 @@ impl<'a> PdfViewerApp<'a> {
                 self.current_page_index = new_total - 1;
             }
             PdfEngine::remap_bookmarks_after_delete(
-                &mut self.bookmarks,
+                &mut self.outline.bookmarks,
                 deleted_idx as usize,
                 new_total as usize,
-                self.skip_pages,
-                self.roman_end,
+                self.outline.skip_pages,
+                self.outline.roman_end,
             );
             let next_bw: HashSet<u16> = self
+                .history
                 .bw_pages
                 .iter()
                 .filter_map(|&p| {
@@ -1727,7 +1728,7 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 })
                 .collect();
-            self.bw_pages = next_bw;
+            self.history.bw_pages = next_bw;
             self.search.matches.clear();
             self.search.current_match = 0;
             self.invalidate_page_caches();
@@ -1736,7 +1737,7 @@ impl<'a> PdfViewerApp<'a> {
             self.update_title_bar();
             self.request_redraw();
         } else {
-            let _ = self.undo_stack.pop_back();
+            let _ = self.history.undo_stack.pop_back();
         }
     }
 
@@ -1753,22 +1754,23 @@ impl<'a> PdfViewerApp<'a> {
         match PdfEngine::insert_blank_pages_in_doc(doc, clamped_idx, count) {
             Ok(inserted_idx) => {
                 PdfEngine::remap_bookmarks_after_insert(
-                    &mut self.bookmarks,
+                    &mut self.outline.bookmarks,
                     clamped_idx as usize,
                     count as usize,
-                    self.skip_pages,
-                    self.roman_end,
+                    self.outline.skip_pages,
+                    self.outline.roman_end,
                 );
                 let next_bw: HashSet<u16> = self
+                    .history
                     .bw_pages
                     .iter()
                     .map(|&p| if p >= clamped_idx { p.saturating_add(count) } else { p })
                     .collect();
-                self.bw_pages = next_bw;
+                self.history.bw_pages = next_bw;
                 self.search.matches.clear();
                 self.search.current_match = 0;
                 self.current_page_index = inserted_idx;
-                self.has_unsaved_edits = true;
+                self.history.has_unsaved_edits = true;
                 self.invalidate_page_caches();
                 self.grid.thumbnail_cache.clear();
                 let plural = if count == 1 { "page" } else { "pages" };
@@ -1782,7 +1784,7 @@ impl<'a> PdfViewerApp<'a> {
                 self.request_redraw();
             }
             Err(e) => {
-                let _ = self.undo_stack.pop_back();
+                let _ = self.history.undo_stack.pop_back();
                 self.status_notice = Some(format!("Insert blank pages failed: {e}"));
                 self.update_title_bar();
                 self.request_redraw();
@@ -3028,11 +3030,11 @@ impl<'a> PdfViewerApp<'a> {
         };
         let serialized = PdfEngine::serialize_doc_with_metadata_and_skip(
             doc,
-            self.skip_pages,
-            self.roman_end,
-            self.skip_pages > 0 || self.roman_end > 0,
-            &self.bookmarks,
-            self.redacted,
+            self.outline.skip_pages,
+            self.outline.roman_end,
+            self.outline.skip_pages > 0 || self.outline.roman_end > 0,
+            &self.outline.bookmarks,
+            self.history.redacted,
         );
         let temp = serialized.and_then(|(bytes, warning)| {
             PdfEngine::write_temp_next_to(&save_path, &bytes).map(|t| (t, warning))
@@ -3081,7 +3083,7 @@ impl<'a> PdfViewerApp<'a> {
             .filter(|&i| {
                 i != self.active_tab
                     && self.tabs[i].doc.is_some()
-                    && !self.tabs[i].has_unsaved_edits
+                    && !self.tabs[i].history.has_unsaved_edits
                     && same_file(&self.tabs[i].file_path, target)
             })
             .collect();
@@ -3103,7 +3105,7 @@ impl<'a> PdfViewerApp<'a> {
         for &i in &other_tabs {
             self.tabs[i].doc = self.engine.load_pdf_safe(target).ok();
             if result.is_ok() {
-                self.tabs[i].last_file_mtime = Self::read_file_mtime(target);
+                self.tabs[i].history.last_file_mtime = Self::read_file_mtime(target);
             }
         }
         if active_holds && result.is_err() {
@@ -3130,19 +3132,20 @@ impl<'a> PdfViewerApp<'a> {
         let saved_mtime = Self::read_file_mtime(&save_path);
         self.record_recent_file(&save_path);
         self.file_path = save_path.clone();
-        self.saved_undo_generation = self.undo_generation;
-        self.has_unsaved_edits = false;
-        self.last_file_mtime = saved_mtime;
+        self.history.saved_undo_generation = self.history.undo_generation;
+        self.history.has_unsaved_edits = false;
+        self.history.last_file_mtime = saved_mtime;
         if self.active_tab < self.tabs.len() {
             self.tabs[self.active_tab].file_path = save_path;
-            self.tabs[self.active_tab].saved_undo_generation = self.saved_undo_generation;
-            self.tabs[self.active_tab].has_unsaved_edits = false;
-            self.tabs[self.active_tab].last_file_mtime = saved_mtime;
+            self.tabs[self.active_tab].history.saved_undo_generation =
+                self.history.saved_undo_generation;
+            self.tabs[self.active_tab].history.has_unsaved_edits = false;
+            self.tabs[self.active_tab].history.last_file_mtime = saved_mtime;
         }
         self.persist_bookmarks();
         self.status_notice = Some(match (reopen_error, warning) {
             (Some(e), _) => format!("Saved PDF, but could not reopen it: {e:#}"),
-            (None, None) if self.redacted => {
+            (None, None) if self.history.redacted => {
                 "Saved PDF (redaction finalized: orphaned objects, /Info & thumbnails removed)".to_string()
             }
             (None, None) => "Saved PDF (sanitized metadata + embedded /PageLabels & /Outlines)".to_string(),
@@ -3247,7 +3250,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     fn export_bookmarks_txt_dialog(&mut self) {
-        if self.bookmarks.is_empty() {
+        if self.outline.bookmarks.is_empty() {
             self.status_notice = Some("No bookmarks to export".to_string());
             self.request_redraw();
             return;
@@ -3359,10 +3362,10 @@ impl<'a> PdfViewerApp<'a> {
             out_path,
             out_name,
             disk_size,
-            skip_pages: self.skip_pages,
-            roman_end: self.roman_end,
-            bookmarks: self.bookmarks.clone(),
-            redacted: self.redacted,
+            skip_pages: self.outline.skip_pages,
+            roman_end: self.outline.roman_end,
+            bookmarks: self.outline.bookmarks.clone(),
+            redacted: self.history.redacted,
         });
 
         if is_done {
@@ -3739,8 +3742,8 @@ impl<'a> PdfViewerApp<'a> {
                 let total = self.total_pages() as usize;
                 if let Some(target_idx) = PdfEngine::resolve_logical_page_str_with_skip(
                     &input,
-                    self.skip_pages,
-                    self.roman_end,
+                    self.outline.skip_pages,
+                    self.outline.roman_end,
                     total,
                 ) {
                     self.push_nav_history();
@@ -3764,8 +3767,8 @@ impl<'a> PdfViewerApp<'a> {
                     self.invalidate_page_caches();
                     let lbl = PdfEngine::format_logical_page_label_with_skip(
                         target_idx,
-                        self.skip_pages,
-                        self.roman_end,
+                        self.outline.skip_pages,
+                        self.outline.roman_end,
                     );
                     self.status_notice = Some(format!(
                         "Jumped to Page {} (Physical {} of {})",
@@ -3817,11 +3820,11 @@ impl<'a> PdfViewerApp<'a> {
                 if let Some(doc) = self.doc.as_mut() {
                     match PdfEngine::apply_page_numbers_to_doc(doc, roman_end) {
                         Ok(()) => {
-                            self.roman_end = roman_end as usize;
+                            self.outline.roman_end = roman_end as usize;
                             PdfEngine::resync_bookmarks_logical_pages_with_skip(
-                                &mut self.bookmarks,
-                                self.skip_pages,
-                                self.roman_end,
+                                &mut self.outline.bookmarks,
+                                self.outline.skip_pages,
+                                self.outline.roman_end,
                                 total,
                             );
                             self.persist_bookmarks();
@@ -3992,10 +3995,11 @@ impl<'a> PdfViewerApp<'a> {
                 let page_idx = self.current_page_index as usize;
                 let logical_page = PdfEngine::format_logical_page_label_with_skip(
                     page_idx,
-                    self.skip_pages,
-                    self.roman_end,
+                    self.outline.skip_pages,
+                    self.outline.roman_end,
                 );
                 let next_serial = (self
+                    .outline
                     .bookmarks
                     .iter()
                     .filter(|b| b.level == 0)
@@ -4003,14 +4007,14 @@ impl<'a> PdfViewerApp<'a> {
                     + 1)
                 .to_string();
                 self.push_metadata_undo_snapshot();
-                self.bookmarks.push(Bookmark {
+                self.outline.bookmarks.push(Bookmark {
                     serial: next_serial,
                     title: title.clone(),
                     logical_page,
                     page_index: page_idx,
                     level: 0,
                 });
-                self.selected_bookmark = Some(self.bookmarks.len() - 1);
+                self.outline.selected_bookmark = Some(self.outline.bookmarks.len() - 1);
                 self.show_bookmarks = true;
                 self.persist_bookmarks();
                 self.invalidate_page_caches();
@@ -4022,9 +4026,9 @@ impl<'a> PdfViewerApp<'a> {
                 title_input,
             } => {
                 let trimmed = title_input.trim();
-                if !trimmed.is_empty() && bookmark_idx < self.bookmarks.len() {
+                if !trimmed.is_empty() && bookmark_idx < self.outline.bookmarks.len() {
                     self.push_metadata_undo_snapshot();
-                    if let Some(bm) = self.bookmarks.get_mut(bookmark_idx) {
+                    if let Some(bm) = self.outline.bookmarks.get_mut(bookmark_idx) {
                         bm.title = trimmed.to_string();
                         self.persist_bookmarks();
                         self.status_notice = Some("Updated bookmark title (press S to save)".to_string());
@@ -4139,7 +4143,7 @@ impl<'a> PdfViewerApp<'a> {
                     self.engine,
                     doc,
                     &req,
-                    self.redacted,
+                    self.history.redacted,
                     &self.lp_program,
                     &std::env::temp_dir(),
                 ) {
@@ -4167,7 +4171,7 @@ impl<'a> PdfViewerApp<'a> {
                         match PdfEngine::add_sticky_note(doc, page_idx, pdf_x, pdf_y, &note, color)
                         {
                             Ok(()) => {
-                                self.has_unsaved_edits = true;
+                                self.history.has_unsaved_edits = true;
                                 self.invalidate_page_caches();
                                 self.grid.thumbnail_cache.remove(&page_idx);
                                 self.status_notice = Some(format!(
@@ -4176,7 +4180,7 @@ impl<'a> PdfViewerApp<'a> {
                                 ));
                             }
                             Err(e) => {
-                                let _ = self.undo_stack.pop_back();
+                                let _ = self.history.undo_stack.pop_back();
                                 self.status_notice = Some(format!("Sticky note error: {e}"));
                             }
                         }
@@ -4224,7 +4228,7 @@ impl<'a> PdfViewerApp<'a> {
                             doc, page_idx, pdf_x, pdf_y, &text, 12.0, color,
                         ) {
                             Ok(()) => {
-                                self.has_unsaved_edits = true;
+                                self.history.has_unsaved_edits = true;
                                 self.invalidate_page_caches();
                                 self.grid.thumbnail_cache.remove(&page_idx);
                                 self.status_notice = Some(format!(
@@ -4233,7 +4237,7 @@ impl<'a> PdfViewerApp<'a> {
                                 ));
                             }
                             Err(e) => {
-                                let _ = self.undo_stack.pop_back();
+                                let _ = self.history.undo_stack.pop_back();
                                 self.status_notice = Some(format!("Text box error: {e}"));
                             }
                         }
@@ -4263,7 +4267,7 @@ impl<'a> PdfViewerApp<'a> {
                                 ));
                             }
                             Err(e) => {
-                                let _ = self.undo_stack.pop_back();
+                                let _ = self.history.undo_stack.pop_back();
                                 self.status_notice = Some(format!("Edit annotation error: {e}"));
                             }
                         }
@@ -4288,7 +4292,7 @@ impl<'a> PdfViewerApp<'a> {
                             ));
                         }
                         Err(e) => {
-                            let _ = self.undo_stack.pop_back();
+                            let _ = self.history.undo_stack.pop_back();
                             self.status_notice = Some(format!("Form field update failed: {e}"));
                         }
                     }
@@ -5692,14 +5696,14 @@ impl<'a> PdfViewerApp<'a> {
                     self.delete_current_page();
                 } else if self.show_bookmarks {
                     // If Bookmark Sidebar is open and a bookmark is selected, Delete removes it
-                    if let Some(sel) = self.selected_bookmark {
-                        if sel < self.bookmarks.len() {
-                            let removed = self.bookmarks.remove(sel);
-                            self.has_unsaved_edits = true;
-                            if self.bookmarks.is_empty() {
-                                self.selected_bookmark = None;
-                            } else if sel >= self.bookmarks.len() {
-                                self.selected_bookmark = Some(self.bookmarks.len() - 1);
+                    if let Some(sel) = self.outline.selected_bookmark {
+                        if sel < self.outline.bookmarks.len() {
+                            let removed = self.outline.bookmarks.remove(sel);
+                            self.history.has_unsaved_edits = true;
+                            if self.outline.bookmarks.is_empty() {
+                                self.outline.selected_bookmark = None;
+                            } else if sel >= self.outline.bookmarks.len() {
+                                self.outline.selected_bookmark = Some(self.outline.bookmarks.len() - 1);
                             }
                             self.persist_bookmarks();
                             self.status_notice =
@@ -5966,8 +5970,8 @@ impl<'a> PdfViewerApp<'a> {
                     self.update_title_bar();
                     self.request_redraw();
                 } else if s.eq_ignore_ascii_case("e") && self.show_bookmarks {
-                    if let Some(sel) = self.selected_bookmark {
-                        if let Some(bm) = self.bookmarks.get(sel) {
+                    if let Some(sel) = self.outline.selected_bookmark {
+                        if let Some(bm) = self.outline.bookmarks.get(sel) {
                             self.input_mode = InputMode::EditBookmark {
                                 bookmark_idx: sel,
                                 title_input: bm.title.clone(),

@@ -273,7 +273,7 @@ impl<'a> PdfViewerApp<'a> {
             let is_multi_selected = self.grid.selected_thumbs.contains(&idx);
             let is_selected = is_current || is_multi_selected;
             let is_hovered = self.grid.hovered_thumb == Some(idx);
-            let is_bw = self.bw_pages.contains(&idx);
+            let is_bw = self.history.bw_pages.contains(&idx);
 
             // Soft drop shadow behind page card (clipped to content region)
             if ty >= top_bars_h as i32 && (ty + th as i32) < bottom_limit as i32 {
@@ -405,11 +405,11 @@ impl<'a> PdfViewerApp<'a> {
             }
 
             // Crisp proportional page number centered below card
-            let label = if self.roman_end > 0 || self.skip_pages > 0 {
+            let label = if self.outline.roman_end > 0 || self.outline.skip_pages > 0 {
                 let logical = PdfEngine::format_logical_page_label_with_skip(
                     idx as usize,
-                    self.skip_pages,
-                    self.roman_end,
+                    self.outline.skip_pages,
+                    self.outline.roman_end,
                 );
                 format!("{} ({})", logical, idx + 1)
             } else {
@@ -1033,7 +1033,7 @@ impl<'a> PdfViewerApp<'a> {
             match self.engine.convert_page_to_bw(&bytes, p_idx) {
                 Ok(next) => {
                     bytes = next;
-                    self.bw_pages.insert(p_idx);
+                    self.history.bw_pages.insert(p_idx);
                     converted += 1;
                 }
                 Err(e) => {
@@ -1089,18 +1089,18 @@ impl<'a> PdfViewerApp<'a> {
         for &p_idx in unique.iter().rev() {
             let cur_total = self.total_pages() as usize;
             PdfEngine::remap_bookmarks_after_delete(
-                &mut self.bookmarks,
+                &mut self.outline.bookmarks,
                 p_idx as usize,
-                self.skip_pages,
-                self.roman_end,
+                self.outline.skip_pages,
+                self.outline.roman_end,
                 cur_total,
             );
-            let old_bw = std::mem::take(&mut self.bw_pages);
+            let old_bw = std::mem::take(&mut self.history.bw_pages);
             for b in old_bw {
                 if b < p_idx {
-                    self.bw_pages.insert(b);
+                    self.history.bw_pages.insert(b);
                 } else if b > p_idx {
-                    self.bw_pages.insert(b - 1);
+                    self.history.bw_pages.insert(b - 1);
                 }
             }
         }

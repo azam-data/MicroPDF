@@ -1060,7 +1060,7 @@ impl<'a> PdfViewerApp<'a> {
                 };
                 match res {
                     Ok(()) => {
-                        self.has_unsaved_edits = true;
+                        self.history.has_unsaved_edits = true;
                         self.invalidate_page_caches();
                         self.grid.thumbnail_cache.clear();
                         let what = match hit {
@@ -1077,7 +1077,7 @@ impl<'a> PdfViewerApp<'a> {
                         self.update_title_bar();
                     }
                     Err(e) => {
-                        let _ = self.undo_stack.pop_back();
+                        let _ = self.history.undo_stack.pop_back();
                         if let Some(m) = self.header_footer_modal.as_mut() {
                             m.status_msg = Some((format!("Clear failed: {e}"), true));
                         }
@@ -1136,7 +1136,7 @@ impl<'a> PdfViewerApp<'a> {
         match res {
             Ok(()) => {
                 self.last_hf_profile = profile;
-                self.has_unsaved_edits = true;
+                self.history.has_unsaved_edits = true;
                 self.header_footer_modal = None;
                 self.invalidate_page_caches();
                 self.grid.thumbnail_cache.clear();
@@ -1147,7 +1147,7 @@ impl<'a> PdfViewerApp<'a> {
                 self.update_title_bar();
             }
             Err(e) => {
-                let _ = self.undo_stack.pop_back();
+                let _ = self.history.undo_stack.pop_back();
                 if let Some(m) = self.header_footer_modal.as_mut() {
                     m.status_msg = Some((format!("Failed: {e}"), true));
                 }
@@ -1182,8 +1182,8 @@ impl<'a> PdfViewerApp<'a> {
         self.input_mode = InputMode::Normal;
         self.page_number_modal = Some(PageNumberModalState::new(
             self.current_page_index,
-            self.roman_end,
-            self.skip_pages,
+            self.outline.roman_end,
+            self.outline.skip_pages,
         ));
         self.request_redraw();
     }
@@ -1740,7 +1740,7 @@ impl<'a> PdfViewerApp<'a> {
                 };
                 match res {
                     Ok(()) => {
-                        self.has_unsaved_edits = true;
+                        self.history.has_unsaved_edits = true;
                         self.invalidate_page_caches();
                         self.grid.thumbnail_cache.clear();
                         if let Some(m) = self.page_number_modal.as_mut() {
@@ -1751,7 +1751,7 @@ impl<'a> PdfViewerApp<'a> {
                         self.update_title_bar();
                     }
                     Err(e) => {
-                        let _ = self.undo_stack.pop_back();
+                        let _ = self.history.undo_stack.pop_back();
                         if let Some(m) = self.page_number_modal.as_mut() {
                             m.status_msg = Some((format!("Clear failed: {e}"), true));
                         }
@@ -1778,16 +1778,16 @@ impl<'a> PdfViewerApp<'a> {
         };
         match res {
             Ok(()) => {
-                self.roman_end = cfg.roman_end as usize;
-                self.skip_pages = cfg.skip_pages as usize;
+                self.outline.roman_end = cfg.roman_end as usize;
+                self.outline.skip_pages = cfg.skip_pages as usize;
                 let total_p = self.total_pages() as usize;
                 PdfEngine::resync_bookmarks_logical_pages_with_skip(
-                    &mut self.bookmarks,
-                    self.skip_pages,
-                    self.roman_end,
+                    &mut self.outline.bookmarks,
+                    self.outline.skip_pages,
+                    self.outline.roman_end,
                     total_p,
                 );
-                self.has_unsaved_edits = true;
+                self.history.has_unsaved_edits = true;
                 self.page_number_modal = None;
                 self.invalidate_page_caches();
                 self.grid.thumbnail_cache.clear();
@@ -1799,7 +1799,7 @@ impl<'a> PdfViewerApp<'a> {
                 self.update_title_bar();
             }
             Err(e) => {
-                let _ = self.undo_stack.pop_back();
+                let _ = self.history.undo_stack.pop_back();
                 if let Some(m) = self.page_number_modal.as_mut() {
                     m.status_msg = Some((format!("Page Numbering failed: {e}"), true));
                 }

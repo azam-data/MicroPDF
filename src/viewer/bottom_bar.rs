@@ -146,11 +146,11 @@ impl<'a> PdfViewerApp<'a> {
                         format!("{}/{total}", l_idx + 1)
                     }
                 }
-            } else if self.roman_end > 0 || self.skip_pages > 0 {
+            } else if self.outline.roman_end > 0 || self.outline.skip_pages > 0 {
                 let logical = crate::engine::PdfEngine::format_logical_page_label_with_skip(
                     self.current_page_index as usize,
-                    self.skip_pages,
-                    self.roman_end,
+                    self.outline.skip_pages,
+                    self.outline.roman_end,
                 );
                 format!("{logical} ({phys}/{total})")
             } else {
@@ -516,7 +516,7 @@ impl<'a> PdfViewerApp<'a> {
                 ("Drop a document or press O".to_string(), theme.text_secondary, false)
             } else {
                 let mut fname = self.filename_display();
-                if self.has_unsaved_edits {
+                if self.history.has_unsaved_edits {
                     fname.push_str(" •");
                 }
                 (fname, theme.text_secondary, false)

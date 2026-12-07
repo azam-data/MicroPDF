@@ -1047,7 +1047,7 @@ impl<'a> PdfViewerApp<'a> {
             }
             if let Some(err) = insert_err {
                 // Roll back any partially inserted pages from the popped undo snapshot.
-                if let Some(snap) = self.undo_stack.pop_back() {
+                if let Some(snap) = self.history.undo_stack.pop_back() {
                     if let Some(prev_bytes) = snap.pdf_bytes {
                         if let Ok(restored) = self.engine.load_pdf_from_bytes_safe(prev_bytes) {
                             self.doc = Some(restored);
@@ -1055,25 +1055,26 @@ impl<'a> PdfViewerApp<'a> {
                             self.grid.thumbnail_cache.clear();
                         }
                     }
-                    self.undo_generation = snap.generation;
-                    self.has_unsaved_edits = self.undo_generation != self.saved_undo_generation;
+                    self.history.undo_generation = snap.generation;
+                    self.history.has_unsaved_edits = self.history.undo_generation != self.history.saved_undo_generation;
                 }
                 self.status_notice = Some(format!("Insert PDF failed (rolled back): {err}"));
             } else {
-                self.has_unsaved_edits = true;
+                self.history.has_unsaved_edits = true;
                 crate::engine::PdfEngine::remap_bookmarks_after_insert(
-                    &mut self.bookmarks,
+                    &mut self.outline.bookmarks,
                     base_idx as usize,
                     total_inserted as usize,
-                    self.skip_pages,
-                    self.roman_end,
+                    self.outline.skip_pages,
+                    self.outline.roman_end,
                 );
                 let shifted_bw: std::collections::HashSet<u16> = self
+                    .history
                     .bw_pages
                     .iter()
                     .map(|&p| if p >= base_idx { p.saturating_add(total_inserted) } else { p })
                     .collect();
-                self.bw_pages = shifted_bw;
+                self.history.bw_pages = shifted_bw;
                 self.search.matches.clear();
                 self.search.current_match = 0;
                 self.current_page_index = base_idx.min(self.total_pages().saturating_sub(1));
@@ -1095,7 +1096,7 @@ impl<'a> PdfViewerApp<'a> {
                 let virtual_path = first_dir.join("Combined.pdf");
                 match self.open_bytes_in_new_tab(combined_bytes, virtual_path) {
                     Ok(()) => {
-                        self.has_unsaved_edits = true;
+                        self.history.has_unsaved_edits = true;
                         self.status_notice = Some(format!(
                             "Combined {file_count} PDF(s) ({total_pages} pages) — use Save As (Ctrl+Shift+S) to save"
                         ));
