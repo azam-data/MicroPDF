@@ -7420,6 +7420,8 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                     if new_hover.is_none() && (position.y as i32) < menu_bar_h as i32 {
                         if let Some(wc) = self.hit_test_window_control(position.x, position.y, win_w, menu_bar_h, sf) {
                             new_hover = Some(UiHit::WindowControl(wc));
+                        } else if self.hit_test_app_logo(position.x, position.y, menu_bar_h, sf) {
+                            new_hover = Some(UiHit::AppLogo);
                         } else if let Some(cat) = self.hit_test_menu_bar_header(position.x, position.y, menu_bar_h, sf) {
                             new_hover = Some(UiHit::MenuHeader(cat));
                         } else {
@@ -8589,6 +8591,22 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                                     }
                                 }
                             }
+                            return;
+                        }
+                        if self.hit_test_app_logo(
+                            self.cursor_pos.0,
+                            self.cursor_pos.1,
+                            menu_bar_h,
+                            scale_factor,
+                        ) {
+                            self.open_menu = None;
+                            self.showing_today_tab = false;
+                            self.showing_landing_tab = true;
+                            if self.should_show_quran_landing() {
+                                self.ensure_quran_loaded();
+                            }
+                            self.update_title_bar();
+                            self.request_redraw();
                             return;
                         }
                         if let Some(cat) = self.hit_test_menu_bar_header(

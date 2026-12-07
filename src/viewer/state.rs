@@ -1025,6 +1025,7 @@ pub(super) enum WindowControlAction {
 /// Unified hovered UI widget identifier so `CursorMoved` only redraws when hover actually changes.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum UiHit {
+    AppLogo,
     MenuHeader(MenuCategory),
     MenuItem(usize),
     Toolbar(ToolbarAction),
@@ -4515,20 +4516,35 @@ impl<'a> PdfViewerApp<'a> {
         !cfg!(target_os = "macos") && !self.is_fullscreen && !self.is_presentation
     }
 
+    /// Returns `(x, y, size)` for the clickable MicroPDF app logo on the unified top bar.
+    pub(super) fn app_logo_rect_px(&self, menu_bar_h: u32, scale_factor: f64) -> Option<(i32, i32, u32)> {
+        if self.is_fullscreen || self.is_presentation || menu_bar_h == 0 {
+            return None;
+        }
+        let s = scale_factor as f32;
+        let sz = (20.0 * s).round().clamp(16.0, (menu_bar_h.saturating_sub(6) as f32).max(16.0)) as u32;
+        let y = ((menu_bar_h.saturating_sub(sz)) / 2) as i32;
+        #[cfg(target_os = "macos")]
+        let x = (74.0 * s).round() as i32;
+        #[cfg(not(target_os = "macos"))]
+        let x = (7.0 * s).round() as i32;
+        Some((x, y, sz))
+    }
+
     /// Left horizontal inset on the unified Title + Menu + Toolbar bar:
-    /// - macOS: clears native traffic-light window buttons (~76px logical).
-    /// - Windows/Linux: reserves space for the mini MicroPDF app emblem (~30px logical).
+    /// - macOS: clears native traffic lights + clickable MicroPDF logo (~100px logical).
+    /// - Windows/Linux: clears clickable MicroPDF logo (~32px logical).
     pub(super) fn menu_bar_left_inset_px(&self, scale_factor: f64) -> i32 {
         if self.is_fullscreen || self.is_presentation {
             return 0;
         }
         #[cfg(target_os = "macos")]
         {
-            (76.0 * scale_factor).round() as i32
+            (100.0 * scale_factor).round() as i32
         }
         #[cfg(not(target_os = "macos"))]
         {
-            (30.0 * scale_factor).round() as i32
+            (32.0 * scale_factor).round() as i32
         }
     }
 

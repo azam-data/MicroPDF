@@ -5014,9 +5014,12 @@ By probing image headers during layout and decoding visible figures into a bound
         let mb_h = app.menu_bar_height_px(1.0);
         assert_eq!(mb_h, super::state::MENU_BAR_HEIGHT_LOGICAL);
 
-        // File menu clears the left inset (MicroPDF emblem on Win/Linux, traffic lights on macOS)
+        // Clickable MicroPDF app logo sits in the left inset and clears the File menu
+        let (lx, ly, lsz) = app.app_logo_rect_px(mb_h, 1.0).expect("app logo rect");
+        assert!(app.hit_test_app_logo((lx + (lsz / 2) as i32) as f64, (ly + (lsz / 2) as i32) as f64, mb_h, 1.0));
         let (file_x0, _) = app.menu_header_x_range(super::state::MenuCategory::File, 1.0);
         assert!(file_x0 >= app.menu_bar_left_inset_px(1.0));
+        assert!(file_x0 > lx + lsz as i32);
 
         // Toolbar right-side widgets never overlap right-aligned window controls
         let tb_x = app.toolbar_start_x(1.0);

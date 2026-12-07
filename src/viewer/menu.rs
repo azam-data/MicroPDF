@@ -63,6 +63,88 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    /// Hit-tests the clickable MicroPDF app logo on the unified top bar.
+    pub(super) fn hit_test_app_logo(
+        &self,
+        mx: f64,
+        my: f64,
+        menu_bar_h: u32,
+        sf: f64,
+    ) -> bool {
+        let Some((x, y, sz)) = self.app_logo_rect_px(menu_bar_h, sf) else {
+            return false;
+        };
+        let pad = (3.0 * sf).round() as i32;
+        let ix = mx as i32;
+        let iy = my as i32;
+        ix >= x - pad && ix < x + sz as i32 + pad && iy >= y - pad && iy < y + sz as i32 + pad
+    }
+
+    /// Draws the real supersampled MicroPDF application logo on the unified top bar
+    /// (clickable to return to the Landing Page).
+    fn draw_app_logo(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        menu_bar_h: u32,
+        scale_factor: f64,
+    ) {
+        let Some((x, y, sz)) = self.app_logo_rect_px(menu_bar_h, scale_factor) else {
+            return;
+        };
+        let theme = self.ui_theme();
+        let s = scale_factor as f32;
+        if self.hovered_widget == Some(UiHit::AppLogo) {
+            let pad = (3.0 * s).round() as i32;
+            fill_rounded_rect(
+                buffer,
+                buf_w,
+                buf_h,
+                x - pad,
+                y - pad,
+                sz + (pad * 2) as u32,
+                sz + (pad * 2) as u32,
+                (5.0 * s).clamp(3.0, 8.0),
+                theme.hover_bg,
+            );
+        }
+
+        static LOGO_CACHE: std::sync::OnceLock<std::sync::Mutex<(u32, Vec<u8>)>> =
+            std::sync::OnceLock::new();
+        let cache = LOGO_CACHE.get_or_init(|| std::sync::Mutex::new((0, Vec::new())));
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.0 != sz || guard.1.len() != (sz * sz * 4) as usize {
+            guard.1 = crate::app_icon::render_app_icon_rgba(sz);
+            guard.0 = sz;
+        }
+        let rgba = &guard.1;
+        for dy in 0..sz {
+            let py = y + dy as i32;
+            if py < 0 || py >= buf_h as i32 {
+                continue;
+            }
+            let row_off = (py as usize) * (buf_w as usize);
+            let src_row = (dy as usize) * (sz as usize) * 4;
+            for dx in 0..sz {
+                let px = x + dx as i32;
+                if px < 0 || px >= buf_w as i32 {
+                    continue;
+                }
+                let si = src_row + (dx as usize) * 4;
+                let a = rgba[si + 3] as u32;
+                if a == 0 {
+                    continue;
+                }
+                let fg = ((rgba[si] as u32) << 16)
+                    | ((rgba[si + 1] as u32) << 8)
+                    | (rgba[si + 2] as u32);
+                let dst = &mut buffer[row_off + px as usize];
+                *dst = if a >= 255 { fg } else { blend_pixel(*dst, fg, a) };
+            }
+        }
+    }
+
     fn draw_window_controls(
         &self,
         buffer: &mut [u32],
@@ -76,28 +158,6 @@ impl<'a> PdfViewerApp<'a> {
         }
         let theme = self.ui_theme();
         let s = scale_factor as f32;
-
-        // Left: compact crisp MicroPDF brand emblem
-        let badge_sz = (18.0 * s).round().clamp(14.0, (menu_bar_h.saturating_sub(8) as f32).max(14.0)) as u32;
-        let badge_x = (8.0 * s).round() as i32;
-        let badge_y = ((menu_bar_h.saturating_sub(badge_sz)) / 2) as i32;
-        let badge_rad = (4.0 * s).clamp(2.5, 6.0);
-        fill_rounded_rect(buffer, buf_w, buf_h, badge_x, badge_y, badge_sz, badge_sz, badge_rad, 0x00DC_2626);
-        let m_sz = (badge_sz as f32 * 0.62).clamp(9.5, 16.0);
-        let mw = measure_text("M", m_sz, true);
-        draw_text_vcenter(
-            buffer,
-            buf_w,
-            buf_h,
-            badge_x + ((badge_sz as f32 - mw) * 0.5).round() as i32,
-            badge_y,
-            badge_sz,
-            badge_x + badge_sz as i32,
-            "M",
-            m_sz,
-            0x00FF_FFFF,
-            true,
-        );
 
         // Right: subtle vertical separator + Minimize / Maximize-Restore / Close buttons
         let btn_w = (38.0 * scale_factor).round() as i32;
@@ -268,7 +328,8 @@ impl<'a> PdfViewerApp<'a> {
         let tb_x = self.toolbar_start_x(scale_factor);
         self.draw_inline_toolbar(buffer, buf_w, buf_h, tb_x, menu_bar_h, scale_factor);
 
-        // Unified Title Bar brand emblem (left) + Window Controls (right) on Windows/Linux
+        // Clickable MicroPDF logo (left) + Window Controls (right on Windows/Linux)
+        self.draw_app_logo(buffer, buf_w, buf_h, menu_bar_h, scale_factor);
         self.draw_window_controls(buffer, buf_w, buf_h, menu_bar_h, scale_factor);
     }
 
