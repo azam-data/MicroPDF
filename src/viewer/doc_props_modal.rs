@@ -112,9 +112,9 @@ impl<'a> PdfViewerApp<'a> {
         };
         for idx in check_indices {
             let is_dirty = if idx == self.active_tab {
-                self.has_unsaved_edits
+                self.history.has_unsaved_edits
             } else {
-                self.tabs[idx].has_unsaved_edits
+                self.tabs[idx].history.has_unsaved_edits
             };
             if is_dirty {
                 let path = if idx == self.active_tab {
@@ -361,7 +361,7 @@ impl<'a> PdfViewerApp<'a> {
                     }
                     let ok = if self.is_markdown_tab() {
                         self.save_active_markdown();
-                        !self.has_unsaved_edits
+                        !self.history.has_unsaved_edits
                     } else {
                         let target = self.file_path.clone();
                         if target.as_os_str().is_empty() || !target.exists() {

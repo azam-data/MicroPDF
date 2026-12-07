@@ -1031,7 +1031,7 @@ impl<'a> PdfViewerApp<'a> {
         match res {
             Ok(()) => {
                 self.watermark_modal = None;
-                self.has_unsaved_edits = true;
+                self.history.has_unsaved_edits = true;
                 self.invalidate_page_caches();
                 self.grid.thumbnail_cache.clear();
                 self.status_notice = Some(format!(

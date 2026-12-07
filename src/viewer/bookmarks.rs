@@ -67,7 +67,7 @@ impl<'a> PdfViewerApp<'a> {
         let body_sz = (11.5 * s).clamp(10.0, 24.0);
         let sub_sz = (10.0 * s).clamp(8.5, 20.0);
         draw_text(buffer, buf_w, buf_h, panel_x + pad, top_y + (9.0 * s).round() as i32, "Bookmarks", title_sz, theme.text_primary, true);
-        let count_lbl = format!("({})", self.bookmarks.len());
+        let count_lbl = format!("({})", self.outline.bookmarks.len());
         let cw = measure_text(&count_lbl, sub_sz, false).ceil() as i32;
         draw_text(buffer, buf_w, buf_h, panel_r - pad - cw - 2, top_y + (10.0 * s).round() as i32, &count_lbl, sub_sz, theme.text_muted, false);
 
@@ -105,7 +105,7 @@ impl<'a> PdfViewerApp<'a> {
 
         // Row 2 buttons: `↑ Up` | `↓ Down` | `← Out` | `→ In`
         let row2_y = row1_y + btn_h as i32 + (6.0 * s).round() as i32;
-        let has_sel = self.selected_bookmark.is_some_and(|i| i < self.bookmarks.len());
+        let has_sel = self.outline.selected_bookmark.is_some_and(|i| i < self.outline.bookmarks.len());
         let row2_btns = [
             ("↑ Up", UiHit::SidebarMoveUp),
             ("↓ Down", UiHit::SidebarMoveDown),
@@ -128,7 +128,7 @@ impl<'a> PdfViewerApp<'a> {
             draw_text_vcenter(buffer, buf_w, buf_h, bx + ((bw as f32 - tw) * 0.5).round().max(2.0) as i32, row2_y, btn_h, bx + bw as i32 - 2, lbl, sub_sz, fg, false);
         }
 
-        if self.bookmarks.is_empty() {
+        if self.outline.bookmarks.is_empty() {
             let empty_y = top_y + header_h as i32 + (18.0 * s).round() as i32;
             draw_text(buffer, buf_w, buf_h, panel_x + pad + 2, empty_y, "No bookmarks yet.", body_sz, theme.text_muted, false);
             draw_text(buffer, buf_w, buf_h, panel_x + pad + 2, empty_y + (20.0 * s).round() as i32, "Click + Add (A), Import,", sub_sz, theme.text_muted, false);
@@ -140,10 +140,11 @@ impl<'a> PdfViewerApp<'a> {
         let ic_sz = (11.0 * s).round() as u32;
 
         for (vis_i, (bm_idx, bm)) in self
+            .outline
             .bookmarks
             .iter()
             .enumerate()
-            .skip(self.bookmark_scroll_y)
+            .skip(self.outline.bookmark_scroll_y)
             .enumerate()
         {
             let ry = top_y + header_h as i32 + (vis_i as i32) * (row_h as i32);
@@ -151,7 +152,7 @@ impl<'a> PdfViewerApp<'a> {
                 break;
             }
 
-            let is_selected = self.selected_bookmark == Some(bm_idx);
+            let is_selected = self.outline.selected_bookmark == Some(bm_idx);
             let is_current_page = bm.page_index == (self.current_page_index as usize);
             let is_hovered = matches!(
                 self.hovered_widget,
@@ -290,8 +291,8 @@ impl<'a> PdfViewerApp<'a> {
             return None;
         }
         let vis_row = ((rel_y - header_h) / row_h) as usize;
-        let bm_idx = self.bookmark_scroll_y + vis_row;
-        if bm_idx < self.bookmarks.len() {
+        let bm_idx = self.outline.bookmark_scroll_y + vis_row;
+        if bm_idx < self.outline.bookmarks.len() {
             let del_x = panel_w as i32 - (28.0 * s).round() as i32;
             let on_delete = ix >= del_x;
             Some(SidebarHit::BookmarkRow {
@@ -310,10 +311,10 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn move_selected_bookmark(&mut self, delta: i32) {
-        let Some(idx) = self.selected_bookmark else {
+        let Some(idx) = self.outline.selected_bookmark else {
             return;
         };
-        if idx >= self.bookmarks.len() {
+        if idx >= self.outline.bookmarks.len() {
             return;
         }
         let target = if delta < 0 {
@@ -322,17 +323,17 @@ impl<'a> PdfViewerApp<'a> {
             }
             idx - 1
         } else {
-            if idx + 1 >= self.bookmarks.len() {
+            if idx + 1 >= self.outline.bookmarks.len() {
                 return;
             }
             idx + 1
         };
         self.push_metadata_undo_snapshot();
-        self.bookmarks.swap(idx, target);
-        self.selected_bookmark = Some(target);
+        self.outline.bookmarks.swap(idx, target);
+        self.outline.selected_bookmark = Some(target);
         self.status_notice = Some(format!(
             "Moved bookmark '{}' {} (Ctrl+Z to undo)",
-            self.bookmarks[target].title,
+            self.outline.bookmarks[target].title,
             if delta < 0 { "up" } else { "down" }
         ));
         self.update_title_bar();
@@ -340,13 +341,13 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn adjust_selected_bookmark_level(&mut self, delta: i8) {
-        let Some(idx) = self.selected_bookmark else {
+        let Some(idx) = self.outline.selected_bookmark else {
             return;
         };
-        if idx >= self.bookmarks.len() {
+        if idx >= self.outline.bookmarks.len() {
             return;
         }
-        let old_lvl = self.bookmarks[idx].level;
+        let old_lvl = self.outline.bookmarks[idx].level;
         let new_lvl = if delta > 0 {
             (old_lvl + 1).min(1)
         } else {
@@ -356,11 +357,11 @@ impl<'a> PdfViewerApp<'a> {
             return;
         }
         self.push_metadata_undo_snapshot();
-        self.bookmarks[idx].level = new_lvl;
+        self.outline.bookmarks[idx].level = new_lvl;
         self.status_notice = Some(format!(
             "{} '{}' (Ctrl+Z to undo)",
             if new_lvl > old_lvl { "Indented" } else { "Outdented" },
-            self.bookmarks[idx].title
+            self.outline.bookmarks[idx].title
         ));
         self.update_title_bar();
         self.request_redraw();
@@ -399,8 +400,8 @@ impl<'a> PdfViewerApp<'a> {
             };
             let logical_page = PdfEngine::format_logical_page_label_with_skip(
                 page_idx,
-                self.skip_pages,
-                self.roman_end,
+                self.outline.skip_pages,
+                self.outline.roman_end,
             );
             generated.push(Bookmark {
                 serial,
@@ -411,9 +412,9 @@ impl<'a> PdfViewerApp<'a> {
             });
         }
         let count = generated.len();
-        self.bookmarks = generated;
-        self.selected_bookmark = Some(0);
-        self.bookmark_scroll_y = 0;
+        self.outline.bookmarks = generated;
+        self.outline.selected_bookmark = Some(0);
+        self.outline.bookmark_scroll_y = 0;
         self.show_bookmarks = true;
         self.status_notice = Some(format!(
             "Auto-detected {count} heading bookmark(s)! (Ctrl+Z to undo, S to save)"
@@ -423,7 +424,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn export_bookmarks_to_path(&mut self, txt_path: &Path) {
-        let content = PdfEngine::format_bookmarks_as_txt(&self.bookmarks);
+        let content = PdfEngine::format_bookmarks_as_txt(&self.outline.bookmarks);
         match std::fs::write(txt_path, content.as_bytes()) {
             Ok(()) => {
                 let fname = txt_path
@@ -432,7 +433,7 @@ impl<'a> PdfViewerApp<'a> {
                     .unwrap_or("bookmarks.txt");
                 self.status_notice = Some(format!(
                     "Exported {} bookmark(s) to '{fname}'",
-                    self.bookmarks.len()
+                    self.outline.bookmarks.len()
                 ));
             }
             Err(e) => {
@@ -449,19 +450,19 @@ impl<'a> PdfViewerApp<'a> {
                 let total = self.total_pages() as usize;
                 let parsed = PdfEngine::parse_bookmarks_txt_with_skip(
                     &content,
-                    self.skip_pages,
-                    self.roman_end,
+                    self.outline.skip_pages,
+                    self.outline.roman_end,
                     total,
                 );
                 let count = parsed.len();
                 self.push_metadata_undo_snapshot();
-                self.bookmarks = parsed;
-                self.selected_bookmark = if self.bookmarks.is_empty() {
+                self.outline.bookmarks = parsed;
+                self.outline.selected_bookmark = if self.outline.bookmarks.is_empty() {
                     None
                 } else {
                     Some(0)
                 };
-                self.bookmark_scroll_y = 0;
+                self.outline.bookmark_scroll_y = 0;
                 self.show_bookmarks = true;
                 self.invalidate_page_caches();
                 self.persist_bookmarks();
