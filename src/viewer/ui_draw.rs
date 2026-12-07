@@ -898,16 +898,12 @@ pub fn blend_pixel(dst: u32, color: u32, alpha: u32) -> u32 {
         return color;
     }
     let inv = 255 - alpha;
-    let sr = (color >> 16) & 0xFF;
-    let sg = (color >> 8) & 0xFF;
-    let sb = color & 0xFF;
-    let dr = (dst >> 16) & 0xFF;
-    let dg = (dst >> 8) & 0xFF;
-    let db = dst & 0xFF;
-    let r = (sr * alpha + dr * inv + 127) / 255;
-    let g = (sg * alpha + dg * inv + 127) / 255;
-    let b = (sb * alpha + db * inv + 127) / 255;
-    (r << 16) | (g << 8) | b
+    // Bit-exact SWAR division by 255 for packed R+B and G channels (zero hardware divisions).
+    let rb = (color & 0x00FF_00FF) * alpha + (dst & 0x00FF_00FF) * inv + 0x0080_0080;
+    let rb = ((rb + ((rb >> 8) & 0x00FF_00FF)) >> 8) & 0x00FF_00FF;
+    let g = (color & 0x0000_FF00) * alpha + (dst & 0x0000_FF00) * inv + 0x0000_8000;
+    let g = ((g + (g >> 8)) >> 8) & 0x0000_FF00;
+    rb | g
 }
 
 #[inline]
@@ -1082,24 +1078,22 @@ pub fn stroke_rounded_rect(
 
     // Antialiased 4 corner arcs
     let corners = [
-        (left + r, top + r, x0.max(rx), (rx + r_ceil).min(x1), y0.max(ry), (ry + r_ceil).min(y1)),
-        (right - r, top + r, (rx + rw as i32 - r_ceil).max(x0), x1, y0.max(ry), (ry + r_ceil).min(y1)),
-        (left + r, bottom - r, x0.max(rx), (rx + r_ceil).min(x1), (ry + rh as i32 - r_ceil).max(y0), y1),
-        (right - r, bottom - r, (rx + rw as i32 - r_ceil).max(x0), x1, (ry + rh as i32 - r_ceil).max(y0), y1),
+        (left + r, top + r, -1.0f32, -1.0f32, x0.max(rx), (rx + r_ceil).min(x1), y0.max(ry), (ry + r_ceil).min(y1)),
+        (right - r, top + r, 1.0f32, -1.0f32, (rx + rw as i32 - r_ceil).max(x0), x1, y0.max(ry), (ry + r_ceil).min(y1)),
+        (left + r, bottom - r, -1.0f32, 1.0f32, x0.max(rx), (rx + r_ceil).min(x1), (ry + rh as i32 - r_ceil).max(y0), y1),
+        (right - r, bottom - r, 1.0f32, 1.0f32, (rx + rw as i32 - r_ceil).max(x0), x1, (ry + rh as i32 - r_ceil).max(y0), y1),
     ];
-    for (cx, cy, cx0, cx1, cy0, cy1) in corners {
+    for (cx, cy, sx, sy, cx0, cx1, cy0, cy1) in corners {
         for y in cy0..cy1 {
             let py = y as f32 + 0.5;
             let dy = py - cy;
+            if dy * sy < 0.0 {
+                continue;
+            }
             for x in cx0..cx1 {
                 let px = x as f32 + 0.5;
                 let dx = px - cx;
-                // Only pixels inside the corner quadrant
-                if (cx == left + r && px > cx)
-                    || (cx == right - r && px < cx)
-                    || (cy == top + r && py > cy)
-                    || (cy == bottom - r && py < cy)
-                {
+                if dx * sx < 0.0 {
                     continue;
                 }
                 let dist = (dx * dx + dy * dy).sqrt();
@@ -1191,10 +1185,10 @@ pub fn draw_soft_shadow(
     let color = (rgb.0 << 16) | (rgb.1 << 8) | rgb.2;
     let steps = spread.clamp(2, 10);
     // Paint only the outer perimeter bands around the box to avoid over-darkening the interior.
-    let x0 = (rx - spread).max(0);
-    let y0 = (ry + offset_y - spread).max(0);
-    let x1 = (rx + rw as i32 + spread).min(buf_w as i32);
-    let y1 = (ry + offset_y + rh as i32 + spread).min(buf_h as i32);
+    let x0 = rx.saturating_sub(steps).max(0);
+    let y0 = (ry.saturating_add(offset_y)).saturating_sub(steps).max(0);
+    let x1 = rx.saturating_add(rw.min(i32::MAX as u32) as i32).saturating_add(steps).min(buf_w as i32);
+    let y1 = ry.saturating_add(offset_y).saturating_add(rh.min(i32::MAX as u32) as i32).saturating_add(steps).min(buf_h as i32);
     if x1 <= x0 || y1 <= y0 {
         return;
     }
@@ -1204,21 +1198,24 @@ pub fn draw_soft_shadow(
     let inner_top = (ry + offset_y) as f32 + radius;
     let inner_bottom = (ry + offset_y + rh as i32) as f32 - radius;
     let inv_spread = 1.0 / (steps as f32);
+    let steps_f = steps as f32;
+    let max_a_f = max_alpha as f32;
 
     let r_inset = radius.ceil() as i32;
-    let skip_x0 = rx + r_inset;
-    let skip_x1 = rx + rw as i32 - r_inset;
+    let skip_x0 = (rx + r_inset).clamp(x0, x1);
+    let skip_x1 = (rx + rw as i32 - r_inset).clamp(skip_x0, x1);
     let skip_y0 = ry + r_inset;
     let skip_y1 = ry + rh as i32 - r_inset;
 
-    for y in y0..y1 {
-        let py = y as f32 + 0.5;
-        let row_start = (y as u32 * buf_w) as usize;
-        let inside_y = y >= skip_y0 && y < skip_y1;
-        for x in x0..x1 {
-            if inside_y && x >= skip_x0 && x < skip_x1 {
-                continue;
-            }
+    let mut shade_span = |row_start: usize, py: f32, sx0: i32, sx1: i32| {
+        let dy = if py < inner_top {
+            inner_top - py
+        } else if py > inner_bottom {
+            py - inner_bottom
+        } else {
+            0.0
+        };
+        for x in sx0..sx1 {
             let px = x as f32 + 0.5;
             let dx = if px < inner_left {
                 inner_left - px
@@ -1227,22 +1224,36 @@ pub fn draw_soft_shadow(
             } else {
                 0.0
             };
-            let dy = if py < inner_top {
-                inner_top - py
-            } else if py > inner_bottom {
-                py - inner_bottom
+            let dist = if dx == 0.0 {
+                dy - radius
+            } else if dy == 0.0 {
+                dx - radius
             } else {
-                0.0
+                (dx * dx + dy * dy).sqrt() - radius
             };
-            let dist = (dx * dx + dy * dy).sqrt() - radius;
-            if dist >= 0.0 && dist < steps as f32 {
+            if dist >= 0.0 && dist < steps_f {
                 let t = 1.0 - dist * inv_spread;
-                let a = ((t * t) * (max_alpha as f32)).round() as u32;
+                let a = ((t * t) * max_a_f).round() as u32;
                 if a > 0 {
                     let idx = row_start + x as usize;
                     buffer[idx] = blend_pixel(buffer[idx], color, a);
                 }
             }
+        }
+    };
+
+    for y in y0..y1 {
+        let py = y as f32 + 0.5;
+        let row_start = (y as u32 * buf_w) as usize;
+        if y >= skip_y0 && y < skip_y1 {
+            if x0 < skip_x0 {
+                shade_span(row_start, py, x0, skip_x0);
+            }
+            if skip_x1 < x1 {
+                shade_span(row_start, py, skip_x1, x1);
+            }
+        } else {
+            shade_span(row_start, py, x0, x1);
         }
     }
 }
@@ -2117,26 +2128,30 @@ pub fn draw_book_spine_crease(
     if x1 <= x0 {
         return;
     }
+    let span = (x1 - x0) as usize;
+    let mut inv_table = Vec::with_capacity(span);
     for x in x0..x1 {
         let dist = (x - spine_x).abs() as f32 / half_w as f32;
         let alpha = ((1.0 - dist).powf(2.2) * 52.0).round() as u32;
-        if alpha == 0 {
-            continue;
-        }
-        let inv = 255 - alpha;
-        for y in y0..y1 {
-            let idx = y as usize * buf_w as usize + x as usize;
-            let dst = buffer[idx];
-            let r = (((dst >> 16) & 0xFF) * inv) / 255;
-            let g = (((dst >> 8) & 0xFF) * inv) / 255;
-            let b = ((dst & 0xFF) * inv) / 255;
-            buffer[idx] = (r << 16) | (g << 8) | b;
+        inv_table.push(255 - alpha);
+    }
+    let bw = buf_w as usize;
+    let x0_u = x0 as usize;
+    for y in y0..y1 {
+        let row = &mut buffer[y as usize * bw + x0_u..y as usize * bw + x0_u + span];
+        for (px, &inv) in row.iter_mut().zip(inv_table.iter()) {
+            if inv < 255 {
+                let dst = *px;
+                let rb = (dst & 0x00FF_00FF) * inv + 0x0080_0080;
+                let rb = ((rb + ((rb >> 8) & 0x00FF_00FF)) >> 8) & 0x00FF_00FF;
+                let g = (dst & 0x0000_FF00) * inv + 0x0000_8000;
+                let g = ((g + (g >> 8)) >> 8) & 0x0000_FF00;
+                *px = rb | g;
+            }
         }
     }
 }
 
-/// Draws a 220 ms animated page-turn fold shadow & paper highlight sweeping across an open spread.
-#[allow(clippy::too_many_arguments)]
 /// CPU-rendered Apple Books-inspired 3D hand-turned curved page-peel animation.
 ///
 /// `buffer` already contains the newly revealed destination spread inside

@@ -2796,11 +2796,7 @@ impl<'a> PdfViewerApp<'a> {
             is_fullscreen: false,
             is_presentation: false,
             pre_presentation_state: None,
-            status_notice: if initial_path.is_none() {
-                Some("Drop a document here or press O to open".to_string())
-            } else {
-                None
-            },
+            status_notice: None,
             notifications: VecDeque::with_capacity(50),
             last_recorded_notice: None,
             show_notifications: false,

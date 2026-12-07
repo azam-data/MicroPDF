@@ -590,7 +590,7 @@ impl<'a> PdfViewerApp<'a> {
                 self.vault.modal = None;
                 self.lock_vault_now();
                 self.vault.stealth_hidden = false;
-                self.status_notice = Some("Vault deleted. Set a new password in Help -> Today Tab Password...".to_string());
+                self.status_notice = Some("Vault deleted. Set a new password in Help -> Open Today View / Password...".to_string());
                 return;
             }
             VaultModalHit::Close => {

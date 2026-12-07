@@ -786,7 +786,7 @@ impl<'a> PdfViewerApp<'a> {
             fill_rounded_rect(buffer, buf_w, buf_h, r.x, r.y, r.w, r.h, pill_rad, bg);
             let txt = "Apply Header / Footer";
             let tw = measure_text(txt, body_sz, true);
-            draw_text_vcenter(buffer, buf_w, buf_h, r.x + ((r.w as f32 - tw) * 0.5).round() as i32, r.y, r.h, r.x + r.w as i32 - 4, txt, body_sz, 0x00FF_FFFF, true);
+            draw_text_vcenter(buffer, buf_w, buf_h, r.x + ((r.w as f32 - tw) * 0.5).round() as i32, r.y, r.h, r.x + r.w as i32 - 4, txt, body_sz, theme.text_on_accent, true);
         }
         if let Some(r) = find(HeaderFooterHit::Cancel) {
             draw_pill(buffer, r, "Cancel", false);
@@ -1589,7 +1589,7 @@ impl<'a> PdfViewerApp<'a> {
             fill_rounded_rect(buffer, buf_w, buf_h, r.x, r.y, r.w, r.h, pill_rad, bg);
             let txt = "Apply Page Numbers";
             let tw = measure_text(txt, body_sz, true);
-            draw_text_vcenter(buffer, buf_w, buf_h, r.x + ((r.w as f32 - tw) * 0.5).round() as i32, r.y, r.h, r.x + r.w as i32 - 4, txt, body_sz, 0x00FF_FFFF, true);
+            draw_text_vcenter(buffer, buf_w, buf_h, r.x + ((r.w as f32 - tw) * 0.5).round() as i32, r.y, r.h, r.x + r.w as i32 - 4, txt, body_sz, theme.text_on_accent, true);
         }
         if let Some(r) = find(PageNumberHit::Cancel) {
             draw_pill(buffer, r, "Cancel", false);

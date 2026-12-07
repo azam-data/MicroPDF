@@ -144,7 +144,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
                 "• Paper E-Ink (Best for day): Soft matte gray paper that cuts white screen glare.\n• Night Amber (Best for night): Deep dark background with warm amber text to minimize blue light.\n• Also available: Normal, Warm Sepia, Sage Eye-Care, and Dark Invert.",
             ),
             GuideBlock::Tip(
-                "MicroPDF automatically remembers your favorite Reading Mode and the last page & zoom for up to 50 files you have read! Toggling View -> Dark Mode automatically pairs Dark UI with Night Amber mode and Light UI with Paper (E-Ink) mode, and you can also adjust scale anytime via View -> UI Scale: Larger (+10%).",
+                "MicroPDF automatically remembers your favorite Reading Mode and the last page & zoom for up to 50 files you have read! Toggling View -> Switch Light / Dark UI automatically pairs Dark UI with Night Amber mode and Light UI with Paper (E-Ink) mode, and you can also adjust scale anytime via View -> UI Scale: Larger (+10%).",
             ),
             GuideBlock::Heading("Switching Between Classic and Distinct UI Skin"),
             GuideBlock::Step {
@@ -507,7 +507,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Heading("EPUB Export, Stamps & Watermarks"),
             GuideBlock::Paragraph(
-                "• Export to EPUB (.epub): click Export -> Export as EPUB (.epub)... (or Export / Print from Markdown/LaTeX) to package any PDF, Markdown, or LaTeX document as a portable EPUB e-book.\n• Portable LaTeX Safety Guard: if a .tex file contains complex drawn diagrams (such as TikZ or PGFPlots), MicroPDF warns you cleanly before opening.\n• Exporting PDFs to Markdown/LaTeX: click Export -> Export to Markdown (.md)... or Export to LaTeX (.tex)... (or export directly from Text View).\n• Stamps & Signatures (P): click Tools -> Stamps & Signatures... (P) to draw a signature on the built-in freehand pad (Black or Blue ink), import a transparent PNG, or customize APPROVED / CONFIDENTIAL / DRAFT / REVIEWED / COPY stamps — saved portably in ./micropdf_assets/ — then click 'Place' and drag on any page!\n• Detailed Watermarks (W): click Tools -> Add Watermark... (W) for a live-preview dialog with a scrollable System Font Dropdown, font size, color swatches, rotation (-180° to +180°), opacity, Centered/Custom/Tiled placement, and page range.",
+                "• Export to EPUB (.epub): click Export -> Export as EPUB (.epub)... (or Export / Print from Markdown/LaTeX) to package any PDF, Markdown, or LaTeX document as a portable EPUB e-book.\n• Portable LaTeX Safety Guard: if a .tex file contains complex drawn diagrams (such as TikZ or PGFPlots), MicroPDF warns you cleanly before opening.\n• Exporting PDFs to Markdown/LaTeX: click Export -> Export as Markdown (.md)... or Export as LaTeX (.tex)... (or export directly from Text View).\n• Stamps & Signatures (P): click Tools -> Stamps & Signatures... (P) to draw a signature on the built-in freehand pad (Black or Blue ink), import a transparent PNG, or customize APPROVED / CONFIDENTIAL / DRAFT / REVIEWED / COPY stamps — saved portably in ./micropdf_assets/ — then click 'Place' and drag on any page!\n• Detailed Watermarks (W): click Tools -> Add Watermark... (W) for a live-preview dialog with a scrollable System Font Dropdown, font size, color swatches, rotation (-180° to +180°), opacity, Centered/Custom/Tiled placement, and page range.",
             ),
             GuideBlock::Tip(
                 "Editor shortcuts also work automatically: Ctrl+B (Bold), Ctrl+I (Italic), Ctrl+Shift+D (Duplicate line), Alt+Up/Down (Move line), Ctrl+/ (Toggle comment), Ctrl+Z (Undo), and Ctrl+S (Save). For the cleanest handwritten signature stamp, use a PNG image with a transparent background!",
@@ -673,7 +673,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
     },
     GuideChapter {
         number: 12,
-        short_title: "Today & Ampara",
+        short_title: "12. Today & Ampara",
         title: "Pinned Today Tab & Ampara Quran",
         summary: "Your password-encrypted daily workspace (Today tab) and offline Ampara (Juz 30) Quran reader.",
         blocks: &[
@@ -748,11 +748,11 @@ pub(super) enum UserGuideHit {
     InsideModal,
 }
 
-/// Formats all 11 chapters of the built-in User Guide into a clean, printable plain-text manual.
+/// Formats all 12 chapters of the built-in User Guide into a clean, printable plain-text manual.
 pub(super) fn format_full_user_guide_txt() -> String {
     let mut out = String::with_capacity(16 * 1024);
     out.push_str("========================================================================\n");
-    out.push_str("                 MicroPDF v1.4 — Step-by-Step User Guide\n");
+    out.push_str("                MicroPDF v1.9.0 — Step-by-Step User Guide\n");
     out.push_str("========================================================================\n\n");
     out.push_str("Table of Contents:\n");
     for ch in USER_GUIDE_CHAPTERS {
