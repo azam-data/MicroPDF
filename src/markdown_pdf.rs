@@ -73,26 +73,153 @@ pub struct PdfPagePlan {
 const MARGIN_PT: f32 = 54.0; // 0.75 in
 const FOOTER_RESERVE_PT: f32 = 28.0;
 
+fn find_system_font_path_filtered(include: &[&str], exclude: &[&str]) -> Option<std::path::PathBuf> {
+    let catalog = global_system_fonts();
+    for entry in catalog {
+        let Some(ref path) = entry.path else { continue };
+        let lower = entry.display_name.to_ascii_lowercase();
+        if include.iter().all(|kw| lower.contains(kw))
+            && !exclude.iter().any(|kw| lower.contains(kw))
+        {
+            return Some(path.clone());
+        }
+    }
+    None
+}
+
+fn resolve_role_font_path(role: MdPdfFontRole) -> Option<std::path::PathBuf> {
+    let (candidates, exclude): (&[&[&str]], &[&str]) = match role {
+        MdPdfFontRole::Sans => (
+            &[
+                &["segoe ui"],
+                &["liberation sans"],
+                &["dejavu sans"],
+                &["arial"],
+                &["helvetica"],
+            ],
+            &["bold", "italic", "oblique", "mono", "condensed", "light", "semibold", "black", "narrow"],
+        ),
+        MdPdfFontRole::SansBold => (
+            &[
+                &["segoe ui", "bold"],
+                &["liberation sans", "bold"],
+                &["dejavu sans", "bold"],
+                &["arial", "bold"],
+                &["helvetica", "bold"],
+            ],
+            &["italic", "oblique", "mono", "condensed"],
+        ),
+        MdPdfFontRole::SansItalic => (
+            &[
+                &["segoe ui", "italic"],
+                &["liberation sans", "italic"],
+                &["dejavu sans", "oblique"],
+                &["arial", "italic"],
+                &["helvetica", "oblique"],
+            ],
+            &["bold", "mono", "condensed"],
+        ),
+        MdPdfFontRole::SansBoldItalic => (
+            &[
+                &["segoe ui", "bold", "italic"],
+                &["liberation sans", "bold", "italic"],
+                &["dejavu sans", "bold", "oblique"],
+                &["arial", "bold", "italic"],
+                &["helvetica", "bold", "oblique"],
+            ],
+            &["mono", "condensed"],
+        ),
+        MdPdfFontRole::Mono => (
+            &[
+                &["consolas"],
+                &["liberation mono"],
+                &["dejavu sans mono"],
+                &["menlo"],
+                &["courier new"],
+            ],
+            &["bold", "italic", "oblique"],
+        ),
+    };
+    for kws in candidates {
+        if let Some(p) = find_system_font_path_filtered(kws, exclude) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn role_index(role: MdPdfFontRole) -> usize {
+    match role {
+        MdPdfFontRole::Sans => 0,
+        MdPdfFontRole::SansBold => 1,
+        MdPdfFontRole::SansItalic => 2,
+        MdPdfFontRole::SansBoldItalic => 3,
+        MdPdfFontRole::Mono => 4,
+    }
+}
+
+fn role_ab_font(role: MdPdfFontRole) -> Option<&'static ab_glyph::FontVec> {
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<[Option<ab_glyph::FontVec>; 5]> = OnceLock::new();
+    let arr = CACHE.get_or_init(|| {
+        let load = |r: MdPdfFontRole| -> Option<ab_glyph::FontVec> {
+            let p = resolve_role_font_path(r)?;
+            let bytes = std::fs::read(&p).ok()?;
+            ab_glyph::FontVec::try_from_vec(bytes).ok()
+        };
+        [
+            load(MdPdfFontRole::Sans),
+            load(MdPdfFontRole::SansBold),
+            load(MdPdfFontRole::SansItalic),
+            load(MdPdfFontRole::SansBoldItalic),
+            load(MdPdfFontRole::Mono),
+        ]
+    });
+    arr[role_index(role)].as_ref()
+}
+
 fn approx_char_w(ch: char, size_pt: f32, role: MdPdfFontRole) -> f32 {
     let base = match role {
         MdPdfFontRole::Mono => 0.60,
         MdPdfFontRole::SansBold | MdPdfFontRole::SansBoldItalic => match ch {
-            'i' | 'l' | 'I' | '!' | '.' | ',' | ':' | ';' | '\'' => 0.30,
-            'm' | 'w' | 'M' | 'W' => 0.80,
-            ' ' => 0.28,
-            _ => 0.56,
+            'i' | 'l' | 'I' | '!' | '.' | ',' | ':' | ';' | '\'' | '|' => 0.30,
+            'f' | 'j' | 'r' | 't' | '(' | ')' | '[' | ']' => 0.38,
+            'm' | 'w' | 'M' | 'W' | '—' => 0.90,
+            'A'..='Z' => 0.72,
+            ' ' => 0.30,
+            _ => 0.60,
         },
         MdPdfFontRole::Sans | MdPdfFontRole::SansItalic => match ch {
-            'i' | 'l' | 'I' | '!' | '.' | ',' | ':' | ';' | '\'' => 0.28,
-            'm' | 'w' | 'M' | 'W' => 0.76,
-            ' ' => 0.26,
-            _ => 0.52,
+            'i' | 'l' | 'I' | '!' | '.' | ',' | ':' | ';' | '\'' | '|' => 0.28,
+            'f' | 'j' | 'r' | 't' | '(' | ')' | '[' | ']' => 0.35,
+            'm' | 'w' | 'M' | 'W' | '—' => 0.86,
+            'A'..='Z' => 0.68,
+            ' ' => 0.28,
+            _ => 0.56,
         },
     };
     base * size_pt
 }
 
 fn approx_text_w(text: &str, size_pt: f32, role: MdPdfFontRole) -> f32 {
+    use ab_glyph::{Font, ScaleFont};
+    if let Some(font) = role_ab_font(role) {
+        // Convert PDF pt size to ab_glyph PxScale using the font's height_unscaled / units_per_em ratio.
+        let units_per_em = font.units_per_em().unwrap_or(2048.0);
+        let scale = font.height_unscaled() * (size_pt / units_per_em);
+        let scaled = font.as_scaled(scale);
+        let mut total = 0.0f32;
+        let mut prev: Option<ab_glyph::GlyphId> = None;
+        for ch in text.chars() {
+            let gid = font.glyph_id(ch);
+            if let Some(p) = prev {
+                total += scaled.kern(p, gid);
+            }
+            total += scaled.h_advance(gid);
+            prev = Some(gid);
+        }
+        return total;
+    }
     text.chars().map(|c| approx_char_w(c, size_pt, role)).sum()
 }
 
@@ -309,7 +436,10 @@ impl Paginator {
         };
         let mut cx = x + dx;
         let baseline = y_top + size_pt * 0.85;
-        for w in &line.words {
+        let words = &line.words;
+        let mut i = 0usize;
+        while i < words.len() {
+            let w = &words[i];
             if w.code_bg {
                 let fs = size_pt * 0.90;
                 self.cur_cmds.push(PdfDrawCmd::Rect {
@@ -330,39 +460,64 @@ impl Paginator {
                     color: w.color,
                 });
                 cx += w.w;
+                i += 1;
                 continue;
             }
-            if w.text != " " {
+            // Coalesce contiguous non-code words with identical style (including spaces)
+            // into a single PDF text object so native font advance widths & kerning apply
+            // cleanly and PDF text extraction preserves word spaces.
+            let role = w.role;
+            let color = w.color;
+            let underline = w.underline;
+            let strike = w.strike;
+            let mut run_text = String::new();
+            let mut j = i;
+            while j < words.len() {
+                let cur = &words[j];
+                if cur.code_bg
+                    || cur.role != role
+                    || cur.color != color
+                    || cur.underline != underline
+                    || cur.strike != strike
+                {
+                    break;
+                }
+                run_text.push_str(&cur.text);
+                j += 1;
+            }
+            let run_w = approx_text_w(&run_text, size_pt, role);
+            if !run_text.trim().is_empty() {
                 self.cur_cmds.push(PdfDrawCmd::Text {
                     x: cx,
                     baseline_y_top: baseline,
-                    text: w.text.clone(),
-                    font: w.role,
+                    text: run_text,
+                    font: role,
                     size_pt,
-                    color: w.color,
+                    color,
                 });
-                if w.underline {
+                if underline {
                     self.cur_cmds.push(PdfDrawCmd::Line {
                         x1: cx,
                         y1_top: baseline + 1.5,
-                        x2: cx + w.w,
+                        x2: cx + run_w,
                         y2_top: baseline + 1.5,
-                        color: w.color,
+                        color,
                         width: 0.6,
                     });
                 }
-                if w.strike {
+                if strike {
                     self.cur_cmds.push(PdfDrawCmd::Line {
                         x1: cx,
                         y1_top: baseline - size_pt * 0.30,
-                        x2: cx + w.w,
+                        x2: cx + run_w,
                         y2_top: baseline - size_pt * 0.30,
-                        color: w.color,
+                        color,
                         width: 0.7,
                     });
                 }
             }
-            cx += w.w;
+            cx += run_w;
+            i = j;
         }
     }
 
@@ -711,31 +866,10 @@ pub fn paginate_markdown_for_pdf(doc: &MarkdownDoc, page_size: MdPdfPageSize) ->
     pag.finish()
 }
 
-fn find_system_font_path(keywords: &[&str]) -> Option<std::path::PathBuf> {
-    let catalog = global_system_fonts();
-    for entry in catalog {
-        let Some(ref path) = entry.path else { continue };
-        let lower = entry.display_name.to_ascii_lowercase();
-        if keywords.iter().all(|kw| lower.contains(kw)) {
-            return Some(path.clone());
-        }
-    }
-    None
-}
-
 fn load_role_font<'a>(doc: &mut PdfDocument<'a>, role: MdPdfFontRole) -> PdfFontToken {
-    let candidates: &[&[&str]] = match role {
-        MdPdfFontRole::Sans => &[&["segoe ui"], &["liberation sans"], &["dejavu sans"], &["arial"]],
-        MdPdfFontRole::SansBold => &[&["segoe ui", "bold"], &["liberation sans", "bold"], &["dejavu sans", "bold"], &["arial", "bold"]],
-        MdPdfFontRole::SansItalic => &[&["segoe ui", "italic"], &["liberation sans", "italic"], &["dejavu sans", "oblique"], &["arial", "italic"]],
-        MdPdfFontRole::SansBoldItalic => &[&["segoe ui", "bold", "italic"], &["liberation sans", "bold", "italic"], &["arial", "bold", "italic"]],
-        MdPdfFontRole::Mono => &[&["consolas"], &["liberation mono"], &["dejavu sans mono"], &["courier new"]],
-    };
-    for kws in candidates {
-        if let Some(p) = find_system_font_path(kws) {
-            if let Ok(tok) = doc.fonts_mut().load_true_type_from_file(&p, true) {
-                return tok;
-            }
+    if let Some(p) = resolve_role_font_path(role) {
+        if let Ok(tok) = doc.fonts_mut().load_true_type_from_file(&p, true) {
+            return tok;
         }
     }
     match role {
@@ -756,11 +890,7 @@ pub fn export_markdown_to_pdf(
         .create_new_pdf()
         .context("Failed to create PDFium document for Markdown export")?;
 
-    let f_sans = load_role_font(&mut doc, MdPdfFontRole::Sans);
-    let f_bold = load_role_font(&mut doc, MdPdfFontRole::SansBold);
-    let f_italic = load_role_font(&mut doc, MdPdfFontRole::SansItalic);
-    let f_bold_italic = load_role_font(&mut doc, MdPdfFontRole::SansBoldItalic);
-    let f_mono = load_role_font(&mut doc, MdPdfFontRole::Mono);
+    let mut role_tokens: [Option<PdfFontToken>; 5] = [None; 5];
 
     let paper = match page_size {
         MdPdfPageSize::A4 => PdfPagePaperSize::a4(),
@@ -804,12 +934,14 @@ pub fn export_markdown_to_pdf(
                     }
                 }
                 PdfDrawCmd::Text { x, baseline_y_top, text, font, size_pt, color: (r, g, b) } => {
-                    let tok = match font {
-                        MdPdfFontRole::Sans => f_sans,
-                        MdPdfFontRole::SansBold => f_bold,
-                        MdPdfFontRole::SansItalic => f_italic,
-                        MdPdfFontRole::SansBoldItalic => f_bold_italic,
-                        MdPdfFontRole::Mono => f_mono,
+                    let ri = role_index(*font);
+                    let tok = match role_tokens[ri] {
+                        Some(t) => t,
+                        None => {
+                            let t = load_role_font(&mut doc, *font);
+                            role_tokens[ri] = Some(t);
+                            t
+                        }
                     };
                     if let Ok(mut tobj) = PdfPageTextObject::new(&doc, text, tok, PdfPoints::new(*size_pt)) {
                         let _ = tobj.set_fill_color(PdfColor::new(*r, *g, *b, 255));
@@ -846,5 +978,23 @@ mod tests {
         let last_cmds = &pages.last().unwrap().cmds;
         let has_footer = last_cmds.iter().any(|c| matches!(c, PdfDrawCmd::Text { text, .. } if text.contains("Page ") && text.contains(" of ")));
         assert!(has_footer, "Expected Page X of Y footer on last page");
+    }
+
+    #[test]
+    fn test_markdown_pdf_coalesces_words_with_spaces() {
+        let doc = parse_markdown("MicroPDF delivers crisp typography across PDF, EPUB, and Markdown.", "t.md");
+        let pages = paginate_markdown_for_pdf(&doc, MdPdfPageSize::A4);
+        let texts: Vec<&str> = pages[0]
+            .cmds
+            .iter()
+            .filter_map(|c| match c {
+                PdfDrawCmd::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.contains("MicroPDF delivers crisp")),
+            "Same-style words must coalesce with literal spaces: {texts:?}"
+        );
     }
 }

@@ -741,11 +741,12 @@ fn rewrite_image_stream(
 ) -> Result<bool> {
     let d = &stream.dict;
     let int = |k: &[u8]| d.get(k).and_then(|v| v.as_i64()).ok();
-    // Leave stencil masks, explicit masks, Decode arrays, non-8-bit images, and semi-transparent
-    // /SMask images under color-space conversion alone so alpha/Matte stays intact.
+    // Leave stencil masks, explicit masks, genuinely semi-transparent /SMask images
+    // (opaque PDFium SMasks are already stripped earlier), Decode arrays, and non-8-bit images
+    // untouched so alpha/Matte premultiplication and component counts stay intact.
     if d.get(b"ImageMask").and_then(|v| v.as_bool()).unwrap_or(false)
         || d.has(b"Mask")
-        || (d.has(b"SMask") && opts.mode != ColorMode::Color)
+        || d.has(b"SMask")
         || d.has(b"Decode")
         || int(b"BitsPerComponent") != Some(8)
     {
@@ -767,11 +768,17 @@ fn rewrite_image_stream(
     if !is_jpeg && !is_flate_or_raw {
         return Ok(false); // JPX, JBIG2, CCITT, LZW, ...
     }
-    // Check DecodeParms for TIFF Predictor 2 (unsupported by lopdf) or DCT /ColorTransform 0
+    // Check DecodeParms for TIFF Predictor 2 (unsupported by lopdf) or DCT /ColorTransform 0.
+    // Conservatively skip indirect DecodeParms references rather than bypassing these guards.
     if let Ok(dp) = d.get(b"DecodeParms") {
         let dp_dict = match dp {
             lopdf::Object::Dictionary(dict) => Some(dict),
-            lopdf::Object::Array(arr) => arr.first().and_then(|o| o.as_dict().ok()),
+            lopdf::Object::Array(arr) => match arr.first() {
+                Some(lopdf::Object::Dictionary(dict)) => Some(dict),
+                Some(lopdf::Object::Reference(_)) => return Ok(false),
+                _ => None,
+            },
+            lopdf::Object::Reference(_) => return Ok(false),
             _ => None,
         };
         if let Some(dp_dict) = dp_dict {

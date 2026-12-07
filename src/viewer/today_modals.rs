@@ -151,18 +151,29 @@ impl<'a> PdfViewerApp<'a> {
         if self.today.prayer_modal.is_none() {
             return None;
         }
-        let (_, hits) = self.layout_prayer_modal(buf_w, buf_h, sf);
-        hits.into_iter().find_map(|(x, y, w, h, hit)| {
+        let ((card_x, card_y, card_w, card_h), hits) = self.layout_prayer_modal(buf_w, buf_h, sf);
+        if let Some(hit) = hits.into_iter().find_map(|(x, y, w, h, hit)| {
             if pt_in(mx, my, x, y, w, h) { Some(hit) } else { None }
-        })
+        }) {
+            return Some(hit);
+        }
+        if pt_in(mx, my, card_x, card_y, card_w, card_h) {
+            Some(PrayerModalHit::InsideModal)
+        } else {
+            None
+        }
     }
 
     pub(super) fn handle_prayer_modal_click(&mut self, hit: PrayerModalHit) {
+        if hit == PrayerModalHit::InsideModal {
+            return;
+        }
         let Some(ref mut pm) = self.today.prayer_modal else {
             return;
         };
         let countries = unique_countries();
         match hit {
+            PrayerModalHit::InsideModal => {}
             PrayerModalHit::CountryPrev => {
                 pm.country_idx = if pm.country_idx == 0 { countries.len() - 1 } else { pm.country_idx - 1 };
                 pm.city_idx = 0;
@@ -345,9 +356,10 @@ impl<'a> PdfViewerApp<'a> {
                     draw_centered_label(buffer, buf_w, buf_h, rx, ry, rw, rh, "Cancel", val_sz, theme.text_primary, false);
                 }
                 MarkFinishedHit::Save => {
-                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 7.0, 0x0025_63EB);
-                    draw_centered_label(buffer, buf_w, buf_h, rx, ry, rw, rh, "Save Book", val_sz, 0x00FF_FFFF, true);
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 7.0, theme.accent);
+                    draw_centered_label(buffer, buf_w, buf_h, rx, ry, rw, rh, "Save Book", val_sz, theme.text_on_accent, true);
                 }
+                MarkFinishedHit::InsideModal => {}
             }
         }
 
@@ -363,14 +375,22 @@ impl<'a> PdfViewerApp<'a> {
         if self.today.mark_finished_modal.is_none() {
             return None;
         }
-        let (_, hits) = self.layout_mark_finished_modal(buf_w, buf_h, sf);
-        hits.into_iter().find_map(|(x, y, w, h, hit)| {
+        let ((card_x, card_y, card_w, card_h), hits) = self.layout_mark_finished_modal(buf_w, buf_h, sf);
+        if let Some(hit) = hits.into_iter().find_map(|(x, y, w, h, hit)| {
             if pt_in(mx, my, x, y, w, h) { Some(hit) } else { None }
-        })
+        }) {
+            return Some(hit);
+        }
+        if pt_in(mx, my, card_x, card_y, card_w, card_h) {
+            Some(MarkFinishedHit::InsideModal)
+        } else {
+            None
+        }
     }
 
     pub(super) fn handle_mark_finished_click(&mut self, hit: MarkFinishedHit) {
         match hit {
+            MarkFinishedHit::InsideModal => {}
             MarkFinishedHit::TitleField => {
                 if let Some(ref mut mf) = self.today.mark_finished_modal { mf.active_field = 0; mf.error = None; }
             }
