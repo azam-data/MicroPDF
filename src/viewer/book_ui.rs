@@ -1085,7 +1085,7 @@ impl<'a> PdfViewerApp<'a> {
             let empty = std::collections::HashSet::new();
             flatten_toc(toc, &empty, None, &mut nid, &mut flattened);
             let top_chapters: Vec<usize> = flattened.iter().filter(|r| r.entry.level == 0).map(|r| r.entry.block_idx).collect();
-            let pool: Vec<usize> = if !top_chapters.is_empty() {
+            let pool: Vec<usize> = if top_chapters.len() > 1 {
                 top_chapters
             } else {
                 flattened.iter().map(|r| r.entry.block_idx).collect()
