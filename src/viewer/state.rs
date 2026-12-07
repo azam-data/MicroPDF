@@ -215,6 +215,7 @@ impl MenuCategory {
                 "UI Skin: Classic / Distinct",
                 "Landing Page: Classic / Quran (Ampara)",
                 "Open Today View / Password...",
+                "Bottom Bar in Today & Quran",
                 "About MicroPDF",
             ],
         }
@@ -765,6 +766,7 @@ pub(super) struct SessionConfig {
     pub(super) encrypt_config: bool,
     pub(super) favorites: crate::favorites::FavoritesTree,
     pub(super) landing_page_mode: LandingPageMode,
+    pub(super) show_bottom_bar_in_home_and_quran: bool,
     pub(super) vault_setup_dismissed: bool,
     pub(super) vault_stealth_on_wrong_pw: bool,
     pub(super) quran_pane_slots: [QuranPaneKind; 3],
@@ -796,6 +798,7 @@ impl Default for SessionConfig {
             encrypt_config: true,
             favorites: crate::favorites::FavoritesTree::default(),
             landing_page_mode: LandingPageMode::Classic,
+            show_bottom_bar_in_home_and_quran: false,
             vault_setup_dismissed: false,
             vault_stealth_on_wrong_pw: false,
             quran_pane_slots: [
@@ -2307,6 +2310,7 @@ pub struct PdfViewerApp<'a> {
     pub(super) spare_pixel_buf: Vec<u32>,
     // --- Pinned Today Tab, Encrypted Vault & Dual Landing Page (A1 sub-states) ---
     pub(super) landing_page_mode: LandingPageMode,
+    pub(super) show_bottom_bar_in_home_and_quran: bool,
     pub(super) showing_today_tab: bool,
     pub(super) showing_landing_tab: bool,
     pub(super) vault: VaultState,
@@ -2765,6 +2769,7 @@ impl<'a> PdfViewerApp<'a> {
             show_notifications: false,
             spare_pixel_buf: Vec::new(),
             landing_page_mode: LandingPageMode::Classic,
+            show_bottom_bar_in_home_and_quran: false,
             showing_today_tab: false,
             showing_landing_tab: false,
             vault: VaultState::default(),
@@ -2954,6 +2959,10 @@ impl<'a> PdfViewerApp<'a> {
         out.push_str(&format!("encrypt_config={}\n", if cfg.encrypt_config { 1 } else { 0 }));
         out.push_str(&format!("landing_page={}\n", cfg.landing_page_mode.to_ini_str()));
         out.push_str(&format!(
+            "bottom_bar_in_home_quran={}\n",
+            if cfg.show_bottom_bar_in_home_and_quran { 1 } else { 0 }
+        ));
+        out.push_str(&format!(
             "quran_slots={},{},{}\n",
             cfg.quran_pane_slots[0].to_code(),
             cfg.quran_pane_slots[1].to_code(),
@@ -3074,6 +3083,8 @@ impl<'a> PdfViewerApp<'a> {
                 cfg.encrypt_config = v == "1" || v.eq_ignore_ascii_case("true");
             } else if let Some(val) = line.strip_prefix("landing_page=") {
                 cfg.landing_page_mode = LandingPageMode::from_ini_str(val);
+            } else if let Some(val) = line.strip_prefix("bottom_bar_in_home_quran=") {
+                cfg.show_bottom_bar_in_home_and_quran = matches!(val.trim(), "1" | "true" | "yes" | "on");
             } else if let Some(val) = line.strip_prefix("quran_slots=") {
                 let parts: Vec<QuranPaneKind> = val
                     .split(',')
@@ -3425,6 +3436,7 @@ impl<'a> PdfViewerApp<'a> {
             encrypt_config: self.encrypt_config,
             favorites: self.favorites.clone(),
             landing_page_mode: self.landing_page_mode,
+            show_bottom_bar_in_home_and_quran: self.show_bottom_bar_in_home_and_quran,
             vault_setup_dismissed: self.vault.setup_dismissed,
             vault_stealth_on_wrong_pw: self.vault.stealth_on_wrong_pw,
             quran_pane_slots: self.quran.pane_slots,
@@ -3532,6 +3544,7 @@ impl<'a> PdfViewerApp<'a> {
         self.show_toolbar = cfg.show_toolbar;
         self.encrypt_config = was_encrypted || cfg.encrypt_config;
         self.landing_page_mode = cfg.landing_page_mode;
+        self.show_bottom_bar_in_home_and_quran = cfg.show_bottom_bar_in_home_and_quran;
         self.quran.pane_slots = cfg.quran_pane_slots;
         self.vault.setup_dismissed = cfg.vault_setup_dismissed;
         self.vault.stealth_on_wrong_pw = cfg.vault_stealth_on_wrong_pw;
@@ -4416,7 +4429,12 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn format_rail_width_px(&self, scale_factor: f64) -> u32 {
-        if self.is_fullscreen || self.is_presentation || self.tabs.is_empty() {
+        if self.is_fullscreen
+            || self.is_presentation
+            || self.tabs.is_empty()
+            || self.showing_today_tab
+            || (self.is_showing_landing_page() && self.should_show_quran_landing())
+        {
             return 0;
         }
         (38.0 * scale_factor).round() as u32
@@ -4496,6 +4514,13 @@ impl<'a> PdfViewerApp<'a> {
 
     pub(super) fn status_bar_height_px(&self, scale_factor: f64) -> u32 {
         if (self.is_fullscreen || self.is_presentation) && self.input_mode == InputMode::Normal {
+            return 0;
+        }
+        if !self.show_bottom_bar_in_home_and_quran
+            && self.input_mode == InputMode::Normal
+            && (self.showing_today_tab
+                || (self.is_showing_landing_page() && self.should_show_quran_landing()))
+        {
             return 0;
         }
         ((STATUS_BAR_HEIGHT_LOGICAL as f64) * scale_factor).round() as u32

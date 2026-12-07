@@ -362,8 +362,9 @@ impl<'a> PdfViewerApp<'a> {
         stroke_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, rad, theme.border_subtle);
 
         let pad = (20.0 * s).round() as i32;
-        let title_sz = (15.0 * s).clamp(12.0, 26.0);
-        let sub_sz = (11.5 * s).clamp(10.0, 20.0);
+        let title_sz = (16.0 * s).clamp(13.0, 26.0);
+        let sub_sz = (12.5 * s).clamp(11.5, 20.0);
+        let lbl_sz = (12.0 * s).clamp(11.0, 18.0);
 
         let (title, subtitle) = match modal.mode {
             VaultModalMode::Setup => (
@@ -385,7 +386,7 @@ impl<'a> PdfViewerApp<'a> {
         };
 
         draw_text(buffer, buf_w, buf_h, mx + pad, my + (18.0 * s).round() as i32, title, title_sz, theme.text_primary, true);
-        draw_text_clipped(buffer, buf_w, buf_h, mx + pad, my + (42.0 * s).round() as i32, mx + mw as i32 - pad, subtitle, sub_sz, theme.text_muted, false);
+        draw_text_clipped(buffer, buf_w, buf_h, mx + pad, my + (42.0 * s).round() as i32, mx + mw as i32 - pad, subtitle, sub_sz, theme.text_secondary, false);
 
         for &(rx, ry, rw, rh, hit) in &hits {
             let hov = self.hovered_widget == Some(UiHit::VaultModal(hit));
@@ -398,7 +399,7 @@ impl<'a> PdfViewerApp<'a> {
                         (_, 0) => "Password",
                         _ => "Confirm Password",
                     };
-                    draw_text(buffer, buf_w, buf_h, rx, ry - (16.0 * s).round() as i32, lbl, (10.5 * s).max(9.0), theme.text_muted, false);
+                    draw_text(buffer, buf_w, buf_h, rx, ry - (18.0 * s).round() as i32, lbl, lbl_sz, theme.text_secondary, false);
                     fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, (6.0 * s).max(4.0), theme.input_bg);
                     stroke_rounded_rect(
                         buffer, buf_w, buf_h, rx, ry, rw, rh, (6.0 * s).max(4.0),
@@ -459,8 +460,8 @@ impl<'a> PdfViewerApp<'a> {
                         rh,
                         rx + rw as i32,
                         lbl,
-                        (10.5 * s).clamp(9.5, 16.0),
-                        theme.text_secondary,
+                        lbl_sz,
+                        theme.text_primary,
                         false,
                     );
                 }
@@ -510,13 +511,13 @@ impl<'a> PdfViewerApp<'a> {
                 my + mh as i32 - (82.0 * s).round() as i32,
                 mx + mw as i32 - pad,
                 "No password recovery — if forgotten, Today data cannot be opened.",
-                (10.0 * s).max(9.0),
-                theme.text_muted,
+                (11.5 * s).clamp(11.0, 16.0),
+                theme.text_secondary,
                 false,
             );
         }
         if let Some(ref msg) = modal.status_msg {
-            draw_text_clipped(buffer, buf_w, buf_h, mx + pad, my + mh as i32 - (62.0 * s).round() as i32, mx + mw as i32 - pad, msg, (10.5 * s).max(9.5), theme.danger, false);
+            draw_text_clipped(buffer, buf_w, buf_h, mx + pad, my + mh as i32 - (62.0 * s).round() as i32, mx + mw as i32 - pad, msg, lbl_sz, theme.danger, false);
         }
     }
 

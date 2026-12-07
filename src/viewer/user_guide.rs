@@ -715,7 +715,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
                 text: "Back in MicroPDF's Ampara screen, click the Pack button in the top bar (next to Bookmarks) and choose your ampara_juz30.bin.z (or plain .txt) file — or simply copy ampara_juz30.bin.z into the same folder as MicroPDF. MicroPDF loads it immediately and unlocks Bangla translation and Tafsir (with Arabic ayah callout cards).",
             },
             GuideBlock::Tip(
-                "Both the Today tab and the Ampara Quran widget automatically adapt to all 6 Reading Modes (Normal, E-Ink, Sepia, Sage, Dark, and Night) via the V key, Dark Mode toggle, or bottom bar picker. Delete ampara_juz30.bin.z next to MicroPDF anytime to return to the built-in open-licensed pack.",
+                "Both Today and the Ampara Quran screen hide the left document-type rail and bottom reader bar by default for a clean, distraction-free workspace. Use Help -> Bottom Bar in Today & Quran anytime if you want the bottom bar shown there, press V to switch between all 6 Reading Modes, or delete ampara_juz30.bin.z next to MicroPDF to return to the built-in open-licensed pack.",
             ),
         ],
     },
