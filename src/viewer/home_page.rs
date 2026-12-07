@@ -1185,8 +1185,8 @@ impl<'a> PdfViewerApp<'a> {
                 let sw_h = (20.0 * s).round() as u32;
                 let sw_y = by + ((b_sz as i32 - sw_h as i32) / 2);
                 let targets: [(u8, f32); 2] = match slot_idx {
-                    0 => [(2, 28.0), (1, 28.0)], // Bot, Top
-                    1 => [(2, 28.0), (0, 30.0)], // Bot, Tall
+                    0 => [(2, 46.0), (1, 28.0)], // Bottom, Top
+                    1 => [(2, 46.0), (0, 30.0)], // Bottom, Tall
                     _ => [(1, 28.0), (0, 30.0)], // Top, Tall
                 };
                 for (target_slot, base_w) in targets {
@@ -1858,9 +1858,9 @@ impl<'a> PdfViewerApp<'a> {
                 let lbl = match target_slot {
                     0 => "Tall",
                     1 => "Top",
-                    _ => "Bot",
+                    _ => "Bottom",
                 };
-                draw_centered_label(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, lbl, (9.5 * s).max(8.5), if hov { accent_col } else { pal.muted }, true);
+                draw_centered_label(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, lbl, (10.5 * s).max(9.5), if hov { accent_col } else { pal.muted }, true);
             }
         }
         if let Some(eb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardExpandBtn(card_idx) && in_card(h)) {

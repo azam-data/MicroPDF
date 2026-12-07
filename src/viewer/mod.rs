@@ -21,6 +21,7 @@ mod markdown_view;
 mod measure;
 mod menu;
 mod overlays;
+mod pointer_events;
 mod print_preview;
 mod quran_landing;
 pub(crate) mod render;
