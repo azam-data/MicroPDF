@@ -1,0 +1,379 @@
+#!/usr/bin/env python3
+"""
+MicroPDF Local Ampara (Juz 30, Surahs 78-114) Dataset Builder.
+
+Zero external dependencies (Python 3 standard library only).
+
+Modes:
+  1. --mode open (default)
+     Builds the 100% open-licensed core dataset used as MicroPDF's built-in pack:
+       - Arabic:  Tanzil Project Uthmani text (CC-BY 3.0, https://tanzil.net)
+       - English: Marmaduke Pickthall 1930 translation (Public Domain, via Tanzil.net)
+
+  2. --mode full
+     Builds a personal local pack on YOUR machine with Arabic + English + Bangla +
+     Tafsir (English & Bangla) fetched directly from Quran.com API v4 for your own
+     offline reading inside MicroPDF. Do NOT commit or redistribute the generated
+     full pack in public repositories.
+
+  3. Local Tanzil files (--arabic-file / --en-file / --bn-file)
+     Builds a pack completely offline from downloaded Tanzil pipe-delimited .txt files
+     (format: surah|ayah|text).
+
+Usage examples:
+  # Build the open-licensed built-in pack (Arabic + English):
+  python3 scripts/build_quran_dataset.py --mode open --out ampara_juz30.bin.z
+
+  # Build a personal local pack with Bangla translation + English & Bangla Tafsir:
+  python3 scripts/build_quran_dataset.py --mode full --out ampara_juz30.bin.z
+
+  # Build an uncompressed plain-text pack (also supported by MicroPDF):
+  python3 scripts/build_quran_dataset.py --mode full --plain --out ampara_juz30.txt
+
+After building, either:
+  - Click "Import Pack..." inside MicroPDF's Ampara Quran tab, OR
+  - Place `ampara_juz30.bin.z` (or `ampara_juz30.txt`) next to the MicroPDF executable.
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+import zlib
+from typing import Dict, List, Optional, Tuple
+
+USER_AGENT = "MicroPDF-Local-Dataset-Builder/1.0"
+
+TANZIL_UTHMANI_URL = (
+    "https://tanzil.net/pub/download/index.php?quranType=uthmani&outType=txt-2&agree=true"
+)
+TANZIL_PICKTHALL_URL = "https://tanzil.net/trans/en.pickthall"
+QURAN_API_V4 = "https://api.quran.com/api/v4"
+
+# Factual classical Surah metadata for Juz 30 (Surahs 78..114)
+AMPARA_SURAHS: List[Tuple[int, str, str, str, str]] = [
+    (78, "النبإ", "An-Naba", "The Tidings", "Makkah"),
+    (79, "النازعات", "An-Nazi'at", "Those who drag forth", "Makkah"),
+    (80, "عبس", "'Abasa", "He Frowned", "Makkah"),
+    (81, "التكوير", "At-Takwir", "The Overthrowing", "Makkah"),
+    (82, "الإنفطار", "Al-Infitar", "The Cleaving", "Makkah"),
+    (83, "المطففين", "Al-Mutaffifin", "The Defrauding", "Makkah"),
+    (84, "الإنشقاق", "Al-Inshiqaq", "The Sundering", "Makkah"),
+    (85, "البروج", "Al-Buruj", "The Mansions of the Stars", "Makkah"),
+    (86, "الطارق", "At-Tariq", "The Nightcommer", "Makkah"),
+    (87, "الأعلى", "Al-A'la", "The Most High", "Makkah"),
+    (88, "الغاشية", "Al-Ghashiyah", "The Overwhelming", "Makkah"),
+    (89, "الفجر", "Al-Fajr", "The Dawn", "Makkah"),
+    (90, "البلد", "Al-Balad", "The City", "Makkah"),
+    (91, "الشمس", "Ash-Shams", "The Sun", "Makkah"),
+    (92, "الليل", "Al-Layl", "The Night", "Makkah"),
+    (93, "الضحى", "Ad-Duhaa", "The Morning Hours", "Makkah"),
+    (94, "الشرح", "Ash-Sharh", "The Relief", "Makkah"),
+    (95, "التين", "At-Tin", "The Fig", "Makkah"),
+    (96, "العلق", "Al-'Alaq", "The Clot", "Makkah"),
+    (97, "القدر", "Al-Qadr", "The Power", "Makkah"),
+    (98, "البينة", "Al-Bayyinah", "The Clear Proof", "Madinah"),
+    (99, "الزلزلة", "Az-Zalzalah", "The Earthquake", "Madinah"),
+    (100, "العاديات", "Al-'Adiyat", "The Courser", "Makkah"),
+    (101, "القارعة", "Al-Qari'ah", "The Calamity", "Makkah"),
+    (102, "التكاثر", "At-Takathur", "The Rivalry in world increase", "Makkah"),
+    (103, "العصر", "Al-'Asr", "The Declining Day", "Makkah"),
+    (104, "الهمزة", "Al-Humazah", "The Traducer", "Makkah"),
+    (105, "الفيل", "Al-Fil", "The Elephant", "Makkah"),
+    (106, "قريش", "Quraysh", "Quraysh", "Makkah"),
+    (107, "الماعون", "Al-Ma'un", "The Small kindnesses", "Makkah"),
+    (108, "الكوثر", "Al-Kawthar", "The Abundance", "Makkah"),
+    (109, "الكافرون", "Al-Kafirun", "The Disbelievers", "Makkah"),
+    (110, "النصر", "An-Nasr", "The Divine Support", "Madinah"),
+    (111, "المسد", "Al-Masad", "The Palm Fiber", "Makkah"),
+    (112, "الإخلاص", "Al-Ikhlas", "The Sincerity", "Makkah"),
+    (113, "الفلق", "Al-Falaq", "The Daybreak", "Makkah"),
+    (114, "الناس", "An-Nas", "Mankind", "Makkah"),
+]
+
+
+def esc(text: str) -> str:
+    """Escape backslashes, pipes, and newlines for MicroPDF's line-oriented format."""
+    cleaned = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    cleaned = cleaned.replace("\n", " ")
+    return cleaned.replace("\\", "\\\\").replace("|", "\\p")
+
+
+def strip_html(raw: str) -> str:
+    """Convert HTML tafsir/translation snippets into clean readable text."""
+    if not raw:
+        return ""
+    # Remove footnote superscripts (<sup foot_note=...>1</sup>)
+    s = re.sub(r"<sup\b[^>]*>.*?</sup>", "", raw, flags=re.IGNORECASE | re.DOTALL)
+    # Turn block boundaries into double-space / paragraph breaks
+    s = re.sub(r"</?(p|div|br|h[1-6]|li)\b[^>]*>", "\n", s, flags=re.IGNORECASE)
+    s = re.sub(r"<[^>]+>", "", s)
+    s = html.unescape(s)
+    lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in s.splitlines()]
+    lines = [ln for ln in lines if ln]
+    return "  ".join(lines)
+
+
+def fetch_text(url: str, retries: int = 3) -> str:
+    last_err: Optional[Exception] = None
+    for attempt in range(1, retries + 1):
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                return resp.read().decode("utf-8-sig")
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_err = exc
+            if attempt < retries:
+                time.sleep(1.0 * attempt)
+    raise RuntimeError(f"Failed to fetch {url}: {last_err}")
+
+
+def fetch_json(url: str) -> dict:
+    return json.loads(fetch_text(url))
+
+
+def parse_tanzil_txt(raw: str) -> Tuple[Dict[Tuple[int, int], str], List[str]]:
+    """Parse Tanzil pipe-delimited `surah|ayah|text` files and preserve `#` header comments."""
+    verses: Dict[Tuple[int, int], str] = {}
+    comments: List[str] = []
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("#"):
+            comments.append(stripped)
+            continue
+        parts = stripped.split("|", 2)
+        if len(parts) != 3:
+            continue
+        try:
+            s_num = int(parts[0])
+            a_num = int(parts[1])
+        except ValueError:
+            continue
+        if 78 <= s_num <= 114:
+            verses[(s_num, a_num)] = parts[2].strip()
+    return verses, comments
+
+
+def build_open_mode(
+    arabic_file: Optional[str],
+    en_file: Optional[str],
+    bn_file: Optional[str],
+) -> str:
+    print("Building open-licensed Ampara dataset (Tanzil Uthmani + Pickthall English)...")
+    if arabic_file:
+        ar_raw = open(arabic_file, "r", encoding="utf-8-sig").read()
+    else:
+        print(f"  Fetching Arabic Uthmani from {TANZIL_UTHMANI_URL} ...")
+        ar_raw = fetch_text(TANZIL_UTHMANI_URL)
+    ar_map, ar_comments = parse_tanzil_txt(ar_raw)
+
+    if en_file:
+        en_raw = open(en_file, "r", encoding="utf-8-sig").read()
+    else:
+        print(f"  Fetching English (Pickthall, 1930, Public Domain) from {TANZIL_PICKTHALL_URL} ...")
+        en_raw = fetch_text(TANZIL_PICKTHALL_URL)
+    en_map, _ = parse_tanzil_txt(en_raw)
+
+    bn_map: Dict[Tuple[int, int], str] = {}
+    if bn_file:
+        bn_raw = open(bn_file, "r", encoding="utf-8-sig").read()
+        bn_map, _ = parse_tanzil_txt(bn_raw)
+
+    out_lines: List[str] = [
+        "# MicroPDF Ampara (Juz 30) Open-Licensed Dataset",
+        "# Arabic: Tanzil Quran Text (Uthmani), Copyright (C) 2007-2026 Tanzil Project",
+        "#   License: Creative Commons Attribution 3.0 (https://tanzil.net)",
+        "#   Verbatim copy; changing the Quran text is not allowed.",
+        "# English: The Meaning of the Glorious Qur'an by Marmaduke Pickthall (1930)",
+        "#   License: Public Domain (sourced via https://tanzil.net/trans/)",
+    ]
+    for c in ar_comments:
+        out_lines.append(c)
+
+    total_ayahs = 0
+    for s_num, name_ar, name_en, meaning_en, rev in AMPARA_SURAHS:
+        out_lines.append(
+            f"S|{s_num}|{esc(name_ar)}|{esc(name_en)}|{esc(meaning_en)}|{esc(rev)}"
+        )
+        ayah_nums = sorted(a for (s, a) in ar_map.keys() if s == s_num)
+        for a_num in ayah_nums:
+            ar = ar_map[(s_num, a_num)]
+            en = en_map.get((s_num, a_num), "")
+            bn = bn_map.get((s_num, a_num), "")
+            out_lines.append(f"A|{a_num}|{esc(ar)}|{esc(en)}||{esc(bn)}|")
+            total_ayahs += 1
+
+    print(f"  Assembled {len(AMPARA_SURAHS)} surahs, {total_ayahs} ayahs.")
+    return "\n".join(out_lines) + "\n"
+
+
+def fetch_quran_v4_tafsir_for_surah(tafsir_id: int, surah_num: int) -> Dict[int, str]:
+    """Fetch tafsir entries for a surah from Quran.com API v4, deduplicating grouped ayahs."""
+    by_ayah: Dict[int, str] = {}
+    seen_texts: set[str] = set()
+    page = 1
+    while True:
+        url = f"{QURAN_API_V4}/tafsirs/{tafsir_id}/by_chapter/{surah_num}?per_page=50&page={page}"
+        data = fetch_json(url)
+        entries = data.get("tafsirs", [])
+        for entry in entries:
+            vkey = entry.get("verse_key", "")
+            text = strip_html(entry.get("text", ""))
+            if not text or ":" not in vkey:
+                continue
+            try:
+                a_num = int(vkey.split(":")[1])
+            except ValueError:
+                continue
+            # Ibn Kathir often repeats the exact same commentary for consecutive ayahs;
+            # MicroPDF groups consecutive ayahs automatically under the first ayah.
+            if text in seen_texts:
+                continue
+            seen_texts.add(text)
+            by_ayah[a_num] = text
+        pagination = data.get("pagination") or {}
+        next_page = pagination.get("next_page")
+        if not next_page:
+            break
+        page = int(next_page)
+    return by_ayah
+
+
+def build_full_mode(
+    en_trans_id: int,
+    bn_trans_id: int,
+    en_tafsir_id: int,
+    bn_tafsir_id: int,
+    fallback_en_tafsir_id: int,
+) -> str:
+    print("Building personal local Ampara pack (Arabic + EN + BN + Tafsir)...")
+    print("NOTE: This pack is for your personal offline reading inside MicroPDF.")
+    print("      Do not commit or redistribute third-party translations/tafsirs publicly.")
+
+    out_lines: List[str] = [
+        "# MicroPDF Personal Local Ampara (Juz 30) Dataset",
+        f"# Built locally via scripts/build_quran_dataset.py (en_trans={en_trans_id}, bn_trans={bn_trans_id}, en_tafsir={en_tafsir_id}, bn_tafsir={bn_tafsir_id})",
+    ]
+    total_ayahs = 0
+
+    for s_num, name_ar, name_en, meaning_en, rev in AMPARA_SURAHS:
+        print(f"  [{s_num}/114] Surah {name_en} ...", flush=True)
+        out_lines.append(
+            f"S|{s_num}|{esc(name_ar)}|{esc(name_en)}|{esc(meaning_en)}|{esc(rev)}"
+        )
+
+        # Fetch verses (Uthmani Arabic + EN & BN translations)
+        verses_by_num: Dict[int, Tuple[str, str, str]] = {}
+        page = 1
+        while True:
+            url = (
+                f"{QURAN_API_V4}/verses/by_chapter/{s_num}"
+                f"?language=en&fields=text_uthmani"
+                f"&translations={en_trans_id},{bn_trans_id}"
+                f"&per_page=50&page={page}"
+            )
+            data = fetch_json(url)
+            for v in data.get("verses", []):
+                a_num = int(v.get("verse_number", 0))
+                ar = (v.get("text_uthmani") or "").strip()
+                en_t = ""
+                bn_t = ""
+                for tr in v.get("translations", []):
+                    rid = tr.get("resource_id")
+                    txt = strip_html(tr.get("text", ""))
+                    if rid == en_trans_id:
+                        en_t = txt
+                    elif rid == bn_trans_id:
+                        bn_t = txt
+                verses_by_num[a_num] = (ar, en_t, bn_t)
+            next_page = (data.get("pagination") or {}).get("next_page")
+            if not next_page:
+                break
+            page = int(next_page)
+
+        en_tafsir = fetch_quran_v4_tafsir_for_surah(en_tafsir_id, s_num)
+        if not en_tafsir and fallback_en_tafsir_id:
+            en_tafsir = fetch_quran_v4_tafsir_for_surah(fallback_en_tafsir_id, s_num)
+        bn_tafsir = fetch_quran_v4_tafsir_for_surah(bn_tafsir_id, s_num)
+
+        for a_num in sorted(verses_by_num.keys()):
+            ar, en_t, bn_t = verses_by_num[a_num]
+            et = en_tafsir.get(a_num, "")
+            bt = bn_tafsir.get(a_num, "")
+            out_lines.append(
+                f"A|{a_num}|{esc(ar)}|{esc(en_t)}|{esc(et)}|{esc(bn_t)}|{esc(bt)}"
+            )
+            total_ayahs += 1
+
+    print(f"  Assembled {len(AMPARA_SURAHS)} surahs, {total_ayahs} ayahs.")
+    return "\n".join(out_lines) + "\n"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Build an offline Ampara (Juz 30) Quran dataset for MicroPDF."
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("open", "full"),
+        default="open",
+        help="'open' = Tanzil Uthmani + Pickthall EN (CC-BY 3.0 + Public Domain); "
+        "'full' = personal local pack with EN/BN translations + EN/BN Tafsir.",
+    )
+    parser.add_argument(
+        "--out",
+        default="ampara_juz30.bin.z",
+        help="Output file path (default: ampara_juz30.bin.z).",
+    )
+    parser.add_argument(
+        "--plain",
+        action="store_true",
+        help="Write uncompressed UTF-8 text instead of zlib-compressed .bin.z.",
+    )
+    parser.add_argument("--arabic-file", help="Local Tanzil Arabic .txt file (open mode).")
+    parser.add_argument("--en-file", help="Local Tanzil English .txt file (open mode).")
+    parser.add_argument("--bn-file", help="Local Tanzil Bangla .txt file (open mode).")
+    parser.add_argument("--en-trans", type=int, default=20, help="Quran.com EN translation ID (full mode, default 20 = Saheeh International).")
+    parser.add_argument("--bn-trans", type=int, default=161, help="Quran.com BN translation ID (full mode, default 161 = Taisirul Quran).")
+    parser.add_argument("--en-tafsir", type=int, default=169, help="Quran.com EN tafsir ID (full mode, default 169 = Ibn Kathir).")
+    parser.add_argument("--bn-tafsir", type=int, default=164, help="Quran.com BN tafsir ID (full mode, default 164 = Ibn Kathir BN).")
+    parser.add_argument("--fallback-en-tafsir", type=int, default=168, help="Fallback EN tafsir ID if a surah is missing (default 168 = Ma'arif al-Qur'an).")
+    args = parser.parse_args()
+
+    if args.mode == "open":
+        payload_str = build_open_mode(args.arabic_file, args.en_file, args.bn_file)
+    else:
+        payload_str = build_full_mode(
+            args.en_trans,
+            args.bn_trans,
+            args.en_tafsir,
+            args.bn_tafsir,
+            args.fallback_en_tafsir,
+        )
+
+    raw_bytes = payload_str.encode("utf-8")
+    out_bytes = raw_bytes if args.plain else zlib.compress(raw_bytes, level=9)
+
+    out_dir = os.path.dirname(os.path.abspath(args.out))
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+    with open(args.out, "wb") as f:
+        f.write(out_bytes)
+
+    print(f"Saved {args.out} ({len(out_bytes):,} bytes).")
+    print("Next step: Open MicroPDF -> Ampara Quran tab -> click 'Import Pack...'")
+    print("           or copy this file next to the MicroPDF executable.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
