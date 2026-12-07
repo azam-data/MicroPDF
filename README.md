@@ -6,7 +6,7 @@
 
 ---
 
-## Screenshots (`v1.9.0` — Distinct UI Skin)
+## Screenshots (`v1.9.1` — Distinct UI Skin)
 
 | EPUB Book Reader (Light · 2-Page Spread & Book Drawer) | EPUB `Aa` Typography & Reading Popover |
 | :---: | :---: |
@@ -22,7 +22,7 @@
 
 ---
 
-## Download & Portable Install (`v1.9.0`)
+## Download & Portable Install (`v1.9.1`)
 
 Grab the latest portable release from **[GitHub Releases](https://github.com/azam-data/MicroPDF/releases/latest)**:
 
@@ -46,6 +46,13 @@ Grab the latest portable release from **[GitHub Releases](https://github.com/aza
 > **Linux:** Build natively from source with `cargo build --release --locked` and place `libpdfium.so` from [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) next to the `micro_pdf` binary. Non-PDF formats (Word, EPUB, Comic, Markdown, LaTeX, Today, and Quran) also launch without PDFium.
 
 ---
+
+## What's New in v1.9.1
+
+- **EPUB Curated Book Font Dropdown & Deadlock Fix:** Replaced the `< / >` OS font stepper in the EPUB `Aa` popover with a clean dropdown listing installed classic book serif fonts (e.g. **Baskerville Old Face**, **Garamond**, **Georgia**, **Palatino Linotype**, **Times New Roman**) with keyboard (`↑`/`↓`/`Enter`/`Esc`) and mouse-wheel support, and fixed a mutex self-deadlock when switching EPUBs to an OS font.
+- **EPUB Nested Chapter Page Breaks & Chapter Counter:** Every chapter in nested TOC trees (including Project Gutenberg / Calibre EPUBs with empty `toc.ncx` and `h1` → `h2` → `h3` chapter headings, and multi-part novels) now starts cleanly at the top of a new page, and the Book Drawer header now tracks real chapter progress instead of `Chapter 1 of 1`.
+- **Deep Security, Crypto & Redaction Hardening:** Upgraded true PDF redaction to strip underlying text operators inside redacted regions (not just cover them visually), replaced unsafe/UB code paths and fixed Windows GDI print & DPI clipping, added ZIP CRC-32 & encryption verification, authenticated single-instance IPC ACKs, required current-password verification before vault password changes, and hardened path confinement & atomic file writes.
+- **Rendering, Typography, LaTeX/Math & Optimizer Fixes:** Improved PDF/EPUB/Markdown rendering fidelity, fixed LaTeX math alignment and macro handling, resolved modal focus/hit-test edge cases, improved Light/Dark UI contrast, and optimized CPU hot paths and idle memory footprint.
 
 ## What's New in v1.9.0
 

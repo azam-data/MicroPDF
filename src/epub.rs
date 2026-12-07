@@ -1086,8 +1086,17 @@ fn remap_toc_block_indices(entries: &mut [TocEntry], inserted_orig: &[usize]) {
     }
 }
 
-/// Ensures that every top-level EPUB TOC chapter starts at the top of a clean new page,
-/// even when multiple chapters are packed into a single HTML spine file with fragment anchors.
+fn collect_toc_chapter_starts(entries: &[TocEntry], out: &mut Vec<usize>) {
+    for entry in entries {
+        out.push(entry.block_idx);
+        collect_toc_chapter_starts(&entry.children, out);
+    }
+}
+
+/// Ensures that every EPUB TOC chapter (including nested chapters such as
+/// `Book Title -> Part / Frontmatter -> Chapter 1..N`) starts at the top of a clean new page,
+/// even when multiple chapters are packed into a single HTML spine file with fragment anchors
+/// or built from `<h1>`/`<h2>`/`<h3>` headings when `toc.ncx` is empty.
 /// Also snaps anchors placed in an empty paragraph immediately after their chapter heading
 /// back onto the heading block so the heading itself lands at the top of the new page.
 fn ensure_toc_chapter_page_breaks(
@@ -1101,10 +1110,8 @@ fn ensure_toc_chapter_page_breaks(
 
     snap_toc_entries_to_preceding_headings(toc, blocks);
 
-    let mut chapter_starts: Vec<usize> = toc.iter().map(|e| e.block_idx).collect();
-    if toc.len() == 1 && !toc[0].children.is_empty() {
-        chapter_starts.extend(toc[0].children.iter().map(|c| c.block_idx));
-    }
+    let mut chapter_starts: Vec<usize> = Vec::new();
+    collect_toc_chapter_starts(toc, &mut chapter_starts);
     chapter_starts.retain(|&idx| idx > 0 && idx < blocks.len());
     chapter_starts.sort_unstable();
     chapter_starts.dedup();
@@ -2759,6 +2766,67 @@ mod tests {
             matches!(doc.blocks[toc[2].block_idx - 1], MdBlock::PageBreak),
             "Chapter 3 must start after an explicit PageBreak"
         );
+    }
+
+    #[test]
+    fn test_epub_nested_toc_chapters_force_page_breaks() {
+        // Reproduces Project Gutenberg / Calibre EPUBs where toc.ncx has an empty <navMap/>
+        // and the heading-derived TOC nests h1 (Title) -> h2 (Frontmatter) -> h3 (CHAPTER 1..N)
+        // inside the same spine HTML file.
+        let mut zw = ZipWriter::new();
+        zw.add_stored("mimetype", b"application/epub+zip");
+        zw.add_deflated(
+            "META-INF/container.xml",
+            br#"<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+              <rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+            </container>"#,
+        );
+        zw.add_deflated(
+            "content.opf",
+            br#"<package xmlns="http://www.idpf.org/opf" version="2.0">
+              <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>20,000 Leagues</dc:title></metadata>
+              <manifest>
+                <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+                <item id="s1" href="book.html" media-type="application/xhtml+xml"/>
+              </manifest>
+              <spine toc="ncx"><itemref idref="s1"/></spine>
+            </package>"#,
+        );
+        zw.add_deflated(
+            "toc.ncx",
+            br#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><navMap/></ncx>"#,
+        );
+        zw.add_deflated(
+            "book.html",
+            br#"<html xmlns="http://www.w3.org/1999/xhtml"><body>
+              <h1>20,000 Leagues Under the Seas</h1>
+              <h2>Legal Notice</h2>
+              <p>Project Gutenberg notice.</p>
+              <h3>CHAPTER 1</h3>
+              <p>Body of chapter one.</p>
+              <h3>CHAPTER 2</h3>
+              <p>Body of chapter two.</p>
+              <h3>CHAPTER 3</h3>
+              <p>Body of chapter three.</p>
+            </body></html>"#,
+        );
+
+        let doc = parse_epub_bytes(&zw.finish(), "20,000 Leagues").expect("parse nested epub");
+        let toc = &doc.book_meta.as_ref().expect("book_meta").toc;
+        assert_eq!(toc.len(), 1);
+        assert_eq!(toc[0].children.len(), 1);
+        let chapters = &toc[0].children[0].children;
+        assert_eq!(chapters.len(), 3);
+        for (i, ch) in chapters.iter().enumerate() {
+            assert!(ch.block_idx > 0, "Chapter {} should not be at block 0", i + 1);
+            assert!(
+                matches!(doc.blocks[ch.block_idx - 1], MdBlock::PageBreak),
+                "Nested Chapter {} ({}) must start immediately after an explicit PageBreak",
+                i + 1,
+                ch.title
+            );
+            assert!(matches!(doc.blocks[ch.block_idx], MdBlock::Heading { .. }));
+        }
     }
 
     #[test]
