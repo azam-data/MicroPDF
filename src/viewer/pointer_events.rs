@@ -237,6 +237,13 @@ impl<'a> PdfViewerApp<'a> {
                 return;
             }
         }
+        if self.show_aa_popover && self.epub_font_dropdown.open {
+            if dy.abs() > 0.1 {
+                self.epub_font_dropdown.scroll_by(if dy < 0.0 { 2 } else { -2 });
+                self.request_redraw();
+            }
+            return;
+        }
         if self.handle_command_palette_wheel(dy as f32) {
             return;
         }
@@ -925,9 +932,22 @@ impl<'a> PdfViewerApp<'a> {
             }
             if new_hover.is_none() && self.is_distinct_epub_mode() && self.show_aa_popover {
                 if let Some(ah) = self.hit_test_aa_popover(position.x, position.y, win_w, win_h, status_bar_h, sf) {
+                    if self.epub_font_dropdown.open {
+                        let new_dd_hov = match ah {
+                            super::book_ui::AaPopoverHit::FontDropdownRow(idx) => Some(idx),
+                            _ => None,
+                        };
+                        if self.epub_font_dropdown.hover_idx != new_dd_hov {
+                            self.epub_font_dropdown.hover_idx = new_dd_hov;
+                            self.request_redraw();
+                        }
+                    }
                     if ah != super::book_ui::AaPopoverHit::InsidePopover {
                         new_hover = Some(UiHit::AaPopover(ah));
                     }
+                } else if self.epub_font_dropdown.open && self.epub_font_dropdown.hover_idx.is_some() {
+                    self.epub_font_dropdown.hover_idx = None;
+                    self.request_redraw();
                 }
             }
             if new_hover.is_none() && self.is_distinct_epub_mode() && self.book_info_popover {
@@ -2033,6 +2053,7 @@ impl<'a> PdfViewerApp<'a> {
                     });
                 if !clicking_aa {
                     self.show_aa_popover = false;
+                    self.epub_font_dropdown.close();
                     self.aa_margins_submenu = false;
                     self.request_redraw();
                 }

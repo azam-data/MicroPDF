@@ -2762,16 +2762,28 @@ mod tests {
         {
             assert!(set_custom_os_font(Some(&entry.display_name)));
             assert!(active_custom_os_font_name().is_some());
-            let os_w = measure_text_styled(
-                "Custom OS Font",
-                TextStyle {
-                    family: FontFamily::CustomOs,
-                    size_px: 18.0,
-                    bold: false,
-                    italic: false,
-                },
-            );
+            let style = TextStyle {
+                family: FontFamily::CustomOs,
+                size_px: 18.0,
+                bold: false,
+                italic: false,
+            };
+            let os_w = measure_text_styled("Custom OS Font", style);
             assert!(os_w > 20.0);
+            // Regression: drawing uncached CustomOs glyphs must never self-deadlock on custom_os mutex
+            let mut canvas = vec![0x00FF_FFFFu32; 256 * 48];
+            let end_x = draw_text_styled_clipped(
+                &mut canvas,
+                256,
+                48,
+                4,
+                8,
+                252,
+                "Custom OS Font Render",
+                style,
+                0x0011_1111,
+            );
+            assert!(end_x > 24);
             assert!(set_custom_os_font(None));
             assert_eq!(active_custom_os_font_name(), None);
         }

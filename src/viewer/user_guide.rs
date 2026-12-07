@@ -162,7 +162,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Click Aa on the bottom bar to customize typography: choose Book Serif, UI Sans, or cycle installed system serif fonts (< / >); tap A- / A+; pick Compact / Normal / Relaxed line spacing; fine-tune Word spacing and Para spacing (- / +); pick Narrow / Normal / Wide margins or click 4-Side > for independent Top Margin, Bottom, Outer Side, and Inner Spine sliders; toggle Justify Text and Avoid Breaking Words (-); pick 2-Page Book or 1-Page Flow; toggle Curl: On / Off; or tap any paper swatch.",
+                text: "Click Aa on the bottom bar to customize typography: choose Book Serif, UI Sans, or pick any installed system font from the scrollable System Font dropdown; tap A- / A+; pick Compact / Normal / Relaxed line spacing; fine-tune Word spacing and Para spacing (- / +); pick Narrow / Normal / Wide margins or click 4-Side > for independent Top Margin, Bottom, Outer Side, and Inner Spine sliders; toggle Justify Text and Avoid Breaking Words (-); pick 2-Page Book or 1-Page Flow; toggle Curl: On / Off; or tap any paper swatch.",
             },
             GuideBlock::Step {
                 number: 3,
