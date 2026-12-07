@@ -146,7 +146,7 @@ impl<'a> PdfViewerApp<'a> {
         top_bars_h: u32,
         sf: f64,
     ) -> Option<(i32, i32, u32, u32, Vec<(i32, i32, u32, u32, MeasureBarHit)>)> {
-        if self.mouse_mode != MouseMode::Measure || !self.view_mode.is_page_view() {
+        if self.mouse_mode != MouseMode::Measure || !self.view.view_mode.is_page_view() {
             return None;
         }
         let s = sf as f32;
@@ -243,7 +243,7 @@ impl<'a> PdfViewerApp<'a> {
         status_bar_h: u32,
         sf: f64,
     ) {
-        if self.mouse_mode != MouseMode::Measure || !self.view_mode.is_page_view() {
+        if self.mouse_mode != MouseMode::Measure || !self.view.view_mode.is_page_view() {
             return;
         }
         let bottom_limit = buf_h.saturating_sub(status_bar_h);

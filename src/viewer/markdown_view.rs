@@ -1332,13 +1332,13 @@ impl<'a> PdfViewerApp<'a> {
         } else {
             let pad_x = (36.0 * s).round() as u32;
             let full_w = canvas_w.saturating_sub(pad_x * 2).max(200);
-            if self.view_mode == ViewMode::FitPage {
+            if self.view.view_mode == ViewMode::FitPage {
                 full_w.min((780.0 * s).round() as u32).max(200)
             } else {
                 full_w
             }
         };
-        let zoom_bits = self.zoom_level.to_bits();
+        let zoom_bits = self.view.zoom_level.to_bits();
         let sf_bits = sf.to_bits();
         let doc_gen = self.md_doc_gen;
 
@@ -1360,16 +1360,16 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         let base_fs = if book_mode {
-            (self.epub_prefs.font_size_px * s * self.zoom_level).clamp(10.0 * s, 64.0 * s)
+            (self.epub_prefs.font_size_px * s * self.view.zoom_level).clamp(10.0 * s, 64.0 * s)
         } else {
-            (self.md_preview_font_px.clamp(10.0, 30.0) * s * self.zoom_level).clamp(9.0 * s, 64.0 * s)
+            (self.md_preview_font_px.clamp(10.0, 30.0) * s * self.view.zoom_level).clamp(9.0 * s, 64.0 * s)
         };
         let opts = if book_mode {
             BookLayoutOpts {
                 book_mode: true,
                 font_family,
                 line_mult: self.epub_prefs.effective_line_mult(),
-                word_spacing_px: self.epub_prefs.word_spacing_px * s * self.zoom_level,
+                word_spacing_px: self.epub_prefs.word_spacing_px * s * self.view.zoom_level,
                 para_mult: self.epub_prefs.paragraph_spacing_mult,
                 justify: self.epub_prefs.justify,
                 hyphenate: self.epub_prefs.hyphenate,
@@ -1382,7 +1382,7 @@ impl<'a> PdfViewerApp<'a> {
                 book_mode: false,
                 font_family: FontFamily::UiSans,
                 line_mult: self.md_line_spacing.clamp(1.20, 2.20),
-                word_spacing_px: self.md_word_spacing_px.clamp(0.0, 8.0) * s * self.zoom_level,
+                word_spacing_px: self.md_word_spacing_px.clamp(0.0, 8.0) * s * self.view.zoom_level,
                 para_mult: self.md_para_spacing_mult.clamp(0.5, 2.5),
                 justify: false,
                 hyphenate: false,
@@ -1506,7 +1506,7 @@ impl<'a> PdfViewerApp<'a> {
         let total = cache.book_pages.len().max(1);
         let mut page_idx = 0usize;
         for (i, pg) in cache.book_pages.iter().enumerate() {
-            if pg.start_y <= self.scroll_y + 0.5 {
+            if pg.start_y <= self.view.scroll_y + 0.5 {
                 page_idx = i;
             } else {
                 break;
@@ -1527,7 +1527,7 @@ impl<'a> PdfViewerApp<'a> {
         if cache.book_mode && !cache.book_pages.is_empty() {
             let mut page_idx = 0usize;
             for (i, pg) in cache.book_pages.iter().enumerate() {
-                if pg.start_y <= self.scroll_y + 0.5 {
+                if pg.start_y <= self.view.scroll_y + 0.5 {
                     page_idx = i;
                 } else {
                     break;
@@ -1537,7 +1537,7 @@ impl<'a> PdfViewerApp<'a> {
         }
         let mut best: Option<(f32, usize)> = None;
         for (&ast_idx, &by) in &cache.block_y_by_ast_idx {
-            if by <= self.scroll_y + 32.0 {
+            if by <= self.view.scroll_y + 32.0 {
                 if best.is_none_or(|(best_y, _)| by >= best_y) {
                     best = Some((by, ast_idx));
                 }
@@ -1564,12 +1564,12 @@ impl<'a> PdfViewerApp<'a> {
                         .min(cache.book_pages.len() - 1);
                     let spread_idx = md_magazine_spread_for_page(target_page);
                     let (left_idx, _) = md_magazine_pages_for_spread(spread_idx, cache.book_pages.len());
-                    self.scroll_y = cache.book_pages[left_idx].start_y;
+                    self.view.scroll_y = cache.book_pages[left_idx].start_y;
                 }
             }
         } else {
             let max_s = self.md_max_scroll_y(canvas_h, sf);
-            self.scroll_y = r * max_s;
+            self.view.scroll_y = r * max_s;
         }
         self.epub_selection_drag = None;
         self.epub_selection_pill_rect = None;
@@ -1591,7 +1591,7 @@ impl<'a> PdfViewerApp<'a> {
         let total = pages.len().max(1);
         let mut page_idx = 0usize;
         for (i, &sy) in pages.iter().enumerate() {
-            if sy <= self.scroll_y + 2.0 {
+            if sy <= self.view.scroll_y + 2.0 {
                 page_idx = i;
             } else {
                 break;
@@ -1684,7 +1684,7 @@ impl<'a> PdfViewerApp<'a> {
             let num_spreads = md_magazine_total_spreads(total);
             let mut page_idx = 0usize;
             for (i, pg) in cache.book_pages.iter().enumerate() {
-                if pg.start_y <= self.scroll_y + 0.5 {
+                if pg.start_y <= self.view.scroll_y + 0.5 {
                     page_idx = i;
                 } else {
                     break;
@@ -1697,9 +1697,9 @@ impl<'a> PdfViewerApp<'a> {
                 cur_spread.saturating_sub(1)
             };
             if next_spread != cur_spread {
-                let old_scroll_y = self.scroll_y;
+                let old_scroll_y = self.view.scroll_y;
                 let (target_left_idx, _) = md_magazine_pages_for_spread(next_spread, total);
-                self.scroll_y = cache.book_pages[target_left_idx.min(cache.book_pages.len().saturating_sub(1))].start_y;
+                self.view.scroll_y = cache.book_pages[target_left_idx.min(cache.book_pages.len().saturating_sub(1))].start_y;
                 self.epub_selection_drag = None;
                 self.epub_selection_pill_rect = None;
                 self.trigger_epub_page_curl(dir, old_scroll_y);
@@ -1716,7 +1716,7 @@ impl<'a> PdfViewerApp<'a> {
         let num_spreads = md_magazine_total_spreads(total);
         let mut page_idx = 0usize;
         for (i, &sy) in pages.iter().enumerate() {
-            if sy <= self.scroll_y + 2.0 {
+            if sy <= self.view.scroll_y + 2.0 {
                 page_idx = i;
             } else {
                 break;
@@ -1729,9 +1729,9 @@ impl<'a> PdfViewerApp<'a> {
             cur_spread.saturating_sub(1)
         };
         if next_spread != cur_spread {
-            let old_scroll_y = self.scroll_y;
+            let old_scroll_y = self.view.scroll_y;
             let (target_left_idx, _) = md_magazine_pages_for_spread(next_spread, total);
-            self.scroll_y = pages[target_left_idx.min(pages.len().saturating_sub(1))];
+            self.view.scroll_y = pages[target_left_idx.min(pages.len().saturating_sub(1))];
             if self.page_turn_anim_ms > 0 {
                 self.page_turn_anim = Some(PageTurnAnim {
                     started_at: std::time::Instant::now(),
@@ -1792,7 +1792,7 @@ impl<'a> PdfViewerApp<'a> {
                     }) {
                         let spread_idx = md_magazine_spread_for_page(pi);
                         let (left_idx, _) = md_magazine_pages_for_spread(spread_idx, cache.book_pages.len());
-                        self.scroll_y = cache.book_pages[left_idx].start_y;
+                        self.view.scroll_y = cache.book_pages[left_idx].start_y;
                         self.epub_selection_drag = None;
                         self.epub_selection_pill_rect = None;
                         self.request_redraw();
@@ -1803,7 +1803,7 @@ impl<'a> PdfViewerApp<'a> {
         }
         if let Some(ref cache) = self.md_layout {
             if let Some(&y) = cache.block_y_by_ast_idx.get(&ast_block_idx) {
-                self.scroll_y = (y - 16.0).max(0.0);
+                self.view.scroll_y = (y - 16.0).max(0.0);
                 self.epub_selection_drag = None;
                 self.epub_selection_pill_rect = None;
                 self.request_redraw();
@@ -1970,12 +1970,12 @@ impl<'a> PdfViewerApp<'a> {
                 && ((book_mode && self.epub_prefs.two_page_spread)
                     || self.effective_scroll_mode() == ScrollMode::MagazineBook);
             if is_paginated_spread {
-                self.scroll_y = self.scroll_y.max(0.0);
+                self.view.scroll_y = self.view.scroll_y.max(0.0);
             } else {
                 let max_scroll = self.md_max_scroll_y(canvas_h, sf);
-                self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
+                self.view.scroll_y = self.view.scroll_y.clamp(0.0, max_scroll);
             }
-            let mut scroll_y = self.scroll_y;
+            let mut scroll_y = self.view.scroll_y;
             let preview_x0 = match self.md_editor_mode {
                 MdEditorMode::Split => x0 + split_ew as i32 + 1,
                 _ => x0,
@@ -2045,8 +2045,8 @@ impl<'a> PdfViewerApp<'a> {
                         .as_ref()
                         .and_then(|c| c.book_pages.last().map(|p| p.start_y))
                     {
-                        self.scroll_y = self.scroll_y.clamp(0.0, last_sy);
-                        scroll_y = self.scroll_y;
+                        self.view.scroll_y = self.view.scroll_y.clamp(0.0, last_sy);
+                        scroll_y = self.view.scroll_y;
                     }
                     self.ensure_epub_cover_thumb();
                     let cover_thumb_opt = self.epub_cover_thumb.clone();
@@ -2466,7 +2466,7 @@ impl<'a> PdfViewerApp<'a> {
         if let Some((ex, ey, ew, eh)) = self.md_editor_rect(sidebar_w, top_bars_h, buf_w, buf_h, status_bar_h, sf) {
             self.ensure_md_editor_initialized();
             let syntax = self.active_editor_syntax();
-            let zoom = self.zoom_level;
+            let zoom = self.view.zoom_level;
             if let Some(ref mut ed) = self.md_editor {
                 ed.draw(buffer, buf_w, buf_h, ex, ey, ew, eh, page_bg, &content_theme, sf, zoom, syntax);
             }
@@ -2545,7 +2545,7 @@ impl<'a> PdfViewerApp<'a> {
             }
             _ => {
                 self.ensure_md_editor_initialized();
-                let zoom = self.zoom_level;
+                let zoom = self.view.zoom_level;
                 let changed = if let Some(ref mut ed) = self.md_editor {
                     let c = ed.apply_editor_bar_action(action);
                     ed.ensure_cursor_visible(editor_w.max(120), editor_h.max(120.0), sf, zoom);

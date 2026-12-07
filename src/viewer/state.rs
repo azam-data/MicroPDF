@@ -916,6 +916,45 @@ pub(super) struct TabBookmarksState {
     pub(super) bookmark_scroll_y: usize,
 }
 
+/// Per-tab viewport, scroll, zoom, and navigation history state —
+/// shared identically between `DocumentTab` and `PdfViewerApp` for 1-line `std::mem::take` tab swaps (A2-2).
+pub(super) struct TabViewportState {
+    pub(super) current_page_index: u16,
+    /// Active View Mode (`FitPage`, `FitWidth`, `FitTextWidth`, `TwoPageSpread`, `ContinuousScroll`, `ThumbnailGrid`).
+    pub(super) view_mode: ViewMode,
+    pub(super) last_page_view_mode: ViewMode,
+    /// Independent scroll flow (`SinglePage`, `ContinuousVertical`, `ContinuousHorizontal`).
+    pub(super) scroll_mode: ScrollMode,
+    /// Zoom factor (`0.25..=8.0`, i.e. 25%–800%, default `1.0`).
+    pub(super) zoom_level: f32,
+    /// Horizontal pan offset in physical pixels when the zoomed page width exceeds the viewport width.
+    pub(super) pan_x: f32,
+    /// Vertical scroll offset in physical pixels when zoomed or in vertical continuous scroll.
+    pub(super) scroll_y: f32,
+    /// Horizontal scroll offset in physical pixels when in `ScrollMode::ContinuousHorizontal` (book ribbon).
+    pub(super) scroll_x: f32,
+    /// Navigation history of `(page_index, scroll_y)` entries (capped at `MAX_NAV_HISTORY = 50`).
+    pub(super) nav_back_stack: VecDeque<(u16, f32)>,
+    pub(super) nav_forward_stack: Vec<(u16, f32)>,
+}
+
+impl Default for TabViewportState {
+    fn default() -> Self {
+        Self {
+            current_page_index: 0,
+            view_mode: ViewMode::FitPage,
+            last_page_view_mode: ViewMode::FitPage,
+            scroll_mode: ScrollMode::SinglePage,
+            zoom_level: 1.0,
+            pan_x: 0.0,
+            scroll_y: 0.0,
+            scroll_x: 0.0,
+            nav_back_stack: VecDeque::new(),
+            nav_forward_stack: Vec::new(),
+        }
+    }
+}
+
 /// Zero-RAM inactive document tab slot (never stores cached bitmaps or thumbnails).
 pub(super) struct DocumentTab<'a> {
     /// Stable monotonic identifier for this tab slot so async background opens can target it safely.
@@ -926,16 +965,7 @@ pub(super) struct DocumentTab<'a> {
     pub(super) pending_restore: Option<(u16, ViewMode)>,
     pub(super) doc: Option<PdfDocument<'a>>,
     pub(super) file_path: PathBuf,
-    pub(super) current_page_index: u16,
-    pub(super) view_mode: ViewMode,
-    pub(super) last_page_view_mode: ViewMode,
-    pub(super) scroll_mode: ScrollMode,
-    pub(super) zoom_level: f32,
-    pub(super) pan_x: f32,
-    pub(super) scroll_y: f32,
-    pub(super) scroll_x: f32,
-    pub(super) nav_back_stack: VecDeque<(u16, f32)>,
-    pub(super) nav_forward_stack: Vec<(u16, f32)>,
+    pub(super) view: TabViewportState,
     pub(super) grid_scroll_y: f32,
     pub(super) outline: TabBookmarksState,
     pub(super) history: TabHistoryState,
@@ -2139,7 +2169,7 @@ pub struct PdfViewerApp<'a> {
     /// Active `.cbz` comic archive and strictly bounded LRU pixel caches (A1-b).
     pub(super) comic: ComicReaderState,
     pub(super) file_path: PathBuf,
-    pub(super) current_page_index: u16,
+    pub(super) view: TabViewportState,
     pub(super) outline: TabBookmarksState,
     pub(super) history: TabHistoryState,
     /// True while the MicroPDF window is focused (auto-reload mtime polling runs only while focused).
@@ -2163,25 +2193,9 @@ pub struct PdfViewerApp<'a> {
     pub(super) cursor_pos: (f64, f64),
     /// Active left-click drag state in Page View: `Some((start_x, start_y))`.
     pub(super) drag_start: Option<(f64, f64)>,
-    /// Active View Mode (`FitPage`, `FitWidth`, `FitTextWidth`, `TwoPageSpread`, `ContinuousScroll`, `ThumbnailGrid`).
-    pub(super) view_mode: ViewMode,
-    pub(super) last_page_view_mode: ViewMode,
-    /// Independent scroll flow (`SinglePage`, `ContinuousVertical`, `ContinuousHorizontal`).
-    pub(super) scroll_mode: ScrollMode,
-    /// Zoom factor (`0.25..=8.0`, i.e. 25%–800%, default `1.0`).
-    pub(super) zoom_level: f32,
-    /// Horizontal pan offset in physical pixels when the zoomed page width exceeds the viewport width.
-    pub(super) pan_x: f32,
-    /// Vertical scroll offset in physical pixels when zoomed or in vertical continuous scroll.
-    pub(super) scroll_y: f32,
-    /// Horizontal scroll offset in physical pixels when in `ScrollMode::ContinuousHorizontal` (book ribbon).
-    pub(super) scroll_x: f32,
     /// LRU 512x512 tile cache used when a page's zoomed size exceeds 2x the viewport size (capped at 16 MB).
     pub(super) tile_cache: HashMap<TileKey, TileEntry>,
     pub(super) tile_lru_tick: u64,
-    /// Navigation history of `(page_index, scroll_y)` entries (capped at `MAX_NAV_HISTORY = 50`).
-    pub(super) nav_back_stack: VecDeque<(u16, f32)>,
-    pub(super) nav_forward_stack: Vec<(u16, f32)>,
     /// Currently hovered link target on the page (triggers `CursorIcon::Pointer` hand cursor).
     pub(super) hovered_link: Option<ResolvedLinkTarget>,
     /// Currently hovered fillable form widget `(page_idx, pdf_bounds)` in `MouseMode::Select`.
@@ -2455,25 +2469,25 @@ impl<'a> PdfViewerApp<'a> {
 
     /// Effective scroll mode (supports legacy `ViewMode::ContinuousScroll` seamlessly).
     pub(super) fn effective_scroll_mode(&self) -> ScrollMode {
-        if self.view_mode == ViewMode::ContinuousScroll {
+        if self.view.view_mode == ViewMode::ContinuousScroll {
             ScrollMode::ContinuousVertical
         } else {
-            self.scroll_mode
+            self.view.scroll_mode
         }
     }
 
     /// Effective page layout/fit mode (`FitPage`, `FitWidth`, `FitTextWidth`, `TwoPageSpread`).
     pub(super) fn effective_layout_mode(&self) -> ViewMode {
-        if self.view_mode == ViewMode::ContinuousScroll {
+        if self.view.view_mode == ViewMode::ContinuousScroll {
             ViewMode::FitWidth
         } else {
-            self.view_mode
+            self.view.view_mode
         }
     }
 
     /// True when rendering continuous vertical or continuous horizontal scrolling page flow.
     pub(super) fn is_continuous_scroll(&self) -> bool {
-        self.view_mode.is_page_view()
+        self.view.view_mode.is_page_view()
             && matches!(
                 self.effective_scroll_mode(),
                 ScrollMode::ContinuousVertical | ScrollMode::ContinuousHorizontal
@@ -2482,19 +2496,19 @@ impl<'a> PdfViewerApp<'a> {
 
     pub(super) fn set_scroll_mode(&mut self, mode: ScrollMode) {
         self.show_scroll_mode_popover = false;
-        if self.view_mode == ViewMode::ContinuousScroll {
-            self.view_mode = ViewMode::FitWidth;
-            self.last_page_view_mode = ViewMode::FitWidth;
+        if self.view.view_mode == ViewMode::ContinuousScroll {
+            self.view.view_mode = ViewMode::FitWidth;
+            self.view.last_page_view_mode = ViewMode::FitWidth;
         }
-        if !self.view_mode.is_page_view() {
-            self.view_mode = self.last_page_view_mode;
+        if !self.view.view_mode.is_page_view() {
+            self.view.view_mode = self.view.last_page_view_mode;
             self.grid.thumbnail_cache.clear();
             self.cached_text_view = None;
         }
-        self.scroll_mode = mode;
-        self.scroll_y = 0.0;
-        self.scroll_x = 0.0;
-        self.pan_x = 0.0;
+        self.view.scroll_mode = mode;
+        self.view.scroll_y = 0.0;
+        self.view.scroll_x = 0.0;
+        self.view.pan_x = 0.0;
         self.page_turn_anim = None;
         self.invalidate_page_caches();
         self.status_notice = Some(format!("Scroll Mode: {}", mode.status_label()));
@@ -2653,7 +2667,7 @@ impl<'a> PdfViewerApp<'a> {
             epub_selection_pill_rect: None,
             comic: ComicReaderState::default(),
             file_path: initial_path.clone().unwrap_or_default(),
-            current_page_index: 0,
+            view: TabViewportState::default(),
             outline: TabBookmarksState::default(),
             history: TabHistoryState {
                 undo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
@@ -2671,19 +2685,10 @@ impl<'a> PdfViewerApp<'a> {
             second_page_draw_rect: None,
             cursor_pos: (0.0, 0.0),
             drag_start: None,
-            view_mode: ViewMode::FitPage,
-            last_page_view_mode: ViewMode::FitPage,
-            scroll_mode: ScrollMode::SinglePage,
             page_turn_anim: None,
             page_turn_anim_ms: 450,
-            zoom_level: 1.0,
-            pan_x: 0.0,
-            scroll_y: 0.0,
-            scroll_x: 0.0,
             tile_cache: HashMap::new(),
             tile_lru_tick: 0,
-            nav_back_stack: VecDeque::new(),
-            nav_forward_stack: Vec::new(),
             hovered_link: None,
             hovered_form_field: None,
             cached_char_boxes: None,
@@ -3362,14 +3367,14 @@ impl<'a> PdfViewerApp<'a> {
                 if i == self.active_tab {
                     (
                         self.file_path.clone(),
-                        encode_pos(&self.file_path, self.current_page_index, self.scroll_y),
-                        self.zoom_level,
+                        encode_pos(&self.file_path, self.view.current_page_index, self.view.scroll_y),
+                        self.view.zoom_level,
                     )
                 } else {
                     (
                         tab.file_path.clone(),
-                        encode_pos(&tab.file_path, tab.current_page_index, tab.scroll_y),
-                        tab.zoom_level,
+                        encode_pos(&tab.file_path, tab.view.current_page_index, tab.view.scroll_y),
+                        tab.view.zoom_level,
                     )
                 }
             })
@@ -3379,8 +3384,8 @@ impl<'a> PdfViewerApp<'a> {
         }
         if self.tabs.is_empty() && !self.file_path.as_os_str().is_empty() {
             let p = self.file_path.clone();
-            let pg = encode_pos(&p, self.current_page_index, self.scroll_y);
-            self.record_last_position(&p, pg, self.zoom_level);
+            let pg = encode_pos(&p, self.view.current_page_index, self.view.scroll_y);
+            self.record_last_position(&p, pg, self.view.zoom_level);
         }
 
         let mut saved_tabs = Vec::new();
@@ -3389,16 +3394,16 @@ impl<'a> PdfViewerApp<'a> {
             let (path, page_index, vm, last_vm) = if i == self.active_tab {
                 (
                     &self.file_path,
-                    self.current_page_index,
-                    self.view_mode,
-                    self.last_page_view_mode,
+                    self.view.current_page_index,
+                    self.view.view_mode,
+                    self.view.last_page_view_mode,
                 )
             } else {
                 (
                     &tab.file_path,
-                    tab.current_page_index,
-                    tab.view_mode,
-                    tab.last_page_view_mode,
+                    tab.view.current_page_index,
+                    tab.view.view_mode,
+                    tab.view.last_page_view_mode,
                 )
             };
             if !path.as_os_str().is_empty() && path.exists() {
@@ -3418,11 +3423,11 @@ impl<'a> PdfViewerApp<'a> {
             mapped_active_tab = Some(0);
             saved_tabs.push(SavedSessionTab {
                 path: self.file_path.clone(),
-                page_index: self.current_page_index,
-                view_mode: if self.view_mode.is_page_view() {
-                    self.view_mode
+                page_index: self.view.current_page_index,
+                view_mode: if self.view.view_mode.is_page_view() {
+                    self.view.view_mode
                 } else {
-                    self.last_page_view_mode
+                    self.view.last_page_view_mode
                 },
             });
         }
@@ -3435,7 +3440,7 @@ impl<'a> PdfViewerApp<'a> {
             ui_theme: self.ui_theme_mode,
             ui_skin: self.ui_skin,
             ui_scale: self.ui_scale,
-            scroll_mode: self.scroll_mode,
+            scroll_mode: self.view.scroll_mode,
             page_turn_anim_ms: self.page_turn_anim_ms,
             reading_filter: self.reading_filter,
             show_toolbar: self.show_toolbar,
@@ -3546,7 +3551,7 @@ impl<'a> PdfViewerApp<'a> {
         self.ui_theme_mode = cfg.ui_theme;
         self.ui_skin = cfg.ui_skin;
         self.ui_scale = cfg.ui_scale;
-        self.scroll_mode = cfg.scroll_mode;
+        self.view.scroll_mode = cfg.scroll_mode;
         self.page_turn_anim_ms = cfg.page_turn_anim_ms;
         self.reading_filter = cfg.reading_filter;
         self.show_toolbar = cfg.show_toolbar;
@@ -3610,18 +3615,18 @@ impl<'a> PdfViewerApp<'a> {
                 Ok(OpenOutcome::Opened) => {
                     let total = self.total_pages();
                     if total > 0 {
-                        self.current_page_index = saved.page_index.min(total - 1);
+                        self.view.current_page_index = saved.page_index.min(total - 1);
                     }
-                    self.view_mode = saved.view_mode;
-                    self.last_page_view_mode = if saved.view_mode.is_page_view() {
+                    self.view.view_mode = saved.view_mode;
+                    self.view.last_page_view_mode = if saved.view_mode.is_page_view() {
                         saved.view_mode
                     } else {
                         ViewMode::FitPage
                     };
                     if self.active_tab < self.tabs.len() {
-                        self.tabs[self.active_tab].current_page_index = self.current_page_index;
-                        self.tabs[self.active_tab].view_mode = self.view_mode;
-                        self.tabs[self.active_tab].last_page_view_mode = self.last_page_view_mode;
+                        self.tabs[self.active_tab].view.current_page_index = self.view.current_page_index;
+                        self.tabs[self.active_tab].view.view_mode = self.view.view_mode;
+                        self.tabs[self.active_tab].view.last_page_view_mode = self.view.last_page_view_mode;
                     }
                     restored_count += 1;
                 }
@@ -4115,11 +4120,11 @@ impl<'a> PdfViewerApp<'a> {
             return self.reload_active_comic();
         }
 
-        let saved_page = self.current_page_index;
-        let saved_scroll_y = self.scroll_y;
-        let saved_pan_x = self.pan_x;
-        let saved_zoom = self.zoom_level;
-        let saved_view_mode = self.view_mode;
+        let saved_page = self.view.current_page_index;
+        let saved_scroll_y = self.view.scroll_y;
+        let saved_pan_x = self.view.pan_x;
+        let saved_zoom = self.view.zoom_level;
+        let saved_view_mode = self.view.view_mode;
 
         // If the external writer (e.g. pdflatex) is mid-write, leave last_file_mtime unchanged so the next poll retries.
         let Ok(new_doc) = self.engine.load_pdf_safe(&self.file_path) else {
@@ -4153,24 +4158,24 @@ impl<'a> PdfViewerApp<'a> {
         } else {
             Some(0)
         };
-        self.current_page_index = if new_total > 0 {
+        self.view.current_page_index = if new_total > 0 {
             saved_page.min(new_total - 1)
         } else {
             0
         };
-        self.scroll_y = saved_scroll_y;
-        self.pan_x = saved_pan_x;
-        self.zoom_level = saved_zoom;
-        self.view_mode = saved_view_mode;
+        self.view.scroll_y = saved_scroll_y;
+        self.view.pan_x = saved_pan_x;
+        self.view.zoom_level = saved_zoom;
+        self.view.view_mode = saved_view_mode;
 
         if self.active_tab < self.tabs.len() {
             let slot = &mut self.tabs[self.active_tab];
             slot.history.last_file_mtime = Some(disk_mtime);
-            slot.current_page_index = self.current_page_index;
-            slot.scroll_y = self.scroll_y;
-            slot.pan_x = self.pan_x;
-            slot.zoom_level = self.zoom_level;
-            slot.view_mode = self.view_mode;
+            slot.view.current_page_index = self.view.current_page_index;
+            slot.view.scroll_y = self.view.scroll_y;
+            slot.view.pan_x = self.view.pan_x;
+            slot.view.zoom_level = self.view.zoom_level;
+            slot.view.view_mode = self.view.view_mode;
             slot.outline.skip_pages = self.outline.skip_pages;
             slot.outline.roman_end = self.outline.roman_end;
             slot.outline.bookmarks = self.outline.bookmarks.clone();
@@ -4184,7 +4189,7 @@ impl<'a> PdfViewerApp<'a> {
         let fname = self.filename_display();
         self.status_notice = Some(format!(
             "Auto-reloaded '{fname}' from disk (Page {}, scroll preserved)",
-            self.current_page_index + 1
+            self.view.current_page_index + 1
         ));
         self.update_title_bar();
         self.request_redraw();
@@ -4317,8 +4322,8 @@ impl<'a> PdfViewerApp<'a> {
                 .load_pdf_from_bytes_safe(bytes)
                 .map_err(|e| e.to_string())?;
             let new_total = restored_doc.pages().len();
-            if self.current_page_index >= new_total && new_total > 0 {
-                self.current_page_index = new_total - 1;
+            if self.view.current_page_index >= new_total && new_total > 0 {
+                self.view.current_page_index = new_total - 1;
             }
             self.doc = Some(restored_doc);
             self.invalidate_page_caches();
@@ -4610,22 +4615,22 @@ impl<'a> PdfViewerApp<'a> {
     pub(super) fn enter_presentation_mode(&mut self) {
         if !self.is_presentation {
             self.pre_presentation_state = Some((
-                self.view_mode,
-                self.scroll_mode,
-                self.zoom_level,
-                self.pan_x,
-                self.scroll_y,
+                self.view.view_mode,
+                self.view.scroll_mode,
+                self.view.zoom_level,
+                self.view.pan_x,
+                self.view.scroll_y,
             ));
         }
         self.is_presentation = true;
         self.is_fullscreen = true;
         self.close_all_popovers();
-        self.view_mode = ViewMode::FitPage;
-        self.scroll_mode = ScrollMode::SinglePage;
-        self.zoom_level = 1.0;
-        self.pan_x = 0.0;
-        self.scroll_y = 0.0;
-        self.scroll_x = 0.0;
+        self.view.view_mode = ViewMode::FitPage;
+        self.view.scroll_mode = ScrollMode::SinglePage;
+        self.view.zoom_level = 1.0;
+        self.view.pan_x = 0.0;
+        self.view.scroll_y = 0.0;
+        self.view.scroll_x = 0.0;
         if let Some(w) = self.window.as_ref() {
             w.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
         }
@@ -4647,11 +4652,11 @@ impl<'a> PdfViewerApp<'a> {
         self.is_fullscreen = false;
         if was_presentation {
             if let Some((vm, sm, zoom, px, sy)) = self.pre_presentation_state.take() {
-                self.view_mode = vm;
-                self.scroll_mode = sm;
-                self.zoom_level = zoom;
-                self.pan_x = px;
-                self.scroll_y = sy;
+                self.view.view_mode = vm;
+                self.view.scroll_mode = sm;
+                self.view.zoom_level = zoom;
+                self.view.pan_x = px;
+                self.view.scroll_y = sy;
             }
         }
         if let Some(w) = self.window.as_ref() {
@@ -4675,7 +4680,7 @@ impl<'a> PdfViewerApp<'a> {
             let filename = self.filename_display();
             let dirty = if self.history.has_unsaved_edits { "• " } else { "" };
             let total = self.total_pages();
-            let cur = if total > 0 { self.current_page_index + 1 } else { 0 };
+            let cur = if total > 0 { self.view.current_page_index + 1 } else { 0 };
             format!("{dirty}{filename} ({cur}/{total}) — MicroPDF")
         } else {
             let filename = self.filename_display();

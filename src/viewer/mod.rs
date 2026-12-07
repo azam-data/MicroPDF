@@ -411,11 +411,11 @@ mod tests {
         let mut app = PdfViewerApp::new(&engine, Some(tmp.clone()))?;
         let ram_before = get_current_rss_mb().unwrap_or(0.0);
         app.set_view_mode(ViewMode::ContinuousScroll);
-        assert_eq!(app.view_mode, ViewMode::ContinuousScroll);
+        assert_eq!(app.view.view_mode, ViewMode::ContinuousScroll);
 
         // Render initial frame at 1024x1080
         app.ensure_current_page_rendered(1024, 1080, 0, 52, 22)?;
-        assert_eq!(app.current_page_index, 0);
+        assert_eq!(app.view.current_page_index, 0);
         let first_vis = app.continuous_draw_rects.first().unwrap().0;
         let last_vis = app.continuous_draw_rects.last().unwrap().0;
         assert!(app.continuous_page_cache.len() <= (last_vis - first_vis + 3) as usize);
@@ -435,7 +435,7 @@ mod tests {
                 );
             }
         }
-        assert!(app.current_page_index >= 8);
+        assert!(app.view.current_page_index >= 8);
         let ram_after = get_current_rss_mb().unwrap_or(0.0);
         eprintln!(
             "[Feature 1 Continuous Scroll RAM] before: {:.2} MB, after scrolling 10+ pages: {:.2} MB (cached pages: {})",
@@ -460,7 +460,7 @@ mod tests {
 
         // Zoom to 400% around cursor (500, 500) -> above 2x screen size, must use 512x512 tiles only
         app.set_zoom_around_cursor(4.0, 500.0, 500.0);
-        assert!((app.zoom_level - 4.0).abs() < 0.001);
+        assert!((app.view.zoom_level - 4.0).abs() < 0.001);
         app.ensure_current_page_rendered(1024, 1080, 0, 52, 22)?;
         let cache = app.cached_page.as_ref().unwrap();
         assert!(
@@ -472,11 +472,11 @@ mod tests {
 
         // Zoom to 800% (max) and pan across the entire huge virtual page to exceed 48 tiles and trigger LRU eviction
         app.set_zoom_around_cursor(10.0, 500.0, 500.0); // Clamps to 8.0 (800%)
-        assert!((app.zoom_level - 8.0).abs() < 0.001);
+        assert!((app.view.zoom_level - 8.0).abs() < 0.001);
         for x_step in 0..8 {
             for y_step in 0..8 {
-                app.pan_x = (x_step * 512) as f32;
-                app.scroll_y = (y_step * 512) as f32;
+                app.view.pan_x = (x_step * 512) as f32;
+                app.view.scroll_y = (y_step * 512) as f32;
                 app.ensure_current_page_rendered(1024, 1080, 0, 52, 22)?;
                 assert!(
                     app.tile_cache.len() <= state::MAX_TILE_CACHE_ENTRIES,
@@ -496,7 +496,7 @@ mod tests {
 
         // Reset zoom ('0')
         app.reset_zoom();
-        assert!((app.zoom_level - 1.0).abs() < 0.001);
+        assert!((app.view.zoom_level - 1.0).abs() < 0.001);
         assert!(app.tile_cache.is_empty());
 
         let _ = std::fs::remove_file(&tmp);
@@ -539,22 +539,22 @@ mod tests {
         // Push 65 navigation jumps and verify history is strictly capped at 50 entries
         for i in 0..65u16 {
             app.push_nav_history();
-            app.current_page_index = (i + 1) % 10;
-            app.scroll_y = (i as f32) * 3.5;
+            app.view.current_page_index = (i + 1) % 10;
+            app.view.scroll_y = (i as f32) * 3.5;
             assert!(
-                app.nav_back_stack.len() + app.nav_forward_stack.len() <= state::MAX_NAV_HISTORY
+                app.view.nav_back_stack.len() + app.view.nav_forward_stack.len() <= state::MAX_NAV_HISTORY
             );
         }
-        assert_eq!(app.nav_back_stack.len(), state::MAX_NAV_HISTORY);
+        assert_eq!(app.view.nav_back_stack.len(), state::MAX_NAV_HISTORY);
 
-        let cur_before_back = (app.current_page_index, app.scroll_y);
+        let cur_before_back = (app.view.current_page_index, app.view.scroll_y);
         app.navigate_back();
-        assert_ne!((app.current_page_index, app.scroll_y), cur_before_back);
-        assert!(app.nav_back_stack.len() + app.nav_forward_stack.len() <= state::MAX_NAV_HISTORY);
+        assert_ne!((app.view.current_page_index, app.view.scroll_y), cur_before_back);
+        assert!(app.view.nav_back_stack.len() + app.view.nav_forward_stack.len() <= state::MAX_NAV_HISTORY);
 
         app.navigate_forward();
-        assert_eq!((app.current_page_index, app.scroll_y), cur_before_back);
-        assert!(app.nav_back_stack.len() + app.nav_forward_stack.len() <= state::MAX_NAV_HISTORY);
+        assert_eq!((app.view.current_page_index, app.view.scroll_y), cur_before_back);
+        assert!(app.view.nav_back_stack.len() + app.view.nav_forward_stack.len() <= state::MAX_NAV_HISTORY);
 
         let ram_after = get_current_rss_mb().unwrap_or(0.0);
         eprintln!(
@@ -790,11 +790,11 @@ mod tests {
         );
         assert_eq!(app2.tabs.len(), 2);
         assert_eq!(app2.active_tab, 1);
-        assert_eq!(app2.current_page_index, 2);
-        assert_eq!(app2.view_mode, ViewMode::ContinuousScroll);
+        assert_eq!(app2.view.current_page_index, 2);
+        assert_eq!(app2.view.view_mode, ViewMode::ContinuousScroll);
         app2.switch_to_tab(0);
-        assert_eq!(app2.current_page_index, 3);
-        assert_eq!(app2.view_mode, ViewMode::FitWidth);
+        assert_eq!(app2.view.current_page_index, 3);
+        assert_eq!(app2.view.view_mode, ViewMode::FitWidth);
 
         // Verify fallback to OS config folder when portable path is unwritable (e.g., points to a directory)
         app2.custom_session_ini_path = Some(tmp_dir.clone()); // Writing a file over a directory fails
@@ -888,7 +888,7 @@ mod tests {
         let ram_before = get_current_rss_mb().unwrap_or(0.0);
         let mut app = PdfViewerApp::new(&engine, Some(tmp.clone()))?;
         app.navigate_to_page(2);
-        app.scroll_y = 145.5;
+        app.view.scroll_y = 145.5;
         assert_eq!(app.total_pages(), 3);
         assert!(!app.history.has_unsaved_edits);
 
@@ -921,8 +921,8 @@ mod tests {
         app.poll_auto_reload_if_due();
         assert!(app.history.undo_stack.is_empty(), "undo history must be cleared on auto-reload");
         assert_eq!(app.total_pages(), 6, "Must auto-reload updated 6-page PDF from disk");
-        assert_eq!(app.current_page_index, 2, "Must preserve current_page_index");
-        assert!((app.scroll_y - 145.5).abs() < 0.01, "Must preserve scroll_y");
+        assert_eq!(app.view.current_page_index, 2, "Must preserve current_page_index");
+        assert!((app.view.scroll_y - 145.5).abs() < 0.01, "Must preserve scroll_y");
         assert!(
             app.status_notice
                 .as_deref()
@@ -973,9 +973,9 @@ mod tests {
         let mut app = PdfViewerApp::new(&engine, Some(tmp.clone()))?;
         app.show_bookmarks = true;
         app.set_view_mode(ViewMode::ContinuousScroll);
-        app.zoom_level = 1.75;
-        app.scroll_y = 140.0;
-        app.pan_x = 30.0;
+        app.view.zoom_level = 1.75;
+        app.view.scroll_y = 140.0;
+        app.view.pan_x = 30.0;
 
         let ram_before = get_current_rss_mb().unwrap_or(0.0);
 
@@ -1011,8 +1011,8 @@ mod tests {
         );
         assert!(app.is_presentation);
         assert!(app.is_fullscreen);
-        assert_eq!(app.view_mode, ViewMode::FitPage);
-        assert!((app.zoom_level - 1.0).abs() < 1e-4);
+        assert_eq!(app.view.view_mode, ViewMode::FitPage);
+        assert!((app.view.zoom_level - 1.0).abs() < 1e-4);
         assert_eq!(app.menu_bar_height_px(1.0), 0);
         assert_eq!(app.status_bar_height_px(1.0), 0);
 
@@ -1020,12 +1020,12 @@ mod tests {
         assert!(app.cached_page.is_some());
 
         // Arrows advance / step back pages in Presentation Mode
-        assert_eq!(app.current_page_index, 0);
+        assert_eq!(app.view.current_page_index, 0);
         app.handle_key_input(
             winit::keyboard::Key::Named(winit::keyboard::NamedKey::ArrowRight),
             None,
         );
-        assert_eq!(app.current_page_index, 1);
+        assert_eq!(app.view.current_page_index, 1);
 
         // Esc exits Presentation Mode and restores previous view mode, zoom, scroll, and pan
         app.handle_key_input(
@@ -1034,10 +1034,10 @@ mod tests {
         );
         assert!(!app.is_presentation);
         assert!(!app.is_fullscreen);
-        assert_eq!(app.view_mode, ViewMode::ContinuousScroll);
-        assert!((app.zoom_level - 1.75).abs() < 1e-4);
-        assert!((app.scroll_y - 140.0).abs() < 1e-4);
-        assert!((app.pan_x - 30.0).abs() < 1e-4);
+        assert_eq!(app.view.view_mode, ViewMode::ContinuousScroll);
+        assert!((app.view.zoom_level - 1.75).abs() < 1e-4);
+        assert!((app.view.scroll_y - 140.0).abs() < 1e-4);
+        assert!((app.view.pan_x - 30.0).abs() < 1e-4);
 
         let ram_after = get_current_rss_mb().unwrap_or(0.0);
         eprintln!(
@@ -1145,16 +1145,16 @@ mod tests {
         app.ensure_current_page_rendered(vw, vh, sw, th, sb)?;
         app.set_view_mode(ViewMode::ContinuousScroll);
         for step in 0..50u16 {
-            app.current_page_index = step;
-            app.scroll_y = 120.0;
+            app.view.current_page_index = step;
+            app.view.scroll_y = 120.0;
             app.ensure_current_page_rendered(vw, vh, sw, th, sb)?;
             assert!(app.continuous_page_cache.len() <= 5);
         }
         app.set_view_mode(ViewMode::FitPage);
         app.set_zoom_around_cursor(4.0, 512.0, 384.0);
         for k in 0..8 {
-            app.pan_x = k as f32 * 320.0;
-            app.scroll_y = k as f32 * 280.0;
+            app.view.pan_x = k as f32 * 320.0;
+            app.view.scroll_y = k as f32 * 280.0;
             app.ensure_current_page_rendered(vw, vh, sw, th, sb)?;
             assert!(app.tile_cache.len() <= state::MAX_TILE_CACHE_ENTRIES);
         }
@@ -1949,7 +1949,7 @@ mod tests {
         );
 
         // 3. Continuous scroll.
-        app.view_mode = ViewMode::ContinuousScroll;
+        app.view.view_mode = ViewMode::ContinuousScroll;
         app.ensure_current_page_rendered(vw, vh, 0, 52, 22)?;
         let cc = &app.continuous_page_cache[&0];
         assert!(
@@ -1958,7 +1958,7 @@ mod tests {
         );
 
         // 4. 400% in page view: tiles only, with the field scrolled into view.
-        app.view_mode = ViewMode::FitPage;
+        app.view.view_mode = ViewMode::FitPage;
         app.invalidate_page_caches();
         app.set_zoom_around_cursor(4.0, 500.0, 500.0);
         app.ensure_current_page_rendered(vw, vh, 0, 52, 22)?;
@@ -1986,8 +1986,8 @@ mod tests {
         };
         for (point, want_black) in [(field, true), (content, false)] {
             let (vx, vy) = to_virtual(point);
-            app.pan_x = vx.saturating_sub(300) as f32;
-            app.scroll_y = vy.saturating_sub(300) as f32;
+            app.view.pan_x = vx.saturating_sub(300) as f32;
+            app.view.scroll_y = vy.saturating_sub(300) as f32;
             app.ensure_current_page_rendered(vw, vh, 0, 52, 22)?;
             let got = tile_pixel(&app, (vx, vy));
             if want_black {
@@ -2434,8 +2434,8 @@ mod tests {
         app.set_view_mode(ViewMode::ContinuousScroll);
         let mut scroll = 0.0f64;
         for p in 0..50u16 {
-            app.current_page_index = p;
-            app.scroll_y = 120.0;
+            app.view.current_page_index = p;
+            app.view.scroll_y = 120.0;
             app.ensure_current_page_rendered(vw, vh, sw, th, sb)?;
             scroll = scroll.max(rss());
         }
@@ -2443,8 +2443,8 @@ mod tests {
         app.set_zoom_around_cursor(4.0, 960.0, 540.0);
         let mut zoom = 0.0f64;
         for k in 0..12 {
-            app.pan_x = k as f32 * 400.0;
-            app.scroll_y = k as f32 * 350.0;
+            app.view.pan_x = k as f32 * 400.0;
+            app.view.scroll_y = k as f32 * 350.0;
             app.ensure_current_page_rendered(vw, vh, sw, th, sb)?;
             zoom = zoom.max(rss());
         }
@@ -3755,7 +3755,7 @@ By probing image headers during layout and decoding visible figures into a bound
         };
         app.render_frame_into_buffer(&mut buf, w, h, 1.0);
         // Trigger a live 3D page-curl mid-frame (progress ~42%)
-        let prev_y = app.scroll_y;
+        let prev_y = app.view.scroll_y;
         app.step_md_magazine_spread(1, w, h.saturating_sub(100), 1.0);
         if let Some(ref mut anim) = app.page_turn_anim {
             anim.started_at = Instant::now() - Duration::from_millis(180);
@@ -4238,7 +4238,7 @@ By probing image headers during layout and decoding visible figures into a bound
         app.page_draw_rect = (100, 80, 240, 320);
         app.second_page_draw_rect = None;
         app.comic_step_page(1);
-        assert_eq!(app.current_page_index, 1);
+        assert_eq!(app.view.current_page_index, 1);
         let anim = app.page_turn_anim.as_ref().expect("CBZ single-page step must trigger spread curl");
         assert!(anim.prev_spread.is_some());
         assert_eq!(anim.direction, -1, "RTL Manga next-page visual curl sweeps left-to-right (-1)");
@@ -4382,7 +4382,7 @@ By probing image headers during layout and decoding visible figures into a bound
         app.render_frame_into_buffer(&mut buf, 1280, 900, 1.0);
         let cache = app.md_layout.as_ref().expect("md_layout built");
         let last_sy = cache.book_pages.last().map(|p| p.start_y).unwrap();
-        app.scroll_y = last_sy;
+        app.view.scroll_y = last_sy;
         app.render_frame_into_buffer(&mut buf, 1280, 900, 1.0);
         let star3_rect = app
             .md_active_hits
@@ -4881,7 +4881,7 @@ By probing image headers during layout and decoding visible figures into a bound
         assert_eq!(app2.tabs.len(), 3, "Session restore must reserve all 3 tabs immediately");
         assert_eq!(app2.active_tab, 1, "Target active PDF tab must be selected");
         assert_eq!(app2.file_path, pdf_path);
-        assert_eq!(app2.current_page_index, 1);
+        assert_eq!(app2.view.current_page_index, 1);
 
         // Simulate unsaved edits on the active PDF before background EPUB/DOCX finish.
         app2.history.has_unsaved_edits = true;

@@ -266,7 +266,7 @@ impl<'a> PdfViewerApp<'a> {
         self.combine_modal = None;
         self.page_number_modal = None;
         self.input_mode = InputMode::Normal;
-        self.header_footer_modal = Some(HeaderFooterModalState::new(self.current_page_index));
+        self.header_footer_modal = Some(HeaderFooterModalState::new(self.view.current_page_index));
         self.request_redraw();
     }
 
@@ -1181,7 +1181,7 @@ impl<'a> PdfViewerApp<'a> {
         self.header_footer_modal = None;
         self.input_mode = InputMode::Normal;
         self.page_number_modal = Some(PageNumberModalState::new(
-            self.current_page_index,
+            self.view.current_page_index,
             self.outline.roman_end,
             self.outline.skip_pages,
         ));

@@ -119,7 +119,7 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         while self.grid.thumbnail_cache.len() > MAX_THUMB_CACHE_ENTRIES {
-            let center = self.current_page_index as i32;
+            let center = self.view.current_page_index as i32;
             if let Some(&farthest) = self
                 .grid.thumbnail_cache
                 .keys()
@@ -269,7 +269,7 @@ impl<'a> PdfViewerApp<'a> {
                 continue;
             }
 
-            let is_current = idx == self.current_page_index;
+            let is_current = idx == self.view.current_page_index;
             let is_multi_selected = self.grid.selected_thumbs.contains(&idx);
             let is_selected = is_current || is_multi_selected;
             let is_hovered = self.grid.hovered_thumb == Some(idx);
@@ -734,7 +734,7 @@ impl<'a> PdfViewerApp<'a> {
                 if targets.len() > 1 {
                     self.batch_delete_pages(&targets);
                 } else {
-                    self.current_page_index = st.page_idx;
+                    self.view.current_page_index = st.page_idx;
                     self.delete_current_page();
                 }
             }
@@ -760,7 +760,7 @@ impl<'a> PdfViewerApp<'a> {
         if shift {
             let anchor = self
                 .grid.last_thumb_anchor
-                .unwrap_or(self.current_page_index)
+                .unwrap_or(self.view.current_page_index)
                 .min(total - 1);
             let lo = anchor.min(page_idx);
             let hi = anchor.max(page_idx);
@@ -771,8 +771,8 @@ impl<'a> PdfViewerApp<'a> {
                 self.grid.selected_thumbs.insert(p);
             }
         } else if ctrl_or_cmd {
-            if self.grid.selected_thumbs.is_empty() && self.current_page_index != page_idx {
-                self.grid.selected_thumbs.insert(self.current_page_index);
+            if self.grid.selected_thumbs.is_empty() && self.view.current_page_index != page_idx {
+                self.grid.selected_thumbs.insert(self.view.current_page_index);
             }
             if !self.grid.selected_thumbs.remove(&page_idx) {
                 self.grid.selected_thumbs.insert(page_idx);
@@ -782,7 +782,7 @@ impl<'a> PdfViewerApp<'a> {
             self.grid.selected_thumbs.clear();
             self.grid.last_thumb_anchor = Some(page_idx);
         }
-        self.current_page_index = page_idx;
+        self.view.current_page_index = page_idx;
     }
 
     fn thumb_batch_bar_layout(
@@ -793,7 +793,7 @@ impl<'a> PdfViewerApp<'a> {
         status_bar_h: u32,
         sf: f64,
     ) -> Option<(i32, i32, u32, u32, Vec<(i32, i32, u32, u32, ThumbBatchHit)>)> {
-        if self.view_mode != ViewMode::ThumbnailGrid || self.grid.selected_thumbs.len() < 2 {
+        if self.view.view_mode != ViewMode::ThumbnailGrid || self.grid.selected_thumbs.len() < 2 {
             return None;
         }
         let s = sf as f32;
@@ -1106,8 +1106,8 @@ impl<'a> PdfViewerApp<'a> {
         }
         self.grid.selected_thumbs.clear();
         self.grid.last_thumb_anchor = None;
-        if self.current_page_index >= new_total && new_total > 0 {
-            self.current_page_index = new_total - 1;
+        if self.view.current_page_index >= new_total && new_total > 0 {
+            self.view.current_page_index = new_total - 1;
         }
         self.invalidate_page_caches();
         self.grid.thumbnail_cache.clear();

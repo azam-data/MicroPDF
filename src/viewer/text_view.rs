@@ -66,11 +66,11 @@ fn wrap_text_lines(text: &str, max_w: f32, font_sz: f32, bold: bool) -> Vec<Stri
 
 impl<'a> PdfViewerApp<'a> {
     pub(super) fn ensure_text_view_cached(&mut self) {
-        if self.view_mode != ViewMode::TextView {
+        if self.view.view_mode != ViewMode::TextView {
             self.cached_text_view = None;
             return;
         }
-        let p_idx = self.current_page_index;
+        let p_idx = self.view.current_page_index;
         if let Some(ref c) = self.cached_text_view {
             if c.page_index == p_idx {
                 return;
@@ -169,7 +169,7 @@ impl<'a> PdfViewerApp<'a> {
         let small_sz = (11.0 * s).clamp(9.0, 22.0);
         let total = self.total_pages();
         let page_lbl = if total > 0 {
-            format!("Text View  ·  Page {} / {total}", self.current_page_index + 1)
+            format!("Text View  ·  Page {} / {total}", self.view.current_page_index + 1)
         } else {
             "Text View".to_string()
         };
@@ -226,7 +226,7 @@ impl<'a> PdfViewerApp<'a> {
             return;
         }
 
-        let mut y_cursor = body_top - self.scroll_y.round() as i32;
+        let mut y_cursor = body_top - self.view.scroll_y.round() as i32;
         let mut total_content_h = 0i32;
 
         for block in &blocks {
@@ -398,7 +398,7 @@ impl<'a> PdfViewerApp<'a> {
         let visible_h = (body_bottom - body_top).max(1);
         let max_scroll = (total_content_h - visible_h).max(0) as f32;
         self.text_view_max_scroll = max_scroll;
-        self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
+        self.view.scroll_y = self.view.scroll_y.clamp(0.0, max_scroll);
     }
 
     pub(super) fn hit_test_text_view(
@@ -410,7 +410,7 @@ impl<'a> PdfViewerApp<'a> {
         buf_w: u32,
         sf: f64,
     ) -> Option<TextViewHit> {
-        if self.view_mode != ViewMode::TextView {
+        if self.view.view_mode != ViewMode::TextView {
             return None;
         }
         let (_cx, _by, _cw, _bh, hits) = self.compute_text_view_bar_boxes(sidebar_w, top_bars_h, buf_w, sf);
@@ -450,7 +450,7 @@ impl<'a> PdfViewerApp<'a> {
                 self.pending_dialog = Some(PendingDialog::ExportLatex);
             }
             TextViewHit::BackToPdf => {
-                self.set_view_mode(self.last_page_view_mode);
+                self.set_view_mode(self.view.last_page_view_mode);
             }
         }
         self.update_title_bar();

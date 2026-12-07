@@ -239,7 +239,7 @@ impl<'a> PdfViewerApp<'a> {
 
         let (printers, selected) = crate::print::discover_system_printers();
         let total = self.total_pages();
-        let current = self.current_page_index;
+        let current = self.view.current_page_index;
         self.print_preview = Some(PrintPreviewState::new(printers, selected, total, current));
         self.request_redraw();
     }
@@ -1043,7 +1043,7 @@ impl<'a> PdfViewerApp<'a> {
 
     pub(super) fn handle_print_preview_click(&mut self, hit: PrintPreviewHit) {
         let total = self.total_pages();
-        let cur = self.current_page_index;
+        let cur = self.view.current_page_index;
         match hit {
             PrintPreviewHit::Cancel => {
                 self.close_print_preview();
@@ -1216,7 +1216,7 @@ impl<'a> PdfViewerApp<'a> {
     pub(super) fn handle_print_preview_key(&mut self, logical_key: winit::keyboard::Key, text: Option<&str>) {
         use winit::keyboard::{Key, NamedKey};
         let total = self.total_pages();
-        let cur = self.current_page_index;
+        let cur = self.view.current_page_index;
         if self.cmd_or_ctrl_pressed {
             if let Key::Character(c) = &logical_key {
                 if c.eq_ignore_ascii_case("v") {

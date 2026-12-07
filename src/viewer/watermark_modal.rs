@@ -200,7 +200,7 @@ impl<'a> PdfViewerApp<'a> {
             return;
         }
         self.close_all_popovers();
-        self.watermark_modal = Some(WatermarkModalState::new(self.current_page_index));
+        self.watermark_modal = Some(WatermarkModalState::new(self.view.current_page_index));
         self.request_redraw();
     }
 

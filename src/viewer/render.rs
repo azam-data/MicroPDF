@@ -262,7 +262,7 @@ impl<'a> PdfViewerApp<'a> {
 
         // Evict off-screen tiles for this page first so their 512x512 buffers can be reused.
         let mut evicted_bufs: Vec<Vec<u32>> = Vec::new();
-        if !self.is_continuous_scroll() && self.view_mode != ViewMode::TwoPageSpread {
+        if !self.is_continuous_scroll() && self.view.view_mode != ViewMode::TwoPageSpread {
             let max_tile_pixels = (TILE_SIZE_PX as usize) * (TILE_SIZE_PX as usize);
             let stale_keys: Vec<TileKey> = self
                 .tile_cache
@@ -354,7 +354,7 @@ impl<'a> PdfViewerApp<'a> {
             }
         };
 
-        let zoom = self.zoom_level.clamp(MIN_ZOOM_LEVEL, MAX_ZOOM_LEVEL);
+        let zoom = self.view.zoom_level.clamp(MIN_ZOOM_LEVEL, MAX_ZOOM_LEVEL);
         let scale = (base_scale * zoom).max(0.05);
 
         let target_w = ((page_w_pts * scale).round() as i32).max(1);
@@ -397,7 +397,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     /// Computes `(draw_x, draw_y, bmp_w, bmp_h)` for a single-page view (`FitPage`, `FitWidth`, `FitTextWidth`)
-    /// and clamps `self.pan_x` and `self.scroll_y` to valid bounds.
+    /// and clamps `self.view.pan_x` and `self.view.scroll_y` to valid bounds.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn compute_single_page_draw_rect(
         &mut self,
@@ -414,32 +414,32 @@ impl<'a> PdfViewerApp<'a> {
         page_w_pts: f32,
         page_h_pts: f32,
     ) -> (i32, i32, u32, u32) {
-        let draw_x = if self.view_mode == ViewMode::FitTextWidth && page_w_pts > 1.0 {
+        let draw_x = if self.view.view_mode == ViewMode::FitTextWidth && page_w_pts > 1.0 {
             let scale_x = (bmp_w as f32) / page_w_pts;
             let text_w_px = ((content_max_x - content_min_x).max(1.0) * scale_x).round();
             if text_w_px > content_w as f32 + 2.0 {
                 // User zoomed in beyond text width: pan across the text column cleanly
                 let left_margin_px = (content_min_x * scale_x).round();
                 let max_extra_pan = (text_w_px - content_w as f32).max(0.0);
-                self.pan_x = self.pan_x.clamp(0.0, max_extra_pan);
-                (sidebar_w as i32) - (left_margin_px as i32) - (self.pan_x.round() as i32)
+                self.view.pan_x = self.view.pan_x.clamp(0.0, max_extra_pan);
+                (sidebar_w as i32) - (left_margin_px as i32) - (self.view.pan_x.round() as i32)
             } else {
                 // Center strictly on the detected text column, pushing left/right white margins off-screen!
-                self.pan_x = 0.0;
+                self.view.pan_x = 0.0;
                 let text_center_bx = ((content_min_x + content_max_x) * 0.5 * scale_x).round() as i32;
                 let viewport_center_x = (sidebar_w as i32) + (content_w as i32) / 2;
                 viewport_center_x - text_center_bx
             }
         } else if bmp_w > content_w {
             let max_pan = (bmp_w - content_w) as f32;
-            self.pan_x = self.pan_x.clamp(0.0, max_pan);
-            (sidebar_w as i32) - (self.pan_x.round() as i32)
+            self.view.pan_x = self.view.pan_x.clamp(0.0, max_pan);
+            (sidebar_w as i32) - (self.view.pan_x.round() as i32)
         } else {
-            self.pan_x = 0.0;
+            self.view.pan_x = 0.0;
             (sidebar_w as i32) + ((content_w as i32 - bmp_w as i32) / 2)
         };
 
-        let draw_y = if self.view_mode == ViewMode::FitTextWidth && page_h_pts > 1.0 {
+        let draw_y = if self.view.view_mode == ViewMode::FitTextWidth && page_h_pts > 1.0 {
             let scale_y = (bmp_h as f32) / page_h_pts;
             // Crop top & bottom white margins cleanly so text starts right near top of viewport!
             let top_crop_px = (((page_h_pts - content_max_y).max(0.0) * scale_y) - 8.0).max(0.0);
@@ -447,19 +447,19 @@ impl<'a> PdfViewerApp<'a> {
             let eff_h_px = (bmp_h as f32 - top_crop_px - bot_crop_px).max(1.0);
             if eff_h_px > content_h as f32 {
                 let max_scroll = (eff_h_px - content_h as f32).max(0.0);
-                self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
-                (top_bars_h as i32) - (top_crop_px.round() as i32) - (self.scroll_y.round() as i32)
+                self.view.scroll_y = self.view.scroll_y.clamp(0.0, max_scroll);
+                (top_bars_h as i32) - (top_crop_px.round() as i32) - (self.view.scroll_y.round() as i32)
             } else {
-                self.scroll_y = 0.0;
+                self.view.scroll_y = 0.0;
                 let top_pad = ((content_h as f32 - eff_h_px) * 0.5).round() as i32;
                 (top_bars_h as i32) + top_pad - (top_crop_px.round() as i32)
             }
         } else if bmp_h > content_h {
             let max_scroll = (bmp_h - content_h) as f32;
-            self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
-            (top_bars_h as i32) - (self.scroll_y.round() as i32)
+            self.view.scroll_y = self.view.scroll_y.clamp(0.0, max_scroll);
+            (top_bars_h as i32) - (self.view.scroll_y.round() as i32)
         } else {
-            self.scroll_y = 0.0;
+            self.view.scroll_y = 0.0;
             (top_bars_h as i32) + ((content_h as i32 - bmp_h as i32) / 2)
         };
 
@@ -488,7 +488,7 @@ impl<'a> PdfViewerApp<'a> {
             Err(e) => {
                 self.status_notice = Some(format!(
                     "Cannot render page {}: {e:#}",
-                    self.current_page_index + 1
+                    self.view.current_page_index + 1
                 ));
                 false
             }
@@ -496,7 +496,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     /// Ensures `self.cached_page` (and `self.cached_second_page` in `TwoPageSpread`) holds the rasterized
-    /// bitmap(s) for `self.current_page_index` inside `(sidebar_w..viewport_w, top_bars_h..viewport_h - status_bar_h)`.
+    /// bitmap(s) for `self.view.current_page_index` inside `(sidebar_w..viewport_w, top_bars_h..viewport_h - status_bar_h)`.
     pub(super) fn ensure_current_page_rendered(
         &mut self,
         viewport_w: u32,
@@ -514,7 +514,7 @@ impl<'a> PdfViewerApp<'a> {
             return Ok(());
         }
 
-        let zoom_bits = self.zoom_level.clamp(MIN_ZOOM_LEVEL, MAX_ZOOM_LEVEL).to_bits();
+        let zoom_bits = self.view.zoom_level.clamp(MIN_ZOOM_LEVEL, MAX_ZOOM_LEVEL).to_bits();
 
         if self.is_continuous_scroll() {
             if let Some(old) = self.cached_page.take() {
@@ -589,15 +589,15 @@ impl<'a> PdfViewerApp<'a> {
                                 } else {
                                     (sidebar_w as f32) + ((content_w as f32 - bw as f32) * 0.5)
                                 };
-                                return (base - app.pan_x).round() as i32;
+                                return (base - app.view.pan_x).round() as i32;
                             }
                         }
                     }
                 }
                 if bw > content_w {
                     let max_pan = (bw - content_w) as f32;
-                    app.pan_x = app.pan_x.clamp(0.0, max_pan);
-                    (sidebar_w as i32) - (app.pan_x.round() as i32)
+                    app.view.pan_x = app.view.pan_x.clamp(0.0, max_pan);
+                    (sidebar_w as i32) - (app.view.pan_x.round() as i32)
                 } else {
                     (sidebar_w as i32) + ((content_w as i32 - bw as i32) / 2)
                 }
@@ -608,45 +608,45 @@ impl<'a> PdfViewerApp<'a> {
             if scroll_mode == ScrollMode::ContinuousHorizontal {
                 // Continuous Horizontal "Book Ribbon" Scroll: pages flow smoothly left-to-right!
                 for _ in 0..total {
-                    let (cur_w_u32, _) = ensure_page_cached(self, self.current_page_index)?;
+                    let (cur_w_u32, _) = ensure_page_cached(self, self.view.current_page_index)?;
                     let cur_w = cur_w_u32 as f32;
-                    let cur_left = min_screen_x + (PAGE_MARGIN_PX as f32) - self.scroll_x;
+                    let cur_left = min_screen_x + (PAGE_MARGIN_PX as f32) - self.view.scroll_x;
                     let cur_right = cur_left + cur_w;
-                    if center_x > cur_right + gap * 0.5 && self.current_page_index + 1 < total {
-                        self.current_page_index += 1;
-                        self.scroll_x -= cur_w + gap;
+                    if center_x > cur_right + gap * 0.5 && self.view.current_page_index + 1 < total {
+                        self.view.current_page_index += 1;
+                        self.view.scroll_x -= cur_w + gap;
                         self.cached_char_boxes = None;
-                    } else if center_x < cur_left - gap * 0.5 && self.current_page_index > 0 {
-                        let prev_idx = self.current_page_index - 1;
+                    } else if center_x < cur_left - gap * 0.5 && self.view.current_page_index > 0 {
+                        let prev_idx = self.view.current_page_index - 1;
                         let (prev_w_u32, _) = ensure_page_cached(self, prev_idx)?;
-                        self.current_page_index = prev_idx;
-                        self.scroll_x += (prev_w_u32 as f32) + gap;
+                        self.view.current_page_index = prev_idx;
+                        self.view.scroll_x += (prev_w_u32 as f32) + gap;
                         self.cached_char_boxes = None;
                     } else {
                         break;
                     }
                 }
 
-                if self.current_page_index == 0 && self.scroll_x < 0.0 {
-                    self.scroll_x = 0.0;
+                if self.view.current_page_index == 0 && self.view.scroll_x < 0.0 {
+                    self.view.scroll_x = 0.0;
                 }
-                if self.current_page_index + 1 == total {
-                    let (last_w_u32, _) = ensure_page_cached(self, self.current_page_index)?;
+                if self.view.current_page_index + 1 == total {
+                    let (last_w_u32, _) = ensure_page_cached(self, self.view.current_page_index)?;
                     let max_sx = (last_w_u32 as f32 - avail_w).max(0.0);
-                    if self.scroll_x > max_sx {
-                        self.scroll_x = max_sx;
+                    if self.view.scroll_x > max_sx {
+                        self.view.scroll_x = max_sx;
                     }
                 }
 
-                let (_, cur_h_u32) = ensure_page_cached(self, self.current_page_index)?;
+                let (_, cur_h_u32) = ensure_page_cached(self, self.view.current_page_index)?;
                 let cur_max_sy = (cur_h_u32.saturating_sub(content_h)) as f32;
-                self.scroll_y = self.scroll_y.clamp(0.0, cur_max_sy);
+                self.view.scroll_y = self.view.scroll_y.clamp(0.0, cur_max_sy);
 
-                let anchor_left = min_screen_x + (PAGE_MARGIN_PX as f32) - self.scroll_x;
+                let anchor_left = min_screen_x + (PAGE_MARGIN_PX as f32) - self.view.scroll_x;
                 let compute_hy = |app: &Self, bh: u32| -> i32 {
                     if bh > content_h {
                         let max_sy = (bh - content_h) as f32;
-                        let sy = app.scroll_y.clamp(0.0, max_sy);
+                        let sy = app.view.scroll_y.clamp(0.0, max_sy);
                         (top_bars_h as i32) - (sy.round() as i32)
                     } else {
                         (top_bars_h as i32) + ((content_h as i32 - bh as i32) / 2)
@@ -655,7 +655,7 @@ impl<'a> PdfViewerApp<'a> {
 
                 // Walk left from current_page_index - 1
                 let mut left_edge = anchor_left - gap;
-                let mut p_l = self.current_page_index;
+                let mut p_l = self.view.current_page_index;
                 let mut left_pages = Vec::new();
                 while p_l > 0 && left_edge > min_screen_x {
                     p_l -= 1;
@@ -671,13 +671,13 @@ impl<'a> PdfViewerApp<'a> {
 
                 // Walk right from current_page_index
                 let mut right_edge = anchor_left;
-                let mut p_r = self.current_page_index;
+                let mut p_r = self.view.current_page_index;
                 while p_r < total && right_edge < max_screen_x {
                     let (bw, bh) = ensure_page_cached(self, p_r)?;
                     let px = right_edge.round() as i32;
                     let py = compute_hy(self, bh);
                     let rect = (px, py, bw, bh);
-                    if p_r == self.current_page_index {
+                    if p_r == self.view.current_page_index {
                         self.page_draw_rect = rect;
                     }
                     self.continuous_draw_rects.push((p_r, rect));
@@ -687,8 +687,8 @@ impl<'a> PdfViewerApp<'a> {
             } else if is_spread {
                 // Continuous Vertical + Two-Page Spread rows: (0,1), (2,3), (4,5)...
                 let step = 2u16;
-                let row_start = (self.current_page_index / step) * step;
-                self.current_page_index = row_start;
+                let row_start = (self.view.current_page_index / step) * step;
+                self.view.current_page_index = row_start;
 
                 let row_height = |app: &mut Self, rs: u16| -> Result<u32> {
                     let (_, h0) = ensure_page_cached(app, rs)?;
@@ -701,36 +701,36 @@ impl<'a> PdfViewerApp<'a> {
                 };
 
                 for _ in 0..((total + 1) / 2) {
-                    let cur_h = row_height(self, self.current_page_index)? as f32;
-                    let cur_top = min_screen_y + (PAGE_MARGIN_PX as f32) - self.scroll_y;
+                    let cur_h = row_height(self, self.view.current_page_index)? as f32;
+                    let cur_top = min_screen_y + (PAGE_MARGIN_PX as f32) - self.view.scroll_y;
                     let cur_bottom = cur_top + cur_h;
-                    if center_y > cur_bottom + gap * 0.5 && self.current_page_index + step < total {
-                        self.current_page_index += step;
-                        self.scroll_y -= cur_h + gap;
+                    if center_y > cur_bottom + gap * 0.5 && self.view.current_page_index + step < total {
+                        self.view.current_page_index += step;
+                        self.view.scroll_y -= cur_h + gap;
                         self.cached_char_boxes = None;
-                    } else if center_y < cur_top - gap * 0.5 && self.current_page_index >= step {
-                        let prev_rs = self.current_page_index - step;
+                    } else if center_y < cur_top - gap * 0.5 && self.view.current_page_index >= step {
+                        let prev_rs = self.view.current_page_index - step;
                         let prev_h = row_height(self, prev_rs)? as f32;
-                        self.current_page_index = prev_rs;
-                        self.scroll_y += prev_h + gap;
+                        self.view.current_page_index = prev_rs;
+                        self.view.scroll_y += prev_h + gap;
                         self.cached_char_boxes = None;
                     } else {
                         break;
                     }
                 }
 
-                if self.current_page_index == 0 && self.scroll_y < 0.0 {
-                    self.scroll_y = 0.0;
+                if self.view.current_page_index == 0 && self.view.scroll_y < 0.0 {
+                    self.view.scroll_y = 0.0;
                 }
-                if self.current_page_index + step >= total {
-                    let last_h = row_height(self, self.current_page_index)? as f32;
+                if self.view.current_page_index + step >= total {
+                    let last_h = row_height(self, self.view.current_page_index)? as f32;
                     let max_s = (last_h - avail_h).max(0.0);
-                    if self.scroll_y > max_s {
-                        self.scroll_y = max_s;
+                    if self.view.scroll_y > max_s {
+                        self.view.scroll_y = max_s;
                     }
                 }
 
-                let anchor_top = min_screen_y + (PAGE_MARGIN_PX as f32) - self.scroll_y;
+                let anchor_top = min_screen_y + (PAGE_MARGIN_PX as f32) - self.view.scroll_y;
                 let push_spread_row = |app: &mut Self, rs: u16, row_top: i32, dst: &mut Vec<(u16, (i32, i32, u32, u32))>| -> Result<u32> {
                     let (w0, h0) = ensure_page_cached(app, rs)?;
                     if rs + 1 < total {
@@ -752,7 +752,7 @@ impl<'a> PdfViewerApp<'a> {
 
                 // Walk upward
                 let mut up_bottom = anchor_top - gap;
-                let mut rs_up = self.current_page_index;
+                let mut rs_up = self.view.current_page_index;
                 let mut upper_rows = Vec::new();
                 while rs_up >= step && up_bottom > min_screen_y {
                     rs_up -= step;
@@ -769,13 +769,13 @@ impl<'a> PdfViewerApp<'a> {
 
                 // Walk downward
                 let mut down_top = anchor_top;
-                let mut rs_down = self.current_page_index;
+                let mut rs_down = self.view.current_page_index;
                 while rs_down < total && down_top < max_screen_y {
                     let py = down_top.round() as i32;
                     let start_len = self.continuous_draw_rects.len();
                     let mut tmp = Vec::with_capacity(2);
                     let rh = push_spread_row(self, rs_down, py, &mut tmp)?;
-                    if rs_down == self.current_page_index && !tmp.is_empty() {
+                    if rs_down == self.view.current_page_index && !tmp.is_empty() {
                         self.page_draw_rect = tmp[0].1;
                         self.second_page_draw_rect = tmp.get(1).map(|x| x.1);
                     }
@@ -787,42 +787,42 @@ impl<'a> PdfViewerApp<'a> {
             } else {
                 // Continuous Vertical Single-Column (FitPage, FitWidth, FitTextWidth)
                 for _ in 0..total {
-                    let (_, cur_h_u32) = ensure_page_cached(self, self.current_page_index)?;
+                    let (_, cur_h_u32) = ensure_page_cached(self, self.view.current_page_index)?;
                     let cur_h = cur_h_u32 as f32;
-                    let cur_top = min_screen_y + (PAGE_MARGIN_PX as f32) - self.scroll_y;
+                    let cur_top = min_screen_y + (PAGE_MARGIN_PX as f32) - self.view.scroll_y;
                     let cur_bottom = cur_top + cur_h;
 
-                    if center_y > cur_bottom + gap * 0.5 && self.current_page_index + 1 < total {
-                        self.current_page_index += 1;
-                        self.scroll_y -= cur_h + gap;
+                    if center_y > cur_bottom + gap * 0.5 && self.view.current_page_index + 1 < total {
+                        self.view.current_page_index += 1;
+                        self.view.scroll_y -= cur_h + gap;
                         self.cached_char_boxes = None;
-                    } else if center_y < cur_top - gap * 0.5 && self.current_page_index > 0 {
-                        let prev_idx = self.current_page_index - 1;
+                    } else if center_y < cur_top - gap * 0.5 && self.view.current_page_index > 0 {
+                        let prev_idx = self.view.current_page_index - 1;
                         let (_, prev_h_u32) = ensure_page_cached(self, prev_idx)?;
-                        self.current_page_index = prev_idx;
-                        self.scroll_y += (prev_h_u32 as f32) + gap;
+                        self.view.current_page_index = prev_idx;
+                        self.view.scroll_y += (prev_h_u32 as f32) + gap;
                         self.cached_char_boxes = None;
                     } else {
                         break;
                     }
                 }
 
-                if self.current_page_index == 0 && self.scroll_y < 0.0 {
-                    self.scroll_y = 0.0;
+                if self.view.current_page_index == 0 && self.view.scroll_y < 0.0 {
+                    self.view.scroll_y = 0.0;
                 }
-                if self.current_page_index + 1 == total {
-                    let (_, last_h_u32) = ensure_page_cached(self, self.current_page_index)?;
+                if self.view.current_page_index + 1 == total {
+                    let (_, last_h_u32) = ensure_page_cached(self, self.view.current_page_index)?;
                     let max_s = (last_h_u32 as f32 - avail_h).max(0.0);
-                    if self.scroll_y > max_s {
-                        self.scroll_y = max_s;
+                    if self.view.scroll_y > max_s {
+                        self.view.scroll_y = max_s;
                     }
                 }
 
-                let anchor_top = min_screen_y + (PAGE_MARGIN_PX as f32) - self.scroll_y;
+                let anchor_top = min_screen_y + (PAGE_MARGIN_PX as f32) - self.view.scroll_y;
 
                 // Walk upward
                 let mut up_bottom = anchor_top - gap;
-                let mut p_up = self.current_page_index;
+                let mut p_up = self.view.current_page_index;
                 let mut upper_pages = Vec::new();
                 while p_up > 0 && up_bottom > min_screen_y {
                     p_up -= 1;
@@ -838,13 +838,13 @@ impl<'a> PdfViewerApp<'a> {
 
                 // Walk downward
                 let mut down_top = anchor_top;
-                let mut p_down = self.current_page_index;
+                let mut p_down = self.view.current_page_index;
                 while p_down < total && down_top < max_screen_y {
                     let (bw, bh) = ensure_page_cached(self, p_down)?;
                     let py = down_top.round() as i32;
                     let px = compute_single_px(self, p_down, bw);
                     let rect = (px, py, bw, bh);
-                    if p_down == self.current_page_index {
+                    if p_down == self.view.current_page_index {
                         self.page_draw_rect = rect;
                     }
                     self.continuous_draw_rects.push((p_down, rect));
@@ -858,13 +858,13 @@ impl<'a> PdfViewerApp<'a> {
                 .iter()
                 .map(|&(idx, _)| idx)
                 .min()
-                .unwrap_or(self.current_page_index);
+                .unwrap_or(self.view.current_page_index);
             let last_vis = self
                 .continuous_draw_rects
                 .iter()
                 .map(|&(idx, _)| idx)
                 .max()
-                .unwrap_or(self.current_page_index);
+                .unwrap_or(self.view.current_page_index);
 
             // RAM rule: Cache only visible pages plus 1 neighbor on each side. Evict everything else immediately.
             let keep_start = first_vis.saturating_sub(1);
@@ -916,7 +916,7 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         let is_magazine = self.effective_scroll_mode() == ScrollMode::MagazineBook;
-        if self.view_mode == ViewMode::TwoPageSpread || is_magazine {
+        if self.view.view_mode == ViewMode::TwoPageSpread || is_magazine {
             let spread_gap = if is_magazine { 0 } else { SPREAD_GAP_PX };
             let avail_w = (content_w
                 .saturating_sub(PAGE_MARGIN_PX * 2 + spread_gap)
@@ -925,15 +925,15 @@ impl<'a> PdfViewerApp<'a> {
             let avail_h = content_h.saturating_sub(PAGE_MARGIN_PX * 2).max(1) as f32;
 
             let left_idx = if is_magazine {
-                if self.current_page_index == 0 {
+                if self.view.current_page_index == 0 {
                     0
-                } else if self.current_page_index % 2 == 0 {
-                    self.current_page_index - 1
+                } else if self.view.current_page_index % 2 == 0 {
+                    self.view.current_page_index - 1
                 } else {
-                    self.current_page_index
+                    self.view.current_page_index
                 }
             } else {
-                self.current_page_index
+                self.view.current_page_index
             };
             let left_rot = self.page_rotation_degrees(left_idx);
             let need_left = self.cached_page.as_ref().map_or(true, |c| {
@@ -1003,16 +1003,16 @@ impl<'a> PdfViewerApp<'a> {
                 let lw = left_bmp.bitmap_width;
                 let lh = left_bmp.bitmap_height;
                 let lx = if self.cached_second_page.is_some() {
-                    center_x - (spread_gap as i32 / 2) - (lw as i32) - (self.pan_x.round() as i32)
+                    center_x - (spread_gap as i32 / 2) - (lw as i32) - (self.view.pan_x.round() as i32)
                 } else {
-                    center_x - (lw as i32 / 2) - (self.pan_x.round() as i32)
+                    center_x - (lw as i32 / 2) - (self.view.pan_x.round() as i32)
                 };
                 let ly = if lh > content_h {
                     let max_s = (lh - content_h) as f32;
-                    self.scroll_y = self.scroll_y.clamp(0.0, max_s);
-                    (top_bars_h as i32) - (self.scroll_y.round() as i32)
+                    self.view.scroll_y = self.view.scroll_y.clamp(0.0, max_s);
+                    (top_bars_h as i32) - (self.view.scroll_y.round() as i32)
                 } else {
-                    self.scroll_y = 0.0;
+                    self.view.scroll_y = 0.0;
                     (top_bars_h as i32) + ((content_h as i32 - lh as i32) / 2)
                 };
                 self.page_draw_rect = (lx, ly, lw, lh);
@@ -1020,9 +1020,9 @@ impl<'a> PdfViewerApp<'a> {
             if let Some(right_bmp) = &self.cached_second_page {
                 let rw = right_bmp.bitmap_width;
                 let rh = right_bmp.bitmap_height;
-                let rx = center_x + (spread_gap as i32 / 2) - (self.pan_x.round() as i32);
+                let rx = center_x + (spread_gap as i32 / 2) - (self.view.pan_x.round() as i32);
                 let ry = if rh > content_h {
-                    (top_bars_h as i32) - (self.scroll_y.round() as i32)
+                    (top_bars_h as i32) - (self.view.scroll_y.round() as i32)
                 } else {
                     (top_bars_h as i32) + ((content_h as i32 - rh as i32) / 2)
                 };
@@ -1076,8 +1076,8 @@ impl<'a> PdfViewerApp<'a> {
         self.second_page_draw_rect = None;
 
         let need_render = self.cached_page.as_ref().map_or(true, |cache| {
-            cache.page_index != self.current_page_index
-                || cache.view_mode != self.view_mode
+            cache.page_index != self.view.current_page_index
+                || cache.view_mode != self.view.view_mode
                 || cache.zoom_bits != zoom_bits
                 || cache.viewport_width != content_w
                 || cache.viewport_height != content_h
@@ -1092,7 +1092,7 @@ impl<'a> PdfViewerApp<'a> {
             let (avail_w, avail_h) = if self.is_presentation {
                 (content_w.max(1) as f32, content_h.max(1) as f32)
             } else {
-                let aw = match self.view_mode {
+                let aw = match self.view.view_mode {
                     ViewMode::FitWidth | ViewMode::FitTextWidth => {
                         content_w.saturating_sub(24).max(1) as f32
                     }
@@ -1102,8 +1102,8 @@ impl<'a> PdfViewerApp<'a> {
                 (aw, ah)
             };
             let rendered = self.rasterize_page_for_mode(
-                self.current_page_index,
-                self.view_mode,
+                self.view.current_page_index,
+                self.view.view_mode,
                 content_w,
                 content_h,
                 avail_w,
@@ -1125,7 +1125,7 @@ impl<'a> PdfViewerApp<'a> {
             let (page_w_pts, page_h_pts) = self
                 .doc
                 .as_ref()
-                .and_then(|d| d.pages().page_size(self.current_page_index).ok())
+                .and_then(|d| d.pages().page_size(self.view.current_page_index).ok())
                 .map(|r| (r.width().value.max(1.0), r.height().value.max(1.0)))
                 .unwrap_or((595.0, 842.0));
             self.page_draw_rect = self.compute_single_page_draw_rect(
@@ -1144,7 +1144,7 @@ impl<'a> PdfViewerApp<'a> {
             );
             if is_tiled {
                 self.ensure_visible_tiles_for_page(
-                    self.current_page_index,
+                    self.view.current_page_index,
                     self.page_draw_rect,
                     rotation_deg,
                     viewport_w,
@@ -1534,7 +1534,7 @@ impl<'a> PdfViewerApp<'a> {
             }
             let total_h = content_h as f32 + max_scroll;
             let visible_ratio = (content_h as f32 / total_h).clamp(0.08, 0.92);
-            let fraction = (self.scroll_y / max_scroll).clamp(0.0, 1.0);
+            let fraction = (self.view.scroll_y / max_scroll).clamp(0.0, 1.0);
             let thumb_h = ((track_h as f32 * visible_ratio).round() as u32).clamp(24, track_h);
             let thumb_y = track_y + ((track_h.saturating_sub(thumb_h)) as f32 * fraction).round() as i32;
             return Some((track_x, track_y, track_w, track_h, thumb_y, thumb_h));
@@ -1556,7 +1556,7 @@ impl<'a> PdfViewerApp<'a> {
             }
             let total_h = (content_h as f32 - hdr_h as f32) + max_scroll;
             let visible_ratio = ((content_h as f32 - hdr_h as f32) / total_h).clamp(0.08, 0.92);
-            let fraction = (self.scroll_y / max_scroll).clamp(0.0, 1.0);
+            let fraction = (self.view.scroll_y / max_scroll).clamp(0.0, 1.0);
             let thumb_h = ((track_h as f32 * visible_ratio).round() as u32).clamp(24, track_h);
             let thumb_y = track_y + ((track_h.saturating_sub(thumb_h)) as f32 * fraction).round() as i32;
             return Some((track_x, track_y, track_w, track_h, thumb_y, thumb_h));
@@ -1576,16 +1576,16 @@ impl<'a> PdfViewerApp<'a> {
             if cmp.max_scroll_y > 1.0 {
                 let total_h = content_h as f32 + cmp.max_scroll_y;
                 (
-                    (self.scroll_y / cmp.max_scroll_y).clamp(0.0, 1.0),
+                    (self.view.scroll_y / cmp.max_scroll_y).clamp(0.0, 1.0),
                     (content_h as f32 / total_h).clamp(0.10, 0.92),
                 )
             } else if total > 1 {
                 let denom = (total - 1) as f32;
-                ((self.current_page_index as f32 / denom).clamp(0.0, 1.0), (1.0 / total as f32).clamp(0.08, 0.5))
+                ((self.view.current_page_index as f32 / denom).clamp(0.0, 1.0), (1.0 / total as f32).clamp(0.08, 0.5))
             } else {
                 return None;
             }
-        } else if self.view_mode == ViewMode::ThumbnailGrid {
+        } else if self.view.view_mode == ViewMode::ThumbnailGrid {
             let sidebar_w = self.sidebar_width_px(scale_factor).min(buf_w.saturating_sub(64));
             let (cols, _cw, cell_h, _sx, _sy) = self.grid_metrics(buf_w, sidebar_w, top_bars_h);
             let rows = (total as u32).div_ceil(cols.max(1));
@@ -1595,25 +1595,25 @@ impl<'a> PdfViewerApp<'a> {
             }
             let max_scroll = (total_h - content_h as f32).max(1.0);
             ((self.grid.scroll_y / max_scroll).clamp(0.0, 1.0), (content_h as f32 / total_h).clamp(0.08, 1.0))
-        } else if self.view_mode == ViewMode::TextView {
+        } else if self.view.view_mode == ViewMode::TextView {
             if self.text_view_max_scroll <= 1.0 {
                 return None;
             }
             let total_h = content_h as f32 + self.text_view_max_scroll;
             (
-                (self.scroll_y / self.text_view_max_scroll).clamp(0.0, 1.0),
+                (self.view.scroll_y / self.text_view_max_scroll).clamp(0.0, 1.0),
                 (content_h as f32 / total_h).clamp(0.08, 0.9),
             )
         } else if total > 1 {
             let denom = (total - 1) as f32;
-            ((self.current_page_index as f32 / denom).clamp(0.0, 1.0), (1.0 / total as f32).clamp(0.08, 0.5))
+            ((self.view.current_page_index as f32 / denom).clamp(0.0, 1.0), (1.0 / total as f32).clamp(0.08, 0.5))
         } else {
             let bmp_h = self.page_draw_rect.3;
             if bmp_h <= content_h {
                 return None;
             }
             let max_s = (bmp_h - content_h) as f32;
-            ((self.scroll_y / max_s).clamp(0.0, 1.0), (content_h as f32 / bmp_h as f32).clamp(0.10, 0.9))
+            ((self.view.scroll_y / max_s).clamp(0.0, 1.0), (content_h as f32 / bmp_h as f32).clamp(0.10, 0.9))
         };
 
         let min_thumb = (28.0 * s).round().min(track_h as f32);
@@ -1646,42 +1646,42 @@ impl<'a> PdfViewerApp<'a> {
 
         if self.is_markdown_tab() {
             let max_s = self.md_max_scroll_y(content_h, scale_factor);
-            self.scroll_y = (frac * max_s).clamp(0.0, max_s);
+            self.view.scroll_y = (frac * max_s).clamp(0.0, max_s);
             self.request_redraw();
             return;
         }
 
         if let Some(cmp_max_y) = self.compare_mode.as_ref().map(|c| c.max_scroll_y) {
             if cmp_max_y > 1.0 {
-                self.scroll_y = frac * cmp_max_y;
+                self.view.scroll_y = frac * cmp_max_y;
             } else if total > 1 {
                 let target = (frac * ((total - 1) as f32)).round() as u16;
-                if target != self.current_page_index {
-                    self.current_page_index = target.min(total - 1);
-                    self.scroll_y = 0.0;
+                if target != self.view.current_page_index {
+                    self.view.current_page_index = target.min(total - 1);
+                    self.view.scroll_y = 0.0;
                     self.invalidate_page_caches();
                 }
             }
-        } else if self.view_mode == ViewMode::ThumbnailGrid {
+        } else if self.view.view_mode == ViewMode::ThumbnailGrid {
             let sidebar_w = self.sidebar_width_px(scale_factor).min(buf_w.saturating_sub(64));
             let (cols, _cw, cell_h, _sx, _sy) = self.grid_metrics(buf_w, sidebar_w, top_bars_h);
             let rows = (total as u32).div_ceil(cols.max(1));
             let total_h = (rows * cell_h + 40) as f32;
             let max_scroll = (total_h - content_h as f32).max(0.0);
             self.grid.scroll_y = frac * max_scroll;
-        } else if self.view_mode == ViewMode::TextView {
-            self.scroll_y = frac * self.text_view_max_scroll.max(0.0);
+        } else if self.view.view_mode == ViewMode::TextView {
+            self.view.scroll_y = frac * self.text_view_max_scroll.max(0.0);
         } else if total > 1 {
             let target = (frac * ((total - 1) as f32)).round() as u16;
-            if target != self.current_page_index {
-                self.current_page_index = target.min(total - 1);
-                self.scroll_y = 0.0;
+            if target != self.view.current_page_index {
+                self.view.current_page_index = target.min(total - 1);
+                self.view.scroll_y = 0.0;
                 self.invalidate_page_caches();
             }
         } else {
             let bmp_h = self.page_draw_rect.3;
             let max_s = (bmp_h.saturating_sub(content_h)) as f32;
-            self.scroll_y = frac * max_s;
+            self.view.scroll_y = frac * max_s;
         }
         self.update_title_bar();
         self.request_redraw();
@@ -1702,7 +1702,7 @@ impl<'a> PdfViewerApp<'a> {
             let total_w = half_w + cmp.max_pan_x;
             return Some((cmp.max_pan_x, (half_w / total_w).clamp(0.10, 0.92)));
         }
-        if !self.view_mode.is_page_view() || self.effective_scroll_mode() == ScrollMode::ContinuousHorizontal {
+        if !self.view.view_mode.is_page_view() || self.effective_scroll_mode() == ScrollMode::ContinuousHorizontal {
             return None;
         }
         let bmp_w = self.page_draw_rect.2;
@@ -1742,7 +1742,7 @@ impl<'a> PdfViewerApp<'a> {
             return None;
         }
         let track_y = buf_h.saturating_sub(status_bar_h) as i32 - track_h as i32 - pad_b;
-        let fraction = (self.pan_x / max_pan).clamp(0.0, 1.0);
+        let fraction = (self.view.pan_x / max_pan).clamp(0.0, 1.0);
         let min_thumb = (36.0 * s).round().min(track_w as f32);
         let thumb_w = ((track_w as f32) * visible_ratio)
             .round()
@@ -1770,7 +1770,7 @@ impl<'a> PdfViewerApp<'a> {
         };
         let travel = tw.saturating_sub(tbw).max(1) as f32;
         let frac = (((mouse_x as f32) - (tx as f32) - (tbw as f32) * 0.5) / travel).clamp(0.0, 1.0);
-        self.pan_x = (frac * max_pan).clamp(0.0, max_pan);
+        self.view.pan_x = (frac * max_pan).clamp(0.0, max_pan);
         self.request_redraw();
     }
 
@@ -1936,10 +1936,10 @@ impl<'a> PdfViewerApp<'a> {
             .min(height.saturating_sub(top_bars_h + 16));
 
         if self.compare_mode.is_none() && !self.is_markdown_tab() && !self.is_comic_tab() {
-            if self.view_mode.is_page_view() {
+            if self.view.view_mode.is_page_view() {
                 self.render_page_view_or_notice(width, height, sidebar_w, top_bars_h, status_bar_h);
                 self.ensure_deskew_preview_pixels();
-            } else if self.view_mode == ViewMode::ThumbnailGrid {
+            } else if self.view.view_mode == ViewMode::ThumbnailGrid {
                 self.update_visible_thumbnails(width, height, sidebar_w, top_bars_h, status_bar_h);
             }
         }
@@ -1994,11 +1994,11 @@ impl<'a> PdfViewerApp<'a> {
             self.render_and_draw_compare_mode(
                 buffer, width, height, sidebar_w, top_bars_h, status_bar_h, scale_factor,
             );
-        } else if self.view_mode == ViewMode::TextView {
+        } else if self.view.view_mode == ViewMode::TextView {
             self.draw_text_view(
                 buffer, width, height, sidebar_w, top_bars_h, status_bar_h, scale_factor,
             );
-        } else if self.view_mode.is_page_view() {
+        } else if self.view.view_mode.is_page_view() {
             if self.is_continuous_scroll() {
                 for &(page_idx, draw_rect) in &self.continuous_draw_rects {
                     if let Some(cache) = self.continuous_page_cache.get(&page_idx) {
@@ -2055,7 +2055,7 @@ impl<'a> PdfViewerApp<'a> {
                 }
 
                 let is_magazine = self.effective_scroll_mode() == ScrollMode::MagazineBook;
-                if self.view_mode == ViewMode::TwoPageSpread || is_magazine {
+                if self.view.view_mode == ViewMode::TwoPageSpread || is_magazine {
                     if let (Some(second_cache), Some(second_rect)) =
                         (&self.cached_second_page, self.second_page_draw_rect)
                     {
@@ -2451,7 +2451,7 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         // Thumbnail Grid Right-Click Context Menu
-        if self.grid.context_menu.is_some() && self.view_mode == ViewMode::ThumbnailGrid {
+        if self.grid.context_menu.is_some() && self.view.view_mode == ViewMode::ThumbnailGrid {
             self.draw_thumb_context_menu(buffer, width, height, scale_factor);
         }
 
@@ -2754,7 +2754,7 @@ impl<'a> PdfViewerApp<'a> {
             let &(_, dr) = self.continuous_draw_rects.iter().find(|&&(p, _)| p == page_idx)?;
             dr
         } else if self.cached_page.as_ref().is_some_and(|c| c.page_index == page_idx)
-            || self.current_page_index == page_idx
+            || self.view.current_page_index == page_idx
         {
             self.page_draw_rect
         } else if self.cached_second_page.as_ref().is_some_and(|c| c.page_index == page_idx) {
@@ -2952,7 +2952,7 @@ impl<'a> PdfViewerApp<'a> {
         );
         let syntax = self.active_editor_syntax();
         let mode = self.md_editor_mode;
-        let zoom = self.zoom_level;
+        let zoom = self.view.zoom_level;
         self.ensure_md_editor_initialized();
 
         let render_res = if let Some(mut surface) = pop.surface.take() {

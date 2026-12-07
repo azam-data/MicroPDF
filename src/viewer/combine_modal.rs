@@ -1077,7 +1077,7 @@ impl<'a> PdfViewerApp<'a> {
                 self.history.bw_pages = shifted_bw;
                 self.search.matches.clear();
                 self.search.current_match = 0;
-                self.current_page_index = base_idx.min(self.total_pages().saturating_sub(1));
+                self.view.current_page_index = base_idx.min(self.total_pages().saturating_sub(1));
                 self.invalidate_page_caches();
                 self.grid.thumbnail_cache.clear();
                 let pos_word = if target.before { "before" } else { "after" };

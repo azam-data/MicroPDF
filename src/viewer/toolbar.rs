@@ -432,7 +432,7 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
         if self.toolbar_config.is_enabled(ToolbarItem::Grid) && !distinct_reflowable && !is_comic {
-            if try_push(mk_ic(ToolbarAction::ToggleGrid, UiIcon::Grid, self.view_mode == ViewMode::ThumbnailGrid, false), &mut cur_x, &mut widgets) {
+            if try_push(mk_ic(ToolbarAction::ToggleGrid, UiIcon::Grid, self.view.view_mode == ViewMode::ThumbnailGrid, false), &mut cur_x, &mut widgets) {
                 g1 += 1;
             }
         }
@@ -493,7 +493,7 @@ impl<'a> PdfViewerApp<'a> {
             }
 
             if !distinct_epub {
-                let z_pct = format!("{}%", (self.zoom_level * 100.0).round() as i32);
+                let z_pct = format!("{}%", (self.view.zoom_level * 100.0).round() as i32);
                 let zbtn_w = (22.0 * s).round() as u32;
                 let zlbl_w = (42.0 * s).round() as u32;
                 let mut g_zoom = 0usize;
@@ -553,7 +553,7 @@ impl<'a> PdfViewerApp<'a> {
             }
             push_sep(&mut cur_x, &mut seps, g_comic);
 
-            let z_pct = format!("{}%", (self.zoom_level * 100.0).round() as i32);
+            let z_pct = format!("{}%", (self.view.zoom_level * 100.0).round() as i32);
             let zbtn_w = (22.0 * s).round() as u32;
             let zlbl_w = (44.0 * s).round() as u32;
             let mut g_zoom = 0usize;
@@ -978,7 +978,7 @@ impl<'a> PdfViewerApp<'a> {
             }
             ToolbarAction::RotatePage => {
                 if self.doc.is_some() {
-                    let p = self.current_page_index;
+                    let p = self.view.current_page_index;
                     self.rotate_page_clockwise(p);
                 }
             }
@@ -1012,15 +1012,15 @@ impl<'a> PdfViewerApp<'a> {
                 return;
             }
             ToolbarAction::MdZoomOut => {
-                self.zoom_level = (self.zoom_level - 0.1).clamp(0.6, 3.0);
+                self.view.zoom_level = (self.view.zoom_level - 0.1).clamp(0.6, 3.0);
                 self.md_layout = None;
             }
             ToolbarAction::MdZoomReset => {
-                self.zoom_level = 1.0;
+                self.view.zoom_level = 1.0;
                 self.md_layout = None;
             }
             ToolbarAction::MdZoomIn => {
-                self.zoom_level = (self.zoom_level + 0.1).clamp(0.6, 3.0);
+                self.view.zoom_level = (self.view.zoom_level + 0.1).clamp(0.6, 3.0);
                 self.md_layout = None;
             }
             ToolbarAction::MdReload => {
@@ -1046,8 +1046,8 @@ impl<'a> PdfViewerApp<'a> {
             }
             ToolbarAction::ComicCycleLayout => {
                 self.comic.prefs.layout_mode = self.comic.prefs.layout_mode.next();
-                self.scroll_y = 0.0;
-                self.pan_x = 0.0;
+                self.view.scroll_y = 0.0;
+                self.view.pan_x = 0.0;
                 self.save_session_to_ini();
                 self.status_notice = Some(format!("Comic Layout: {}", self.comic.prefs.layout_mode.label()));
             }
@@ -1062,26 +1062,26 @@ impl<'a> PdfViewerApp<'a> {
             }
             ToolbarAction::ComicCycleFit => {
                 self.comic.prefs.fit_mode = self.comic.prefs.fit_mode.next();
-                self.zoom_level = 1.0;
-                self.scroll_y = 0.0;
-                self.pan_x = 0.0;
+                self.view.zoom_level = 1.0;
+                self.view.scroll_y = 0.0;
+                self.view.pan_x = 0.0;
                 self.save_session_to_ini();
                 self.status_notice = Some(format!("Comic Fit: {}", self.comic.prefs.fit_mode.label()));
             }
             ToolbarAction::ComicZoomOut => {
-                self.zoom_level = (self.zoom_level * 0.85).clamp(0.25, 6.0);
-                let pct = (self.zoom_level * 100.0).round() as u32;
+                self.view.zoom_level = (self.view.zoom_level * 0.85).clamp(0.25, 6.0);
+                let pct = (self.view.zoom_level * 100.0).round() as u32;
                 self.status_notice = Some(format!("Comic Zoom: {pct}%"));
             }
             ToolbarAction::ComicZoomReset => {
-                self.zoom_level = 1.0;
-                self.scroll_y = 0.0;
-                self.pan_x = 0.0;
+                self.view.zoom_level = 1.0;
+                self.view.scroll_y = 0.0;
+                self.view.pan_x = 0.0;
                 self.status_notice = Some("Comic Zoom reset to 100%".to_string());
             }
             ToolbarAction::ComicZoomIn => {
-                self.zoom_level = (self.zoom_level * 1.18).clamp(0.25, 6.0);
-                let pct = (self.zoom_level * 100.0).round() as u32;
+                self.view.zoom_level = (self.view.zoom_level * 1.18).clamp(0.25, 6.0);
+                let pct = (self.view.zoom_level * 100.0).round() as u32;
                 self.status_notice = Some(format!("Comic Zoom: {pct}%"));
             }
             ToolbarAction::ComicReload => {
