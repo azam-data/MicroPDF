@@ -298,7 +298,7 @@ impl<'a> PdfViewerApp<'a> {
 
         let mut widgets = Vec::with_capacity(24);
         let mut seps = Vec::with_capacity(6);
-        let mut right_edge = (buf_w as i32) - right_margin;
+        let mut right_edge = (buf_w as i32) - right_margin - self.window_controls_width_px(sf);
 
         // Right-aligned Theme Toggle
         if self.toolbar_config.is_enabled(ToolbarItem::ThemeToggle) {

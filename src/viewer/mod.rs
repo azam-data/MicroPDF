@@ -5005,6 +5005,75 @@ By probing image headers during layout and decoding visible figures into a bound
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
+
+    #[test]
+    fn test_unified_title_menu_toolbar_bar() -> Result<()> {
+        let engine = PdfEngine::new_without_pdfium("test");
+        let mut app = PdfViewerApp::new(&engine, None)?;
+        let (w, h) = (1280u32, 800u32);
+        let mb_h = app.menu_bar_height_px(1.0);
+        assert_eq!(mb_h, super::state::MENU_BAR_HEIGHT_LOGICAL);
+
+        // Clickable MicroPDF app logo sits in the left inset and clears the File menu
+        let (lx, ly, lsz) = app.app_logo_rect_px(mb_h, 1.0).expect("app logo rect");
+        assert!(app.hit_test_app_logo((lx + (lsz / 2) as i32) as f64, (ly + (lsz / 2) as i32) as f64, mb_h, 1.0));
+        let (file_x0, _) = app.menu_header_x_range(super::state::MenuCategory::File, 1.0);
+        assert!(file_x0 >= app.menu_bar_left_inset_px(1.0));
+        assert!(file_x0 > lx + lsz as i32);
+
+        // Toolbar right-side widgets never overlap right-aligned window controls
+        let tb_x = app.toolbar_start_x(1.0);
+        let (widgets, _) = app.compute_inline_toolbar_layout(tb_x, w, mb_h, 1.0);
+        let max_tb_right = w as i32 - app.window_controls_width_px(1.0);
+        for wg in &widgets {
+            assert!(
+                wg.x + wg.w as i32 <= max_tb_right,
+                "Toolbar widget {:?} overlapped window controls (right={}, max={})",
+                wg.action,
+                wg.x + wg.w as i32,
+                max_tb_right
+            );
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert!(app.uses_custom_titlebar_controls());
+            assert_eq!(
+                app.hit_test_window_control((w - 10) as f64, 14.0, w, mb_h, 1.0),
+                Some(super::state::WindowControlAction::Close)
+            );
+            assert_eq!(
+                app.hit_test_window_control((w - 50) as f64, 14.0, w, mb_h, 1.0),
+                Some(super::state::WindowControlAction::MaximizeRestore)
+            );
+            assert_eq!(
+                app.hit_test_window_control((w - 90) as f64, 14.0, w, mb_h, 1.0),
+                Some(super::state::WindowControlAction::Minimize)
+            );
+            assert_eq!(
+                app.window_resize_direction_at_edge(1.0, 1.0, w, h, 1.0),
+                Some(winit::window::ResizeDirection::NorthWest)
+            );
+            assert_eq!(
+                app.window_resize_direction_at_edge((w - 1) as f64, (h - 1) as f64, w, h, 1.0),
+                Some(winit::window::ResizeDirection::SouthEast)
+            );
+            assert_eq!(app.window_resize_direction_at_edge(400.0, 400.0, w, h, 1.0), None);
+        }
+
+        // Render both Light & Dark themes with unified titlebar without panicking
+        let mut fb = vec![0u32; (w * h) as usize];
+        app.ui_theme_mode = super::theme::UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = super::theme::UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        // Fullscreen hides custom titlebar controls
+        app.is_fullscreen = true;
+        assert!(!app.uses_custom_titlebar_controls());
+        assert_eq!(app.window_controls_width_px(1.0), 0);
+        Ok(())
+    }
 }
 
 
