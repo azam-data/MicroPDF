@@ -11,6 +11,18 @@ use winit::window::CursorIcon;
 use super::input::epub_word_pos_at;
 use super::state::*;
 
+#[derive(Copy, Clone, Debug)]
+struct MouseInputCtx {
+    win_w: u32,
+    win_h: u32,
+    scale_factor: f64,
+    sidebar_w: u32,
+    menu_bar_h: u32,
+    tab_bar_h: u32,
+    top_bars_h: u32,
+    status_bar_h: u32,
+}
+
 impl<'a> PdfViewerApp<'a> {
     pub(super) fn handle_window_dropped_file(&mut self, dropped_path: PathBuf) {
         let ext = dropped_path
@@ -1308,91 +1320,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn handle_window_mouse_input(&mut self, state: ElementState, button: MouseButton) {
-        if state == ElementState::Released && self.is_distinct_epub_mode() && button == MouseButton::Left {
-            if let Some((sx, sy)) = self.drag_start.take() {
-                let dist = ((self.cursor_pos.0 - sx).powi(2) + (self.cursor_pos.1 - sy).powi(2)).sqrt();
-                if dist < 4.0 && self.epub_selection_drag.is_some_and(|(a, b)| a == b) {
-                    self.epub_selection_drag = None;
-                    self.epub_selection_pill_rect = None;
-                }
-                self.request_redraw();
-                return;
-            }
-        }
-        if state == ElementState::Released && self.scrollbar_drag {
-            self.scrollbar_drag = false;
-            self.request_redraw();
-            return;
-        }
-        if state == ElementState::Released && self.hscrollbar_drag {
-            self.hscrollbar_drag = false;
-            self.request_redraw();
-            return;
-        }
-        if state == ElementState::Released && self.epub_margin_slider_drag.is_some() {
-            self.epub_margin_slider_drag = None;
-            self.save_session_to_ini();
-            self.request_redraw();
-            return;
-        }
-        if state == ElementState::Released && self.epub_scrubber_drag {
-            self.epub_scrubber_drag = false;
-            self.request_redraw();
-            return;
-        }
-        if state == ElementState::Released && self.comic.scrubber_drag {
-            self.comic.scrubber_drag = false;
-            self.request_redraw();
-            return;
-        }
-        if state == ElementState::Released && self.epub_sidebar_scrollbar_drag {
-            self.epub_sidebar_scrollbar_drag = false;
-            self.request_redraw();
-            return;
-        }
-        if state == ElementState::Released && self.md_split_drag {
-            self.md_split_drag = false;
-            self.request_redraw();
-            return;
-        }
-        if state == ElementState::Released && self.release_screen_drags() {
-            return;
-        }
-        if state == ElementState::Released && self.md_editor.as_ref().is_some_and(|e| e.dragging || e.scrollbar_drag) {
-            if let Some(ref mut ed) = self.md_editor {
-                ed.dragging = false;
-                ed.scrollbar_drag = false;
-            }
-            self.request_redraw();
-            return;
-        }
-        if state == ElementState::Released && self.hand_pan_drag_last.is_some() {
-            let comic_tap = self.is_comic_tab()
-                && button == MouseButton::Left
-                && self.comic.prefs.layout_mode != ComicLayoutMode::VerticalStrip
-                && self
-                    .drag_start
-                    .as_ref()
-                    .is_some_and(|&(sx, sy)| (self.cursor_pos.0 - sx).hypot(self.cursor_pos.1 - sy) < 6.0);
-            self.hand_pan_drag_last = None;
-            if let Some(w) = self.window.as_ref() {
-                w.set_cursor(if self.mouse_mode == MouseMode::Hand {
-                    CursorIcon::Grab
-                } else {
-                    CursorIcon::Default
-                });
-            }
-            if !comic_tap {
-                self.drag_start = None;
-                self.request_redraw();
-                return;
-            }
-        }
-        if state == ElementState::Released && self.deskew_bar.as_ref().is_some_and(|d| d.dragging_slider) {
-            if let Some(ref mut d) = self.deskew_bar {
-                d.dragging_slider = false;
-            }
-            self.request_redraw();
+        if self.handle_mouse_drag_releases(state, button) {
             return;
         }
 
@@ -1446,6 +1374,135 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
 
+
+        let ctx = MouseInputCtx {
+            win_w,
+            win_h,
+            scale_factor,
+            sidebar_w,
+            menu_bar_h,
+            tab_bar_h,
+            top_bars_h,
+            status_bar_h,
+        };
+
+        if self.handle_mouse_blocking_modals(state, button, ctx)
+            || self.handle_mouse_popovers_and_menus(state, button, ctx)
+            || self.handle_mouse_window_chrome(state, button, ctx)
+            || self.handle_mouse_scrollbars_and_modes(state, button, ctx)
+            || self.handle_mouse_left_sidebar(state, button, ctx)
+            || self.handle_mouse_grid_and_comic(state, button, ctx)
+        {
+            return;
+        }
+
+        self.handle_mouse_pdf_canvas(state, button, ctx);
+    }
+
+    fn handle_mouse_drag_releases(&mut self, state: ElementState, button: MouseButton) -> bool {
+        if state == ElementState::Released && self.is_distinct_epub_mode() && button == MouseButton::Left {
+            if let Some((sx, sy)) = self.drag_start.take() {
+                let dist = ((self.cursor_pos.0 - sx).powi(2) + (self.cursor_pos.1 - sy).powi(2)).sqrt();
+                if dist < 4.0 && self.epub_selection_drag.is_some_and(|(a, b)| a == b) {
+                    self.epub_selection_drag = None;
+                    self.epub_selection_pill_rect = None;
+                }
+                self.request_redraw();
+                return true;
+            }
+        }
+        if state == ElementState::Released && self.scrollbar_drag {
+            self.scrollbar_drag = false;
+            self.request_redraw();
+            return true;
+        }
+        if state == ElementState::Released && self.hscrollbar_drag {
+            self.hscrollbar_drag = false;
+            self.request_redraw();
+            return true;
+        }
+        if state == ElementState::Released && self.epub_margin_slider_drag.is_some() {
+            self.epub_margin_slider_drag = None;
+            self.save_session_to_ini();
+            self.request_redraw();
+            return true;
+        }
+        if state == ElementState::Released && self.epub_scrubber_drag {
+            self.epub_scrubber_drag = false;
+            self.request_redraw();
+            return true;
+        }
+        if state == ElementState::Released && self.comic.scrubber_drag {
+            self.comic.scrubber_drag = false;
+            self.request_redraw();
+            return true;
+        }
+        if state == ElementState::Released && self.epub_sidebar_scrollbar_drag {
+            self.epub_sidebar_scrollbar_drag = false;
+            self.request_redraw();
+            return true;
+        }
+        if state == ElementState::Released && self.md_split_drag {
+            self.md_split_drag = false;
+            self.request_redraw();
+            return true;
+        }
+        if state == ElementState::Released && self.release_screen_drags() {
+            return true;
+        }
+        if state == ElementState::Released && self.md_editor.as_ref().is_some_and(|e| e.dragging || e.scrollbar_drag) {
+            if let Some(ref mut ed) = self.md_editor {
+                ed.dragging = false;
+                ed.scrollbar_drag = false;
+            }
+            self.request_redraw();
+            return true;
+        }
+        if state == ElementState::Released && self.hand_pan_drag_last.is_some() {
+            let comic_tap = self.is_comic_tab()
+                && button == MouseButton::Left
+                && self.comic.prefs.layout_mode != ComicLayoutMode::VerticalStrip
+                && self
+                    .drag_start
+                    .as_ref()
+                    .is_some_and(|&(sx, sy)| (self.cursor_pos.0 - sx).hypot(self.cursor_pos.1 - sy) < 6.0);
+            self.hand_pan_drag_last = None;
+            if let Some(w) = self.window.as_ref() {
+                w.set_cursor(if self.mouse_mode == MouseMode::Hand {
+                    CursorIcon::Grab
+                } else {
+                    CursorIcon::Default
+                });
+            }
+            if !comic_tap {
+                self.drag_start = None;
+                self.request_redraw();
+                return true;
+            }
+        }
+        if state == ElementState::Released && self.deskew_bar.as_ref().is_some_and(|d| d.dragging_slider) {
+            if let Some(ref mut d) = self.deskew_bar {
+                d.dragging_slider = false;
+            }
+            self.request_redraw();
+            return true;
+        }
+
+        false
+    }
+
+    fn handle_mouse_blocking_modals(&mut self, state: ElementState, button: MouseButton, ctx: MouseInputCtx) -> bool {
+        let MouseInputCtx {
+            win_w,
+            win_h,
+            scale_factor,
+            sidebar_w,
+            menu_bar_h,
+            tab_bar_h,
+            top_bars_h,
+            status_bar_h,
+        } = ctx;
+        let _ = (win_w, win_h, scale_factor, sidebar_w, menu_bar_h, tab_bar_h, top_bars_h, status_bar_h);
         // Highest-priority modal: Unsaved Changes Confirmation Dialog
         if self.unsaved_changes_modal.is_some() {
             if state == ElementState::Pressed && button == MouseButton::Left {
@@ -1459,7 +1516,7 @@ impl<'a> PdfViewerApp<'a> {
                     self.handle_unsaved_modal_click(hit);
                 }
             }
-            return;
+            return true;
         }
 
         // Top-priority modal: Guided Manual Duplex Pass 2 Confirmation
@@ -1475,7 +1532,7 @@ impl<'a> PdfViewerApp<'a> {
                     self.handle_manual_duplex_click(hit);
                 }
             }
-            return;
+            return true;
         }
 
         // Document Properties & Privacy Scrubber modal
@@ -1495,7 +1552,7 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
             }
-            return;
+            return true;
         }
 
         // Create PDF from Images modal
@@ -1511,7 +1568,7 @@ impl<'a> PdfViewerApp<'a> {
                     self.handle_create_pdf_images_click(hit);
                 }
             }
-            return;
+            return true;
         }
 
         // Export Pages as Images modal
@@ -1527,7 +1584,7 @@ impl<'a> PdfViewerApp<'a> {
                     self.handle_export_images_click(hit);
                 }
             }
-            return;
+            return true;
         }
 
         // Export PDF to Excel options modal
@@ -1547,7 +1604,7 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
             }
-            return;
+            return true;
         }
 
         // Export Markdown modal
@@ -1567,7 +1624,7 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
             }
-            return;
+            return true;
         }
 
         // Split to Single-Page PDFs modal
@@ -1587,7 +1644,7 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
             }
-            return;
+            return true;
         }
 
         // Detailed Watermark modal
@@ -1607,7 +1664,7 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
             }
-            return;
+            return true;
         }
 
         // Portable Stamp & Signature Manager modal (with Freehand Signature Pad drawing)
@@ -1616,7 +1673,7 @@ impl<'a> PdfViewerApp<'a> {
                 if let Some(ref mut st) = self.stamp_manager_modal {
                     st.pad_drawing = false;
                 }
-                return;
+                return true;
             }
             if state == ElementState::Pressed && button == MouseButton::Left {
                 match self.hit_test_stamp_manager_modal(
@@ -1643,7 +1700,7 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
             }
-            return;
+            return true;
         }
 
         // Print Preview modal
@@ -1654,7 +1711,7 @@ impl<'a> PdfViewerApp<'a> {
                     None => self.close_print_preview(),
                 }
             }
-            return;
+            return true;
         }
 
         // Combine Multiple PDFs modal
@@ -1670,7 +1727,7 @@ impl<'a> PdfViewerApp<'a> {
                     self.handle_combine_click(hit);
                 }
             }
-            return;
+            return true;
         }
 
         // Header & Footer visual modal
@@ -1686,7 +1743,7 @@ impl<'a> PdfViewerApp<'a> {
                     self.handle_header_footer_click(hit);
                 }
             }
-            return;
+            return true;
         }
 
         // Page Numbering visual modal
@@ -1702,7 +1759,7 @@ impl<'a> PdfViewerApp<'a> {
                     self.handle_page_number_click(hit);
                 }
             }
-            return;
+            return true;
         }
 
         // Favorites Library modal (`File -> Favorites Library... (Ctrl+D)`)
@@ -1716,7 +1773,7 @@ impl<'a> PdfViewerApp<'a> {
                     scale_factor,
                 );
             }
-            return;
+            return true;
         }
 
         // Built-in Step-by-Step User Guide modal (`Help -> User Guide (How to Use)`)
@@ -1733,11 +1790,11 @@ impl<'a> PdfViewerApp<'a> {
                     None => self.close_user_guide_modal(),
                 }
             }
-            return;
+            return true;
         }
 
         if self.dispatch_screen_modal_click(state, button, win_w, win_h, top_bars_h, scale_factor) {
-            return;
+            return true;
         }
 
         // Bookmark Import Format Guide modal (`Help -> Bookmark Import Format (.txt)`)
@@ -1760,7 +1817,7 @@ impl<'a> PdfViewerApp<'a> {
                     _ => {}
                 }
             }
-            return;
+            return true;
         }
 
         // Help & About modals
@@ -1770,7 +1827,7 @@ impl<'a> PdfViewerApp<'a> {
                 self.show_about_overlay = false;
                 self.request_redraw();
             }
-            return;
+            return true;
         }
 
         // Customize Toolbar modal
@@ -1784,9 +1841,24 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
             }
-            return;
+            return true;
         }
 
+        false
+    }
+
+    fn handle_mouse_popovers_and_menus(&mut self, state: ElementState, button: MouseButton, ctx: MouseInputCtx) -> bool {
+        let MouseInputCtx {
+            win_w,
+            win_h,
+            scale_factor,
+            sidebar_w,
+            menu_bar_h,
+            tab_bar_h,
+            top_bars_h,
+            status_bar_h,
+        } = ctx;
+        let _ = (win_w, win_h, scale_factor, sidebar_w, menu_bar_h, tab_bar_h, top_bars_h, status_bar_h);
         // 0a. If a Top Menu dropdown is open, check if the user clicked an item or header
         if self.open_menu.is_some() {
             if state == ElementState::Pressed && button == MouseButton::Left {
@@ -1798,7 +1870,7 @@ impl<'a> PdfViewerApp<'a> {
                     scale_factor,
                 ) {
                     self.execute_menu_item(cat, item_idx);
-                    return;
+                    return true;
                 }
                 if let Some(clicked_cat) = self.hit_test_menu_bar_header(
                     self.cursor_pos.0,
@@ -1812,12 +1884,12 @@ impl<'a> PdfViewerApp<'a> {
                         self.open_menu = Some(clicked_cat);
                     }
                     self.request_redraw();
-                    return;
+                    return true;
                 }
                 self.open_menu = None;
                 self.request_redraw();
             }
-            return;
+            return true;
         }
 
         // 0a-tabctx. Right-click Tab Context Menu
@@ -1836,13 +1908,13 @@ impl<'a> PdfViewerApp<'a> {
                         self.tab_context_menu = None;
                         self.request_redraw();
                     }
-                    return;
+                    return true;
                 } else if button == MouseButton::Right {
                     self.tab_context_menu = None;
                     self.request_redraw();
                 }
             } else {
-                return;
+                return true;
             }
         }
 
@@ -1862,13 +1934,13 @@ impl<'a> PdfViewerApp<'a> {
                         self.annot_context_menu = None;
                         self.request_redraw();
                     }
-                    return;
+                    return true;
                 } else if button == MouseButton::Right {
                     self.annot_context_menu = None;
                     self.request_redraw();
                 }
             } else {
-                return;
+                return true;
             }
         }
 
@@ -1882,7 +1954,7 @@ impl<'a> PdfViewerApp<'a> {
                 scale_factor,
             ) {
                 self.handle_note_popover_click(hit);
-                return;
+                return true;
             }
         }
 
@@ -1919,7 +1991,7 @@ impl<'a> PdfViewerApp<'a> {
                     }
                     TabListHit::InsidePopover => {}
                 }
-                return;
+                return true;
             }
             let clicking_toggle = (self.cursor_pos.1 as i32) >= menu_bar_h as i32
                 && (self.cursor_pos.1 as i32) < top_bars_h as i32
@@ -1934,7 +2006,7 @@ impl<'a> PdfViewerApp<'a> {
             if !clicking_toggle {
                 self.show_tab_list_popover = false;
                 self.request_redraw();
-                return;
+                return true;
             }
         }
 
@@ -1954,13 +2026,13 @@ impl<'a> PdfViewerApp<'a> {
                         self.grid.context_menu = None;
                         self.request_redraw();
                     }
-                    return;
+                    return true;
                 } else if button == MouseButton::Right {
                     self.grid.context_menu = None;
                     self.request_redraw();
                 }
             } else {
-                return;
+                return true;
             }
         }
 
@@ -1978,7 +2050,7 @@ impl<'a> PdfViewerApp<'a> {
                     self.show_reading_mode_popover = false;
                     self.set_reading_filter(mode);
                 }
-                return;
+                return true;
             }
             let clicking_toggle = status_bar_h > 0
                 && (self.cursor_pos.1 as i32) >= win_h.saturating_sub(status_bar_h) as i32
@@ -2004,7 +2076,7 @@ impl<'a> PdfViewerApp<'a> {
                     self.show_scroll_mode_popover = false;
                     self.set_scroll_mode(mode);
                 }
-                return;
+                return true;
             }
             let clicking_toggle = status_bar_h > 0
                 && (self.cursor_pos.1 as i32) >= win_h.saturating_sub(status_bar_h) as i32
@@ -2031,7 +2103,7 @@ impl<'a> PdfViewerApp<'a> {
                         self.epub_margin_slider_drag = Some(part);
                     }
                     self.handle_aa_popover_click(hit);
-                    return;
+                    return true;
                 }
                 let clicking_aa = status_bar_h > 0
                     && (self.cursor_pos.1 as i32) >= win_h.saturating_sub(status_bar_h) as i32
@@ -2075,7 +2147,7 @@ impl<'a> PdfViewerApp<'a> {
                         self.book_info_popover = false;
                         self.request_redraw();
                     }
-                    return;
+                    return true;
                 }
                 self.book_info_popover = false;
                 self.request_redraw();
@@ -2083,7 +2155,7 @@ impl<'a> PdfViewerApp<'a> {
             if self.is_distinct_epub_mode() && self.epub_selection_pill_rect.is_some() {
                 if let Some(hit) = self.hit_test_epub_selection_pill(self.cursor_pos.0, self.cursor_pos.1, scale_factor) {
                     self.handle_epub_selection_pill_click(hit);
-                    return;
+                    return true;
                 }
             }
         }
@@ -2104,7 +2176,7 @@ impl<'a> PdfViewerApp<'a> {
                     self.status_notice = None;
                     self.request_redraw();
                 }
-                return;
+                return true;
             }
             // Clicking outside closes the notification board unless clicking its toggle button itself
             let clicking_toggle = status_bar_h > 0
@@ -2132,10 +2204,10 @@ impl<'a> PdfViewerApp<'a> {
                     {
                         self.search.bar_focused = true;
                         self.request_redraw();
-                        return;
+                        return true;
                     }
                     self.handle_overlay_click(oh);
-                    return;
+                    return true;
                 } else if matches!(self.input_mode, InputMode::SearchText { .. }) {
                     if self.search.bar_focused {
                         self.search.bar_focused = false;
@@ -2144,7 +2216,7 @@ impl<'a> PdfViewerApp<'a> {
                 } else {
                     // Blocking prompt card (Jump, ConfirmExternalUrl, Optimize, etc.):
                     // never leak clicks outside the card to menus, tabs, or canvas.
-                    return;
+                    return true;
                 }
             }
         }
@@ -2160,10 +2232,25 @@ impl<'a> PdfViewerApp<'a> {
                 self.hscrollbar_drag = false;
                 self.hand_pan_drag_last = None;
                 self.request_redraw();
-                return;
+                return true;
             }
         }
 
+        false
+    }
+
+    fn handle_mouse_window_chrome(&mut self, state: ElementState, button: MouseButton, ctx: MouseInputCtx) -> bool {
+        let MouseInputCtx {
+            win_w,
+            win_h,
+            scale_factor,
+            sidebar_w,
+            menu_bar_h,
+            tab_bar_h,
+            top_bars_h,
+            status_bar_h,
+        } = ctx;
+        let _ = (win_w, win_h, scale_factor, sidebar_w, menu_bar_h, tab_bar_h, top_bars_h, status_bar_h);
         // 0b. Unified Top Bar clicks (Brand + Menus + Inline Toolbar + Window Controls + Drag)
         if (self.cursor_pos.1 as i32) < menu_bar_h as i32 {
             if state == ElementState::Pressed && button == MouseButton::Left {
@@ -2195,7 +2282,7 @@ impl<'a> PdfViewerApp<'a> {
                             }
                         }
                     }
-                    return;
+                    return true;
                 }
                 if self.hit_test_app_logo(
                     self.cursor_pos.0,
@@ -2211,7 +2298,7 @@ impl<'a> PdfViewerApp<'a> {
                     }
                     self.update_title_bar();
                     self.request_redraw();
-                    return;
+                    return true;
                 }
                 if let Some(cat) = self.hit_test_menu_bar_header(
                     self.cursor_pos.0,
@@ -2221,7 +2308,7 @@ impl<'a> PdfViewerApp<'a> {
                 ) {
                     self.open_menu = Some(cat);
                     self.request_redraw();
-                    return;
+                    return true;
                 }
                 let tb_x = self.toolbar_start_x(scale_factor);
                 if let Some(action) = self.hit_test_inline_toolbar(
@@ -2233,7 +2320,7 @@ impl<'a> PdfViewerApp<'a> {
                     scale_factor,
                 ) {
                     self.execute_toolbar_action(action);
-                    return;
+                    return true;
                 }
                 // Empty titlebar space: double-click toggles maximize; single drag moves window
                 let now = std::time::Instant::now();
@@ -2254,7 +2341,7 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
             }
-            return;
+            return true;
         }
 
         // 0c. Multi-Tab Bar interactions (`menu_bar_h .. top_bars_h`)
@@ -2339,7 +2426,7 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
             }
-            return;
+            return true;
         }
 
         // 0c2. Bottom View Bar clicks (`win_h - status_bar_h .. win_h`)
@@ -2389,7 +2476,7 @@ impl<'a> PdfViewerApp<'a> {
                     self.execute_bottom_bar_action(action);
                 }
             }
-            return;
+            return true;
         }
 
         // 0d. Leftmost Format Drawer Rail clicks (`All` or open-format drawer buttons)
@@ -2411,7 +2498,7 @@ impl<'a> PdfViewerApp<'a> {
                     self.set_tab_format_filter(filter);
                 }
             }
-            return;
+            return true;
         }
 
         // 0d0. Pinned Today Tab or Welcome / Quran Landing Screen clicks
@@ -2424,9 +2511,24 @@ impl<'a> PdfViewerApp<'a> {
             status_bar_h,
             scale_factor,
         ) {
-            return;
+            return true;
         }
 
+        false
+    }
+
+    fn handle_mouse_scrollbars_and_modes(&mut self, state: ElementState, button: MouseButton, ctx: MouseInputCtx) -> bool {
+        let MouseInputCtx {
+            win_w,
+            win_h,
+            scale_factor,
+            sidebar_w,
+            menu_bar_h,
+            tab_bar_h,
+            top_bars_h,
+            status_bar_h,
+        } = ctx;
+        let _ = (win_w, win_h, scale_factor, sidebar_w, menu_bar_h, tab_bar_h, top_bars_h, status_bar_h);
         // 0d0b. Thin overlay Horizontal & Vertical Scrollbars (work in both Normal Window & Compare Window)
         if state == ElementState::Pressed && button == MouseButton::Left {
             let ix = self.cursor_pos.0.round() as i32;
@@ -2446,7 +2548,7 @@ impl<'a> PdfViewerApp<'a> {
                         status_bar_h,
                         scale_factor,
                     );
-                    return;
+                    return true;
                 }
             }
             if let Some((tx, ty, tw, th, _, _)) = self.vertical_scrollbar_geometry(
@@ -2466,7 +2568,7 @@ impl<'a> PdfViewerApp<'a> {
                         status_bar_h,
                         scale_factor,
                     );
-                    return;
+                    return true;
                 }
             }
         }
@@ -2482,7 +2584,7 @@ impl<'a> PdfViewerApp<'a> {
                         || self.compare_mode.as_ref().is_some_and(|c| c.max_pan_x > 1.0 || c.max_scroll_y > 1.0);
                     w.set_cursor(if grab { CursorIcon::Grab } else { CursorIcon::Default });
                 }
-                return;
+                return true;
             }
             if state == ElementState::Pressed && button == MouseButton::Left {
                 if let Some(hit) = self.hit_test_compare_bar(
@@ -2494,7 +2596,7 @@ impl<'a> PdfViewerApp<'a> {
                     scale_factor,
                 ) {
                     self.handle_compare_bar_click(hit);
-                    return;
+                    return true;
                 }
                 if !(self.show_bookmarks && (self.cursor_pos.0 as u32) < sidebar_w) {
                     if let Some(ref mut cmp) = self.compare_mode {
@@ -2503,12 +2605,12 @@ impl<'a> PdfViewerApp<'a> {
                     if let Some(w) = self.window.as_ref() {
                         w.set_cursor(CursorIcon::Grabbing);
                     }
-                    return;
+                    return true;
                 }
             }
             // Allow clicking Bookmark Sidebar during Compare Mode, otherwise ignore canvas clicks
             if !(self.show_bookmarks && (self.cursor_pos.0 as u32) < sidebar_w) {
-                return;
+                return true;
             }
         }
 
@@ -2531,7 +2633,7 @@ impl<'a> PdfViewerApp<'a> {
                         top_bars_h,
                         scale_factor,
                     );
-                    return;
+                    return true;
                 }
             }
             let on_canvas = self.cursor_pos.0 >= sidebar_w as f64
@@ -2559,7 +2661,7 @@ impl<'a> PdfViewerApp<'a> {
                             d.guide_dragging = true;
                             self.request_redraw();
                         }
-                        return;
+                        return true;
                     }
                     ElementState::Released => {
                         let drag_p1 = self.deskew_bar.as_ref().and_then(|d| {
@@ -2574,7 +2676,7 @@ impl<'a> PdfViewerApp<'a> {
                                 d.guide_dragging = false;
                                 self.request_redraw();
                             }
-                            return;
+                            return true;
                         }
                     }
                 }
@@ -2593,7 +2695,7 @@ impl<'a> PdfViewerApp<'a> {
                     scale_factor,
                 ) {
                     self.handle_measure_bar_click(hit);
-                    return;
+                    return true;
                 }
             }
         }
@@ -2619,7 +2721,7 @@ impl<'a> PdfViewerApp<'a> {
                             .map(|(_, _, w_px, h_px)| (w_px, h_px as f32))
                             .unwrap_or((hw, 400.0));
                         self.handle_editor_bar_action(act, ew, eh, scale_factor);
-                        return;
+                        return true;
                     }
                 }
                 if let Some(div_x) = self.md_split_divider_x(sidebar_w, win_w) {
@@ -2637,12 +2739,12 @@ impl<'a> PdfViewerApp<'a> {
                             self.md_split_last_click = Some(now);
                             self.md_split_drag = true;
                         }
-                        return;
+                        return true;
                     }
                 }
                 if let Some(hit) = self.hit_test_markdown_view(self.cursor_pos.0, self.cursor_pos.1) {
                     self.handle_markdown_click(hit);
-                    return;
+                    return true;
                 }
                 if let Some((ex, ey, ew, eh)) = self.md_editor_rect(sidebar_w, top_bars_h, win_w, win_h, status_bar_h, scale_factor) {
                     let px = self.cursor_pos.0.round() as i32;
@@ -2665,7 +2767,7 @@ impl<'a> PdfViewerApp<'a> {
                             }
                         }
                         self.request_redraw();
-                        return;
+                        return true;
                     }
                 }
                 if self.is_distinct_epub_mode()
@@ -2679,7 +2781,7 @@ impl<'a> PdfViewerApp<'a> {
                     }
                     self.epub_selection_pill_rect = None;
                     self.request_redraw();
-                    return;
+                    return true;
                 }
             }
         }
@@ -2696,7 +2798,7 @@ impl<'a> PdfViewerApp<'a> {
                     scale_factor,
                 ) {
                     self.handle_text_view_click(hit);
-                    return;
+                    return true;
                 }
             }
         }
@@ -2722,11 +2824,26 @@ impl<'a> PdfViewerApp<'a> {
                         status_bar_h,
                         scale_factor,
                     );
-                    return;
+                    return true;
                 }
             }
         }
 
+        false
+    }
+
+    fn handle_mouse_left_sidebar(&mut self, state: ElementState, button: MouseButton, ctx: MouseInputCtx) -> bool {
+        let MouseInputCtx {
+            win_w,
+            win_h,
+            scale_factor,
+            sidebar_w,
+            menu_bar_h,
+            tab_bar_h,
+            top_bars_h,
+            status_bar_h,
+        } = ctx;
+        let _ = (win_w, win_h, scale_factor, sidebar_w, menu_bar_h, tab_bar_h, top_bars_h, status_bar_h);
         // 1. Check Left Bookmark / Outline Sidebar interactions
         if self.show_bookmarks && (self.cursor_pos.0 as u32) < sidebar_w {
             if self.is_distinct_epub_mode() {
@@ -2746,7 +2863,7 @@ impl<'a> PdfViewerApp<'a> {
                         self.handle_distinct_epub_sidebar_click(hit, content_bot, top_bars_h, scale_factor);
                     }
                 }
-                return;
+                return true;
             }
             if self.is_distinct_comic_mode() {
                 if state == ElementState::Pressed && button == MouseButton::Left {
@@ -2783,7 +2900,7 @@ impl<'a> PdfViewerApp<'a> {
                         }
                     }
                 }
-                return;
+                return true;
             }
             if state == ElementState::Pressed {
                 let sidebar_hit = if self.is_distinct_word_mode() {
@@ -2928,9 +3045,24 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
             }
-            return;
+            return true;
         }
 
+        false
+    }
+
+    fn handle_mouse_grid_and_comic(&mut self, state: ElementState, button: MouseButton, ctx: MouseInputCtx) -> bool {
+        let MouseInputCtx {
+            win_w,
+            win_h,
+            scale_factor,
+            sidebar_w,
+            menu_bar_h,
+            tab_bar_h,
+            top_bars_h,
+            status_bar_h,
+        } = ctx;
+        let _ = (win_w, win_h, scale_factor, sidebar_w, menu_bar_h, tab_bar_h, top_bars_h, status_bar_h);
         // 2. Thumbnail Grid View mouse interactions
         if self.view.view_mode == ViewMode::ThumbnailGrid {
             if button == MouseButton::Left {
@@ -2948,7 +3080,7 @@ impl<'a> PdfViewerApp<'a> {
                                 scale_factor,
                             ) {
                                 self.handle_thumb_batch_click(hit);
-                                return;
+                                return true;
                             }
                         }
                         if let Some((clicked_idx, badge_hit)) = self.hit_test_thumbnail(
@@ -2961,11 +3093,11 @@ impl<'a> PdfViewerApp<'a> {
                             match badge_hit {
                                 ThumbBadgeHit::BwConvert => {
                                     self.convert_page_to_bw_in_place(clicked_idx);
-                                    return;
+                                    return true;
                                 }
                                 ThumbBadgeHit::Rotate => {
                                     self.rotate_page_clockwise(clicked_idx);
-                                    return;
+                                    return true;
                                 }
                                 ThumbBadgeHit::None => {}
                             }
@@ -2987,7 +3119,7 @@ impl<'a> PdfViewerApp<'a> {
                                 }
                                 self.update_title_bar();
                                 self.request_redraw();
-                                return;
+                                return true;
                             }
 
                             // Check for double-click to jump into Page View
@@ -3001,7 +3133,7 @@ impl<'a> PdfViewerApp<'a> {
                                     self.view.current_page_index = clicked_idx;
                                     self.grid.last_thumb_click = None;
                                     self.toggle_view_mode();
-                                    return;
+                                    return true;
                                 }
                             }
                             self.select_thumbnail_with_modifiers(clicked_idx, false, false);
@@ -3106,7 +3238,7 @@ impl<'a> PdfViewerApp<'a> {
                     self.request_redraw();
                 }
             }
-            return;
+            return true;
         }
 
         // In Presentation Mode (F5), Left-Click advances a page and Right-Click goes back
@@ -3122,11 +3254,11 @@ impl<'a> PdfViewerApp<'a> {
                     _ => {}
                 }
             }
-            return;
+            return true;
         }
 
         if self.view.view_mode == ViewMode::TextView {
-            return;
+            return true;
         }
 
         if self.is_comic_tab() {
@@ -3187,9 +3319,24 @@ impl<'a> PdfViewerApp<'a> {
             {
                 self.comic_step_page(-1);
             }
-            return;
+            return true;
         }
 
+        false
+    }
+
+    fn handle_mouse_pdf_canvas(&mut self, state: ElementState, button: MouseButton, ctx: MouseInputCtx) {
+        let MouseInputCtx {
+            win_w,
+            win_h,
+            scale_factor,
+            sidebar_w,
+            menu_bar_h,
+            tab_bar_h,
+            top_bars_h,
+            status_bar_h,
+        } = ctx;
+        let _ = (win_w, win_h, scale_factor, sidebar_w, menu_bar_h, tab_bar_h, top_bars_h, status_bar_h);
         // 3. Page View mouse drag interactions: Select, Move Note/TextBox, Annotations (8 tools), Redact, Crop, StampImage
         if button == MouseButton::Left {
             match state {
