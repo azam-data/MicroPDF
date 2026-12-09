@@ -163,12 +163,44 @@ def parse_tanzil_txt(raw: str) -> Tuple[Dict[Tuple[int, int], str], List[str]]:
     return verses, comments
 
 
+QURANENC_API = "https://quranenc.com/api/v1"
+
+
+def fetch_quranenc_surah(key: str, surah_num: int) -> Dict[int, Tuple[str, str]]:
+    """Fetch `(translation, footnotes)` per ayah from QuranEnc API v1 (verbatim)."""
+    url = f"{QURANENC_API}/translation/sura/{key}/{surah_num}"
+    data = fetch_json(url)
+    out: Dict[int, Tuple[str, str]] = {}
+    for entry in data.get("result", []):
+        try:
+            a_num = int(entry.get("aya", 0))
+        except (TypeError, ValueError):
+            continue
+        if a_num <= 0:
+            continue
+        tr = (entry.get("translation") or "").strip()
+        fn = (entry.get("footnotes") or "").strip()
+        out[a_num] = (tr, fn)
+    return out
+
+
+def fetch_quranenc_version(lang: str, key: str, fallback: str) -> str:
+    try:
+        data = fetch_json(f"{QURANENC_API}/translations/list/{lang}")
+        for t in data.get("translations", []):
+            if t.get("key") == key and t.get("version"):
+                return str(t["version"])
+    except Exception:
+        pass
+    return fallback
+
+
 def build_open_mode(
     arabic_file: Optional[str],
     en_file: Optional[str],
     bn_file: Optional[str],
 ) -> str:
-    print("Building open-licensed Ampara dataset (Tanzil Uthmani + Pickthall English)...")
+    print("Building open-licensed Ampara dataset (Tanzil Uthmani + QuranEnc EN/BN/Tafsir)...")
     if arabic_file:
         ar_raw = open(arabic_file, "r", encoding="utf-8-sig").read()
     else:
@@ -176,40 +208,58 @@ def build_open_mode(
         ar_raw = fetch_text(TANZIL_UTHMANI_URL)
     ar_map, ar_comments = parse_tanzil_txt(ar_raw)
 
+    en_ver = fetch_quranenc_version("en", "english_rwwad", "1.0.21")
+    en_file_map: Dict[Tuple[int, int], str] = {}
     if en_file:
-        en_raw = open(en_file, "r", encoding="utf-8-sig").read()
-    else:
-        print(f"  Fetching English (Pickthall, 1930, Public Domain) from {TANZIL_PICKTHALL_URL} ...")
-        en_raw = fetch_text(TANZIL_PICKTHALL_URL)
-    en_map, _ = parse_tanzil_txt(en_raw)
+        en_file_map, _ = parse_tanzil_txt(open(en_file, "r", encoding="utf-8-sig").read())
 
-    bn_map: Dict[Tuple[int, int], str] = {}
+    bn_file_map: Dict[Tuple[int, int], str] = {}
     if bn_file:
-        bn_raw = open(bn_file, "r", encoding="utf-8-sig").read()
-        bn_map, _ = parse_tanzil_txt(bn_raw)
+        bn_file_map, _ = parse_tanzil_txt(open(bn_file, "r", encoding="utf-8-sig").read())
 
     out_lines: List[str] = [
         "# MicroPDF Ampara (Juz 30) Open-Licensed Dataset",
         "# Arabic: Tanzil Quran Text (Uthmani), Copyright (C) 2007-2026 Tanzil Project",
         "#   License: Creative Commons Attribution 3.0 (https://tanzil.net)",
         "#   Verbatim copy; changing the Quran text is not allowed.",
-        "# English: The Meaning of the Glorious Qur'an by Marmaduke Pickthall (1930)",
-        "#   License: Public Domain (sourced via https://tanzil.net/trans/)",
+        f"# English Translation & Notes: Rowwad Translation Center (english_rwwad, v{en_ver})",
+        "#   Source: Encyclopedia of the Noble Quran (https://quranenc.com)",
+        "#   Redistributed verbatim per QuranEnc.com Terms of Use.",
+        "# Bangla Translation: Dr. Abu Bakr Muhammad Zakaria (bengali_zakaria)",
+        "#   Source: Encyclopedia of the Noble Quran (https://quranenc.com)",
+        "#   Redistributed verbatim per QuranEnc.com Terms of Use.",
+        "# Bangla Tafsir: Al-Mukhtasar fi Tafsir al-Qur'an al-Karim (bengali_mokhtasar)",
+        "#   Source: Encyclopedia of the Noble Quran (https://quranenc.com)",
+        "#   Redistributed verbatim per QuranEnc.com Terms of Use.",
     ]
     for c in ar_comments:
         out_lines.append(c)
 
     total_ayahs = 0
     for s_num, name_ar, name_en, meaning_en, rev in AMPARA_SURAHS:
+        print(f"  [{s_num}/114] Surah {name_en} ...", flush=True)
+        en_qe = {} if en_file else fetch_quranenc_surah("english_rwwad", s_num)
+        bn_qe = {} if bn_file else fetch_quranenc_surah("bengali_zakaria", s_num)
+        bt_qe = fetch_quranenc_surah("bengali_mokhtasar", s_num)
+
         out_lines.append(
             f"S|{s_num}|{esc(name_ar)}|{esc(name_en)}|{esc(meaning_en)}|{esc(rev)}"
         )
         ayah_nums = sorted(a for (s, a) in ar_map.keys() if s == s_num)
         for a_num in ayah_nums:
             ar = ar_map[(s_num, a_num)]
-            en = en_map.get((s_num, a_num), "")
-            bn = bn_map.get((s_num, a_num), "")
-            out_lines.append(f"A|{a_num}|{esc(ar)}|{esc(en)}||{esc(bn)}|")
+            if en_file:
+                en, en_note = en_file_map.get((s_num, a_num), ""), ""
+            else:
+                en, en_note = en_qe.get(a_num, ("", ""))
+            if bn_file:
+                bn = bn_file_map.get((s_num, a_num), "")
+            else:
+                bn = bn_qe.get(a_num, ("", ""))[0]
+            bn_tafsir = bt_qe.get(a_num, ("", ""))[0]
+            out_lines.append(
+                f"A|{a_num}|{esc(ar)}|{esc(en)}|{esc(en_note)}|{esc(bn)}|{esc(bn_tafsir)}"
+            )
             total_ayahs += 1
 
     print(f"  Assembled {len(AMPARA_SURAHS)} surahs, {total_ayahs} ayahs.")

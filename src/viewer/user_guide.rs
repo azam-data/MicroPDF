@@ -696,26 +696,26 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Heading("2. Dual Landing Page & Ampara Reader"),
             GuideBlock::Step {
                 number: 4,
-                text: "Use Help -> Landing Page: Classic / Quran (Ampara) anytime to switch between the Drop-a-Document screen and the offline Ampara (Juz 30) Quran widget (independent of whether the Today vault is unlocked). Out of the box, MicroPDF includes a 100% offline, open-licensed pack with Uthmani Arabic (Tanzil Project, CC-BY 3.0) and English translation (Pickthall, Public Domain).",
+                text: "Use Help -> Landing Page: Classic / Quran (Ampara) anytime to switch between the Drop-a-Document screen and the offline Ampara (Juz 30) Quran widget (independent of whether the Today vault is unlocked). Out of the box, MicroPDF includes a 100% offline pack with Uthmani Arabic (Tanzil Project, CC-BY 3.0), English translation & notes (Rowwad Translation Center via QuranEnc.com), Bangla translation (Dr. Abu Bakr Zakaria via QuranEnc.com), and Bangla Tafsir (Al-Mukhtasar via QuranEnc.com).",
             },
             GuideBlock::Step {
                 number: 5,
                 text: "A deterministic daily Surah is selected each morning, or pick any Surah (78-114) from the dropdown or Random button. Switch between EN, বাংলা, or Both, use the [T], [L], and [R] buttons in any pane header to swap Arabic, Translation, and Tafsir across top-wide and bottom-left/right slots, scroll smoothly with the mouse wheel or Up/Down/PageUp/PageDown/Home/End keys, press Left/Right arrows or click any ayah card to synchronize all panes, and press Bookmarks to save it.",
             },
-            GuideBlock::Heading("3. Adding Optional Bangla & Tafsir (Local Pack)"),
+            GuideBlock::Heading("3. Importing an Optional Custom Local Pack"),
             GuideBlock::Paragraph(
-                "To respect publisher copyrights, MicroPDF does not bundle commercial Bangla translations or Tafsir inside the app. You can build your own personal offline pack on your computer and import it in seconds:",
+                "If you prefer a different translation or a full multi-volume tafsir (such as Ibn Kathir in English or Bangla) for personal offline reading, you can build and import a custom local pack in seconds:",
             ),
             GuideBlock::Step {
                 number: 6,
-                text: "Open a terminal (Command Prompt / PowerShell on Windows, or Terminal on Mac/Linux) in the MicroPDF folder and run: python3 scripts/build_quran_dataset.py --mode full --out ampara_juz30.bin.z (needs only Python 3, no extra installs). This creates ampara_juz30.bin.z with Arabic, English, Bangla, and Tafsir on your own computer.",
+                text: "Open a terminal (Command Prompt / PowerShell on Windows, or Terminal on Mac/Linux) in the MicroPDF folder and run: python3 scripts/build_quran_dataset.py --mode full --out ampara_juz30.bin.z (needs only Python 3, no extra installs). This creates a custom ampara_juz30.bin.z pack on your own computer.",
             },
             GuideBlock::Step {
                 number: 7,
-                text: "Back in MicroPDF's Ampara screen, click the Pack button in the top bar (next to Bookmarks) and choose your ampara_juz30.bin.z (or plain .txt) file — or simply copy ampara_juz30.bin.z into the same folder as MicroPDF. MicroPDF loads it immediately and unlocks Bangla translation and Tafsir (with Arabic ayah callout cards).",
+                text: "Back in MicroPDF's Ampara screen, click the Pack button in the top bar (next to Bookmarks) and choose your ampara_juz30.bin.z (or plain .txt) file — or simply copy ampara_juz30.bin.z into the same folder as MicroPDF. MicroPDF loads it immediately.",
             },
             GuideBlock::Tip(
-                "Both Today and the Ampara Quran screen hide the left document-type rail and bottom reader bar by default for a clean, distraction-free workspace. Use Help -> Bottom Bar in Today & Quran anytime if you want the bottom bar shown there, press V to switch between all 6 Reading Modes, or delete ampara_juz30.bin.z next to MicroPDF to return to the built-in open-licensed pack.",
+                "Both Today and the Ampara Quran screen hide the left document-type rail and bottom reader bar by default for a clean, distraction-free workspace. Use Help -> Bottom Bar in Today & Quran anytime if you want the bottom bar shown there, press V to switch between all 6 Reading Modes, or delete ampara_juz30.bin.z next to MicroPDF to return to the built-in pack.",
             ),
         ],
     },

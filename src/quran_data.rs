@@ -309,6 +309,8 @@ mod tests {
             for a in &s.ayahs {
                 assert!(!a.ar.is_empty(), "Missing Arabic for {}:{}", s.num, a.num);
                 assert!(!a.en_trans.is_empty(), "Missing EN trans for {}:{}", s.num, a.num);
+                assert!(!a.bn_trans.is_empty(), "Missing BN trans for {}:{}", s.num, a.num);
+                assert!(!a.bn_tafsir.is_empty(), "Missing BN tafsir for {}:{}", s.num, a.num);
             }
         }
         let d = daily_surah_num(2026, 11, 28, &surahs);
