@@ -6,7 +6,7 @@
 
 ---
 
-## Screenshots (`v1.9.1` — Distinct UI Skin)
+## Screenshots (`v1.9.2` — Distinct UI Skin)
 
 | EPUB Book Reader (Light · 2-Page Spread & Book Drawer) | EPUB `Aa` Typography & Reading Popover |
 | :---: | :---: |
@@ -22,7 +22,7 @@
 
 ---
 
-## Download & Portable Install (`v1.9.1`)
+## Download & Portable Install (`v1.9.2`)
 
 Grab the latest portable release from **[GitHub Releases](https://github.com/azam-data/MicroPDF/releases/latest)**:
 
@@ -46,6 +46,10 @@ Grab the latest portable release from **[GitHub Releases](https://github.com/aza
 > **Linux:** Build natively from source with `cargo build --release --locked` and place `libpdfium.so` from [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) next to the `micro_pdf` binary. Non-PDF formats (Word, EPUB, Comic, Markdown, LaTeX, Today, and Quran) also launch without PDFium.
 
 ---
+
+## What's New in v1.9.2
+
+- **Modular Mouse Input Architecture (S5):** Split the 2,607-line `handle_window_mouse_input` handler into an 80-line priority dispatcher plus 8 focused layer methods (drag releases, blocking modals, popovers/menus, window chrome, scrollbars/modes, left sidebar, thumbnail grid/comic, and PDF canvas) with zero behavior changes and 0 compiler warnings.
 
 ## What's New in v1.9.1
 
