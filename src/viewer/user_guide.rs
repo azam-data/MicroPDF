@@ -696,7 +696,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Heading("2. Dual Landing Page & Ampara Reader"),
             GuideBlock::Step {
                 number: 4,
-                text: "Use Help -> Landing Page: Classic / Quran (Ampara) anytime to switch between the Drop-a-Document screen and the offline Ampara (Juz 30) Quran widget (independent of whether the Today vault is unlocked). Out of the box, MicroPDF includes a 100% offline pack with Uthmani Arabic (Tanzil Project, CC-BY 3.0), English translation & notes (Rowwad Translation Center via QuranEnc.com), Bangla translation (Dr. Abu Bakr Zakaria via QuranEnc.com), and Bangla Tafsir (Al-Mukhtasar via QuranEnc.com).",
+                text: "Use Help -> Landing Page: Classic / Quran (Ampara) anytime to switch between the Drop-a-Document screen and the offline Ampara (Juz 30) Quran widget (independent of whether the Today vault is unlocked). Out of the box, MicroPDF includes a 100% offline pack with Uthmani Arabic (Tanzil Project, CC-BY 3.0), English translation (Rowwad via QuranEnc.com) + detailed English commentary (Abdullah Yusuf Ali 1938, Public Domain), and Bangla translation + detailed Tafsir with Surah info & Shane Nuzul (Dr. Abu Bakr Zakaria with Al-Mukhtasar fallback via QuranEnc.com).",
             },
             GuideBlock::Step {
                 number: 5,

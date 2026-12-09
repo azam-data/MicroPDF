@@ -6,9 +6,12 @@ Zero external dependencies (Python 3 standard library only).
 
 Modes:
   1. --mode open (default)
-     Builds the 100% open-licensed core dataset used as MicroPDF's built-in pack:
-       - Arabic:  Tanzil Project Uthmani text (CC-BY 3.0, https://tanzil.net)
-       - English: Marmaduke Pickthall 1930 translation (Public Domain, via Tanzil.net)
+     Builds the 100% open/republishable dataset used as MicroPDF's built-in pack:
+       - Arabic:       Tanzil Project Uthmani text (CC-BY 3.0, https://tanzil.net)
+       - English:      Rowwad Translation Center (english_rwwad, via QuranEnc.com)
+       - EN Tafsir:    Abdullah Yusuf Ali 1934-1938 original commentary (Public Domain)
+       - Bangla:       Dr. Abu Bakr Muhammad Zakaria (bengali_zakaria, via QuranEnc.com)
+       - BN Tafsir:    Dr. Zakaria detailed footnotes + Al-Mukhtasar fallback (QuranEnc.com)
 
   2. --mode full
      Builds a personal local pack on YOUR machine with Arabic + English + Bangla +
@@ -164,6 +167,7 @@ def parse_tanzil_txt(raw: str) -> Tuple[Dict[Tuple[int, int], str], List[str]]:
 
 
 QURANENC_API = "https://quranenc.com/api/v1"
+YUSUF_ALI_1938_URL = "https://www.alim.org/translation/yusuf-ali/{surah}/"
 
 
 def fetch_quranenc_surah(key: str, surah_num: int) -> Dict[int, Tuple[str, str]]:
@@ -184,6 +188,32 @@ def fetch_quranenc_surah(key: str, surah_num: int) -> Dict[int, Tuple[str, str]]
     return out
 
 
+def fetch_yusuf_ali_1938_notes(surah_num: int) -> Dict[int, str]:
+    """Fetch Abdullah Yusuf Ali's original 1934-1938 Public Domain commentary footnotes per ayah."""
+    url = YUSUF_ALI_1938_URL.format(surah=surah_num)
+    text = fetch_text(url)
+    parts = re.split(r'<div id="yatTranslation(\d+)">', text)
+    ayah_notes: Dict[int, str] = {}
+    for i in range(1, len(parts), 2):
+        try:
+            a_num = int(parts[i])
+        except ValueError:
+            continue
+        chunk = parts[i + 1]
+        end = chunk.find('<div id="translation')
+        if end != -1:
+            chunk = chunk[:end]
+        notes = re.findall(r'<p id="yatFNote(\d+)"[^>]*>(.*?)</p>', chunk, re.DOTALL)
+        cleaned: List[str] = []
+        for fn_id, body in notes:
+            b = strip_html(body)
+            if b:
+                cleaned.append(f"[Note {fn_id}] {b}")
+        if cleaned:
+            ayah_notes[a_num] = "  ".join(cleaned)
+    return ayah_notes
+
+
 def fetch_quranenc_version(lang: str, key: str, fallback: str) -> str:
     try:
         data = fetch_json(f"{QURANENC_API}/translations/list/{lang}")
@@ -200,7 +230,10 @@ def build_open_mode(
     en_file: Optional[str],
     bn_file: Optional[str],
 ) -> str:
-    print("Building open-licensed Ampara dataset (Tanzil Uthmani + QuranEnc EN/BN/Tafsir)...")
+    print(
+        "Building open-licensed Ampara dataset "
+        "(Tanzil Uthmani + QuranEnc EN/BN + Zakaria BN Tafsir + Yusuf Ali 1938 EN Commentary)..."
+    )
     if arabic_file:
         ar_raw = open(arabic_file, "r", encoding="utf-8-sig").read()
     else:
@@ -222,13 +255,15 @@ def build_open_mode(
         "# Arabic: Tanzil Quran Text (Uthmani), Copyright (C) 2007-2026 Tanzil Project",
         "#   License: Creative Commons Attribution 3.0 (https://tanzil.net)",
         "#   Verbatim copy; changing the Quran text is not allowed.",
-        f"# English Translation & Notes: Rowwad Translation Center (english_rwwad, v{en_ver})",
+        f"# English Translation: Rowwad Translation Center (english_rwwad, v{en_ver})",
         "#   Source: Encyclopedia of the Noble Quran (https://quranenc.com)",
         "#   Redistributed verbatim per QuranEnc.com Terms of Use.",
-        "# Bangla Translation: Dr. Abu Bakr Muhammad Zakaria (bengali_zakaria)",
+        "# English Commentary: Abdullah Yusuf Ali (Original 1934-1938 Edition, Public Domain)",
+        "#   Detailed verse commentary footnotes covering historical context and linguistics.",
+        "# Bangla Translation & Detailed Tafsir: Dr. Abu Bakr Muhammad Zakaria (bengali_zakaria)",
         "#   Source: Encyclopedia of the Noble Quran (https://quranenc.com)",
         "#   Redistributed verbatim per QuranEnc.com Terms of Use.",
-        "# Bangla Tafsir: Al-Mukhtasar fi Tafsir al-Qur'an al-Karim (bengali_mokhtasar)",
+        "# Bangla Concise Tafsir Fallback: Al-Mukhtasar fi Tafsir al-Qur'an al-Karim (bengali_mokhtasar)",
         "#   Source: Encyclopedia of the Noble Quran (https://quranenc.com)",
         "#   Redistributed verbatim per QuranEnc.com Terms of Use.",
     ]
@@ -236,11 +271,14 @@ def build_open_mode(
         out_lines.append(c)
 
     total_ayahs = 0
+    en_tafsir_ayahs = 0
+    bn_zakaria_ayahs = 0
     for s_num, name_ar, name_en, meaning_en, rev in AMPARA_SURAHS:
         print(f"  [{s_num}/114] Surah {name_en} ...", flush=True)
         en_qe = {} if en_file else fetch_quranenc_surah("english_rwwad", s_num)
         bn_qe = {} if bn_file else fetch_quranenc_surah("bengali_zakaria", s_num)
         bt_qe = fetch_quranenc_surah("bengali_mokhtasar", s_num)
+        ya_notes = fetch_yusuf_ali_1938_notes(s_num)
 
         out_lines.append(
             f"S|{s_num}|{esc(name_ar)}|{esc(name_en)}|{esc(meaning_en)}|{esc(rev)}"
@@ -249,20 +287,34 @@ def build_open_mode(
         for a_num in ayah_nums:
             ar = ar_map[(s_num, a_num)]
             if en_file:
-                en, en_note = en_file_map.get((s_num, a_num), ""), ""
+                en, en_rwwad_note = en_file_map.get((s_num, a_num), ""), ""
             else:
-                en, en_note = en_qe.get(a_num, ("", ""))
+                en, en_rwwad_note = en_qe.get(a_num, ("", ""))
+            en_tafsir = ya_notes.get(a_num, "") or strip_html(en_rwwad_note)
+            if en_tafsir:
+                en_tafsir_ayahs += 1
+
             if bn_file:
-                bn = bn_file_map.get((s_num, a_num), "")
+                bn, bn_zakaria_fn = bn_file_map.get((s_num, a_num), ""), ""
             else:
-                bn = bn_qe.get(a_num, ("", ""))[0]
-            bn_tafsir = bt_qe.get(a_num, ("", ""))[0]
+                bn, bn_zakaria_fn = bn_qe.get(a_num, ("", ""))
+            bn_zakaria_clean = strip_html(bn_zakaria_fn)
+            if bn_zakaria_clean:
+                bn_tafsir = bn_zakaria_clean
+                bn_zakaria_ayahs += 1
+            else:
+                bn_tafsir = strip_html(bt_qe.get(a_num, ("", ""))[0])
+
             out_lines.append(
-                f"A|{a_num}|{esc(ar)}|{esc(en)}|{esc(en_note)}|{esc(bn)}|{esc(bn_tafsir)}"
+                f"A|{a_num}|{esc(ar)}|{esc(en)}|{esc(en_tafsir)}|{esc(bn)}|{esc(bn_tafsir)}"
             )
             total_ayahs += 1
 
-    print(f"  Assembled {len(AMPARA_SURAHS)} surahs, {total_ayahs} ayahs.")
+    print(
+        f"  Assembled {len(AMPARA_SURAHS)} surahs, {total_ayahs} ayahs "
+        f"(EN commentary: {en_tafsir_ayahs}/{total_ayahs}, "
+        f"BN Zakaria detailed tafsir: {bn_zakaria_ayahs}/{total_ayahs} + Al-Mukhtasar fallback)."
+    )
     return "\n".join(out_lines) + "\n"
 
 

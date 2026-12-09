@@ -646,14 +646,14 @@ impl<'a> PdfViewerApp<'a> {
                     surah.ayahs.get(en).map(|a| a.num).unwrap_or(en as u16 + 1)
                 };
                 let header = if is_bn {
-                    let src_lbl = if is_ext { "বাহ্যিক প্যাক" } else { "আল-মুখতাসার · QuranEnc" };
+                    let src_lbl = if is_ext { "বাহ্যিক প্যাক" } else { "ড. যাকারিয়া · QuranEnc" };
                     if a_st == a_en {
                         format!("তাফসীর (আয়াত {a_st}) • {src_lbl}")
                     } else {
                         format!("তাফসীর (আয়াত {a_st}–{a_en}) • {src_lbl}")
                     }
                 } else if !is_ext {
-                    format!("Notes on Ayah {a_st} • Rowwad (QuranEnc)")
+                    format!("Commentary on Ayah {a_st} • Yusuf Ali (1938, PD)")
                 } else if a_st == a_en {
                     format!("Tafsir of Ayah {a_st} • External Pack")
                 } else {
@@ -2528,9 +2528,9 @@ impl<'a> PdfViewerApp<'a> {
                     "External Tafsir Pack"
                 } else {
                     match self.quran.lang {
-                        QuranLang::En => "Rowwad Notes (QuranEnc)",
-                        QuranLang::Bn => "Al-Mukhtasar (QuranEnc)",
-                        QuranLang::Both => "Al-Mukhtasar + Notes (QuranEnc)",
+                        QuranLang::En => "Yusuf Ali (1938, Public Domain)",
+                        QuranLang::Bn => "Dr. Zakaria Tafsir (QuranEnc)",
+                        QuranLang::Both => "Yusuf Ali (1938) + Dr. Zakaria",
                     }
                 };
                 let eb_w = (measure_text(ed_badge, tiny_sz, false) + 12.0 * s).round() as u32;
@@ -3044,9 +3044,9 @@ impl<'a> PdfViewerApp<'a> {
 
         let fy = jy + jh as i32 - foot_h;
         fill_rect(buffer, buf_w, buf_h, jx + 1, fy, jw.saturating_sub(2), 1, pal.border);
-        let fl = if self.quran.dataset_is_external { "External Tafsir Pack" } else { "Al-Mukhtasar + Rowwad" };
+        let fl = if self.quran.dataset_is_external { "External Tafsir Pack" } else { "Yusuf Ali (1938) + Dr. Zakaria" };
         draw_text(buffer, buf_w, buf_h, jx + (12.0 * s).round() as i32, fy + (6.0 * s).round() as i32, fl, tiny_sz, pal.muted, false);
-        let fr = if self.quran.dataset_is_external { "Local Pack (Offline)" } else { "Tanzil + QuranEnc.com (Offline)" };
+        let fr = if self.quran.dataset_is_external { "Local Pack (Offline)" } else { "Tanzil + QuranEnc + Public Domain" };
         let fr_w = measure_text(fr, tiny_sz, false);
         draw_text(buffer, buf_w, buf_h, jx + jw as i32 - (12.0 * s).round() as i32 - fr_w.round() as i32, fy + (6.0 * s).round() as i32, fr, tiny_sz, pal.muted, false);
     }
