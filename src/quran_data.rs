@@ -1,12 +1,13 @@
 //! Offline Ampara (Juz 30, Surahs 78–114) Quran dataset.
 //!
 //! Hybrid loader (N13):
-//! - Built-in fallback (~24 KB zlib): Tanzil Project Uthmani Arabic (CC-BY 3.0) +
-//!   Marmaduke Pickthall 1930 English translation (Public Domain).
+//! - Built-in pack: Tanzil Project Uthmani Arabic (CC-BY 3.0), Rowwad English
+//!   translation & Dr. Abu Bakr Zakaria Bangla translation + detailed Tafsir
+//!   (+ Al-Mukhtasar fallback) via QuranEnc.com, and Abdullah Yusuf Ali's
+//!   1934–1938 original English commentary (Public Domain).
 //! - External portable override: if `ampara_juz30.bin.z` or `ampara_juz30.txt` is
 //!   placed next to the executable (or in the OS config folder, or imported via the
-//!   Quran tab's `Import Pack...` button), MicroPDF loads it instead — unlocking
-//!   user-built Bangla translations and Tafsir without bundling copyrighted texts.
+//!   Quran tab's `Import Pack...` button), MicroPDF loads it instead.
 //!
 //! Decompressed only when the Quran Landing Page is active (zero idle RAM).
 
@@ -306,6 +307,11 @@ mod tests {
         let total_ayahs: usize = surahs.iter().map(|s| s.ayahs.len()).sum();
         assert_eq!(total_ayahs, 564);
         for s in &surahs {
+            assert!(
+                s.ayahs.iter().any(|a| !a.en_tafsir.is_empty()),
+                "Missing EN commentary for Surah {}",
+                s.num
+            );
             for a in &s.ayahs {
                 assert!(!a.ar.is_empty(), "Missing Arabic for {}:{}", s.num, a.num);
                 assert!(!a.en_trans.is_empty(), "Missing EN trans for {}:{}", s.num, a.num);
