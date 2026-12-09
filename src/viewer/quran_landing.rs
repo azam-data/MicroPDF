@@ -636,20 +636,28 @@ impl<'a> PdfViewerApp<'a> {
         let mut cards = Vec::new();
         let mut y = start_y;
 
+        let is_ext = self.quran.dataset_is_external;
         let mut push_groups = |is_bn: bool| {
             for (st, en, txt) in surah.tafsir_groups(is_bn) {
                 let a_st = surah.ayahs.get(st).map(|a| a.num).unwrap_or(st as u16 + 1);
-                let a_en = surah.ayahs.get(en).map(|a| a.num).unwrap_or(en as u16 + 1);
-                let header = if is_bn {
-                    if a_st == a_en {
-                        format!("তাফসীর (আয়াত {a_st}) • ইবনে কাসীর")
-                    } else {
-                        format!("তাফসীর (আয়াত {a_st}–{a_en}) • ইবনে কাসীর")
-                    }
-                } else if a_st == a_en {
-                    format!("Tafsir of Ayah {a_st} • Ibn Kathir")
+                let a_en = if !is_ext && !is_bn {
+                    a_st
                 } else {
-                    format!("Context & Tafsir of Ayahs {a_st}–{a_en} • Ibn Kathir")
+                    surah.ayahs.get(en).map(|a| a.num).unwrap_or(en as u16 + 1)
+                };
+                let header = if is_bn {
+                    let src_lbl = if is_ext { "বাহ্যিক প্যাক" } else { "আল-মুখতাসার · QuranEnc" };
+                    if a_st == a_en {
+                        format!("তাফসীর (আয়াত {a_st}) • {src_lbl}")
+                    } else {
+                        format!("তাফসীর (আয়াত {a_st}–{a_en}) • {src_lbl}")
+                    }
+                } else if !is_ext {
+                    format!("Notes on Ayah {a_st} • Rowwad (QuranEnc)")
+                } else if a_st == a_en {
+                    format!("Tafsir of Ayah {a_st} • External Pack")
+                } else {
+                    format!("Context & Tafsir of Ayahs {a_st}–{a_en} • External Pack")
                 };
                 let raw_blocks = split_tafsir_raw_blocks(txt);
                 let has_ar = raw_blocks.iter().any(|(is_ar, _)| *is_ar);
@@ -2490,9 +2498,9 @@ impl<'a> PdfViewerApp<'a> {
                 let hdr_end = draw_text(buffer, buf_w, buf_h, px + (25.0 * s).round() as i32, py + (9.0 * s).round() as i32, "TRANSLATION", small_sz, pal.fg, true);
                 let ed_badge = if !self.quran.dataset_is_external {
                     match self.quran.lang {
-                        QuranLang::En => "Pickthall (Public Domain)",
-                        QuranLang::Bn => "Local Pack Needed",
-                        QuranLang::Both => "Pickthall (Open Pack)",
+                        QuranLang::En => "Rowwad v1.0.21 (QuranEnc)",
+                        QuranLang::Bn => "Dr. Zakaria (QuranEnc)",
+                        QuranLang::Both => "Rowwad + Zakaria (QuranEnc)",
                     }
                 } else {
                     match self.quran.lang {
@@ -2519,7 +2527,11 @@ impl<'a> PdfViewerApp<'a> {
                 let ed_badge = if self.quran.dataset_is_external {
                     "External Tafsir Pack"
                 } else {
-                    "Optional Local Pack"
+                    match self.quran.lang {
+                        QuranLang::En => "Rowwad Notes (QuranEnc)",
+                        QuranLang::Bn => "Al-Mukhtasar (QuranEnc)",
+                        QuranLang::Both => "Al-Mukhtasar + Notes (QuranEnc)",
+                    }
                 };
                 let eb_w = (measure_text(ed_badge, tiny_sz, false) + 12.0 * s).round() as u32;
                 let eb_x = hdr_end + (8.0 * s).round() as i32;
@@ -3032,9 +3044,9 @@ impl<'a> PdfViewerApp<'a> {
 
         let fy = jy + jh as i32 - foot_h;
         fill_rect(buffer, buf_w, buf_h, jx + 1, fy, jw.saturating_sub(2), 1, pal.border);
-        let fl = if self.quran.dataset_is_external { "External Tafsir Pack" } else { "Built-In Open Pack" };
+        let fl = if self.quran.dataset_is_external { "External Tafsir Pack" } else { "Al-Mukhtasar + Rowwad" };
         draw_text(buffer, buf_w, buf_h, jx + (12.0 * s).round() as i32, fy + (6.0 * s).round() as i32, fl, tiny_sz, pal.muted, false);
-        let fr = if self.quran.dataset_is_external { "Local Pack (Offline)" } else { "Tanzil + Pickthall (Offline)" };
+        let fr = if self.quran.dataset_is_external { "Local Pack (Offline)" } else { "Tanzil + QuranEnc.com (Offline)" };
         let fr_w = measure_text(fr, tiny_sz, false);
         draw_text(buffer, buf_w, buf_h, jx + jw as i32 - (12.0 * s).round() as i32 - fr_w.round() as i32, fy + (6.0 * s).round() as i32, fr, tiny_sz, pal.muted, false);
     }
