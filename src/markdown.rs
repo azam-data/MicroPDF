@@ -146,32 +146,34 @@ pub fn resolve_safe_local_image_path(
         || trimmed.contains('\0')
         || trimmed.starts_with("\\\\")
         || trimmed.starts_with("//")
+        || trimmed.starts_with("/\\")
+        || trimmed.starts_with("\\/")
     {
         return None;
+    }
+    let p = Path::new(trimmed);
+    // Documents should reference local images via relative paths only; reject absolute/rooted
+    // paths and Windows drive prefixes lexically before touching the filesystem.
+    if p.is_absolute()
+        || p.has_root()
+        || (trimmed.len() >= 2
+            && trimmed.as_bytes()[1] == b':'
+            && trimmed.as_bytes()[0].is_ascii_alphabetic())
+    {
+        return None;
+    }
+    for comp in p.components() {
+        match comp {
+            Component::Normal(_) | Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
     }
     let base = base_dir?;
     if base.as_os_str().is_empty() {
         return None;
     }
     let canon_base = std::fs::canonicalize(base).ok()?;
-    let p = Path::new(trimmed);
-    let candidate = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        // Reject any `..`, root, or drive prefix components in relative paths.
-        for comp in p.components() {
-            match comp {
-                Component::Normal(_) | Component::CurDir => {}
-                Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
-            }
-        }
-        // Also reject Windows drive-relative paths like `C:foo.png` on non-Windows hosts.
-        if trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':' && trimmed.as_bytes()[0].is_ascii_alphabetic() {
-            return None;
-        }
-        base.join(p)
-    };
-    let canon = std::fs::canonicalize(&candidate).ok()?;
+    let canon = std::fs::canonicalize(base.join(p)).ok()?;
     if !canon.starts_with(&canon_base) {
         return None;
     }
@@ -701,6 +703,9 @@ fn main() { println!(\"hi\"); }
         assert!(resolve_safe_local_image_path("../etc/passwd", Some(&base)).is_none());
         assert!(resolve_safe_local_image_path("\\\\attacker\\share\\x.png", Some(&base)).is_none());
         assert!(resolve_safe_local_image_path("//attacker/share/x.png", Some(&base)).is_none());
+        assert!(resolve_safe_local_image_path("/\\attacker\\share\\x.png", Some(&base)).is_none());
+        assert!(resolve_safe_local_image_path("\\/attacker/share/x.png", Some(&base)).is_none());
+        assert!(resolve_safe_local_image_path("C:\\Windows\\x.png", Some(&base)).is_none());
         assert!(resolve_safe_local_image_path("/etc/passwd", Some(&base)).is_none());
 
         let _ = std::fs::remove_dir_all(&base);

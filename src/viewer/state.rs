@@ -3489,35 +3489,60 @@ impl<'a> PdfViewerApp<'a> {
         let payload = if self.encrypt_config {
             match crate::config_crypto::encrypt_config(&ini_text) {
                 Ok(enc) => enc,
-                Err(_) => return,
+                Err(e) => {
+                    self.session_dirty_at = Some(Instant::now());
+                    if !self.config_fallback_notice_shown {
+                        self.config_fallback_notice_shown = true;
+                        self.status_notice = Some(format!("Settings could not be saved: {e}"));
+                    }
+                    return;
+                }
             }
         } else {
             ini_text
         };
         let primary_path = self.portable_session_ini_path();
-        self.session_dirty_at = None;
-
-        if PdfEngine::write_atomic_private(&primary_path, payload.as_bytes()).is_ok() {
-            return;
-        }
-
-        // Fallback to OS config folder when portable directory is not writable
         let fallback_path = Self::fallback_os_config_ini_path();
-        if let Some(parent) = fallback_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+
+        match PdfEngine::write_atomic_private(&primary_path, payload.as_bytes()) {
+            Ok(()) => {
+                self.session_dirty_at = None;
+                if fallback_path != primary_path && fallback_path.exists() {
+                    let _ = std::fs::remove_file(&fallback_path);
+                }
+                return;
             }
-        }
-        if PdfEngine::write_atomic_private(&fallback_path, payload.as_bytes()).is_ok() {
-            if !self.config_fallback_notice_shown {
-                self.config_fallback_notice_shown = true;
-                self.status_notice = Some(format!(
-                    "Exe folder not writable — saved micropdf.ini to OS config folder ({})",
-                    fallback_path.display()
-                ));
+            Err(primary_err) => {
+                // Fallback to OS config folder when portable directory is not writable
+                if let Some(parent) = fallback_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+                    }
+                }
+                match PdfEngine::write_atomic_private(&fallback_path, payload.as_bytes()) {
+                    Ok(()) => {
+                        self.session_dirty_at = None;
+                        if !self.config_fallback_notice_shown {
+                            self.config_fallback_notice_shown = true;
+                            self.status_notice = Some(format!(
+                                "Exe folder not writable — saved micropdf.ini to OS config folder ({})",
+                                fallback_path.display()
+                            ));
+                        }
+                    }
+                    Err(fb_err) => {
+                        self.session_dirty_at = Some(Instant::now());
+                        if !self.config_fallback_notice_shown {
+                            self.config_fallback_notice_shown = true;
+                            self.status_notice = Some(format!(
+                                "Settings could not be saved: {primary_err}; fallback failed: {fb_err}"
+                            ));
+                        }
+                    }
+                }
             }
         }
     }
@@ -3527,7 +3552,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn flush_dirty_session_ini(&mut self) {
-        if self.session_dirty_at.take().is_some() {
+        if self.session_dirty_at.is_some() {
             self.save_session_to_ini();
         }
     }
@@ -3537,7 +3562,6 @@ impl<'a> PdfViewerApp<'a> {
             .session_dirty_at
             .is_some_and(|t| t.elapsed() >= Duration::from_millis(1500))
         {
-            self.session_dirty_at = None;
             self.save_session_to_ini();
         }
     }
@@ -3548,12 +3572,25 @@ impl<'a> PdfViewerApp<'a> {
         let primary_path = self.portable_session_ini_path();
         let fallback_path = Self::fallback_os_config_ini_path();
 
-        let (raw_content, used_fallback) = if let Ok(s) = std::fs::read_to_string(&primary_path) {
-            (s, false)
-        } else if let Ok(s) = std::fs::read_to_string(&fallback_path) {
-            (s, true)
+        let primary_raw = std::fs::read_to_string(&primary_path).ok();
+        let fallback_raw = if fallback_path != primary_path {
+            std::fs::read_to_string(&fallback_path).ok()
         } else {
-            return;
+            None
+        };
+        let (raw_content, used_fallback) = match (primary_raw, fallback_raw) {
+            (Some(p_str), Some(f_str)) => {
+                let p_mtime = std::fs::metadata(&primary_path).and_then(|m| m.modified()).ok();
+                let f_mtime = std::fs::metadata(&fallback_path).and_then(|m| m.modified()).ok();
+                if f_mtime.is_some() && f_mtime > p_mtime {
+                    (f_str, true)
+                } else {
+                    (p_str, false)
+                }
+            }
+            (Some(p_str), None) => (p_str, false),
+            (None, Some(f_str)) => (f_str, true),
+            (None, None) => return,
         };
 
         let was_encrypted = crate::config_crypto::is_encrypted_config(&raw_content);

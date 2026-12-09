@@ -1019,10 +1019,18 @@ impl PdfEngine {
 
     fn write_atomic_impl(path: &Path, bytes: &[u8], private_0600: bool) -> Result<()> {
         use std::io::Write;
+        // For regular user documents (`!private_0600`), resolve symlinks so saving through a
+        // symlink updates the target file and keeps the symlink intact. Private config/vault
+        // writes deliberately do not follow symlinks.
+        let target = if !private_0600 {
+            std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+        } else {
+            path.to_path_buf()
+        };
         let mut last_err = None;
         let mut created: Option<(PathBuf, std::fs::File)> = None;
         for _ in 0..8 {
-            let candidate = Self::unique_atomic_temp_path(path);
+            let candidate = Self::unique_atomic_temp_path(&target);
             match Self::create_temp_file_exclusive(&candidate, private_0600) {
                 Ok(f) => {
                     created = Some((candidate, f));
@@ -1041,7 +1049,7 @@ impl PdfEngine {
         let (tmp, mut f) = created.ok_or_else(|| {
             anyhow::anyhow!(
                 "Failed to allocate unique temp file next to {:?}: {:?}",
-                path,
+                target,
                 last_err
             )
         })?;
@@ -1051,12 +1059,17 @@ impl PdfEngine {
             return Err(e).with_context(|| format!("Failed to write temp file {:?}", tmp));
         }
         drop(f);
-        if let Err(e) = std::fs::rename(&tmp, path) {
+        if !private_0600 {
+            if let Ok(meta) = std::fs::metadata(&target) {
+                let _ = std::fs::set_permissions(&tmp, meta.permissions());
+            }
+        }
+        if let Err(e) = std::fs::rename(&tmp, &target) {
             let _ = std::fs::remove_file(&tmp);
-            return Err(e).with_context(|| format!("Failed to replace {:?}", path));
+            return Err(e).with_context(|| format!("Failed to replace {:?}", target));
         }
         #[cfg(unix)]
-        if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Some(dir) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
             if let Ok(d) = std::fs::File::open(dir) {
                 let _ = d.sync_all();
             }
@@ -1065,8 +1078,8 @@ impl PdfEngine {
     }
 
     /// Writes `bytes` to `path` atomically: write a unique `O_EXCL` sibling temp file,
-    /// flush it to disk, then rename over the target. A crash or full disk mid-save can
-    /// never leave a truncated file, and symlinks are never followed.
+    /// flush it to disk, preserve existing permissions, then rename over the resolved target
+    /// (keeping symlinks intact). A crash or full disk mid-save can never leave a truncated file.
     pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         Self::write_atomic_impl(path, bytes, false)
     }
@@ -6835,6 +6848,36 @@ mod tests {
         let written_tmp = PdfEngine::write_temp_next_to(&target, b"%PDF-1.4 new").unwrap();
         assert_ne!(written_tmp, planted_link);
         assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_write_atomic_preserves_symlink_and_permissions() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = std::env::temp_dir().join(format!("micropdf_atomic_sym_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let real_file = dir.join("real_notes.md");
+        std::fs::write(&real_file, b"v1").unwrap();
+        std::fs::set_permissions(&real_file, std::fs::Permissions::from_mode(0o640)).unwrap();
+
+        let link_file = dir.join("link_notes.md");
+        symlink(&real_file, &link_file).unwrap();
+
+        PdfEngine::write_atomic(&link_file, b"v2").unwrap();
+
+        assert!(
+            std::fs::symlink_metadata(&link_file).unwrap().file_type().is_symlink(),
+            "write_atomic must keep the symlink intact"
+        );
+        assert_eq!(std::fs::read(&real_file).unwrap(), b"v2");
+        assert_eq!(std::fs::read(&link_file).unwrap(), b"v2");
+        let mode = std::fs::metadata(&real_file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640, "write_atomic must preserve existing file permissions");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

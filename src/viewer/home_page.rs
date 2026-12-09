@@ -323,6 +323,215 @@ fn draw_editable_multiline(
     lines.len()
 }
 
+/// Finds the character offset within `line` whose pixel x position is closest to `rel_x`.
+fn nearest_char_in_line(line: &str, rel_x: f32, style: TextStyle) -> usize {
+    if rel_x <= 0.0 || line.is_empty() {
+        return 0;
+    }
+    let mut best_idx = 0usize;
+    let mut best_dist = rel_x.abs();
+    let mut prefix = String::new();
+    for (i, ch) in line.chars().enumerate() {
+        prefix.push(ch);
+        let w = measure_text_styled(&prefix, style);
+        let dist = (w - rel_x).abs();
+        if dist < best_dist {
+            best_dist = dist;
+            best_idx = i + 1;
+        }
+        if w > rel_x && dist > best_dist {
+            break;
+        }
+    }
+    best_idx
+}
+
+/// Computes the first visible character index for a single-line input so `cursor` stays inside `avail_w`.
+fn singleline_visible_start(text: &str, cursor: usize, avail_w: f32, style: TextStyle) -> usize {
+    let chars: Vec<char> = text.chars().collect();
+    let cur = cursor.min(chars.len());
+    let pre: String = chars[..cur].iter().collect();
+    let caret_w = measure_text_styled(&pre, style);
+    let budget = (avail_w - 6.0).max(16.0);
+    if caret_w <= budget {
+        return 0;
+    }
+    let target_scroll = caret_w - budget;
+    let mut acc = String::new();
+    for (i, &ch) in chars[..cur].iter().enumerate() {
+        acc.push(ch);
+        if measure_text_styled(&acc, style) >= target_scroll {
+            return (i + 1).min(cur);
+        }
+    }
+    cur
+}
+
+/// Renders a single-line editable text box with selection highlight and exact caret bar at `cursor`.
+#[allow(clippy::too_many_arguments)]
+fn draw_editable_singleline(
+    buffer: &mut [u32],
+    buf_w: u32,
+    buf_h: u32,
+    bx: i32,
+    by: i32,
+    bw: u32,
+    bh: u32,
+    pad_l: i32,
+    pad_r: i32,
+    text: &str,
+    placeholder: &str,
+    focused: bool,
+    cursor: usize,
+    anchor: Option<usize>,
+    style: TextStyle,
+    fg_col: u32,
+    muted_col: u32,
+    caret_col: u32,
+) {
+    let text_x = bx + pad_l;
+    let clip_r = (bx + bw as i32 - pad_r).max(text_x + 8);
+    let avail_w = (clip_r - text_x) as f32;
+    let ty = by + ((bh as f32 - style.size_px) * 0.5).round() as i32 - 1;
+
+    if text.is_empty() && !focused {
+        draw_text_styled_clipped(buffer, buf_w, buf_h, text_x, ty, clip_r, placeholder, style, muted_col);
+        return;
+    }
+
+    let chars: Vec<char> = text.chars().collect();
+    let len = chars.len();
+    let cur = cursor.min(len);
+    let vis_start = if focused {
+        singleline_visible_start(text, cur, avail_w, style)
+    } else {
+        0
+    };
+    let vis_str: String = chars[vis_start..].iter().collect();
+
+    if focused {
+        if let Some(a) = anchor.map(|a| a.min(len)) {
+            if a != cur {
+                let s0 = a.min(cur).max(vis_start);
+                let s1 = a.max(cur).max(vis_start);
+                if s0 < s1 {
+                    let pre: String = chars[vis_start..s0].iter().collect();
+                    let mid: String = chars[s0..s1].iter().collect();
+                    let x0 = text_x + measure_text_styled(&pre, style).round() as i32;
+                    let w_sel = measure_text_styled(&mid, style).round().max(4.0) as u32;
+                    let max_w = (clip_r - x0).max(0) as u32;
+                    let sel_h = (style.size_px + 4.0).round() as u32;
+                    fill_rounded_rect_alpha(buffer, buf_w, buf_h, x0, ty - 1, w_sel.min(max_w), sel_h, 3.0, 0x0025_63EB, 85);
+                }
+            }
+        }
+    }
+
+    if !vis_str.is_empty() {
+        draw_text_styled_clipped(buffer, buf_w, buf_h, text_x, ty, clip_r, &vis_str, style, fg_col);
+    }
+
+    if focused {
+        let pre: String = chars[vis_start..cur].iter().collect();
+        let cx_pos = (text_x + measure_text_styled(&pre, style).round() as i32).clamp(text_x, clip_r.saturating_sub(2));
+        let caret_h = (style.size_px + 3.0).round() as u32;
+        fill_rect(buffer, buf_w, buf_h, cx_pos, ty - 1, 2, caret_h, caret_col);
+    }
+}
+
+/// Maps a mouse click X coordinate inside a single-line editable input to a character cursor index.
+fn hit_test_singleline_cursor(
+    mx: f64,
+    bx: i32,
+    bw: u32,
+    pad_l: i32,
+    pad_r: i32,
+    text: &str,
+    prev_cursor: usize,
+    style: TextStyle,
+) -> usize {
+    let text_x = bx + pad_l;
+    let clip_r = (bx + bw as i32 - pad_r).max(text_x + 8);
+    let avail_w = (clip_r - text_x) as f32;
+    let vis_start = singleline_visible_start(text, prev_cursor, avail_w, style);
+    let vis_str: String = text.chars().skip(vis_start).collect();
+    let rel_x = mx as f32 - text_x as f32;
+    (vis_start + nearest_char_in_line(&vis_str, rel_x, style)).min(text.chars().count())
+}
+
+/// Maps a mouse click `(mx, my)` inside a multiline editable box to a character cursor index.
+#[allow(clippy::too_many_arguments)]
+fn hit_test_multiline_cursor(
+    mx: f64,
+    my: f64,
+    bx: i32,
+    by: i32,
+    bw: u32,
+    text: &str,
+    scroll: f32,
+    style: TextStyle,
+    lh: i32,
+    s: f32,
+) -> usize {
+    let pad_l = (12.0 * s).round() as i32;
+    let inner_w = (bw as f32 - 28.0 * s).max(60.0);
+    let lines = wrap_lines_with_ranges(text, inner_w, style);
+    if lines.is_empty() {
+        return 0;
+    }
+    let top_y = by + (10.0 * s).round() as i32 - scroll.max(0.0) as i32;
+    let row_i = if (my as i32) <= top_y {
+        0
+    } else {
+        (((my as i32) - top_y) / lh.max(1) as i32)
+            .clamp(0, (lines.len() - 1) as i32) as usize
+    };
+    let (ref line, c_start, c_end) = lines[row_i];
+    let rel_x = mx as f32 - (bx + pad_l) as f32;
+    let col = nearest_char_in_line(line, rel_x, style);
+    (c_start + col).min(c_end)
+}
+
+/// Moves `cursor` up (`delta = -1`) or down (`delta = 1`) by one visual wrapped line.
+fn move_cursor_vertical(
+    text: &str,
+    cursor: usize,
+    delta: isize,
+    inner_w: f32,
+    style: TextStyle,
+) -> usize {
+    let lines = wrap_lines_with_ranges(text, inner_w.max(60.0), style);
+    if lines.is_empty() {
+        return 0;
+    }
+    let len = text.chars().count();
+    let cur = cursor.min(len);
+    let mut cur_row = lines.len() - 1;
+    for (idx, (_, c_start, c_end)) in lines.iter().enumerate() {
+        let is_last = idx + 1 == lines.len();
+        if cur >= *c_start && (cur < *c_end || (cur == *c_end && (is_last || lines[idx + 1].1 > *c_end))) {
+            cur_row = idx;
+            break;
+        }
+    }
+    let target_row = (cur_row as isize + delta).clamp(0, (lines.len() - 1) as isize) as usize;
+    if target_row == cur_row {
+        return cur;
+    }
+    let (ref cur_line, cur_start, _) = lines[cur_row];
+    let pre: String = cur_line.chars().take(cur.saturating_sub(cur_start)).collect();
+    let target_x = measure_text_styled(&pre, style);
+    let (ref dst_line, dst_start, dst_end) = lines[target_row];
+    let col = nearest_char_in_line(dst_line, target_x, style);
+    let next_start = lines.get(target_row + 1).map(|l| l.1);
+    let max_col_idx = if next_start == Some(dst_end) && dst_end > dst_start {
+        dst_end - 1
+    } else {
+        dst_end
+    };
+    (dst_start + col).min(max_col_idx)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_centered_label(
     buffer: &mut [u32],
@@ -1961,15 +2170,27 @@ impl<'a> PdfViewerApp<'a> {
             let focused = self.today.focus == HomeFocusField::TodoInput;
             fill_rounded_rect(buffer, buf_w, buf_h, ib.x, ib.y, ib.w, ib.h, 9.0 * s, pal.card_inner);
             stroke_rounded_rect(buffer, buf_w, buf_h, ib.x, ib.y, ib.w, ib.h, 9.0 * s, if focused { accent_col } else { pal.border });
-            let show = if self.today.todo_input.is_empty() && !focused {
-                "Add an intentional task...".to_string()
-            } else if focused {
-                format!("{}|", self.today.todo_input)
-            } else {
-                self.today.todo_input.clone()
-            };
-            let col = if self.today.todo_input.is_empty() && !focused { pal.muted } else { pal.fg };
-            draw_text_vcenter(buffer, buf_w, buf_h, ib.x + (10.0 * s).round() as i32, ib.y, ib.h, ib.x + ib.w as i32 - 8, &show, (12.0 * s).max(11.0), col, false);
+            let style = TextStyle::ui((12.0 * s).max(11.0), false);
+            draw_editable_singleline(
+                buffer,
+                buf_w,
+                buf_h,
+                ib.x,
+                ib.y,
+                ib.w,
+                ib.h,
+                (10.0 * s).round() as i32,
+                8,
+                &self.today.todo_input,
+                "Add an intentional task...",
+                focused,
+                self.today.edit_cursor,
+                self.today.edit_anchor,
+                style,
+                pal.fg,
+                pal.muted,
+                accent_col,
+            );
         }
         if let Some(ab) = lay.hits.iter().find(|h| h.hit == HomeHit::TodoAdd && ctx.contains(h)) {
             fill_rounded_rect(buffer, buf_w, buf_h, ab.x, ab.y, ab.w, ab.h, 9.0 * s, accent_col);
@@ -2366,14 +2587,27 @@ impl<'a> PdfViewerApp<'a> {
                 1 => "Search scratch notes, quotes, snippets...",
                 _ => "Search reflection logbook, takeaways...",
             };
-            let show = if q.is_empty() && !focused {
-                ph.to_string()
-            } else if focused {
-                format!("{q}|")
-            } else {
-                q.clone()
-            };
-            draw_text_vcenter(buffer, buf_w, buf_h, ib.x + (28.0 * s).round() as i32, ib.y, ib.h, ib.x + full_w as i32 - 28, &show, (11.5 * s).max(10.5), if q.is_empty() && !focused { pal.muted } else { pal.fg }, false);
+            let style = TextStyle::ui((11.5 * s).max(10.5), false);
+            draw_editable_singleline(
+                buffer,
+                buf_w,
+                buf_h,
+                ib.x,
+                ib.y,
+                full_w,
+                ib.h,
+                (28.0 * s).round() as i32,
+                28,
+                q,
+                ph,
+                focused,
+                self.today.edit_cursor,
+                self.today.edit_anchor,
+                style,
+                pal.fg,
+                pal.muted,
+                accent_col,
+            );
         }
         if let Some(cb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardFinderClear(card_idx) && ctx.contains(h)) {
             draw_centered_label(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, "x", (11.0 * s).max(10.0), pal.muted, true);
@@ -3311,6 +3545,116 @@ impl<'a> PdfViewerApp<'a> {
         Some(HomeHit::PageScrollArea)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn handle_today_click_at(
+        &mut self,
+        mx: f64,
+        my: f64,
+        buf_w: u32,
+        buf_h: u32,
+        top_bars_h: u32,
+        status_bar_h: u32,
+        sf: f64,
+    ) {
+        let Some(hh) = self.hit_test_today_page(mx, my, buf_w, buf_h, top_bars_h, status_bar_h, sf) else {
+            self.today.focus = HomeFocusField::None;
+            self.request_redraw();
+            return;
+        };
+        let prev_focus = self.today.focus;
+        let prev_cursor = self.today.edit_cursor;
+        let lay = self.layout_today_page(buf_w, buf_h, top_bars_h, status_bar_h, sf);
+        let s = sf as f32;
+        let hit_rect = lay
+            .hits
+            .iter()
+            .rev()
+            .find(|h| h.hit == hh && pt_in(mx, my, h.x, h.y, h.w, h.h))
+            .map(|h| (h.x, h.y, h.w, h.h));
+
+        self.handle_today_click(hh);
+
+        if let Some((hx, hy, hw, _hh)) = hit_rect {
+            match hh {
+                HomeHit::TodoInput => {
+                    let style = TextStyle::ui((12.0 * s).max(11.0), false);
+                    let cur_for_scroll = if prev_focus == HomeFocusField::TodoInput {
+                        prev_cursor
+                    } else {
+                        self.today.todo_input.chars().count()
+                    };
+                    self.today.edit_cursor = hit_test_singleline_cursor(
+                        mx,
+                        hx,
+                        hw,
+                        (10.0 * s).round() as i32,
+                        8,
+                        &self.today.todo_input,
+                        cur_for_scroll,
+                        style,
+                    );
+                    self.today.edit_anchor = None;
+                }
+                HomeHit::Scratchpad => {
+                    let style = mono_style((12.0 * s).max(11.0), false);
+                    let lh = (19.0 * s).round() as i32;
+                    self.today.edit_cursor = hit_test_multiline_cursor(
+                        mx,
+                        my,
+                        hx,
+                        hy,
+                        hw,
+                        &self.vault.data.scratchpad,
+                        self.today.scratch_scroll,
+                        style,
+                        lh,
+                        s,
+                    );
+                    self.today.edit_anchor = None;
+                }
+                HomeHit::DiaryInput => {
+                    let style = TextStyle::ui((12.0 * s).max(11.0), false);
+                    let lh = (19.0 * s).round() as i32;
+                    self.today.edit_cursor = hit_test_multiline_cursor(
+                        mx,
+                        my,
+                        hx,
+                        hy,
+                        hw,
+                        &self.today.diary_input,
+                        self.today.diary_scroll,
+                        style,
+                        lh,
+                        s,
+                    );
+                    self.today.edit_anchor = None;
+                }
+                HomeHit::CardFinderInput(c) => {
+                    let ci = (c as usize).min(2);
+                    let style = TextStyle::ui((11.5 * s).max(10.5), false);
+                    let cur_for_scroll = if prev_focus == HomeFocusField::Finder(c) {
+                        prev_cursor
+                    } else {
+                        self.today.finder_queries[ci].chars().count()
+                    };
+                    self.today.edit_cursor = hit_test_singleline_cursor(
+                        mx,
+                        hx,
+                        hw,
+                        (28.0 * s).round() as i32,
+                        28,
+                        &self.today.finder_queries[ci],
+                        cur_for_scroll,
+                        style,
+                    );
+                    self.today.edit_anchor = None;
+                }
+                _ => {}
+            }
+            self.request_redraw();
+        }
+    }
+
     pub(super) fn handle_today_click(&mut self, hit: HomeHit) {
         let (y, m, d, hr, mn) = local_now_civil();
         let today = format_ymd(y, m, d);
@@ -3710,6 +4054,75 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    /// Returns `(inner_w, box_h, style, line_h)` for the currently focused multiline Today card
+    /// (`Scratchpad` or `DiaryInput`), falling back to sensible defaults when headless.
+    fn today_multiline_box_metrics(&self) -> Option<(f32, f32, TextStyle, i32)> {
+        let target_hit = match self.today.focus {
+            HomeFocusField::Scratchpad => HomeHit::Scratchpad,
+            HomeFocusField::DiaryInput => HomeHit::DiaryInput,
+            _ => return None,
+        };
+        let (win_w, win_h, sf) = if let Some(w) = self.window.as_ref() {
+            let sz = w.inner_size();
+            (sz.width.max(1), sz.height.max(1), self.effective_scale_factor(w.scale_factor()))
+        } else {
+            (1280, 720, 1.0)
+        };
+        let s = sf as f32;
+        let top_bars_h = self.top_bars_height_px(sf).min(win_h.saturating_sub(32));
+        let status_bar_h = self.status_bar_height_px(sf).min(win_h.saturating_sub(top_bars_h));
+        let lay = self.layout_today_page(win_w, win_h, top_bars_h, status_bar_h, sf);
+        let style = if self.today.focus == HomeFocusField::Scratchpad {
+            mono_style((12.0 * s).max(11.0), false)
+        } else {
+            TextStyle::ui((12.0 * s).max(11.0), false)
+        };
+        let lh = (19.0 * s).round() as i32;
+        let (bw, bh) = lay
+            .hits
+            .iter()
+            .rev()
+            .find(|h| h.hit == target_hit)
+            .map(|h| (h.w as f32, h.h as f32))
+            .unwrap_or((360.0 * s, 160.0 * s));
+        let inner_w = (bw - 28.0 * s).max(60.0);
+        Some((inner_w, bh, style, lh))
+    }
+
+    /// Keeps the active caret line inside the visible scroll window for Scratchpad / Work Diary.
+    fn ensure_today_caret_visible(&mut self) {
+        let Some((inner_w, box_h, style, lh)) = self.today_multiline_box_metrics() else {
+            return;
+        };
+        let (text_ref, scroll_ref) = match self.today.focus {
+            HomeFocusField::Scratchpad => (&self.vault.data.scratchpad, &mut self.today.scratch_scroll),
+            HomeFocusField::DiaryInput => (&self.today.diary_input, &mut self.today.diary_scroll),
+            _ => return,
+        };
+        let lines = wrap_lines_with_ranges(text_ref, inner_w, style);
+        if lines.is_empty() {
+            *scroll_ref = 0.0;
+            return;
+        }
+        let cur = self.today.edit_cursor.min(text_ref.chars().count());
+        let mut caret_row = lines.len() - 1;
+        for (idx, (_, c_start, c_end)) in lines.iter().enumerate() {
+            let is_last = idx + 1 == lines.len();
+            if cur >= *c_start && (cur < *c_end || (cur == *c_end && (is_last || lines[idx + 1].1 > *c_end))) {
+                caret_row = idx;
+                break;
+            }
+        }
+        let row_top = (caret_row as i32 * lh) as f32;
+        let row_bot = row_top + lh as f32;
+        let vis_h = (box_h - 20.0).max(lh as f32);
+        if row_top < *scroll_ref {
+            *scroll_ref = row_top.max(0.0);
+        } else if row_bot > *scroll_ref + vis_h {
+            *scroll_ref = (row_bot - vis_h).max(0.0);
+        }
+    }
+
     pub(super) fn handle_today_key(&mut self, event: &winit::event::KeyEvent) -> bool {
         use winit::keyboard::{Key, NamedKey};
         if event.state != winit::event::ElementState::Pressed {
@@ -3883,6 +4296,7 @@ impl<'a> PdfViewerApp<'a> {
                         self.today.edit_cursor = cur.saturating_sub(1);
                     }
                 }
+                self.ensure_today_caret_visible();
                 self.request_redraw();
                 true
             }
@@ -3902,7 +4316,30 @@ impl<'a> PdfViewerApp<'a> {
                         self.today.edit_cursor = (cur + 1).min(len);
                     }
                 }
+                self.ensure_today_caret_visible();
                 self.request_redraw();
+                true
+            }
+            Key::Named(NamedKey::ArrowUp) | Key::Named(NamedKey::ArrowDown) => {
+                let delta: isize = if matches!(&event.logical_key, Key::Named(NamedKey::ArrowUp)) { -1 } else { 1 };
+                if let Some((inner_w, _, style, _)) = self.today_multiline_box_metrics() {
+                    let cur = self.today.edit_cursor;
+                    let next = match self.today.focus {
+                        HomeFocusField::Scratchpad => move_cursor_vertical(&self.vault.data.scratchpad, cur, delta, inner_w, style),
+                        HomeFocusField::DiaryInput => move_cursor_vertical(&self.today.diary_input, cur, delta, inner_w, style),
+                        _ => cur,
+                    };
+                    if shift {
+                        if self.today.edit_anchor.is_none() {
+                            self.today.edit_anchor = Some(cur);
+                        }
+                    } else {
+                        self.today.edit_anchor = None;
+                    }
+                    self.today.edit_cursor = next;
+                    self.ensure_today_caret_visible();
+                    self.request_redraw();
+                }
                 true
             }
             Key::Named(NamedKey::Home) => {
@@ -3918,6 +4355,7 @@ impl<'a> PdfViewerApp<'a> {
                     }
                     self.today.edit_cursor = 0;
                 }
+                self.ensure_today_caret_visible();
                 self.request_redraw();
                 true
             }
@@ -3934,6 +4372,7 @@ impl<'a> PdfViewerApp<'a> {
                     }
                     self.today.edit_cursor = len;
                 }
+                self.ensure_today_caret_visible();
                 self.request_redraw();
                 true
             }
@@ -4317,5 +4756,46 @@ mod tests {
         assert_eq!(saved.rating, 4);
         assert_eq!(saved.finish_date, "2026-12-06");
         assert_eq!(saved.finish_time, "21:30");
+    }
+
+    #[test]
+    fn test_today_editable_caret_position_click_and_vertical_nav() {
+        let style = TextStyle::ui(12.0, false);
+        let text = "Hello world";
+        let bw = 240u32;
+        let bh = 32u32;
+        let caret_col = 0x00FF_00AA;
+
+        // Render with caret at index 2 ("He|llo world") and verify the caret color lands
+        // well left of the end of the string (regression guard against hardcoded trailing `|`).
+        let mut buf_mid = vec![0x00FF_FFFFu32; (bw * bh) as usize];
+        draw_editable_singleline(
+            &mut buf_mid, bw, bh, 0, 0, bw, bh, 10, 8,
+            text, "", true, 2, None, style, 0x0011_1111, 0x0088_8888, caret_col,
+        );
+        let mut buf_end = vec![0x00FF_FFFFu32; (bw * bh) as usize];
+        draw_editable_singleline(
+            &mut buf_end, bw, bh, 0, 0, bw, bh, 10, 8,
+            text, "", true, text.chars().count(), None, style, 0x0011_1111, 0x0088_8888, caret_col,
+        );
+        let first_caret_x = |buf: &[u32]| -> Option<u32> {
+            (0..bw).find(|&x| (0..bh).any(|y| buf[(y * bw + x) as usize] == caret_col))
+        };
+        let x_mid = first_caret_x(&buf_mid).expect("caret must render at cursor=2");
+        let x_end = first_caret_x(&buf_end).expect("caret must render at cursor=end");
+        assert!(x_mid < x_end, "visible caret must move backward when cursor moves backward ({x_mid} < {x_end})");
+
+        // Click-to-position on single-line and multiline inputs
+        let click_x = 10.0 + measure_text_styled("He", style) as f64;
+        assert_eq!(hit_test_singleline_cursor(click_x, 0, bw, 10, 8, text, text.len(), style), 2);
+        let multi = "First line\nSecond line";
+        let pos_line2 = hit_test_multiline_cursor(12.0 + measure_text_styled("Sec", style) as f64, 10.0 + 19.0 + 4.0, 0, 0, 300, multi, 0.0, style, 19, 1.0);
+        assert_eq!(pos_line2, "First line\nSec".chars().count());
+
+        // Vertical ArrowUp / ArrowDown navigation
+        let moved_up = move_cursor_vertical(multi, pos_line2, -1, 260.0, style);
+        assert!(moved_up < "First line".chars().count(), "ArrowUp must move cursor onto line 0 (got {moved_up})");
+        let moved_down = move_cursor_vertical(multi, moved_up, 1, 260.0, style);
+        assert!(moved_down >= "First line\n".chars().count(), "ArrowDown must move cursor onto line 1 (got {moved_down})");
     }
 }
