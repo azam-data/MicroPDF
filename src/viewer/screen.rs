@@ -7,7 +7,7 @@
 
 use winit::event::{ElementState, MouseButton};
 
-use super::state::{HomeFocusField, PdfViewerApp, QuranHit, QuranSplitter, UiHit};
+use super::state::{PdfViewerApp, QuranHit, QuranSplitter, UiHit};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum ActiveScreen {
@@ -227,7 +227,7 @@ impl<'a> PdfViewerApp<'a> {
         match self.active_screen() {
             ActiveScreen::Today => {
                 if state == ElementState::Pressed && button == MouseButton::Left {
-                    if let Some(hh) = self.hit_test_today_page(
+                    self.handle_today_click_at(
                         self.cursor_pos.0,
                         self.cursor_pos.1,
                         win_w,
@@ -235,12 +235,7 @@ impl<'a> PdfViewerApp<'a> {
                         top_bars_h,
                         status_bar_h,
                         sf,
-                    ) {
-                        self.handle_today_click(hh);
-                    } else {
-                        self.today.focus = HomeFocusField::None;
-                        self.request_redraw();
-                    }
+                    );
                 }
                 true
             }
