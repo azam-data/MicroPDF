@@ -182,24 +182,36 @@ impl Default for PrayerConfig {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TodoPriority {
+    Emergency,
     High,
     Medium,
     Low,
 }
 
 impl TodoPriority {
-    pub const ALL: [Self; 3] = [Self::High, Self::Medium, Self::Low];
+    pub const ALL: [Self; 4] = [Self::Emergency, Self::High, Self::Medium, Self::Low];
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Emergency => "Emergency",
             Self::High => "High",
             Self::Medium => "Medium",
             Self::Low => "Low",
         }
     }
 
+    pub fn short_letter(self) -> &'static str {
+        match self {
+            Self::Emergency => "E",
+            Self::High => "H",
+            Self::Medium => "M",
+            Self::Low => "L",
+        }
+    }
+
     pub fn to_code(self) -> &'static str {
         match self {
+            Self::Emergency => "emerg",
             Self::High => "high",
             Self::Medium => "med",
             Self::Low => "low",
@@ -208,11 +220,182 @@ impl TodoPriority {
 
     pub fn from_code(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
+            "emerg" | "emergency" => Self::Emergency,
             "high" => Self::High,
             "low" => Self::Low,
             _ => Self::Medium,
         }
     }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TodoRecurrence {
+    None,
+    Daily,
+    Weekly,
+    Biweekly,
+    Monthly,
+    Quarterly,
+    HalfYearly,
+    Yearly,
+    EveryNDays(u16),
+}
+
+impl TodoRecurrence {
+    pub fn is_recurring(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::None => "Not recurring".to_string(),
+            Self::Daily => "Daily".to_string(),
+            Self::Weekly => "Weekly".to_string(),
+            Self::Biweekly => "Biweekly".to_string(),
+            Self::Monthly => "Monthly".to_string(),
+            Self::Quarterly => "Quarterly".to_string(),
+            Self::HalfYearly => "Half-Yearly".to_string(),
+            Self::Yearly => "Yearly".to_string(),
+            Self::EveryNDays(n) => format!("Every {} days", n.max(1)),
+        }
+    }
+
+    pub fn to_code(self) -> String {
+        match self {
+            Self::None => "none".to_string(),
+            Self::Daily => "daily".to_string(),
+            Self::Weekly => "weekly".to_string(),
+            Self::Biweekly => "biweekly".to_string(),
+            Self::Monthly => "monthly".to_string(),
+            Self::Quarterly => "quarterly".to_string(),
+            Self::HalfYearly => "halfyearly".to_string(),
+            Self::Yearly => "yearly".to_string(),
+            Self::EveryNDays(n) => format!("days:{}", n.clamp(1, 3650)),
+        }
+    }
+
+    pub fn from_code(s: &str) -> Self {
+        let low = s.trim().to_ascii_lowercase();
+        match low.as_str() {
+            "daily" => Self::Daily,
+            "weekly" => Self::Weekly,
+            "biweekly" => Self::Biweekly,
+            "monthly" => Self::Monthly,
+            "quarterly" => Self::Quarterly,
+            "halfyearly" | "half_yearly" | "half-yearly" => Self::HalfYearly,
+            "yearly" => Self::Yearly,
+            _ => {
+                if let Some(rest) = low.strip_prefix("days:") {
+                    if let Ok(n) = rest.parse::<u16>() {
+                        return Self::EveryNDays(n.clamp(1, 3650));
+                    }
+                }
+                Self::None
+            }
+        }
+    }
+
+    /// Computes the next deadline `YYYY-MM-DD` from `base_ymd` (falling back to `fallback_ymd` if empty/invalid).
+    pub fn next_deadline(self, base_ymd: &str, fallback_ymd: &str) -> String {
+        let src = if parse_ymd_strict(base_ymd).is_some() {
+            base_ymd
+        } else {
+            fallback_ymd
+        };
+        let Some((y, m, d)) = parse_ymd_strict(src) else {
+            return fallback_ymd.to_string();
+        };
+        match self {
+            Self::None => src.to_string(),
+            Self::Daily => add_days_ymd(src, 1).unwrap_or_else(|| src.to_string()),
+            Self::Weekly => add_days_ymd(src, 7).unwrap_or_else(|| src.to_string()),
+            Self::Biweekly => add_days_ymd(src, 14).unwrap_or_else(|| src.to_string()),
+            Self::Monthly => format_ymd_tuple(add_months_civil(y, m, d, 1)),
+            Self::Quarterly => format_ymd_tuple(add_months_civil(y, m, d, 3)),
+            Self::HalfYearly => format_ymd_tuple(add_months_civil(y, m, d, 6)),
+            Self::Yearly => format_ymd_tuple(add_months_civil(y, m, d, 12)),
+            Self::EveryNDays(n) => {
+                add_days_ymd(src, i64::from(n.clamp(1, 3650))).unwrap_or_else(|| src.to_string())
+            }
+        }
+    }
+}
+
+/// Parses `"YYYY-MM-DD"` strictly, validating year, month (1..=12), and day (1..=days_in_month).
+pub fn parse_ymd_strict(s: &str) -> Option<(i32, u32, u32)> {
+    let t = s.trim();
+    let mut it = t.split('-');
+    let y: i32 = it.next()?.parse().ok()?;
+    let m: u32 = it.next()?.parse().ok()?;
+    let d: u32 = it.next()?.parse().ok()?;
+    if it.next().is_some() || !(1900..=2999).contains(&y) || !(1..=12).contains(&m) {
+        return None;
+    }
+    let dim = days_in_month_civil(y, m);
+    if d < 1 || d > dim {
+        return None;
+    }
+    Some((y, m, d))
+}
+
+pub fn days_in_month_civil(y: i32, m: u32) -> u32 {
+    match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 30,
+    }
+}
+
+/// Howard Hinnant's civil-to-days algorithm (days since 1970-01-01).
+pub fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
+    let y = i64::from(y) - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m64 = u64::from(m);
+    let d64 = u64::from(d);
+    let doy = (153 * (if m64 > 2 { m64 - 3 } else { m64 + 9 }) + 2) / 5 + d64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+/// Inverse of `days_from_civil`: days since 1970-01-01 -> `(year, month, day)`.
+pub fn civil_from_days(z: i64) -> (i32, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + if m <= 2 { 1 } else { 0 };
+    (y as i32, m as u32, d as u32)
+}
+
+pub fn format_ymd_tuple((y, m, d): (i32, u32, u32)) -> String {
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+pub fn add_days_ymd(ymd: &str, delta_days: i64) -> Option<String> {
+    let (y, m, d) = parse_ymd_strict(ymd)?;
+    let next = civil_from_days(days_from_civil(y, m, d) + delta_days);
+    Some(format_ymd_tuple(next))
+}
+
+pub fn add_months_civil(y: i32, m: u32, d: u32, add_m: i32) -> (i32, u32, u32) {
+    let total = y * 12 + (m as i32 - 1) + add_m;
+    let ny = total.div_euclid(12);
+    let nm = (total.rem_euclid(12) + 1) as u32;
+    let nd = d.min(days_in_month_civil(ny, nm));
+    (ny, nm, nd)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -223,6 +406,10 @@ pub struct TodoItem {
     pub date: String,
     pub tag: String,
     pub priority: TodoPriority,
+    pub deadline: String,
+    pub recurrence: TodoRecurrence,
+    pub task_note: String,
+    pub ending_note: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -550,13 +737,17 @@ fn serialize_vault(data: &VaultData) -> String {
     }
     for t in &data.todos {
         out.push_str(&format!(
-            "todo_v3={}|{}|{}|{}|{}|{}\n",
+            "todo_v4={}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
             t.id,
             u8::from(t.done),
             esc(&t.date),
             esc(&t.tag),
             t.priority.to_code(),
-            esc(&t.text)
+            esc(&t.deadline),
+            esc(&t.recurrence.to_code()),
+            esc(&t.text),
+            esc(&t.task_note),
+            esc(&t.ending_note),
         ));
     }
     for d in &data.diary {
@@ -682,6 +873,10 @@ fn parse_vault(raw: &str) -> VaultData {
                         date: String::new(),
                         tag: String::new(),
                         priority: TodoPriority::Medium,
+                        deadline: String::new(),
+                        recurrence: TodoRecurrence::None,
+                        task_note: String::new(),
+                        ending_note: String::new(),
                     });
                 }
             }
@@ -700,6 +895,10 @@ fn parse_vault(raw: &str) -> VaultData {
                         date,
                         tag,
                         priority: TodoPriority::Medium,
+                        deadline: String::new(),
+                        recurrence: TodoRecurrence::None,
+                        task_note: String::new(),
+                        ending_note: String::new(),
                     });
                 }
             }
@@ -712,7 +911,45 @@ fn parse_vault(raw: &str) -> VaultData {
                     let tag = unesc(parts[3]);
                     let priority = TodoPriority::from_code(parts[4]);
                     let text = unesc(parts[5]);
-                    data.todos.push(TodoItem { id, text, done, date, tag, priority });
+                    data.todos.push(TodoItem {
+                        id,
+                        text,
+                        done,
+                        date,
+                        tag,
+                        priority,
+                        deadline: String::new(),
+                        recurrence: TodoRecurrence::None,
+                        task_note: String::new(),
+                        ending_note: String::new(),
+                    });
+                }
+            }
+            "todo_v4" => {
+                let parts: Vec<&str> = val.splitn(10, '|').collect();
+                if parts.len() == 10 {
+                    let id = parts[0].parse::<u64>().unwrap_or(0);
+                    let done = parts[1] == "1";
+                    let date = unesc(parts[2]);
+                    let tag = unesc(parts[3]);
+                    let priority = TodoPriority::from_code(parts[4]);
+                    let deadline = unesc(parts[5]);
+                    let recurrence = TodoRecurrence::from_code(&unesc(parts[6]));
+                    let text = unesc(parts[7]);
+                    let task_note = unesc(parts[8]);
+                    let ending_note = unesc(parts[9]);
+                    data.todos.push(TodoItem {
+                        id,
+                        text,
+                        done,
+                        date,
+                        tag,
+                        priority,
+                        deadline,
+                        recurrence,
+                        task_note,
+                        ending_note,
+                    });
                 }
             }
             "diary" => {
@@ -830,7 +1067,11 @@ mod tests {
             done: true,
             date: "2026-11-28".to_string(),
             tag: "09:30".to_string(),
-            priority: TodoPriority::High,
+            priority: TodoPriority::Emergency,
+            deadline: "2026-12-15".to_string(),
+            recurrence: TodoRecurrence::Quarterly,
+            task_note: "Line 1\nLine 2 | pipe".to_string(),
+            ending_note: "Wrapped up cleanly.".to_string(),
         });
         data.diary.push(DiaryEntry {
             date: "2026-11-28".to_string(),
@@ -865,5 +1106,29 @@ mod tests {
         // Correct password decrypts identically
         let (decoded, _) = decrypt_vault(&encrypted, "secret-pass-123").unwrap();
         assert_eq!(decoded, data);
+    }
+
+    #[test]
+    fn todo_v3_backward_compat_and_recurrence_math() {
+        let raw = "todo_v3=7|0|2026-12-01||high|Legacy task\n\
+                   todo_v4=8|0|2026-12-01||emerg|2026-12-11|days:5|New task|Note\\nLine2|End\n";
+        let parsed = parse_vault(raw);
+        assert_eq!(parsed.todos.len(), 2);
+        assert_eq!(parsed.todos[0].priority, TodoPriority::High);
+        assert_eq!(parsed.todos[0].deadline, "");
+        assert_eq!(parsed.todos[0].recurrence, TodoRecurrence::None);
+        assert_eq!(parsed.todos[1].priority, TodoPriority::Emergency);
+        assert_eq!(parsed.todos[1].recurrence, TodoRecurrence::EveryNDays(5));
+        assert_eq!(parsed.todos[1].task_note, "Note\nLine2");
+        assert_eq!(parsed.todos[1].ending_note, "End");
+
+        assert_eq!(TodoRecurrence::Daily.next_deadline("2026-12-31", "2026-12-11"), "2027-01-01");
+        assert_eq!(TodoRecurrence::Weekly.next_deadline("2026-12-11", "2026-12-11"), "2026-12-18");
+        assert_eq!(TodoRecurrence::Biweekly.next_deadline("2026-12-11", "2026-12-11"), "2026-12-25");
+        assert_eq!(TodoRecurrence::Monthly.next_deadline("2026-01-31", "2026-12-11"), "2026-02-28");
+        assert_eq!(TodoRecurrence::Quarterly.next_deadline("2026-11-30", "2026-12-11"), "2027-02-28");
+        assert_eq!(TodoRecurrence::HalfYearly.next_deadline("2026-08-31", "2026-12-11"), "2027-02-28");
+        assert_eq!(TodoRecurrence::Yearly.next_deadline("2024-02-29", "2026-12-11"), "2025-02-28");
+        assert_eq!(TodoRecurrence::EveryNDays(10).next_deadline("2026-12-11", "2026-12-11"), "2026-12-21");
     }
 }
