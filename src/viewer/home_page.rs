@@ -7,11 +7,14 @@ use crate::prayer_times::{
     cities_for_country, compute_prayer_times, days_in_month, format_hhmm,
     format_ymd, local_now_civil, local_now_civil_hms, qibla_bearing, unique_countries, weekday_from_ymd,
 };
-use crate::vault::{DiaryEntry, FinishedEpub, ScratchNote, TodoItem, TodoPriority};
+use crate::vault::{
+    days_from_civil, parse_ymd_strict, DiaryEntry, FinishedEpub, ScratchNote, TodoItem,
+    TodoPriority, TodoRecurrence,
+};
 
 use super::state::{
     BooksDrillMode, CardDrillMode, HomeFocusField, HomeHit, MarkFinishedModal,
-    PdfViewerApp, PomodoroMode, PrayerSettingsModal, TodoSortMode, UiHit,
+    PdfViewerApp, PomodoroMode, PrayerSettingsModal, TodoFilterMode, TodoSortMode, UiHit,
 };
 use super::theme::DashboardPalette;
 use super::ui_draw::{
@@ -250,7 +253,7 @@ fn wrap_lines_with_ranges(text: &str, max_w: f32, style: TextStyle) -> Vec<(Stri
 
 /// Renders a multiline editable text area with translucent selection highlight and exact caret bar.
 #[allow(clippy::too_many_arguments)]
-fn draw_editable_multiline(
+pub(super) fn draw_editable_multiline(
     buffer: &mut [u32],
     buf_w: u32,
     buf_h: u32,
@@ -369,7 +372,7 @@ fn singleline_visible_start(text: &str, cursor: usize, avail_w: f32, style: Text
 
 /// Renders a single-line editable text box with selection highlight and exact caret bar at `cursor`.
 #[allow(clippy::too_many_arguments)]
-fn draw_editable_singleline(
+pub(super) fn draw_editable_singleline(
     buffer: &mut [u32],
     buf_w: u32,
     buf_h: u32,
@@ -440,7 +443,7 @@ fn draw_editable_singleline(
 }
 
 /// Maps a mouse click X coordinate inside a single-line editable input to a character cursor index.
-fn hit_test_singleline_cursor(
+pub(super) fn hit_test_singleline_cursor(
     mx: f64,
     bx: i32,
     bw: u32,
@@ -461,7 +464,7 @@ fn hit_test_singleline_cursor(
 
 /// Maps a mouse click `(mx, my)` inside a multiline editable box to a character cursor index.
 #[allow(clippy::too_many_arguments)]
-fn hit_test_multiline_cursor(
+pub(super) fn hit_test_multiline_cursor(
     mx: f64,
     my: f64,
     bx: i32,
@@ -493,7 +496,7 @@ fn hit_test_multiline_cursor(
 }
 
 /// Moves `cursor` up (`delta = -1`) or down (`delta = 1`) by one visual wrapped line.
-fn move_cursor_vertical(
+pub(super) fn move_cursor_vertical(
     text: &str,
     cursor: usize,
     delta: isize,
@@ -904,7 +907,7 @@ fn draw_gear_icon(buffer: &mut [u32], buf_w: u32, buf_h: u32, x: i32, y: i32, sz
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_scrollbar(
+pub(super) fn draw_scrollbar(
     buffer: &mut [u32],
     buf_w: u32,
     buf_h: u32,
@@ -1143,9 +1146,102 @@ impl<'a> PdfViewerApp<'a> {
         (today, week_sum as f32 / 7.0, month, year)
     }
 
-    /// Returns indices into `self.vault.data.todos` ordered by the active `home_todo_sort` mode.
+    /// Returns true if `item` belongs to the active `TodoFilterMode` relative to `today_ymd`.
+    pub(super) fn todo_matches_filter(item: &TodoItem, filter: TodoFilterMode, today_ymd: &str) -> bool {
+        if filter == TodoFilterMode::All {
+            return true;
+        }
+        let Some((ty, tm, td)) = parse_ymd_strict(today_ymd) else {
+            return true;
+        };
+        let today_days = days_from_civil(ty, tm, td);
+        // Monday=0 .. Sunday=6 (weekday_from_ymd returns Sun=0..Sat=6)
+        let dow_sun0 = weekday_from_ymd(ty, tm as u8, td as u8) as i64;
+        let dow_mon0 = (dow_sun0 + 6) % 7;
+        let this_week_start = today_days - dow_mon0;
+        let this_week_end = this_week_start + 6;
+        let next_week_start = this_week_end + 1;
+        let next_week_end = next_week_start + 6;
+        let month_end = days_from_civil(ty, tm, crate::vault::days_in_month_civil(ty, tm));
+
+        let dl_parsed = parse_ymd_strict(&item.deadline);
+        match filter {
+            TodoFilterMode::All => true,
+            TodoFilterMode::Today => match dl_parsed {
+                // Undated tasks stay visible in Today (per user preference)
+                None => true,
+                Some((y, m, d)) => {
+                    let dd = days_from_civil(y, m, d);
+                    if item.done {
+                        dd == today_days
+                    } else {
+                        // Today + overdue open tasks
+                        dd <= today_days
+                    }
+                }
+            },
+            TodoFilterMode::ThisWeek => match dl_parsed {
+                Some((y, m, d)) => {
+                    let dd = days_from_civil(y, m, d);
+                    dd >= this_week_start && dd <= this_week_end
+                }
+                None => false,
+            },
+            TodoFilterMode::NextWeek => match dl_parsed {
+                Some((y, m, d)) => {
+                    let dd = days_from_civil(y, m, d);
+                    dd >= next_week_start && dd <= next_week_end
+                }
+                None => false,
+            },
+            TodoFilterMode::ThisMonth => match dl_parsed {
+                Some((y, m, _)) => y == ty && m == tm,
+                None => false,
+            },
+            TodoFilterMode::Later => match dl_parsed {
+                Some((y, m, d)) => days_from_civil(y, m, d) > month_end,
+                None => false,
+            },
+        }
+    }
+
+    /// Formats a task's deadline for compact row display: `(label, is_overdue, is_today)`.
+    fn format_deadline_short(deadline: &str, today_ymd: &str) -> Option<(String, bool, bool)> {
+        let (y, m, d) = parse_ymd_strict(deadline)?;
+        let (ty, tm, td) = parse_ymd_strict(today_ymd)?;
+        let diff = days_from_civil(y, m, d) - days_from_civil(ty, tm, td);
+        const MON: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        let mon = MON.get(m.saturating_sub(1) as usize).copied().unwrap_or("?");
+        if diff < 0 {
+            Some((format!("{mon} {d}"), true, false))
+        } else if diff == 0 {
+            Some(("Today".to_string(), false, true))
+        } else if diff == 1 {
+            Some(("Tomorrow".to_string(), false, false))
+        } else if y == ty {
+            Some((format!("{mon} {d}"), false, false))
+        } else {
+            Some((format!("{mon} {d}, {y}"), false, false))
+        }
+    }
+
+    fn deadline_sort_key(deadline: &str) -> i64 {
+        parse_ymd_strict(deadline)
+            .map(|(y, m, d)| days_from_civil(y, m, d))
+            .unwrap_or(i64::MAX)
+    }
+
+    /// Returns filtered indices into `self.vault.data.todos` ordered by Importance + nearest deadline.
     pub(super) fn sorted_todo_indices(&self) -> Vec<usize> {
-        let mut idxs: Vec<usize> = (0..self.vault.data.todos.len()).collect();
+        let (y, m, d, _, _) = local_now_civil();
+        let today = format_ymd(y, m, d);
+        self.sorted_todo_indices_for_date(&today)
+    }
+
+    pub(super) fn sorted_todo_indices_for_date(&self, today_ymd: &str) -> Vec<usize> {
+        let mut idxs: Vec<usize> = (0..self.vault.data.todos.len())
+            .filter(|&i| Self::todo_matches_filter(&self.vault.data.todos[i], self.today.todo_filter, today_ymd))
+            .collect();
         match self.today.todo_sort {
             TodoSortMode::Priority => {
                 idxs.sort_by(|&a, &b| {
@@ -1154,6 +1250,7 @@ impl<'a> PdfViewerApp<'a> {
                     ta.done
                         .cmp(&tb.done)
                         .then_with(|| ta.priority.cmp(&tb.priority))
+                        .then_with(|| Self::deadline_sort_key(&ta.deadline).cmp(&Self::deadline_sort_key(&tb.deadline)))
                         .then_with(|| a.cmp(&b))
                 });
             }
@@ -1161,14 +1258,22 @@ impl<'a> PdfViewerApp<'a> {
                 idxs.sort_by(|&a, &b| {
                     let ta = &self.vault.data.todos[a];
                     let tb = &self.vault.data.todos[b];
-                    ta.done.cmp(&tb.done).then_with(|| a.cmp(&b))
+                    ta.done
+                        .cmp(&tb.done)
+                        .then_with(|| Self::deadline_sort_key(&ta.deadline).cmp(&Self::deadline_sort_key(&tb.deadline)))
+                        .then_with(|| ta.priority.cmp(&tb.priority))
+                        .then_with(|| a.cmp(&b))
                 });
             }
             TodoSortMode::CompletedFirst => {
                 idxs.sort_by(|&a, &b| {
                     let ta = &self.vault.data.todos[a];
                     let tb = &self.vault.data.todos[b];
-                    tb.done.cmp(&ta.done).then_with(|| a.cmp(&b))
+                    tb.done
+                        .cmp(&ta.done)
+                        .then_with(|| ta.priority.cmp(&tb.priority))
+                        .then_with(|| Self::deadline_sort_key(&ta.deadline).cmp(&Self::deadline_sort_key(&tb.deadline)))
+                        .then_with(|| a.cmp(&b))
                 });
             }
         }
@@ -1292,16 +1397,42 @@ impl<'a> PdfViewerApp<'a> {
         match card_idx {
             0 => {
                 for t in &self.vault.data.todos {
-                    let hay = format!("{} {} {}", t.text, t.tag, t.priority.label()).to_lowercase();
+                    let hay = format!(
+                        "{} {} {} {} {} {} {}",
+                        t.text,
+                        t.task_note,
+                        t.ending_note,
+                        t.deadline,
+                        t.priority.label(),
+                        t.recurrence.label(),
+                        t.tag,
+                    )
+                    .to_lowercase();
                     if q.is_empty() || hay.contains(&q) {
-                        let d = if t.date.is_empty() { "Today".to_string() } else { t.date.clone() };
-                        let status = if t.done { "Done" } else { t.priority.label() };
-                        let meta = if t.tag.is_empty() {
-                            status.to_string()
+                        let d = if !t.deadline.is_empty() {
+                            t.deadline.clone()
+                        } else if !t.date.is_empty() {
+                            t.date.clone()
                         } else {
-                            format!("{} • {}", t.tag, status)
+                            "Undated".to_string()
                         };
-                        out.push((d, meta, t.text.clone()));
+                        let status = if t.done { "Done" } else { t.priority.label() };
+                        let mut meta = format!("[{}] {}", t.priority.short_letter(), status);
+                        if !t.deadline.is_empty() {
+                            meta.push_str(&format!(" • Due {}", t.deadline));
+                        }
+                        if t.recurrence.is_recurring() {
+                            meta.push_str(&format!(" • {}", t.recurrence.label()));
+                        }
+                        let mut body = t.text.clone();
+                        if !q.is_empty() && !t.text.to_lowercase().contains(&q) {
+                            if t.task_note.to_lowercase().contains(&q) {
+                                body.push_str(&format!(" — Note: {}", t.task_note.replace('\n', " ")));
+                            } else if t.ending_note.to_lowercase().contains(&q) {
+                                body.push_str(&format!(" — Ending: {}", t.ending_note.replace('\n', " ")));
+                            }
+                        }
+                        out.push((d, meta, body));
                     }
                 }
             }
@@ -1420,57 +1551,74 @@ impl<'a> PdfViewerApp<'a> {
             CardDrillMode::Default => {
                 match card_idx {
                     0 => {
-                        // Today's Focus default mode
-                        let in_y = cy + (48.0 * s).round() as i32;
-                        let add_w = (68.0 * s).round() as u32;
-                        let in_w = cw.saturating_sub((36.0 * s).round() as u32 + add_w);
-                        hits.push(HomeHitBox { x: cx + pad, y: in_y, w: in_w, h: (32.0 * s).round() as u32, hit: HomeHit::TodoInput });
-                        hits.push(HomeHitBox { x: cx + cw as i32 - pad - add_w as i32, y: in_y, w: add_w, h: (32.0 * s).round() as u32, hit: HomeHit::TodoAdd });
+                        // Today's Focus default mode: `+` button + time-range filter strip
+                        let bar_y = cy + (48.0 * s).round() as i32;
+                        let pill_h = (26.0 * s).round() as u32;
+                        let add_w = (32.0 * s).round() as u32;
+                        let add_x = cx + cw as i32 - pad - add_w as i32;
+                        hits.push(HomeHitBox {
+                            x: add_x,
+                            y: bar_y,
+                            w: add_w,
+                            h: pill_h,
+                            hit: HomeHit::TodoAdd,
+                        });
+
+                        let filter_max_x = add_x - (6.0 * s).round() as i32;
+                        let f_sz = (10.0 * s).max(9.0);
+                        let mut fx = cx + pad;
+                        let mut fy = bar_y;
+                        for &flt in &TodoFilterMode::ALL {
+                            let fw = (measure_text(flt.label(), f_sz, true) + 12.0 * s).round() as u32;
+                            if fx + fw as i32 > filter_max_x && fx > cx + pad {
+                                fx = cx + pad;
+                                fy += pill_h as i32 + (4.0 * s).round() as i32;
+                            }
+                            hits.push(HomeHitBox {
+                                x: fx,
+                                y: fy,
+                                w: fw,
+                                h: pill_h,
+                                hit: HomeHit::TodoFilter(flt),
+                            });
+                            fx += fw as i32 + (4.0 * s).round() as i32;
+                        }
+                        let list_y = fy + pill_h as i32 + (8.0 * s).round() as i32;
 
                         let foot_y = cy + ch as i32 - (36.0 * s).round() as i32;
-                        hits.push(HomeHitBox { x: cx + pad, y: foot_y, w: (146.0 * s).round() as u32, h: (22.0 * s).round() as u32, hit: HomeHit::TodoSortCycle });
+                        hits.push(HomeHitBox { x: cx + pad, y: foot_y, w: (184.0 * s).round() as u32, h: (22.0 * s).round() as u32, hit: HomeHit::TodoSortCycle });
                         hits.push(HomeHitBox { x: cx + cw as i32 - pad - (94.0 * s).round() as i32, y: foot_y, w: (94.0 * s).round() as u32, h: (22.0 * s).round() as u32, hit: HomeHit::TodoClearDone });
 
-                        let list_y = cy + (90.0 * s).round() as i32;
-                        let list_h = ch.saturating_sub((136.0 * s).round() as u32);
-                        let row_h = (38.0 * s).round() as i32;
-                        let prio_w = (72.0 * s).round() as u32;
+                        let list_h = ((cy + ch as i32 - (44.0 * s).round() as i32) - list_y).max(40) as u32;
+                        let row_h = (36.0 * s).round() as i32;
                         let sorted = self.sorted_todo_indices();
                         let total_list_h = (sorted.len() as i32 * row_h) as f32;
                         let sb_reserve = if total_list_h > list_h as f32 + 2.0 { (12.0 * s).round() as i32 } else { 0 };
                         let row_w = cw.saturating_sub((pad * 2 + sb_reserve) as u32);
+                        let chk_hit_w = (32.0 * s).round() as u32;
                         let mut ry = list_y - self.today.todo_scroll.max(0.0) as i32;
                         for orig_i in sorted {
                             if ry + row_h > list_y && ry < list_y + list_h as i32 {
                                 let row_y = ry.max(list_y);
                                 let row_draw_h = (row_h - 6).max(16) as u32;
-                                let prio_x = cx + pad + row_w as i32 - (8.0 * s).round() as i32 - prio_w as i32;
-                                let prio_y = row_y + ((row_draw_h as i32 - (22.0 * s).round() as i32) / 2).max(0);
-                                let prio_h = (22.0 * s).round() as u32;
                                 hits.push(HomeHitBox {
                                     x: cx + pad,
                                     y: row_y,
-                                    w: (prio_x - (cx + pad) - (6.0 * s).round() as i32).max(40) as u32,
+                                    w: chk_hit_w,
                                     h: row_draw_h,
                                     hit: HomeHit::TodoToggle(orig_i),
                                 });
                                 hits.push(HomeHitBox {
-                                    x: prio_x,
-                                    y: prio_y,
-                                    w: prio_w,
-                                    h: prio_h,
-                                    hit: HomeHit::TodoPriorityToggle(orig_i),
+                                    x: cx + pad + chk_hit_w as i32,
+                                    y: row_y,
+                                    w: row_w.saturating_sub(chk_hit_w).max(20),
+                                    h: row_draw_h,
+                                    hit: HomeHit::TodoOpenDetail(orig_i),
                                 });
-                                if self.today.todo_priority_dropdown == Some(orig_i) {
-                                    let menu_w = (96.0 * s).round() as u32;
-                                    let menu_h = (82.0 * s).round() as u32;
-                                    let mx = (prio_x + prio_w as i32 - menu_w as i32).max(cx + 8);
-                                    let my = prio_y + prio_h as i32 + 3;
-                                    *priority_menu_rect = Some((mx, my, menu_w, menu_h));
-                                }
                             }
                             ry += row_h;
                         }
+                        let _ = priority_menu_rect;
                         hits.push(HomeHitBox { x: cx + pad, y: list_y, w: cw.saturating_sub((28.0 * s).round() as u32), h: list_h, hit: HomeHit::TodoScrollArea });
                     }
                     1 => {
@@ -2166,47 +2314,45 @@ impl<'a> PdfViewerApp<'a> {
         ctx: &ProdCardCtx,
     ) {
         let &ProdCardCtx { cx, cy, cw, ch, pad, s, dark, accent_col, pal, .. } = ctx;
-        if let Some(ib) = lay.hits.iter().find(|h| h.hit == HomeHit::TodoInput && ctx.contains(h)) {
-            let focused = self.today.focus == HomeFocusField::TodoInput;
-            fill_rounded_rect(buffer, buf_w, buf_h, ib.x, ib.y, ib.w, ib.h, 9.0 * s, pal.card_inner);
-            stroke_rounded_rect(buffer, buf_w, buf_h, ib.x, ib.y, ib.w, ib.h, 9.0 * s, if focused { accent_col } else { pal.border });
-            let style = TextStyle::ui((12.0 * s).max(11.0), false);
-            draw_editable_singleline(
-                buffer,
-                buf_w,
-                buf_h,
-                ib.x,
-                ib.y,
-                ib.w,
-                ib.h,
-                (10.0 * s).round() as i32,
-                8,
-                &self.today.todo_input,
-                "Add an intentional task...",
-                focused,
-                self.today.edit_cursor,
-                self.today.edit_anchor,
-                style,
-                pal.fg,
-                pal.muted,
-                accent_col,
-            );
+        let f_sz = (10.0 * s).max(9.0);
+        let mut filter_bottom_y = cy + (74.0 * s).round() as i32;
+        for h in &lay.hits {
+            if !ctx.contains(h) {
+                continue;
+            }
+            if let HomeHit::TodoFilter(flt) = h.hit {
+                let active = self.today.todo_filter == flt;
+                let bg = if active { accent_col } else { pal.card_inner };
+                let fg = if active { 0x00FF_FFFF } else { pal.muted };
+                fill_rounded_rect(buffer, buf_w, buf_h, h.x, h.y, h.w, h.h, 6.0 * s, bg);
+                stroke_rounded_rect(buffer, buf_w, buf_h, h.x, h.y, h.w, h.h, 6.0 * s, if active { accent_col } else { pal.border });
+                draw_centered_label(buffer, buf_w, buf_h, h.x, h.y, h.w, h.h, flt.label(), f_sz, fg, active);
+                filter_bottom_y = filter_bottom_y.max(h.y + h.h as i32);
+            }
         }
         if let Some(ab) = lay.hits.iter().find(|h| h.hit == HomeHit::TodoAdd && ctx.contains(h)) {
-            fill_rounded_rect(buffer, buf_w, buf_h, ab.x, ab.y, ab.w, ab.h, 9.0 * s, accent_col);
-            draw_centered_label(buffer, buf_w, buf_h, ab.x, ab.y, ab.w, ab.h, "+ Add", (11.5 * s).max(10.5), 0x00FF_FFFF, true);
+            fill_rounded_rect(buffer, buf_w, buf_h, ab.x, ab.y, ab.w, ab.h, 7.0 * s, accent_col);
+            draw_centered_label(buffer, buf_w, buf_h, ab.x, ab.y, ab.w, ab.h, "+", (16.0 * s).max(13.0), 0x00FF_FFFF, true);
         }
 
-        let list_y = cy + (90.0 * s).round() as i32;
-        let list_h = ch.saturating_sub((136.0 * s).round() as u32);
-        let row_h = (38.0 * s).round() as i32;
-        let sorted = self.sorted_todo_indices();
+        let (ty, tm, td, _, _) = local_now_civil();
+        let today = format_ymd(ty, tm, td);
+        let list_y = filter_bottom_y + (8.0 * s).round() as i32;
+        let list_h = ((cy + ch as i32 - (44.0 * s).round() as i32) - list_y).max(40) as u32;
+        let row_h = (36.0 * s).round() as i32;
+        let sorted = self.sorted_todo_indices_for_date(&today);
         let total_list_h = (sorted.len() as i32 * row_h) as f32;
         let has_scroll = total_list_h > list_h as f32 + 2.0;
         if sorted.is_empty() {
-            draw_centered_label(buffer, buf_w, buf_h, cx + pad, list_y + 18, cw.saturating_sub((pad * 2) as u32), 24, "No tasks yet — type above and press Enter.", (12.0 * s).max(11.0), pal.muted, false);
+            let empty_msg = if self.vault.data.todos.is_empty() {
+                "No tasks yet — click + to add a task."
+            } else {
+                "No tasks match this filter."
+            };
+            draw_centered_label(buffer, buf_w, buf_h, cx + pad, list_y + 18, cw.saturating_sub((pad * 2) as u32), 24, empty_msg, (11.5 * s).max(10.5), pal.muted, false);
         } else {
-            let prio_w = (72.0 * s).round() as u32;
+            let prio_w = (22.0 * s).round() as u32;
+            let prio_h = (20.0 * s).round() as u32;
             let sb_reserve = if has_scroll { (12.0 * s).round() as i32 } else { 0 };
             let mut ry = list_y - self.today.todo_scroll.max(0.0) as i32;
             for orig_i in &sorted {
@@ -2215,11 +2361,12 @@ impl<'a> PdfViewerApp<'a> {
                     let row_y = ry.max(list_y);
                     let row_draw_h = (row_h - 6).max(18) as u32;
                     let row_w = cw.saturating_sub((pad * 2 + sb_reserve) as u32);
+                    let hovered = self.hovered_widget == Some(UiHit::Home(HomeHit::TodoOpenDetail(*orig_i)));
                     let row_bg = if item.done { pal.card_inner } else { pal.card };
-                    fill_rounded_rect(buffer, buf_w, buf_h, cx + pad, row_y, row_w, row_draw_h, 9.0 * s, row_bg);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, cx + pad, row_y, row_w, row_draw_h, 9.0 * s, pal.border);
+                    fill_rounded_rect(buffer, buf_w, buf_h, cx + pad, row_y, row_w, row_draw_h, 8.0 * s, row_bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, cx + pad, row_y, row_w, row_draw_h, 8.0 * s, if hovered { accent_col } else { pal.border });
 
-                    let cbx = cx + pad + (10.0 * s).round() as i32;
+                    let cbx = cx + pad + (9.0 * s).round() as i32;
                     let cbs = (15.0 * s).round() as u32;
                     let cby = row_y + ((row_draw_h as i32 - cbs as i32) / 2);
                     if item.done {
@@ -2231,52 +2378,58 @@ impl<'a> PdfViewerApp<'a> {
                         stroke_rounded_rect(buffer, buf_w, buf_h, cbx, cby, cbs, cbs, 4.0 * s, pal.border);
                     }
 
+                    // Single-letter importance badge (E, H, M, L) on right
                     let prio_x = cx + pad + row_w as i32 - (8.0 * s).round() as i32 - prio_w as i32;
-                    let prio_h = (22.0 * s).round() as u32;
                     let prio_y = row_y + ((row_draw_h as i32 - prio_h as i32) / 2);
                     let (p_bg, p_fg, p_bd) = match item.priority {
+                        TodoPriority::Emergency => (
+                            if dark { 0x0045_1515 } else { 0x00FE_E2E2 },
+                            if dark { 0x00FC_A5A5 } else { 0x00DC_2626 },
+                            if dark { 0x0099_1B1B } else { 0x00FC_A5A5 },
+                        ),
                         TodoPriority::High => (
                             if dark { 0x003B_2A16 } else { 0x00FF_FBEB },
                             if dark { 0x00FB_BF24 } else { 0x00D9_7706 },
                             if dark { 0x006B_481E } else { 0x00FD_E68A },
                         ),
                         TodoPriority::Medium => (
-                            if dark { 0x0024_2C38 } else { 0x00F1_F5F9 },
-                            if dark { 0x0093_C5FD } else { 0x0047_5569 },
-                            if dark { 0x0037_465C } else { 0x00CB_D5E1 },
+                            if dark { 0x001E_293B } else { 0x00EF_F6FF },
+                            if dark { 0x0093_C5FD } else { 0x0025_63EB },
+                            if dark { 0x0037_465C } else { 0x00BF_DBFE },
                         ),
                         TodoPriority::Low => (pal.pill, pal.muted, pal.border),
                     };
-                    fill_rounded_rect(buffer, buf_w, buf_h, prio_x, prio_y, prio_w, prio_h, 6.0 * s, p_bg);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, prio_x, prio_y, prio_w, prio_h, 6.0 * s, p_bd);
-                    let p_sz = (10.0 * s).max(9.0);
-                    let chev_sz = (9.0 * s).round() as u32;
-                    let p_lbl = item.priority.label();
-                    let p_tw = measure_text(p_lbl, p_sz, true).round() as i32;
-                    let p_tot_w = p_tw + (4.0 * s).round() as i32 + chev_sz as i32;
-                    let p_tx = prio_x + ((prio_w as i32 - p_tot_w) / 2).max(4);
-                    draw_text_vcenter(buffer, buf_w, buf_h, p_tx, prio_y, prio_h, prio_x + prio_w as i32 - chev_sz as i32 - 3, p_lbl, p_sz, p_fg, true);
-                    draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronDown, p_tx + p_tw + (3.0 * s).round() as i32, prio_y + ((prio_h as i32 - chev_sz as i32) / 2), chev_sz, p_fg);
+                    fill_rounded_rect(buffer, buf_w, buf_h, prio_x, prio_y, prio_w, prio_h, 5.0 * s, p_bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, prio_x, prio_y, prio_w, prio_h, 5.0 * s, p_bd);
+                    draw_centered_label(buffer, buf_w, buf_h, prio_x, prio_y, prio_w, prio_h, item.priority.short_letter(), (10.5 * s).max(9.5), p_fg, true);
 
+                    // Deadline pill to the left of importance badge
                     let mut text_max_x = prio_x - (6.0 * s).round() as i32;
-                    if item.done && !item.tag.is_empty() {
-                        let ts_style = mono_style((10.5 * s).max(9.5), false);
-                        let tsw = measure_text_styled(&item.tag, ts_style).round() as i32;
-                        let tsx = prio_x - tsw - (8.0 * s).round() as i32;
-                        if tsx > cbx + cbs as i32 + 50 {
-                            let tsy = row_y + ((row_draw_h as i32 - (11.0 * s).round() as i32) / 2);
-                            draw_text_styled_clipped(buffer, buf_w, buf_h, tsx, tsy, prio_x - 4, &item.tag, ts_style, pal.muted);
-                            text_max_x = tsx - (6.0 * s).round() as i32;
+                    if let Some((dl_lbl, is_overdue, is_today)) = Self::format_deadline_short(&item.deadline, &today) {
+                        let dl_sz = (9.8 * s).max(9.0);
+                        let dl_w = (measure_text(&dl_lbl, dl_sz, is_overdue || is_today) + 10.0 * s).round() as i32;
+                        let dl_x = prio_x - dl_w - (6.0 * s).round() as i32;
+                        if dl_x > cbx + cbs as i32 + 56 {
+                            let dl_col = if is_overdue && !item.done {
+                                if dark { 0x00FC_A5A5 } else { 0x00DC_2626 }
+                            } else if is_today && !item.done {
+                                accent_col
+                            } else {
+                                pal.muted
+                            };
+                            draw_text_vcenter(buffer, buf_w, buf_h, dl_x + (4.0 * s).round() as i32, row_y, row_draw_h, prio_x - 4, &dl_lbl, dl_sz, dl_col, is_overdue || is_today);
+                            text_max_x = dl_x - (4.0 * s).round() as i32;
                         }
                     }
 
-                    let tx_task = cbx + cbs as i32 + (10.0 * s).round() as i32;
+                    // Task title only
+                    let tx_task = cbx + cbs as i32 + (9.0 * s).round() as i32;
                     let t_col = if item.done { pal.muted } else { pal.fg };
                     let t_avail = (text_max_x - tx_task).max(20) as f32;
-                    let label = truncate_ellipsis(&item.text, t_avail, (12.0 * s).max(11.0), !item.done);
-                    draw_text_vcenter(buffer, buf_w, buf_h, tx_task, row_y, row_draw_h, text_max_x, &label, (12.0 * s).max(11.0), t_col, !item.done);
+                    let label = truncate_ellipsis(&item.text, t_avail, (11.8 * s).max(10.5), !item.done);
+                    draw_text_vcenter(buffer, buf_w, buf_h, tx_task, row_y, row_draw_h, text_max_x, &label, (11.8 * s).max(10.5), t_col, !item.done);
                     if item.done {
-                        let tw = measure_text(&label, (12.0 * s).max(11.0), false).min(t_avail).round() as u32;
+                        let tw = measure_text(&label, (11.8 * s).max(10.5), false).min(t_avail).round() as u32;
                         fill_rect(buffer, buf_w, buf_h, tx_task, row_y + (row_draw_h as i32 / 2), tw, 1, pal.muted);
                     }
                 }
@@ -2288,12 +2441,12 @@ impl<'a> PdfViewerApp<'a> {
         let foot_div_y = cy + ch as i32 - (42.0 * s).round() as i32;
         fill_rect(buffer, buf_w, buf_h, cx + pad, foot_div_y, cw.saturating_sub((pad * 2) as u32), 1, pal.border);
         if let Some(sb) = lay.hits.iter().find(|h| h.hit == HomeHit::TodoSortCycle && ctx.contains(h)) {
-            let s_lbl = format!("Organized by {}", self.today.todo_sort.label());
+            let s_lbl = format!("Sorted by {}", self.today.todo_sort.label());
             let hov = self.hovered_widget == Some(UiHit::Home(HomeHit::TodoSortCycle));
-            draw_text_vcenter(buffer, buf_w, buf_h, sb.x, sb.y, sb.h, sb.x + sb.w as i32, &s_lbl, (11.0 * s).max(10.0), if hov { accent_col } else { pal.muted }, hov);
+            draw_text_vcenter(buffer, buf_w, buf_h, sb.x, sb.y, sb.h, sb.x + sb.w as i32, &s_lbl, (10.5 * s).max(9.5), if hov { accent_col } else { pal.muted }, hov);
         }
         if let Some(cb) = lay.hits.iter().find(|h| h.hit == HomeHit::TodoClearDone && ctx.contains(h)) {
-            draw_centered_label(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, "Clear completed", (11.0 * s).max(10.0), accent_col, true);
+            draw_centered_label(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, "Clear completed", (10.5 * s).max(9.5), accent_col, true);
         }
     }
 
@@ -3400,6 +3553,7 @@ impl<'a> PdfViewerApp<'a> {
                         fill_rounded_rect(buffer, buf_w, buf_h, opt.x, opt.y, opt.w, opt.h, 6.0 * s, if is_sel { pal.accent_soft } else { pal.pill });
                     }
                     let dot_c = match prio {
+                        TodoPriority::Emergency => 0x00DC_2626,
                         TodoPriority::High => 0x00D9_7706,
                         TodoPriority::Medium => 0x0025_63EB,
                         TodoPriority::Low => 0x0064_748B,
@@ -3576,25 +3730,6 @@ impl<'a> PdfViewerApp<'a> {
 
         if let Some((hx, hy, hw, _hh)) = hit_rect {
             match hh {
-                HomeHit::TodoInput => {
-                    let style = TextStyle::ui((12.0 * s).max(11.0), false);
-                    let cur_for_scroll = if prev_focus == HomeFocusField::TodoInput {
-                        prev_cursor
-                    } else {
-                        self.today.todo_input.chars().count()
-                    };
-                    self.today.edit_cursor = hit_test_singleline_cursor(
-                        mx,
-                        hx,
-                        hw,
-                        (10.0 * s).round() as i32,
-                        8,
-                        &self.today.todo_input,
-                        cur_for_scroll,
-                        style,
-                    );
-                    self.today.edit_anchor = None;
-                }
                 HomeHit::Scratchpad => {
                     let style = mono_style((12.0 * s).max(11.0), false);
                     let lh = (19.0 * s).round() as i32;
@@ -3687,38 +3822,44 @@ impl<'a> PdfViewerApp<'a> {
                 self.vault.data.water_cups.insert(today, 0);
                 self.save_vault();
             }
-            HomeHit::TodoInput => {
-                self.today.focus = HomeFocusField::TodoInput;
-                self.today.edit_cursor = self.today.todo_input.chars().count();
-                self.today.edit_anchor = None;
-            }
             HomeHit::TodoAdd => {
-                let txt = self.today.todo_input.trim().to_string();
-                if !txt.is_empty() {
-                    let id = self.vault.data.todos.iter().map(|t| t.id).max().unwrap_or(0) + 1;
-                    self.vault.data.todos.insert(
-                        0,
-                        TodoItem {
-                            id,
-                            text: txt,
-                            done: false,
-                            date: today,
-                            tag: format!("{hr:02}:{mn:02}"),
-                            priority: TodoPriority::Medium,
-                        },
-                    );
-                    self.today.todo_input.clear();
-                    self.today.edit_cursor = 0;
-                    self.today.edit_anchor = None;
-                    self.save_vault();
-                }
-                self.today.focus = HomeFocusField::TodoInput;
+                self.open_todo_modal_new();
+            }
+            HomeHit::TodoFilter(flt) => {
+                self.today.todo_filter = flt;
+                self.today.todo_scroll = 0.0;
+            }
+            HomeHit::TodoOpenDetail(idx) => {
+                self.open_todo_modal_edit(idx);
             }
             HomeHit::TodoToggle(idx) => {
+                let mut spawn_next: Option<TodoItem> = None;
                 if let Some(t) = self.vault.data.todos.get_mut(idx) {
                     t.done = !t.done;
                     if t.done {
                         t.tag = format!("{hr:02}:{mn:02}");
+                        t.date = today.clone();
+                        if t.recurrence.is_recurring() {
+                            let rec = t.recurrence;
+                            let next_dl = rec.next_deadline(&t.deadline, &today);
+                            spawn_next = Some(TodoItem {
+                                id: 0,
+                                text: t.text.clone(),
+                                done: false,
+                                date: today.clone(),
+                                tag: String::new(),
+                                priority: t.priority,
+                                deadline: next_dl,
+                                recurrence: rec,
+                                task_note: t.task_note.clone(),
+                                ending_note: String::new(),
+                            });
+                            t.recurrence = TodoRecurrence::None;
+                        }
+                    }
+                    if let Some(mut next_item) = spawn_next {
+                        next_item.id = self.vault.data.todos.iter().map(|it| it.id).max().unwrap_or(0) + 1;
+                        self.vault.data.todos.insert(0, next_item);
                     }
                     self.save_vault();
                 }
@@ -3941,21 +4082,21 @@ impl<'a> PdfViewerApp<'a> {
             HomeHit::CardNewEntry(c) => {
                 let ci = (c as usize).min(2);
                 self.today.card_modes[ci] = CardDrillMode::Default;
-                self.today.focus = match ci {
+                match ci {
                     0 => {
-                        self.today.edit_cursor = self.today.todo_input.chars().count();
-                        HomeFocusField::TodoInput
+                        self.open_todo_modal_new();
                     }
                     1 => {
                         self.today.edit_cursor = self.vault.data.scratchpad.chars().count();
-                        HomeFocusField::Scratchpad
+                        self.today.focus = HomeFocusField::Scratchpad;
+                        self.today.edit_anchor = None;
                     }
                     _ => {
                         self.today.edit_cursor = self.today.diary_input.chars().count();
-                        HomeFocusField::DiaryInput
+                        self.today.focus = HomeFocusField::DiaryInput;
+                        self.today.edit_anchor = None;
                     }
-                };
-                self.today.edit_anchor = None;
+                }
             }
             HomeHit::CardBackBtn(c) => {
                 let ci = (c as usize).min(2);
@@ -3996,9 +4137,33 @@ impl<'a> PdfViewerApp<'a> {
                 self.today.edit_anchor = None;
             }
             HomeHit::CardFinderPickDate(c, r) => {
-                let results = self.finder_results(c);
-                if let Some((d, _, _)) = results.get(r) {
-                    self.today.card_modes[(c as usize).min(2)] = CardDrillMode::DayEntries(d.clone());
+                if c == 0 {
+                    let q = self.today.finder_queries[0].trim().to_lowercase();
+                    let matching_idx = self.vault.data.todos.iter().enumerate().filter(|(_, t)| {
+                        if q.is_empty() {
+                            return true;
+                        }
+                        let hay = format!(
+                            "{} {} {} {} {} {} {}",
+                            t.text,
+                            t.task_note,
+                            t.ending_note,
+                            t.deadline,
+                            t.priority.label(),
+                            t.recurrence.label(),
+                            t.tag,
+                        )
+                        .to_lowercase();
+                        hay.contains(&q)
+                    }).nth(r).map(|(i, _)| i);
+                    if let Some(orig_i) = matching_idx {
+                        self.open_todo_modal_edit(orig_i);
+                    }
+                } else {
+                    let results = self.finder_results(c);
+                    if let Some((d, _, _)) = results.get(r) {
+                        self.today.card_modes[(c as usize).min(2)] = CardDrillMode::DayEntries(d.clone());
+                    }
                 }
             }
             HomeHit::CardSwapSlot(card_idx, target_slot) => {
@@ -4021,7 +4186,10 @@ impl<'a> PdfViewerApp<'a> {
     pub(super) fn handle_today_wheel(&mut self, mx: f64, my: f64, delta_y: f32, win_w: u32, win_h: u32, top_bars_h: u32, status_bar_h: u32, sf: f64) -> bool {
         let step = -delta_y * 32.0;
         match self.hit_test_today_page(mx, my, win_w, win_h, top_bars_h, status_bar_h, sf) {
-            Some(HomeHit::TodoScrollArea) | Some(HomeHit::TodoToggle(_)) | Some(HomeHit::TodoPriorityToggle(_)) => {
+            Some(HomeHit::TodoScrollArea)
+            | Some(HomeHit::TodoToggle(_))
+            | Some(HomeHit::TodoOpenDetail(_))
+            | Some(HomeHit::TodoPriorityToggle(_)) => {
                 self.today.todo_scroll = (self.today.todo_scroll + step).max(0.0);
             }
             Some(HomeHit::ScratchScrollArea) | Some(HomeHit::Scratchpad) => {
@@ -4046,7 +4214,6 @@ impl<'a> PdfViewerApp<'a> {
 
     fn focused_today_text_mut(&mut self) -> Option<(&mut String, bool)> {
         match self.today.focus {
-            HomeFocusField::TodoInput => Some((&mut self.today.todo_input, false)),
             HomeFocusField::Scratchpad => Some((&mut self.vault.data.scratchpad, true)),
             HomeFocusField::DiaryInput => Some((&mut self.today.diary_input, true)),
             HomeFocusField::Finder(c) => Some((&mut self.today.finder_queries[(c as usize).min(2)], false)),
@@ -4437,34 +4604,30 @@ impl<'a> PdfViewerApp<'a> {
                 true
             }
             Key::Named(NamedKey::Enter) => {
-                if self.today.focus == HomeFocusField::TodoInput {
-                    self.handle_today_click(HomeHit::TodoAdd);
-                } else {
-                    let cursor = self.today.edit_cursor;
-                    let anchor = self.today.edit_anchor;
-                    let mut changed = false;
-                    if let Some((buf, multiline)) = self.focused_today_text_mut() {
-                        if multiline {
-                            let len = buf.chars().count();
-                            let c = cursor.min(len);
-                            let (s0, s1) = match anchor.map(|a| a.min(len)) {
-                                Some(a) if a != c => (a.min(c), a.max(c)),
-                                _ => (c, c),
-                            };
-                            let b0 = char_to_byte(buf, s0);
-                            let b1 = char_to_byte(buf, s1);
-                            buf.replace_range(b0..b1, "\n");
-                            self.today.edit_cursor = s0 + 1;
-                            self.today.edit_anchor = None;
-                            changed = true;
-                        }
+                let cursor = self.today.edit_cursor;
+                let anchor = self.today.edit_anchor;
+                let mut changed = false;
+                if let Some((buf, multiline)) = self.focused_today_text_mut() {
+                    if multiline {
+                        let len = buf.chars().count();
+                        let c = cursor.min(len);
+                        let (s0, s1) = match anchor.map(|a| a.min(len)) {
+                            Some(a) if a != c => (a.min(c), a.max(c)),
+                            _ => (c, c),
+                        };
+                        let b0 = char_to_byte(buf, s0);
+                        let b1 = char_to_byte(buf, s1);
+                        buf.replace_range(b0..b1, "\n");
+                        self.today.edit_cursor = s0 + 1;
+                        self.today.edit_anchor = None;
+                        changed = true;
                     }
-                    if changed {
-                        if is_scratch {
-                            self.save_vault();
-                        }
-                        self.request_redraw();
+                }
+                if changed {
+                    if is_scratch {
+                        self.save_vault();
                     }
+                    self.request_redraw();
                 }
                 true
             }
@@ -4547,10 +4710,10 @@ mod tests {
         let today = format_ymd(y, m, d);
 
         app.vault.data.todos = vec![
-            TodoItem { id: 1, text: "Read 35 pages of Clean Architecture EPUB".into(), done: true, date: today.clone(), tag: "09:30".into(), priority: TodoPriority::Medium },
-            TodoItem { id: 2, text: "Annotate Chapter 4 highlights".into(), done: true, date: today.clone(), tag: "11:15".into(), priority: TodoPriority::Low },
-            TodoItem { id: 3, text: "Review quarterly reading milestones".into(), done: false, date: today.clone(), tag: "14:00".into(), priority: TodoPriority::High },
-            TodoItem { id: 4, text: "Write evening reflection notes in Diary".into(), done: false, date: today.clone(), tag: "19:30".into(), priority: TodoPriority::Medium },
+            TodoItem { id: 1, text: "Read 35 pages of Clean Architecture EPUB".into(), done: true, date: today.clone(), tag: "09:30".into(), priority: TodoPriority::Medium, deadline: today.clone(), recurrence: TodoRecurrence::None, task_note: String::new(), ending_note: String::new() },
+            TodoItem { id: 2, text: "Annotate Chapter 4 highlights".into(), done: true, date: today.clone(), tag: "11:15".into(), priority: TodoPriority::Low, deadline: today.clone(), recurrence: TodoRecurrence::None, task_note: String::new(), ending_note: String::new() },
+            TodoItem { id: 3, text: "Review quarterly reading milestones".into(), done: false, date: today.clone(), tag: "14:00".into(), priority: TodoPriority::Emergency, deadline: today.clone(), recurrence: TodoRecurrence::Quarterly, task_note: "Check annual reading target.".into(), ending_note: String::new() },
+            TodoItem { id: 4, text: "Write evening reflection notes in Diary".into(), done: false, date: today.clone(), tag: "19:30".into(), priority: TodoPriority::High, deadline: today.clone(), recurrence: TodoRecurrence::Daily, task_note: String::new(), ending_note: String::new() },
         ];
         app.vault.data.scratchpad = "• \"Architecture is about the intent of the system, not the framework used.\" (Martin)\n• Check Chapter 7 before tomorrow's synthesis session.".into();
         app.today.scratch_last_saved = app.vault.data.scratchpad.clone();
@@ -4666,11 +4829,11 @@ mod tests {
         assert_eq!(app.today.card_slots, [2, 0, 1]);
         app.today.card_slots = [0, 1, 2];
 
-        // 1. Priority dropdown + sorting (Priority / OpenFirst / CompletedFirst)
+        // 1. Priority + Deadline sorting (Priority / OpenFirst / CompletedFirst)
         app.vault.data.todos = vec![
-            TodoItem { id: 1, text: "Low task".into(), done: false, date: today.clone(), tag: "09:00".into(), priority: TodoPriority::Low },
-            TodoItem { id: 2, text: "Done task".into(), done: true, date: today.clone(), tag: "10:00".into(), priority: TodoPriority::High },
-            TodoItem { id: 3, text: "High task".into(), done: false, date: today.clone(), tag: "11:00".into(), priority: TodoPriority::High },
+            TodoItem { id: 1, text: "Low task".into(), done: false, date: today.clone(), tag: "09:00".into(), priority: TodoPriority::Low, deadline: today.clone(), recurrence: TodoRecurrence::None, task_note: String::new(), ending_note: String::new() },
+            TodoItem { id: 2, text: "Done task".into(), done: true, date: today.clone(), tag: "10:00".into(), priority: TodoPriority::High, deadline: today.clone(), recurrence: TodoRecurrence::None, task_note: String::new(), ending_note: String::new() },
+            TodoItem { id: 3, text: "High task".into(), done: false, date: today.clone(), tag: "11:00".into(), priority: TodoPriority::High, deadline: today.clone(), recurrence: TodoRecurrence::None, task_note: String::new(), ending_note: String::new() },
         ];
         assert_eq!(app.sorted_todo_indices(), vec![2, 0, 1]);
         app.handle_today_click(HomeHit::TodoPriorityToggle(0));
@@ -4797,5 +4960,110 @@ mod tests {
         assert!(moved_up < "First line".chars().count(), "ArrowUp must move cursor onto line 0 (got {moved_up})");
         let moved_down = move_cursor_vertical(multi, moved_up, 1, 260.0, style);
         assert!(moved_down >= "First line\n".chars().count(), "ArrowDown must move cursor onto line 1 (got {moved_down})");
+    }
+
+    #[test]
+    fn test_enhanced_todo_manager_sort_filters_search_and_modal() {
+        let Ok(engine) = PdfEngine::new() else {
+            return;
+        };
+        let mut app = PdfViewerApp::new(&engine, None).expect("app");
+        app.showing_today_tab = true;
+        app.vault.unlocked = true;
+
+        // Anchor date: Friday 2026-12-11 (This week: Mon Dec 7..Sun Dec 13; Next week: Mon Dec 14..Sun Dec 20)
+        let today = "2026-12-11";
+        let mk = |id, text: &str, prio, dl: &str, rec, note: &str, end: &str, done| TodoItem {
+            id,
+            text: text.to_string(),
+            done,
+            date: today.to_string(),
+            tag: String::new(),
+            priority: prio,
+            deadline: dl.to_string(),
+            recurrence: rec,
+            task_note: note.to_string(),
+            ending_note: end.to_string(),
+        };
+
+        app.vault.data.todos = vec![
+            mk(1, "High later", TodoPriority::High, "2026-12-20", TodoRecurrence::None, "Budget sheet", "", false),
+            mk(2, "Emergency tomorrow", TodoPriority::Emergency, "2026-12-12", TodoRecurrence::None, "Server patch", "", false),
+            mk(3, "High today", TodoPriority::High, "2026-12-11", TodoRecurrence::Quarterly, "Quarterly audit", "", false),
+            mk(4, "Undated medium", TodoPriority::Medium, "", TodoRecurrence::None, "", "Finished earlier note", false),
+            mk(5, "Overdue low", TodoPriority::Low, "2026-12-09", TodoRecurrence::None, "Call clinic", "", false),
+            mk(6, "Next year", TodoPriority::Low, "2027-02-01", TodoRecurrence::HalfYearly, "Renewal", "", false),
+        ];
+
+        // 1. Default sort: Emergency -> High (nearest deadline first: Dec 11 before Dec 20) -> Medium -> Low (Dec 9 before Feb 1)
+        app.today.todo_filter = TodoFilterMode::All;
+        assert_eq!(app.sorted_todo_indices_for_date(today), vec![1, 2, 0, 3, 4, 5]);
+
+        // 2. Today filter includes due today (2), overdue open (4), and undated (3)
+        app.today.todo_filter = TodoFilterMode::Today;
+        assert_eq!(app.sorted_todo_indices_for_date(today), vec![2, 3, 4]);
+
+        // 3. This Week (Dec 7..Dec 13): Dec 12 (1), Dec 11 (2), Dec 9 (4)
+        app.today.todo_filter = TodoFilterMode::ThisWeek;
+        assert_eq!(app.sorted_todo_indices_for_date(today), vec![1, 2, 4]);
+
+        // 4. Next Week (Dec 14..Dec 20): Dec 20 (0)
+        app.today.todo_filter = TodoFilterMode::NextWeek;
+        assert_eq!(app.sorted_todo_indices_for_date(today), vec![0]);
+
+        // 5. This Month (Dec 2026): 0, 1, 2, 4
+        app.today.todo_filter = TodoFilterMode::ThisMonth;
+        assert_eq!(app.sorted_todo_indices_for_date(today), vec![1, 2, 0, 4]);
+
+        // 6. Later (> Dec 31, 2026): Feb 1 2027 (5)
+        app.today.todo_filter = TodoFilterMode::Later;
+        assert_eq!(app.sorted_todo_indices_for_date(today), vec![5]);
+
+        // 7. Search includes task_note AND ending_note
+        app.today.finder_queries[0] = "budget".to_string();
+        let res_note = app.finder_results(0);
+        assert_eq!(res_note.len(), 1);
+        assert!(res_note[0].2.contains("High later"));
+
+        app.today.finder_queries[0] = "earlier note".to_string();
+        let res_end = app.finder_results(0);
+        assert_eq!(res_end.len(), 1);
+        assert!(res_end[0].2.contains("Undated medium"));
+
+        // 8. Full-screen modal edit & update: change High -> Medium, update deadline + recurrence + notes
+        app.open_todo_modal_edit(2);
+        assert!(app.today.todo_modal.is_some());
+        if let Some(ref mut tm) = app.today.todo_modal {
+            tm.priority = TodoPriority::Medium;
+            tm.deadline = "2026-12-15".to_string();
+            tm.recurring = true;
+            tm.recurrence = TodoRecurrence::EveryNDays(10);
+            tm.custom_days_text = "10".to_string();
+            tm.ending_note = "Updated via modal".to_string();
+        }
+        app.save_todo_modal();
+        assert!(app.today.todo_modal.is_none());
+        let updated = app.vault.data.todos.iter().find(|t| t.id == 3).unwrap();
+        assert_eq!(updated.priority, TodoPriority::Medium);
+        assert_eq!(updated.deadline, "2026-12-15");
+        assert_eq!(updated.recurrence, TodoRecurrence::EveryNDays(10));
+        assert_eq!(updated.ending_note, "Updated via modal");
+
+        // 9. Completing a recurring task spawns the next occurrence with deadline shifted by cycle
+        let idx_3 = app.vault.data.todos.iter().position(|t| t.id == 3).unwrap();
+        app.handle_today_click(HomeHit::TodoToggle(idx_3));
+        assert_eq!(app.vault.data.todos.len(), 7);
+        assert_eq!(app.vault.data.todos[0].text, "High today");
+        assert!(!app.vault.data.todos[0].done);
+        assert_eq!(app.vault.data.todos[0].deadline, "2026-12-25");
+        assert_eq!(app.vault.data.todos[0].recurrence, TodoRecurrence::EveryNDays(10));
+
+        // 10. Render modal in Light & Dark without panicking
+        app.open_todo_modal_new();
+        let mut buf = vec![0u32; 1280 * 720];
+        app.reading_filter = ReadingFilter::Normal;
+        app.draw_todo_modal(&mut buf, 1280, 720, 1.0);
+        app.reading_filter = ReadingFilter::DarkInvert;
+        app.draw_todo_modal(&mut buf, 1280, 720, 1.0);
     }
 }

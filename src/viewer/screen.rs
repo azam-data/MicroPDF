@@ -35,10 +35,6 @@ impl<'a> PdfViewerApp<'a> {
     /// Routes mouse-wheel scrolling to the active non-document screen (`Today` or `QuranLanding`).
     /// Returns `true` if the event was handled.
     pub(super) fn dispatch_screen_wheel(&mut self, dy: f32) -> bool {
-        let screen = self.active_screen();
-        if !matches!(screen, ActiveScreen::Today | ActiveScreen::QuranLanding) {
-            return false;
-        }
         let Some(w) = self.window.as_ref() else {
             return false;
         };
@@ -46,6 +42,13 @@ impl<'a> PdfViewerApp<'a> {
         let win_w = sz.width.max(1);
         let win_h = sz.height.max(1);
         let sf = self.effective_scale_factor(w.scale_factor());
+        if self.today.todo_modal.is_some() {
+            return self.handle_todo_modal_wheel(self.cursor_pos.0, self.cursor_pos.1, dy, win_w, win_h, sf);
+        }
+        let screen = self.active_screen();
+        if !matches!(screen, ActiveScreen::Today | ActiveScreen::QuranLanding) {
+            return false;
+        }
         let top_bars_h = self.top_bars_height_px(sf).min(win_h.saturating_sub(32));
         let status_bar_h = self
             .status_bar_height_px(sf)
@@ -208,6 +211,18 @@ impl<'a> PdfViewerApp<'a> {
             }
             return true;
         }
+        if self.today.todo_modal.is_some() {
+            if state == ElementState::Pressed && button == MouseButton::Left {
+                self.handle_todo_modal_click_at(
+                    self.cursor_pos.0,
+                    self.cursor_pos.1,
+                    win_w,
+                    win_h,
+                    sf,
+                );
+            }
+            return true;
+        }
         false
     }
 
@@ -330,6 +345,9 @@ impl<'a> PdfViewerApp<'a> {
         if self.handle_mark_finished_key(event) {
             return true;
         }
+        if self.handle_todo_modal_key(event) {
+            return true;
+        }
         if self.today.prayer_modal.is_some() {
             if event.state == ElementState::Pressed
                 && matches!(
@@ -404,7 +422,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
-    /// Renders screen modals (`PrayerSettingsModal`, `MarkFinishedModal`, `VaultModal`, `CommandPalette`).
+    /// Renders screen modals (`PrayerSettingsModal`, `MarkFinishedModal`, `TodoModalState`, `VaultModal`, `CommandPalette`).
     pub(super) fn draw_screen_modals(
         &self,
         buffer: &mut [u32],
@@ -418,6 +436,9 @@ impl<'a> PdfViewerApp<'a> {
         }
         if self.today.mark_finished_modal.is_some() {
             self.draw_mark_finished_modal(buffer, width, height, scale_factor);
+        }
+        if self.today.todo_modal.is_some() {
+            self.draw_todo_modal(buffer, width, height, scale_factor);
         }
         if self.vault.modal.is_some() {
             self.draw_vault_modal(buffer, width, height, scale_factor);

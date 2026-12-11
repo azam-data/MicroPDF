@@ -1231,7 +1231,6 @@ impl QuranPaneKind {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum HomeFocusField {
     None,
-    TodoInput,
     Scratchpad,
     DiaryInput,
     Finder(u8),
@@ -1270,8 +1269,8 @@ pub(super) enum TodoSortMode {
 impl TodoSortMode {
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Priority => "Priority",
-            Self::OpenFirst => "Open First",
+            Self::Priority => "Importance + Deadline",
+            Self::OpenFirst => "Nearest Deadline",
             Self::CompletedFirst => "Completed First",
         }
     }
@@ -1286,12 +1285,45 @@ impl TodoSortMode {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum TodoFilterMode {
+    All,
+    Today,
+    ThisWeek,
+    NextWeek,
+    ThisMonth,
+    Later,
+}
+
+impl TodoFilterMode {
+    pub(super) const ALL: [Self; 6] = [
+        Self::All,
+        Self::Today,
+        Self::ThisWeek,
+        Self::NextWeek,
+        Self::ThisMonth,
+        Self::Later,
+    ];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Today => "Today",
+            Self::ThisWeek => "This Week",
+            Self::NextWeek => "Next Week",
+            Self::ThisMonth => "This Month",
+            Self::Later => "Later",
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum HomeHit {
     PrayerSettings,
     WaterDelta(i8),
     WaterReset,
-    TodoInput,
     TodoAdd,
+    TodoFilter(TodoFilterMode),
+    TodoOpenDetail(usize),
     TodoToggle(usize),
     TodoClearDone,
     TodoSortCycle,
@@ -1478,6 +1510,53 @@ pub(super) struct MarkFinishedModal {
     pub(super) rating: u8,
     pub(super) active_field: u8,
     pub(super) error: Option<String>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum TodoModalField {
+    Title,
+    Deadline,
+    RecurrenceDays,
+    TaskNote,
+    EndingNote,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct TodoModalState {
+    /// `None` when creating a new task, `Some(id)` when editing an existing task.
+    pub(super) editing_id: Option<u64>,
+    pub(super) title: String,
+    pub(super) deadline: String,
+    pub(super) priority: crate::vault::TodoPriority,
+    pub(super) recurring: bool,
+    pub(super) recurrence: crate::vault::TodoRecurrence,
+    pub(super) custom_days_text: String,
+    pub(super) task_note: String,
+    pub(super) ending_note: String,
+    pub(super) done: bool,
+    pub(super) focus: TodoModalField,
+    pub(super) cursor: usize,
+    pub(super) anchor: Option<usize>,
+    pub(super) task_note_scroll: f32,
+    pub(super) ending_note_scroll: f32,
+    pub(super) error: Option<String>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum TodoModalHit {
+    TitleField,
+    DeadlineField,
+    DeadlinePreset(i8), // 0=Today, 1=Tomorrow, 3=+3d, 7=+1w, -1=Clear
+    Priority(crate::vault::TodoPriority),
+    RecurringToggle(bool),
+    CyclePreset(u8), // 0=Daily, 1=Weekly, 2=Biweekly, 3=Monthly, 4=Quarterly, 5=HalfYearly, 6=Yearly, 7=EveryNDays
+    CustomDaysField,
+    TaskNoteField,
+    EndingNoteField,
+    ToggleDone,
+    Delete,
+    Cancel,
+    Save,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -1852,7 +1931,8 @@ impl Default for VaultState {
 pub(super) struct TodayScreenState {
     pub(super) prayer_modal: Option<PrayerSettingsModal>,
     pub(super) mark_finished_modal: Option<MarkFinishedModal>,
-    pub(super) todo_input: String,
+    pub(super) todo_modal: Option<TodoModalState>,
+    pub(super) todo_filter: TodoFilterMode,
     pub(super) diary_input: String,
     pub(super) focus: HomeFocusField,
     pub(super) todo_scroll: f32,
@@ -1887,7 +1967,8 @@ impl Default for TodayScreenState {
         Self {
             prayer_modal: None,
             mark_finished_modal: None,
-            todo_input: String::new(),
+            todo_modal: None,
+            todo_filter: TodoFilterMode::All,
             diary_input: String::new(),
             focus: HomeFocusField::None,
             todo_scroll: 0.0,
@@ -1925,15 +2006,21 @@ impl Default for TodayScreenState {
 
 impl TodayScreenState {
     pub(super) fn reset_on_lock(&mut self) {
-        crate::config_crypto::zeroize_string(&mut self.todo_input);
         crate::config_crypto::zeroize_string(&mut self.diary_input);
         crate::config_crypto::zeroize_string(&mut self.scratch_last_saved);
         for q in &mut self.finder_queries {
             crate::config_crypto::zeroize_string(q);
         }
+        if let Some(ref mut tm) = self.todo_modal {
+            crate::config_crypto::zeroize_string(&mut tm.title);
+            crate::config_crypto::zeroize_string(&mut tm.deadline);
+            crate::config_crypto::zeroize_string(&mut tm.task_note);
+            crate::config_crypto::zeroize_string(&mut tm.ending_note);
+        }
         self.focus = HomeFocusField::None;
         self.prayer_modal = None;
         self.mark_finished_modal = None;
+        self.todo_modal = None;
     }
 }
 
@@ -2868,6 +2955,7 @@ impl<'a> PdfViewerApp<'a> {
             || self.command_palette.is_some()
             || self.today.prayer_modal.is_some()
             || self.today.mark_finished_modal.is_some()
+            || self.today.todo_modal.is_some()
             || self.show_customize_toolbar
             || self.show_help_overlay
             || self.show_bookmark_format_overlay

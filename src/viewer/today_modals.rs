@@ -1,15 +1,24 @@
-//! Today View modal dialogs: Prayer Location & Mazhab Settings and Log Finished Book (R4).
+//! Today View modal dialogs: Prayer Location & Mazhab Settings, Log Finished Book (R4),
+//! and Full-Screen Task Details Modal.
 
-use super::home_page::{draw_centered_label, parse_ymd, pt_in};
-use super::state::{MarkFinishedHit, PdfViewerApp, PrayerModalHit};
+use super::home_page::{
+    draw_centered_label, draw_editable_multiline, draw_editable_singleline, draw_scrollbar,
+    hit_test_multiline_cursor, hit_test_singleline_cursor, move_cursor_vertical, parse_ymd, pt_in,
+};
+use super::state::{
+    MarkFinishedHit, PdfViewerApp, PrayerModalHit, TodoModalField, TodoModalHit, TodoModalState,
+};
 use super::ui_draw::{
     draw_icon, draw_star_icon, draw_text, draw_text_clipped, draw_text_vcenter, fill_rounded_rect,
-    fill_rounded_rect_alpha, measure_text, stroke_rounded_rect, UiIcon,
+    fill_rounded_rect_alpha, measure_text, stroke_rounded_rect, FontFamily, TextStyle, UiIcon,
 };
 use crate::prayer_times::{
     cities_for_country, format_tz_offset, format_ymd, local_now_civil, unique_countries,
 };
-use crate::vault::{CalcMethod, FinishedEpub, Mazhab};
+use crate::vault::{
+    add_days_ymd, parse_ymd_strict, CalcMethod, FinishedEpub, Mazhab, TodoItem, TodoPriority,
+    TodoRecurrence,
+};
 
 impl<'a> PdfViewerApp<'a> {
     // --- Prayer Location & Mazhab Modal ---
@@ -527,6 +536,1138 @@ impl<'a> PdfViewerApp<'a> {
                                 }
                                 _ => {}
                             }
+                        }
+                        self.request_redraw();
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    // --- Full-Screen Task Details Modal ---
+
+    pub(super) fn open_todo_modal_new(&mut self) {
+        let (y, m, d, _, _) = local_now_civil();
+        let today = format_ymd(y, m, d);
+        self.today.todo_modal = Some(TodoModalState {
+            editing_id: None,
+            title: String::new(),
+            deadline: today,
+            priority: TodoPriority::Medium,
+            recurring: false,
+            recurrence: TodoRecurrence::Daily,
+            custom_days_text: "3".to_string(),
+            task_note: String::new(),
+            ending_note: String::new(),
+            done: false,
+            focus: TodoModalField::Title,
+            cursor: 0,
+            anchor: None,
+            task_note_scroll: 0.0,
+            ending_note_scroll: 0.0,
+            error: None,
+        });
+        self.today.todo_priority_dropdown = None;
+        self.request_redraw();
+    }
+
+    pub(super) fn open_todo_modal_edit(&mut self, orig_idx: usize) {
+        let Some(item) = self.vault.data.todos.get(orig_idx).cloned() else {
+            return;
+        };
+        let recurring = item.recurrence.is_recurring();
+        let (recurrence, custom_days_text) = match item.recurrence {
+            TodoRecurrence::None => (TodoRecurrence::Daily, "3".to_string()),
+            TodoRecurrence::EveryNDays(n) => (TodoRecurrence::EveryNDays(n), n.max(1).to_string()),
+            other => (other, "3".to_string()),
+        };
+        let cursor = item.text.chars().count();
+        self.today.todo_modal = Some(TodoModalState {
+            editing_id: Some(item.id),
+            title: item.text,
+            deadline: item.deadline,
+            priority: item.priority,
+            recurring,
+            recurrence,
+            custom_days_text,
+            task_note: item.task_note,
+            ending_note: item.ending_note,
+            done: item.done,
+            focus: TodoModalField::Title,
+            cursor,
+            anchor: None,
+            task_note_scroll: 0.0,
+            ending_note_scroll: 0.0,
+            error: None,
+        });
+        self.today.todo_priority_dropdown = None;
+        self.request_redraw();
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn layout_todo_modal(
+        &self,
+        buf_w: u32,
+        buf_h: u32,
+        sf: f64,
+    ) -> (
+        (i32, i32, u32, u32),
+        Vec<(i32, i32, u32, u32, TodoModalHit)>,
+        (i32, i32, u32, u32), // title_rect
+        (i32, i32, u32, u32), // deadline_rect
+        Option<(i32, i32, u32, u32)>, // custom_days_rect
+        (i32, i32, u32, u32), // task_note_rect
+        (i32, i32, u32, u32), // ending_note_rect
+    ) {
+        let s = sf as f32;
+        let margin = (20.0 * s).round() as u32;
+        let mw = buf_w.saturating_sub(margin * 2).max(320);
+        let mh = buf_h.saturating_sub(margin * 2).max(320);
+        let mx = ((buf_w.saturating_sub(mw)) / 2) as i32;
+        let my = ((buf_h.saturating_sub(mh)) / 2) as i32;
+        let pad = (22.0 * s).round() as i32;
+        let inner_w = mw.saturating_sub((pad * 2) as u32);
+        let mut hits = Vec::new();
+
+        // Close X in top-right header
+        let close_sz = (28.0 * s).round() as u32;
+        hits.push((
+            mx + mw as i32 - pad - close_sz as i32,
+            my + (12.0 * s).round() as i32,
+            close_sz,
+            close_sz,
+            TodoModalHit::Cancel,
+        ));
+
+        // Row 1: Task Title
+        let y_title = my + (72.0 * s).round() as i32;
+        let title_h = (34.0 * s).round() as u32;
+        let title_rect = (mx + pad, y_title, inner_w, title_h);
+        hits.push((title_rect.0, title_rect.1, title_rect.2, title_rect.3, TodoModalHit::TitleField));
+
+        // Row 2: Deadline (left) + Importance (right)
+        let y_row2 = y_title + title_h as i32 + (28.0 * s).round() as i32;
+        let ctrl_h = (30.0 * s).round() as u32;
+        let dl_w = (122.0 * s).round() as u32;
+        let deadline_rect = (mx + pad, y_row2, dl_w, ctrl_h);
+        hits.push((deadline_rect.0, deadline_rect.1, deadline_rect.2, deadline_rect.3, TodoModalHit::DeadlineField));
+
+        let mut px = mx + pad + dl_w as i32 + (8.0 * s).round() as i32;
+        let presets: &[(i8, &str, f32)] = &[
+            (0, "Today", 52.0),
+            (1, "Tomorrow", 72.0),
+            (3, "+3d", 38.0),
+            (7, "+1w", 40.0),
+            (-1, "Clear", 48.0),
+        ];
+        for &(code, _, bw) in presets {
+            let pw = (bw * s).round() as u32;
+            hits.push((px, y_row2, pw, ctrl_h, TodoModalHit::DeadlinePreset(code)));
+            px += pw as i32 + (5.0 * s).round() as i32;
+        }
+
+        // Importance pills (right half if wide enough, else wrap to next line)
+        let wide = mw >= (820.0 * s).round() as u32;
+        let imp_y = if wide {
+            y_row2
+        } else {
+            y_row2 + ctrl_h as i32 + (24.0 * s).round() as i32
+        };
+        let imp_start_x = if wide {
+            (px + (18.0 * s).round() as i32).max(mx + pad + (inner_w as i32 / 2))
+        } else {
+            mx + pad
+        };
+        let imp_avail = (mx + mw as i32 - pad - imp_start_x).max(200) as u32;
+        let imp_gap = (6.0 * s).round() as i32;
+        let imp_w = ((imp_avail as i32 - imp_gap * 3) / 4).max(48) as u32;
+        for (i, &prio) in TodoPriority::ALL.iter().enumerate() {
+            let ix = imp_start_x + i as i32 * (imp_w as i32 + imp_gap);
+            hits.push((ix, imp_y, imp_w, ctrl_h, TodoModalHit::Priority(prio)));
+        }
+
+        // Row 3: Recurrence toggle + Cycle pills
+        let y_rec = imp_y + ctrl_h as i32 + (28.0 * s).round() as i32;
+        let tog_w = (48.0 * s).round() as u32;
+        hits.push((mx + pad, y_rec, tog_w, ctrl_h, TodoModalHit::RecurringToggle(false)));
+        hits.push((mx + pad + tog_w as i32 + (5.0 * s).round() as i32, y_rec, tog_w, ctrl_h, TodoModalHit::RecurringToggle(true)));
+
+        let recurring = self.today.todo_modal.as_ref().map(|m| m.recurring).unwrap_or(false);
+        let is_every_n = self
+            .today
+            .todo_modal
+            .as_ref()
+            .map(|m| matches!(m.recurrence, TodoRecurrence::EveryNDays(_)))
+            .unwrap_or(false);
+        let mut custom_days_rect = None;
+        let mut cy_bottom = y_rec + ctrl_h as i32;
+        if recurring {
+            let cycle_specs: &[(u8, &str, f32)] = &[
+                (0, "Daily", 50.0),
+                (1, "Weekly", 60.0),
+                (2, "Biweekly", 68.0),
+                (3, "Monthly", 64.0),
+                (4, "Quarterly", 72.0),
+                (5, "Half-Yearly", 82.0),
+                (6, "Yearly", 56.0),
+                (7, "Every N days", 90.0),
+            ];
+            let mut cx_cur = mx + pad + tog_w as i32 * 2 + (20.0 * s).round() as i32;
+            let mut cy_cur = y_rec;
+            let max_rx = mx + mw as i32 - pad;
+            for &(idx, _, bw) in cycle_specs {
+                let cw = (bw * s).round() as u32;
+                if cx_cur + cw as i32 > max_rx && cx_cur > mx + pad {
+                    cx_cur = mx + pad;
+                    cy_cur += ctrl_h as i32 + (6.0 * s).round() as i32;
+                }
+                hits.push((cx_cur, cy_cur, cw, ctrl_h, TodoModalHit::CyclePreset(idx)));
+                cx_cur += cw as i32 + (5.0 * s).round() as i32;
+            }
+            if is_every_n {
+                let dw = (54.0 * s).round() as u32;
+                if cx_cur + dw as i32 + (34.0 * s).round() as i32 > max_rx {
+                    cx_cur = mx + pad;
+                    cy_cur += ctrl_h as i32 + (6.0 * s).round() as i32;
+                }
+                let rect = (cx_cur, cy_cur, dw, ctrl_h);
+                custom_days_rect = Some(rect);
+                hits.push((rect.0, rect.1, rect.2, rect.3, TodoModalHit::CustomDaysField));
+            }
+            cy_bottom = cy_cur + ctrl_h as i32;
+        }
+
+        // Row 4: Task Note & Ending Note (fills all remaining vertical space above footer)
+        let foot_h = (54.0 * s).round() as i32;
+        let y_notes = cy_bottom + (28.0 * s).round() as i32;
+        let notes_avail_h = (my + mh as i32 - foot_h - y_notes - (10.0 * s).round() as i32).max((90.0 * s).round() as i32) as u32;
+
+        let (task_note_rect, ending_note_rect) = if mw >= (680.0 * s).round() as u32 {
+            let gap = (16.0 * s).round() as u32;
+            let left_w = ((inner_w.saturating_sub(gap) as f32) * 0.56).round() as u32;
+            let right_w = inner_w.saturating_sub(gap + left_w);
+            (
+                (mx + pad, y_notes, left_w, notes_avail_h),
+                (mx + pad + left_w as i32 + gap as i32, y_notes, right_w, notes_avail_h),
+            )
+        } else {
+            let gap = (26.0 * s).round() as u32;
+            let half_h = (notes_avail_h.saturating_sub(gap) / 2).max(48);
+            (
+                (mx + pad, y_notes, inner_w, half_h),
+                (mx + pad, y_notes + half_h as i32 + gap as i32, inner_w, notes_avail_h.saturating_sub(half_h + gap).max(48)),
+            )
+        };
+        hits.push((task_note_rect.0, task_note_rect.1, task_note_rect.2, task_note_rect.3, TodoModalHit::TaskNoteField));
+        hits.push((ending_note_rect.0, ending_note_rect.1, ending_note_rect.2, ending_note_rect.3, TodoModalHit::EndingNoteField));
+
+        // Footer buttons
+        let btn_h = (32.0 * s).round() as u32;
+        let btn_y = my + mh as i32 - (12.0 * s).round() as i32 - btn_h as i32;
+        let editing = self.today.todo_modal.as_ref().and_then(|m| m.editing_id).is_some();
+        if editing {
+            let done_w = (108.0 * s).round() as u32;
+            let del_w = (82.0 * s).round() as u32;
+            hits.push((mx + pad, btn_y, done_w, btn_h, TodoModalHit::ToggleDone));
+            hits.push((mx + pad + done_w as i32 + (8.0 * s).round() as i32, btn_y, del_w, btn_h, TodoModalHit::Delete));
+        }
+        let save_w = (116.0 * s).round() as u32;
+        let cancel_w = (88.0 * s).round() as u32;
+        let right_edge = mx + mw as i32 - pad;
+        hits.push((right_edge - save_w as i32, btn_y, save_w, btn_h, TodoModalHit::Save));
+        hits.push((right_edge - save_w as i32 - (8.0 * s).round() as i32 - cancel_w as i32, btn_y, cancel_w, btn_h, TodoModalHit::Cancel));
+
+        ((mx, my, mw, mh), hits, title_rect, deadline_rect, custom_days_rect, task_note_rect, ending_note_rect)
+    }
+
+    pub(super) fn draw_todo_modal(&self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sf: f64) {
+        let Some(ref tm) = self.today.todo_modal else {
+            return;
+        };
+        let theme = self.ui_theme();
+        let dark = super::theme::DashboardPalette::is_dark(self.reading_filter, self.ui_theme_mode);
+        let s = sf as f32;
+        let scrim_rgb = (theme.modal_scrim.0 << 16) | (theme.modal_scrim.1 << 8) | theme.modal_scrim.2;
+        fill_rounded_rect_alpha(buffer, buf_w, buf_h, 0, 0, buf_w, buf_h, 0.0, scrim_rgb, theme.modal_scrim.3);
+
+        let ((mx, my, mw, mh), hits, title_rect, deadline_rect, custom_days_rect, task_note_rect, ending_note_rect) =
+            self.layout_todo_modal(buf_w, buf_h, sf);
+        let rad = (12.0 * s).clamp(8.0, 16.0);
+        fill_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, rad, theme.surface_bg);
+        stroke_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, rad, theme.border_subtle);
+
+        let pad = (22.0 * s).round() as i32;
+        let hdr_sz = (16.5 * s).clamp(13.0, 24.0);
+        let lbl_sz = (11.0 * s).clamp(10.0, 18.0);
+        let body_sz = (12.5 * s).clamp(11.0, 20.0);
+        let small_sz = (10.5 * s).clamp(9.5, 16.0);
+        let field_style = TextStyle::ui(body_sz, false);
+        let mono_st = TextStyle { family: FontFamily::CodeMono, size_px: (12.0 * s).clamp(10.5, 18.0), bold: false, italic: false };
+
+        // Header
+        let heading = if tm.editing_id.is_some() { "Task Details" } else { "New Task" };
+        let hx_end = draw_text(buffer, buf_w, buf_h, mx + pad, my + (16.0 * s).round() as i32, heading, hdr_sz, theme.text_primary, true);
+        if tm.editing_id.is_some() {
+            let st_lbl = if tm.done { "Completed" } else { "Open" };
+            let st_bg = if tm.done {
+                if dark { 0x001B_3B2B } else { 0x00DC_FCE7 }
+            } else if dark {
+                0x001E_293B
+            } else {
+                0x00E0_F2FE
+            };
+            let st_fg = if tm.done {
+                if dark { 0x004A_DE80 } else { 0x0015_803D }
+            } else {
+                theme.accent
+            };
+            let st_w = (measure_text(st_lbl, small_sz, true) + 16.0 * s).round() as u32;
+            let st_h = (20.0 * s).round() as u32;
+            fill_rounded_rect(buffer, buf_w, buf_h, hx_end + (10.0 * s).round() as i32, my + (16.0 * s).round() as i32, st_w, st_h, 6.0 * s, st_bg);
+            draw_centered_label(buffer, buf_w, buf_h, hx_end + (10.0 * s).round() as i32, my + (16.0 * s).round() as i32, st_w, st_h, st_lbl, small_sz, st_fg, true);
+        }
+        let hint = "Tab: next field  •  Ctrl+Enter: save  •  Esc: close";
+        let hint_w = measure_text(hint, small_sz, false).round() as i32;
+        let hint_x = mx + mw as i32 - pad - (36.0 * s).round() as i32 - hint_w;
+        if hint_x > hx_end + (110.0 * s).round() as i32 {
+            draw_text(buffer, buf_w, buf_h, hint_x, my + (20.0 * s).round() as i32, hint, small_sz, theme.text_secondary, false);
+        }
+        let div_y = my + (48.0 * s).round() as i32;
+        fill_rounded_rect(buffer, buf_w, buf_h, mx + pad, div_y, mw.saturating_sub((pad * 2) as u32), 1, 0.0, theme.border_subtle);
+
+        // Field labels
+        draw_text(buffer, buf_w, buf_h, title_rect.0, title_rect.1 - (17.0 * s).round() as i32, "Task Title *", lbl_sz, theme.text_secondary, true);
+        draw_text(buffer, buf_w, buf_h, deadline_rect.0, deadline_rect.1 - (17.0 * s).round() as i32, "Deadline (YYYY-MM-DD)", lbl_sz, theme.text_secondary, true);
+        if let Some(&(ix, iy, _, _, _)) = hits.iter().find(|h| matches!(h.4, TodoModalHit::Priority(TodoPriority::Emergency))) {
+            draw_text(buffer, buf_w, buf_h, ix, iy - (17.0 * s).round() as i32, "Importance", lbl_sz, theme.text_secondary, true);
+        }
+        if let Some(&(rx, ry, _, _, _)) = hits.iter().find(|h| matches!(h.4, TodoModalHit::RecurringToggle(false))) {
+            draw_text(buffer, buf_w, buf_h, rx, ry - (17.0 * s).round() as i32, "Recurring & Cycle", lbl_sz, theme.text_secondary, true);
+        }
+        draw_text(buffer, buf_w, buf_h, task_note_rect.0, task_note_rect.1 - (17.0 * s).round() as i32, "Task Note", lbl_sz, theme.text_secondary, true);
+        draw_text(buffer, buf_w, buf_h, ending_note_rect.0, ending_note_rect.1 - (17.0 * s).round() as i32, "Ending Note (Wrap-up / Outcome)", lbl_sz, theme.text_secondary, true);
+
+        // Draw Title input
+        let title_focused = tm.focus == TodoModalField::Title;
+        fill_rounded_rect(buffer, buf_w, buf_h, title_rect.0, title_rect.1, title_rect.2, title_rect.3, 7.0 * s, theme.surface_elevated);
+        stroke_rounded_rect(buffer, buf_w, buf_h, title_rect.0, title_rect.1, title_rect.2, title_rect.3, 7.0 * s, if title_focused { theme.accent } else { theme.border_subtle });
+        draw_editable_singleline(
+            buffer, buf_w, buf_h,
+            title_rect.0, title_rect.1, title_rect.2, title_rect.3,
+            (10.0 * s).round() as i32, 10,
+            &tm.title, "Enter task title...",
+            title_focused, tm.cursor, tm.anchor,
+            field_style, theme.text_primary, theme.text_secondary, theme.accent,
+        );
+
+        // Draw Deadline input
+        let dl_focused = tm.focus == TodoModalField::Deadline;
+        fill_rounded_rect(buffer, buf_w, buf_h, deadline_rect.0, deadline_rect.1, deadline_rect.2, deadline_rect.3, 7.0 * s, theme.surface_elevated);
+        stroke_rounded_rect(buffer, buf_w, buf_h, deadline_rect.0, deadline_rect.1, deadline_rect.2, deadline_rect.3, 7.0 * s, if dl_focused { theme.accent } else { theme.border_subtle });
+        draw_editable_singleline(
+            buffer, buf_w, buf_h,
+            deadline_rect.0, deadline_rect.1, deadline_rect.2, deadline_rect.3,
+            (8.0 * s).round() as i32, 8,
+            &tm.deadline, "YYYY-MM-DD",
+            dl_focused, tm.cursor, tm.anchor,
+            mono_st, theme.text_primary, theme.text_secondary, theme.accent,
+        );
+
+        // Draw Custom Days input (when Every N days selected)
+        if let Some(dr) = custom_days_rect {
+            let cd_focused = tm.focus == TodoModalField::RecurrenceDays;
+            fill_rounded_rect(buffer, buf_w, buf_h, dr.0, dr.1, dr.2, dr.3, 6.0 * s, theme.surface_elevated);
+            stroke_rounded_rect(buffer, buf_w, buf_h, dr.0, dr.1, dr.2, dr.3, 6.0 * s, if cd_focused { theme.accent } else { theme.border_subtle });
+            draw_editable_singleline(
+                buffer, buf_w, buf_h,
+                dr.0, dr.1, dr.2, dr.3,
+                (8.0 * s).round() as i32, 6,
+                &tm.custom_days_text, "3",
+                cd_focused, tm.cursor, tm.anchor,
+                mono_st, theme.text_primary, theme.text_secondary, theme.accent,
+            );
+            draw_text_vcenter(buffer, buf_w, buf_h, dr.0 + dr.2 as i32 + (5.0 * s).round() as i32, dr.1, dr.3, mx + mw as i32 - pad, "days", small_sz, theme.text_secondary, false);
+        }
+
+        // Draw Task Note & Ending Note multiline editors
+        let note_lh = (body_sz * 1.45).round().max(16.0) as i32;
+        let tn_focused = tm.focus == TodoModalField::TaskNote;
+        fill_rounded_rect(buffer, buf_w, buf_h, task_note_rect.0, task_note_rect.1, task_note_rect.2, task_note_rect.3, 8.0 * s, theme.surface_elevated);
+        stroke_rounded_rect(buffer, buf_w, buf_h, task_note_rect.0, task_note_rect.1, task_note_rect.2, task_note_rect.3, 8.0 * s, if tn_focused { theme.accent } else { theme.border_subtle });
+        let tn_lines = draw_editable_multiline(
+            buffer, buf_w, buf_h,
+            task_note_rect.0, task_note_rect.1, task_note_rect.2, task_note_rect.3,
+            &tm.task_note, "Write detailed task notes, steps, links, or checklist...",
+            tn_focused, tm.cursor, tm.anchor, tm.task_note_scroll,
+            field_style, note_lh, theme.text_primary, theme.text_secondary, theme.accent, s,
+        );
+        draw_scrollbar(
+            buffer, buf_w, buf_h,
+            task_note_rect.0, task_note_rect.1 + 4, task_note_rect.2, task_note_rect.3.saturating_sub(8),
+            tm.task_note_scroll, (tn_lines as i32 * note_lh + (20.0 * s).round() as i32) as f32,
+            theme.surface_bg, theme.text_secondary,
+        );
+
+        let en_focused = tm.focus == TodoModalField::EndingNote;
+        fill_rounded_rect(buffer, buf_w, buf_h, ending_note_rect.0, ending_note_rect.1, ending_note_rect.2, ending_note_rect.3, 8.0 * s, theme.surface_elevated);
+        stroke_rounded_rect(buffer, buf_w, buf_h, ending_note_rect.0, ending_note_rect.1, ending_note_rect.2, ending_note_rect.3, 8.0 * s, if en_focused { theme.accent } else { theme.border_subtle });
+        let en_lines = draw_editable_multiline(
+            buffer, buf_w, buf_h,
+            ending_note_rect.0, ending_note_rect.1, ending_note_rect.2, ending_note_rect.3,
+            &tm.ending_note, "Closing remarks, outcome, or follow-up notes...",
+            en_focused, tm.cursor, tm.anchor, tm.ending_note_scroll,
+            field_style, note_lh, theme.text_primary, theme.text_secondary, theme.accent, s,
+        );
+        draw_scrollbar(
+            buffer, buf_w, buf_h,
+            ending_note_rect.0, ending_note_rect.1 + 4, ending_note_rect.2, ending_note_rect.3.saturating_sub(8),
+            tm.ending_note_scroll, (en_lines as i32 * note_lh + (20.0 * s).round() as i32) as f32,
+            theme.surface_bg, theme.text_secondary,
+        );
+
+        // Draw all buttons / pills
+        let (y_now, m_now, d_now, _, _) = local_now_civil();
+        let today = format_ymd(y_now, m_now, d_now);
+        for &(rx, ry, rw, rh, hit) in &hits {
+            match hit {
+                TodoModalHit::TitleField
+                | TodoModalHit::DeadlineField
+                | TodoModalHit::CustomDaysField
+                | TodoModalHit::TaskNoteField
+                | TodoModalHit::EndingNoteField => {}
+                TodoModalHit::DeadlinePreset(code) => {
+                    let lbl = match code {
+                        0 => "Today",
+                        1 => "Tomorrow",
+                        3 => "+3d",
+                        7 => "+1w",
+                        _ => "Clear",
+                    };
+                    let active = match code {
+                        -1 => tm.deadline.is_empty(),
+                        n => add_days_ymd(&today, i64::from(n)).as_deref() == Some(tm.deadline.as_str()),
+                    };
+                    let bg = if active { theme.accent } else { theme.surface_elevated };
+                    let fg = if active { theme.text_on_accent } else { theme.text_primary };
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0 * s, bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0 * s, if active { theme.accent } else { theme.border_subtle });
+                    draw_centered_label(buffer, buf_w, buf_h, rx, ry, rw, rh, lbl, small_sz, fg, active);
+                }
+                TodoModalHit::Priority(prio) => {
+                    let active = tm.priority == prio;
+                    let (bg, fg, bd) = match (prio, active, dark) {
+                        (TodoPriority::Emergency, true, _) => (0x00DC_2626, 0x00FF_FFFF, 0x00DC_2626),
+                        (TodoPriority::Emergency, false, true) => (0x003B_1818, 0x00FC_A5A5, 0x007F_1D1D),
+                        (TodoPriority::Emergency, false, false) => (0x00FE_F2F2, 0x00B9_1C1C, 0x00FE_CACA),
+                        (TodoPriority::High, true, _) => (0x00D9_7706, 0x00FF_FFFF, 0x00D9_7706),
+                        (TodoPriority::High, false, true) => (0x003B_2A16, 0x00FB_BF24, 0x006B_481E),
+                        (TodoPriority::High, false, false) => (0x00FF_FBEB, 0x00B4_5309, 0x00FD_E68A),
+                        (TodoPriority::Medium, true, _) => (0x0025_63EB, 0x00FF_FFFF, 0x0025_63EB),
+                        (TodoPriority::Medium, false, true) => (0x001E_293B, 0x0093_C5FD, 0x0037_465C),
+                        (TodoPriority::Medium, false, false) => (0x00EF_F6FF, 0x001D_4ED8, 0x00BF_DBFE),
+                        (TodoPriority::Low, true, _) => (0x0047_5569, 0x00FF_FFFF, 0x0047_5569),
+                        (TodoPriority::Low, false, _) => (theme.surface_elevated, theme.text_secondary, theme.border_subtle),
+                    };
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0 * s, bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0 * s, bd);
+                    let lbl = format!("{} · {}", prio.short_letter(), prio.label());
+                    let short = if measure_text(&lbl, small_sz, true) + 8.0 * s <= rw as f32 {
+                        lbl
+                    } else {
+                        prio.short_letter().to_string()
+                    };
+                    draw_centered_label(buffer, buf_w, buf_h, rx, ry, rw, rh, &short, small_sz, fg, true);
+                }
+                TodoModalHit::RecurringToggle(val) => {
+                    let active = tm.recurring == val;
+                    let bg = if active { theme.accent } else { theme.surface_elevated };
+                    let fg = if active { theme.text_on_accent } else { theme.text_primary };
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0 * s, bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0 * s, if active { theme.accent } else { theme.border_subtle });
+                    draw_centered_label(buffer, buf_w, buf_h, rx, ry, rw, rh, if val { "Yes" } else { "No" }, small_sz, fg, active);
+                }
+                TodoModalHit::CyclePreset(idx) => {
+                    let (lbl, active) = match idx {
+                        0 => ("Daily", matches!(tm.recurrence, TodoRecurrence::Daily)),
+                        1 => ("Weekly", matches!(tm.recurrence, TodoRecurrence::Weekly)),
+                        2 => ("Biweekly", matches!(tm.recurrence, TodoRecurrence::Biweekly)),
+                        3 => ("Monthly", matches!(tm.recurrence, TodoRecurrence::Monthly)),
+                        4 => ("Quarterly", matches!(tm.recurrence, TodoRecurrence::Quarterly)),
+                        5 => ("Half-Yearly", matches!(tm.recurrence, TodoRecurrence::HalfYearly)),
+                        6 => ("Yearly", matches!(tm.recurrence, TodoRecurrence::Yearly)),
+                        _ => ("Every N days", matches!(tm.recurrence, TodoRecurrence::EveryNDays(_))),
+                    };
+                    let bg = if active { theme.accent } else { theme.surface_elevated };
+                    let fg = if active { theme.text_on_accent } else { theme.text_primary };
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0 * s, bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0 * s, if active { theme.accent } else { theme.border_subtle });
+                    draw_centered_label(buffer, buf_w, buf_h, rx, ry, rw, rh, lbl, small_sz, fg, active);
+                }
+                TodoModalHit::ToggleDone => {
+                    let lbl = if tm.done { "Reopen Task" } else { "Mark Done" };
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 7.0 * s, theme.surface_elevated);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 7.0 * s, theme.border_subtle);
+                    draw_centered_label(buffer, buf_w, buf_h, rx, ry, rw, rh, lbl, lbl_sz, theme.text_primary, true);
+                }
+                TodoModalHit::Delete => {
+                    let bg = if dark { 0x003B_1818 } else { 0x00FE_F2F2 };
+                    let fg = if dark { 0x00FC_A5A5 } else { 0x00DC_2626 };
+                    let bd = if dark { 0x007F_1D1D } else { 0x00FE_CACA };
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 7.0 * s, bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 7.0 * s, bd);
+                    draw_centered_label(buffer, buf_w, buf_h, rx, ry, rw, rh, "Delete", lbl_sz, fg, true);
+                }
+                TodoModalHit::Cancel => {
+                    if rw <= (34.0 * s).round() as u32 {
+                        fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0 * s, theme.surface_elevated);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0 * s, theme.border_subtle);
+                        draw_centered_label(buffer, buf_w, buf_h, rx, ry, rw, rh, "×", (15.0 * s).max(12.0), theme.text_secondary, true);
+                    } else {
+                        fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 7.0 * s, theme.surface_elevated);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 7.0 * s, theme.border_subtle);
+                        draw_centered_label(buffer, buf_w, buf_h, rx, ry, rw, rh, "Cancel", lbl_sz, theme.text_primary, false);
+                    }
+                }
+                TodoModalHit::Save => {
+                    let lbl = if tm.editing_id.is_some() { "Update Task" } else { "Save Task" };
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 7.0 * s, theme.accent);
+                    draw_centered_label(buffer, buf_w, buf_h, rx, ry, rw, rh, lbl, lbl_sz, theme.text_on_accent, true);
+                }
+            }
+        }
+
+        // Validation error message in footer center
+        if let Some(ref err) = tm.error {
+            let err_x = mx + pad + if tm.editing_id.is_some() { (204.0 * s).round() as i32 } else { 0 };
+            let err_y = my + mh as i32 - (36.0 * s).round() as i32;
+            let err_max_x = mx + mw as i32 - pad - (220.0 * s).round() as i32;
+            if err_max_x > err_x + 40 {
+                draw_text_clipped(buffer, buf_w, buf_h, err_x, err_y, err_max_x, err, lbl_sz, 0x00EF_4444, true);
+            }
+        }
+    }
+
+    pub(super) fn handle_todo_modal_wheel(
+        &mut self,
+        mx: f64,
+        my: f64,
+        dy: f32,
+        buf_w: u32,
+        buf_h: u32,
+        sf: f64,
+    ) -> bool {
+        if self.today.todo_modal.is_none() {
+            return false;
+        }
+        let (_, _, _, _, _, tn_rect, en_rect) = self.layout_todo_modal(buf_w, buf_h, sf);
+        let step = -dy * 34.0;
+        if let Some(ref mut tm) = self.today.todo_modal {
+            if pt_in(mx, my, tn_rect.0, tn_rect.1, tn_rect.2, tn_rect.3) {
+                tm.task_note_scroll = (tm.task_note_scroll + step).max(0.0);
+                self.request_redraw();
+            } else if pt_in(mx, my, en_rect.0, en_rect.1, en_rect.2, en_rect.3) {
+                tm.ending_note_scroll = (tm.ending_note_scroll + step).max(0.0);
+                self.request_redraw();
+            }
+        }
+        true
+    }
+
+    pub(super) fn handle_todo_modal_click_at(
+        &mut self,
+        mx: f64,
+        my: f64,
+        buf_w: u32,
+        buf_h: u32,
+        sf: f64,
+    ) {
+        if self.today.todo_modal.is_none() {
+            return;
+        }
+        let s = sf as f32;
+        let body_sz = (12.5 * s).clamp(11.0, 20.0);
+        let field_style = TextStyle::ui(body_sz, false);
+        let mono_st = TextStyle { family: FontFamily::CodeMono, size_px: (12.0 * s).clamp(10.5, 18.0), bold: false, italic: false };
+        let note_lh = (body_sz * 1.45).round().max(16.0) as i32;
+
+        let ((card_x, card_y, card_w, card_h), hits, title_rect, deadline_rect, custom_days_rect, tn_rect, en_rect) =
+            self.layout_todo_modal(buf_w, buf_h, sf);
+
+        let mut matched = None;
+        for &(rx, ry, rw, rh, hit) in &hits {
+            if pt_in(mx, my, rx, ry, rw, rh) {
+                matched = Some(hit);
+                break;
+            }
+        }
+        if matched.is_none() && !pt_in(mx, my, card_x, card_y, card_w, card_h) {
+            self.today.todo_modal = None;
+            self.request_redraw();
+            return;
+        }
+        let Some(hit) = matched else {
+            return;
+        };
+
+        let (y_now, m_now, d_now, _, _) = local_now_civil();
+        let today = format_ymd(y_now, m_now, d_now);
+
+        match hit {
+            TodoModalHit::TitleField => {
+                if let Some(ref mut tm) = self.today.todo_modal {
+                    let cur = if tm.focus == TodoModalField::Title { tm.cursor } else { tm.title.chars().count() };
+                    tm.focus = TodoModalField::Title;
+                    tm.cursor = hit_test_singleline_cursor(mx, title_rect.0, title_rect.2, (10.0 * s).round() as i32, 10, &tm.title, cur, field_style);
+                    tm.anchor = None;
+                    tm.error = None;
+                }
+            }
+            TodoModalHit::DeadlineField => {
+                if let Some(ref mut tm) = self.today.todo_modal {
+                    let cur = if tm.focus == TodoModalField::Deadline { tm.cursor } else { tm.deadline.chars().count() };
+                    tm.focus = TodoModalField::Deadline;
+                    tm.cursor = hit_test_singleline_cursor(mx, deadline_rect.0, deadline_rect.2, (8.0 * s).round() as i32, 8, &tm.deadline, cur, mono_st);
+                    tm.anchor = None;
+                    tm.error = None;
+                }
+            }
+            TodoModalHit::CustomDaysField => {
+                if let (Some(tm), Some(dr)) = (&mut self.today.todo_modal, custom_days_rect) {
+                    let cur = if tm.focus == TodoModalField::RecurrenceDays { tm.cursor } else { tm.custom_days_text.chars().count() };
+                    tm.focus = TodoModalField::RecurrenceDays;
+                    tm.cursor = hit_test_singleline_cursor(mx, dr.0, dr.2, (8.0 * s).round() as i32, 6, &tm.custom_days_text, cur, mono_st);
+                    tm.anchor = None;
+                    tm.error = None;
+                }
+            }
+            TodoModalHit::TaskNoteField => {
+                if let Some(ref mut tm) = self.today.todo_modal {
+                    tm.focus = TodoModalField::TaskNote;
+                    tm.cursor = hit_test_multiline_cursor(mx, my, tn_rect.0, tn_rect.1, tn_rect.2, &tm.task_note, tm.task_note_scroll, field_style, note_lh, s);
+                    tm.anchor = None;
+                }
+            }
+            TodoModalHit::EndingNoteField => {
+                if let Some(ref mut tm) = self.today.todo_modal {
+                    tm.focus = TodoModalField::EndingNote;
+                    tm.cursor = hit_test_multiline_cursor(mx, my, en_rect.0, en_rect.1, en_rect.2, &tm.ending_note, tm.ending_note_scroll, field_style, note_lh, s);
+                    tm.anchor = None;
+                }
+            }
+            TodoModalHit::DeadlinePreset(code) => {
+                if let Some(ref mut tm) = self.today.todo_modal {
+                    tm.deadline = if code < 0 {
+                        String::new()
+                    } else {
+                        add_days_ymd(&today, i64::from(code)).unwrap_or_else(|| today.clone())
+                    };
+                    if tm.focus == TodoModalField::Deadline {
+                        tm.cursor = tm.deadline.chars().count();
+                        tm.anchor = None;
+                    }
+                    tm.error = None;
+                }
+            }
+            TodoModalHit::Priority(prio) => {
+                if let Some(ref mut tm) = self.today.todo_modal {
+                    tm.priority = prio;
+                }
+            }
+            TodoModalHit::RecurringToggle(val) => {
+                if let Some(ref mut tm) = self.today.todo_modal {
+                    tm.recurring = val;
+                    if !val && tm.focus == TodoModalField::RecurrenceDays {
+                        tm.focus = TodoModalField::Title;
+                        tm.cursor = tm.title.chars().count();
+                        tm.anchor = None;
+                    }
+                }
+            }
+            TodoModalHit::CyclePreset(idx) => {
+                if let Some(ref mut tm) = self.today.todo_modal {
+                    tm.recurring = true;
+                    tm.recurrence = match idx {
+                        0 => TodoRecurrence::Daily,
+                        1 => TodoRecurrence::Weekly,
+                        2 => TodoRecurrence::Biweekly,
+                        3 => TodoRecurrence::Monthly,
+                        4 => TodoRecurrence::Quarterly,
+                        5 => TodoRecurrence::HalfYearly,
+                        6 => TodoRecurrence::Yearly,
+                        _ => {
+                            let n = tm.custom_days_text.trim().parse::<u16>().unwrap_or(3).clamp(1, 3650);
+                            TodoRecurrence::EveryNDays(n)
+                        }
+                    };
+                    if idx == 7 {
+                        tm.focus = TodoModalField::RecurrenceDays;
+                        tm.cursor = tm.custom_days_text.chars().count();
+                        tm.anchor = None;
+                    }
+                }
+            }
+            TodoModalHit::ToggleDone => {
+                if let Some(ref mut tm) = self.today.todo_modal {
+                    tm.done = !tm.done;
+                }
+            }
+            TodoModalHit::Delete => {
+                if let Some(id) = self.today.todo_modal.as_ref().and_then(|m| m.editing_id) {
+                    self.vault.data.todos.retain(|t| t.id != id);
+                    self.save_vault();
+                }
+                self.today.todo_modal = None;
+            }
+            TodoModalHit::Cancel => {
+                self.today.todo_modal = None;
+            }
+            TodoModalHit::Save => {
+                self.save_todo_modal();
+            }
+        }
+        self.request_redraw();
+    }
+
+    pub(super) fn save_todo_modal(&mut self) {
+        let Some(mut tm) = self.today.todo_modal.clone() else {
+            return;
+        };
+        let title = tm.title.trim().to_string();
+        if title.is_empty() {
+            if let Some(ref mut m) = self.today.todo_modal {
+                m.error = Some("Please enter a task title.".to_string());
+                m.focus = TodoModalField::Title;
+                m.cursor = m.title.chars().count();
+                m.anchor = None;
+            }
+            self.request_redraw();
+            return;
+        }
+        let deadline = tm.deadline.trim().to_string();
+        if !deadline.is_empty() && parse_ymd_strict(&deadline).is_none() {
+            if let Some(ref mut m) = self.today.todo_modal {
+                m.error = Some("Invalid deadline — use YYYY-MM-DD or clear it.".to_string());
+                m.focus = TodoModalField::Deadline;
+                m.cursor = m.deadline.chars().count();
+                m.anchor = None;
+            }
+            self.request_redraw();
+            return;
+        }
+        let recurrence = if !tm.recurring {
+            TodoRecurrence::None
+        } else if matches!(tm.recurrence, TodoRecurrence::EveryNDays(_)) {
+            let Ok(n) = tm.custom_days_text.trim().parse::<u16>() else {
+                if let Some(ref mut m) = self.today.todo_modal {
+                    m.error = Some("Enter a valid number of days (1–3650).".to_string());
+                    m.focus = TodoModalField::RecurrenceDays;
+                    m.cursor = m.custom_days_text.chars().count();
+                    m.anchor = None;
+                }
+                self.request_redraw();
+                return;
+            };
+            if n == 0 || n > 3650 {
+                if let Some(ref mut m) = self.today.todo_modal {
+                    m.error = Some("Custom recurrence days must be between 1 and 3650.".to_string());
+                    m.focus = TodoModalField::RecurrenceDays;
+                }
+                self.request_redraw();
+                return;
+            }
+            TodoRecurrence::EveryNDays(n)
+        } else {
+            tm.recurrence
+        };
+
+        let (y, m, d, hr, mn) = local_now_civil();
+        let today = format_ymd(y, m, d);
+        let now_hm = format!("{hr:02}:{mn:02}");
+        tm.task_note = tm.task_note.trim_end().to_string();
+        tm.ending_note = tm.ending_note.trim_end().to_string();
+
+        if let Some(edit_id) = tm.editing_id {
+            let mut spawn_next: Option<TodoItem> = None;
+            if let Some(existing) = self.vault.data.todos.iter_mut().find(|t| t.id == edit_id) {
+                let became_done = !existing.done && tm.done;
+                existing.text = title;
+                existing.deadline = deadline;
+                existing.priority = tm.priority;
+                existing.task_note = tm.task_note;
+                existing.ending_note = tm.ending_note;
+                existing.done = tm.done;
+                if became_done {
+                    existing.tag = now_hm;
+                    existing.date = today.clone();
+                    if recurrence.is_recurring() {
+                        let next_dl = recurrence.next_deadline(&existing.deadline, &today);
+                        spawn_next = Some(TodoItem {
+                            id: 0,
+                            text: existing.text.clone(),
+                            done: false,
+                            date: today.clone(),
+                            tag: String::new(),
+                            priority: existing.priority,
+                            deadline: next_dl,
+                            recurrence,
+                            task_note: existing.task_note.clone(),
+                            ending_note: String::new(),
+                        });
+                        existing.recurrence = TodoRecurrence::None;
+                    } else {
+                        existing.recurrence = TodoRecurrence::None;
+                    }
+                } else {
+                    existing.recurrence = recurrence;
+                }
+            }
+            if let Some(mut next_item) = spawn_next {
+                next_item.id = self.vault.data.todos.iter().map(|t| t.id).max().unwrap_or(0) + 1;
+                self.vault.data.todos.insert(0, next_item);
+            }
+        } else {
+            let id = self.vault.data.todos.iter().map(|t| t.id).max().unwrap_or(0) + 1;
+            self.vault.data.todos.insert(
+                0,
+                TodoItem {
+                    id,
+                    text: title,
+                    done: tm.done,
+                    date: today,
+                    tag: if tm.done { now_hm } else { String::new() },
+                    priority: tm.priority,
+                    deadline,
+                    recurrence,
+                    task_note: tm.task_note,
+                    ending_note: tm.ending_note,
+                },
+            );
+        }
+
+        self.today.todo_modal = None;
+        self.save_vault();
+        self.request_redraw();
+    }
+
+    pub(super) fn handle_todo_modal_key(&mut self, event: &winit::event::KeyEvent) -> bool {
+        use winit::keyboard::{Key, NamedKey};
+        if self.today.todo_modal.is_none() {
+            return false;
+        }
+        if event.state != winit::event::ElementState::Pressed {
+            return true;
+        }
+        let cmd = self.cmd_or_ctrl_pressed || self.ctrl_pressed;
+        let shift = self.shift_pressed;
+
+        let c2b = |s: &str, ci: usize| -> usize {
+            s.char_indices().nth(ci).map(|(b, _)| b).unwrap_or(s.len())
+        };
+        let sel_range = |cur: usize, anc: Option<usize>, len: usize| -> Option<(usize, usize)> {
+            let a = anc?.min(len);
+            let c = cur.min(len);
+            if a == c { None } else { Some((a.min(c), a.max(c))) }
+        };
+
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => {
+                self.today.todo_modal = None;
+                self.request_redraw();
+                return true;
+            }
+            Key::Named(NamedKey::Enter) if cmd => {
+                self.save_todo_modal();
+                return true;
+            }
+            Key::Named(NamedKey::Tab) => {
+                if let Some(ref mut tm) = self.today.todo_modal {
+                    let has_days = tm.recurring && matches!(tm.recurrence, TodoRecurrence::EveryNDays(_));
+                    tm.focus = match (tm.focus, shift) {
+                        (TodoModalField::Title, false) => TodoModalField::Deadline,
+                        (TodoModalField::Deadline, false) => if has_days { TodoModalField::RecurrenceDays } else { TodoModalField::TaskNote },
+                        (TodoModalField::RecurrenceDays, false) => TodoModalField::TaskNote,
+                        (TodoModalField::TaskNote, false) => TodoModalField::EndingNote,
+                        (TodoModalField::EndingNote, false) => TodoModalField::Title,
+                        (TodoModalField::Title, true) => TodoModalField::EndingNote,
+                        (TodoModalField::EndingNote, true) => TodoModalField::TaskNote,
+                        (TodoModalField::TaskNote, true) => if has_days { TodoModalField::RecurrenceDays } else { TodoModalField::Deadline },
+                        (TodoModalField::RecurrenceDays, true) => TodoModalField::Deadline,
+                        (TodoModalField::Deadline, true) => TodoModalField::Title,
+                    };
+                    let new_len = match tm.focus {
+                        TodoModalField::Title => tm.title.chars().count(),
+                        TodoModalField::Deadline => tm.deadline.chars().count(),
+                        TodoModalField::RecurrenceDays => tm.custom_days_text.chars().count(),
+                        TodoModalField::TaskNote => tm.task_note.chars().count(),
+                        TodoModalField::EndingNote => tm.ending_note.chars().count(),
+                    };
+                    tm.cursor = new_len;
+                    tm.anchor = None;
+                }
+                self.request_redraw();
+                return true;
+            }
+            Key::Named(NamedKey::Enter) => {
+                let focus = self.today.todo_modal.as_ref().map(|m| m.focus).unwrap_or(TodoModalField::Title);
+                if matches!(focus, TodoModalField::TaskNote | TodoModalField::EndingNote) {
+                    if let Some(ref mut tm) = self.today.todo_modal {
+                        let buf = if focus == TodoModalField::TaskNote { &mut tm.task_note } else { &mut tm.ending_note };
+                        let len = buf.chars().count();
+                        if let Some((a, b)) = sel_range(tm.cursor, tm.anchor, len) {
+                            let ba = c2b(buf, a);
+                            let bb = c2b(buf, b);
+                            buf.replace_range(ba..bb, "");
+                            tm.cursor = a;
+                            tm.anchor = None;
+                        }
+                        let pos = c2b(buf, tm.cursor.min(buf.chars().count()));
+                        buf.insert(pos, '\n');
+                        tm.cursor += 1;
+                    }
+                    self.request_redraw();
+                } else {
+                    self.save_todo_modal();
+                }
+                return true;
+            }
+            Key::Named(NamedKey::ArrowLeft) => {
+                if let Some(ref mut tm) = self.today.todo_modal {
+                    let len = match tm.focus {
+                        TodoModalField::Title => tm.title.chars().count(),
+                        TodoModalField::Deadline => tm.deadline.chars().count(),
+                        TodoModalField::RecurrenceDays => tm.custom_days_text.chars().count(),
+                        TodoModalField::TaskNote => tm.task_note.chars().count(),
+                        TodoModalField::EndingNote => tm.ending_note.chars().count(),
+                    };
+                    let cur = tm.cursor.min(len);
+                    if shift {
+                        if tm.anchor.is_none() { tm.anchor = Some(cur); }
+                        tm.cursor = cur.saturating_sub(1);
+                    } else if let Some((a, _)) = sel_range(cur, tm.anchor, len) {
+                        tm.cursor = a;
+                        tm.anchor = None;
+                    } else {
+                        tm.cursor = cur.saturating_sub(1);
+                        tm.anchor = None;
+                    }
+                }
+                self.request_redraw();
+                return true;
+            }
+            Key::Named(NamedKey::ArrowRight) => {
+                if let Some(ref mut tm) = self.today.todo_modal {
+                    let len = match tm.focus {
+                        TodoModalField::Title => tm.title.chars().count(),
+                        TodoModalField::Deadline => tm.deadline.chars().count(),
+                        TodoModalField::RecurrenceDays => tm.custom_days_text.chars().count(),
+                        TodoModalField::TaskNote => tm.task_note.chars().count(),
+                        TodoModalField::EndingNote => tm.ending_note.chars().count(),
+                    };
+                    let cur = tm.cursor.min(len);
+                    if shift {
+                        if tm.anchor.is_none() { tm.anchor = Some(cur); }
+                        tm.cursor = (cur + 1).min(len);
+                    } else if let Some((_, b)) = sel_range(cur, tm.anchor, len) {
+                        tm.cursor = b;
+                        tm.anchor = None;
+                    } else {
+                        tm.cursor = (cur + 1).min(len);
+                        tm.anchor = None;
+                    }
+                }
+                self.request_redraw();
+                return true;
+            }
+            Key::Named(NamedKey::ArrowUp) | Key::Named(NamedKey::ArrowDown) => {
+                let delta = if matches!(event.logical_key, Key::Named(NamedKey::ArrowUp)) { -1 } else { 1 };
+                let (win_w, win_h, sf) = self.window.as_ref().map(|w| {
+                    let sz = w.inner_size();
+                    (sz.width.max(1), sz.height.max(1), self.effective_scale_factor(w.scale_factor()))
+                }).unwrap_or((1280, 720, 1.0));
+                let s = sf as f32;
+                let body_sz = (12.5 * s).clamp(11.0, 20.0);
+                let field_style = TextStyle::ui(body_sz, false);
+                let (_, _, _, _, _, tn_rect, en_rect) = self.layout_todo_modal(win_w, win_h, sf);
+                if let Some(ref mut tm) = self.today.todo_modal {
+                    let (txt_opt, box_w) = match tm.focus {
+                        TodoModalField::TaskNote => (Some(tm.task_note.as_str()), tn_rect.2),
+                        TodoModalField::EndingNote => (Some(tm.ending_note.as_str()), en_rect.2),
+                        _ => (None, 0),
+                    };
+                    if let Some(txt) = txt_opt {
+                        let inner_w = (box_w as f32 - 28.0 * s).max(60.0);
+                        let cur = tm.cursor.min(txt.chars().count());
+                        if shift && tm.anchor.is_none() { tm.anchor = Some(cur); }
+                        if !shift { tm.anchor = None; }
+                        tm.cursor = move_cursor_vertical(txt, cur, delta, inner_w, field_style);
+                    }
+                }
+                self.request_redraw();
+                return true;
+            }
+            Key::Named(NamedKey::Home) | Key::Named(NamedKey::End) => {
+                let to_end = matches!(event.logical_key, Key::Named(NamedKey::End));
+                if let Some(ref mut tm) = self.today.todo_modal {
+                    let len = match tm.focus {
+                        TodoModalField::Title => tm.title.chars().count(),
+                        TodoModalField::Deadline => tm.deadline.chars().count(),
+                        TodoModalField::RecurrenceDays => tm.custom_days_text.chars().count(),
+                        TodoModalField::TaskNote => tm.task_note.chars().count(),
+                        TodoModalField::EndingNote => tm.ending_note.chars().count(),
+                    };
+                    if shift && tm.anchor.is_none() { tm.anchor = Some(tm.cursor.min(len)); }
+                    if !shift { tm.anchor = None; }
+                    tm.cursor = if to_end { len } else { 0 };
+                }
+                self.request_redraw();
+                return true;
+            }
+            Key::Named(NamedKey::Backspace) | Key::Named(NamedKey::Delete) => {
+                let is_del = matches!(event.logical_key, Key::Named(NamedKey::Delete));
+                if let Some(ref mut tm) = self.today.todo_modal {
+                    let buf = match tm.focus {
+                        TodoModalField::Title => &mut tm.title,
+                        TodoModalField::Deadline => &mut tm.deadline,
+                        TodoModalField::RecurrenceDays => &mut tm.custom_days_text,
+                        TodoModalField::TaskNote => &mut tm.task_note,
+                        TodoModalField::EndingNote => &mut tm.ending_note,
+                    };
+                    let len = buf.chars().count();
+                    let cur = tm.cursor.min(len);
+                    if let Some((a, b)) = sel_range(cur, tm.anchor, len) {
+                        let ba = c2b(buf, a);
+                        let bb = c2b(buf, b);
+                        buf.replace_range(ba..bb, "");
+                        tm.cursor = a;
+                        tm.anchor = None;
+                    } else if is_del && cur < len {
+                        let ba = c2b(buf, cur);
+                        let bb = c2b(buf, cur + 1);
+                        buf.replace_range(ba..bb, "");
+                    } else if !is_del && cur > 0 {
+                        let ba = c2b(buf, cur - 1);
+                        let bb = c2b(buf, cur);
+                        buf.replace_range(ba..bb, "");
+                        tm.cursor = cur - 1;
+                    }
+                    tm.error = None;
+                }
+                self.request_redraw();
+                return true;
+            }
+            Key::Character(ch) if cmd => {
+                let low = ch.to_ascii_lowercase();
+                if low == "a" {
+                    if let Some(ref mut tm) = self.today.todo_modal {
+                        let len = match tm.focus {
+                            TodoModalField::Title => tm.title.chars().count(),
+                            TodoModalField::Deadline => tm.deadline.chars().count(),
+                            TodoModalField::RecurrenceDays => tm.custom_days_text.chars().count(),
+                            TodoModalField::TaskNote => tm.task_note.chars().count(),
+                            TodoModalField::EndingNote => tm.ending_note.chars().count(),
+                        };
+                        tm.anchor = Some(0);
+                        tm.cursor = len;
+                    }
+                    self.request_redraw();
+                } else if low == "c" || low == "x" {
+                    let cut = low == "x";
+                    if let Some(ref mut tm) = self.today.todo_modal {
+                        let buf = match tm.focus {
+                            TodoModalField::Title => &mut tm.title,
+                            TodoModalField::Deadline => &mut tm.deadline,
+                            TodoModalField::RecurrenceDays => &mut tm.custom_days_text,
+                            TodoModalField::TaskNote => &mut tm.task_note,
+                            TodoModalField::EndingNote => &mut tm.ending_note,
+                        };
+                        let len = buf.chars().count();
+                        if let Some((a, b)) = sel_range(tm.cursor, tm.anchor, len) {
+                            let ba = c2b(buf, a);
+                            let bb = c2b(buf, b);
+                            let slice = buf[ba..bb].to_string();
+                            let _ = Self::copy_text_to_os_clipboard(&slice);
+                            if cut {
+                                buf.replace_range(ba..bb, "");
+                                tm.cursor = a;
+                                tm.anchor = None;
+                            }
+                        }
+                    }
+                    self.request_redraw();
+                } else if low == "v" {
+                    if let Ok(raw) = Self::read_text_from_os_clipboard() {
+                        if let Some(ref mut tm) = self.today.todo_modal {
+                            let multiline = matches!(tm.focus, TodoModalField::TaskNote | TodoModalField::EndingNote);
+                            let filtered: String = match tm.focus {
+                                TodoModalField::Deadline => raw.chars().filter(|c| c.is_ascii_digit() || *c == '-').take(10).collect(),
+                                TodoModalField::RecurrenceDays => raw.chars().filter(|c| c.is_ascii_digit()).take(4).collect(),
+                                _ => raw.replace("\r\n", "\n").chars().filter(|c| if multiline { !c.is_control() || *c == '\n' } else { !c.is_control() }).collect(),
+                            };
+                            let buf = match tm.focus {
+                                TodoModalField::Title => &mut tm.title,
+                                TodoModalField::Deadline => &mut tm.deadline,
+                                TodoModalField::RecurrenceDays => &mut tm.custom_days_text,
+                                TodoModalField::TaskNote => &mut tm.task_note,
+                                TodoModalField::EndingNote => &mut tm.ending_note,
+                            };
+                            let len = buf.chars().count();
+                            if let Some((a, b)) = sel_range(tm.cursor, tm.anchor, len) {
+                                let ba = c2b(buf, a);
+                                let bb = c2b(buf, b);
+                                buf.replace_range(ba..bb, "");
+                                tm.cursor = a;
+                                tm.anchor = None;
+                            }
+                            let pos = c2b(buf, tm.cursor.min(buf.chars().count()));
+                            buf.insert_str(pos, &filtered);
+                            tm.cursor += filtered.chars().count();
+                            tm.error = None;
+                        }
+                        self.request_redraw();
+                    }
+                }
+                return true;
+            }
+            _ => {}
+        }
+
+        // Regular character input
+        if !cmd {
+            if let Some(txt) = &event.text {
+                if let Some(ref mut tm) = self.today.todo_modal {
+                    let clean: String = match tm.focus {
+                        TodoModalField::Deadline => txt.chars().filter(|c| c.is_ascii_digit() || *c == '-').collect(),
+                        TodoModalField::RecurrenceDays => txt.chars().filter(|c| c.is_ascii_digit()).collect(),
+                        _ => txt.chars().filter(|c| !c.is_control()).collect(),
+                    };
+                    if !clean.is_empty() {
+                        let max_len = match tm.focus {
+                            TodoModalField::Title => 180,
+                            TodoModalField::Deadline => 10,
+                            TodoModalField::RecurrenceDays => 4,
+                            TodoModalField::TaskNote | TodoModalField::EndingNote => 16_000,
+                        };
+                        let buf = match tm.focus {
+                            TodoModalField::Title => &mut tm.title,
+                            TodoModalField::Deadline => &mut tm.deadline,
+                            TodoModalField::RecurrenceDays => &mut tm.custom_days_text,
+                            TodoModalField::TaskNote => &mut tm.task_note,
+                            TodoModalField::EndingNote => &mut tm.ending_note,
+                        };
+                        let len = buf.chars().count();
+                        if let Some((a, b)) = sel_range(tm.cursor, tm.anchor, len) {
+                            let ba = c2b(buf, a);
+                            let bb = c2b(buf, b);
+                            buf.replace_range(ba..bb, "");
+                            tm.cursor = a;
+                            tm.anchor = None;
+                        }
+                        if buf.chars().count() + clean.chars().count() <= max_len {
+                            let pos = c2b(buf, tm.cursor.min(buf.chars().count()));
+                            buf.insert_str(pos, &clean);
+                            tm.cursor += clean.chars().count();
+                            tm.error = None;
                         }
                         self.request_redraw();
                     }
