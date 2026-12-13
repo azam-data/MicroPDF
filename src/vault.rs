@@ -457,6 +457,8 @@ pub struct VaultData {
     pub pomodoro_day: String,
     pub pomodoro_mins: u32,
     pub card_heights: [f32; 4],
+    /// Adjustable horizontal column ratios for Today View: `[left_area_ratio, col1_ratio]`.
+    pub col_widths: [f32; 2],
 }
 
 impl Default for VaultData {
@@ -479,6 +481,7 @@ impl Default for VaultData {
             pomodoro_day: String::new(),
             pomodoro_mins: 0,
             card_heights: [310.0, 310.0, 240.0, 355.0],
+            col_widths: [0.6667, 0.50],
         }
     }
 }
@@ -723,6 +726,10 @@ fn serialize_vault(data: &VaultData) -> String {
         "card_heights={:.1}|{:.1}|{:.1}|{:.1}\n",
         data.card_heights[0], data.card_heights[1], data.card_heights[2], data.card_heights[3]
     ));
+    out.push_str(&format!(
+        "col_widths={:.4}|{:.4}\n",
+        data.col_widths[0], data.col_widths[1]
+    ));
 
     for (date, text) in &data.scratchpad_history {
         out.push_str(&format!("scratch_day={}|{}\n", esc(date), esc(text)));
@@ -857,6 +864,17 @@ fn parse_vault(raw: &str) -> VaultData {
                         if let Ok(h) = p.trim().parse::<f32>() {
                             data.card_heights[i] = h.clamp(220.0, 820.0);
                         }
+                    }
+                }
+            }
+            "col_widths" => {
+                let parts: Vec<&str> = val.split('|').collect();
+                if parts.len() == 2 {
+                    if let Ok(r0) = parts[0].trim().parse::<f32>() {
+                        data.col_widths[0] = r0.clamp(0.45, 0.82);
+                    }
+                    if let Ok(r1) = parts[1].trim().parse::<f32>() {
+                        data.col_widths[1] = r1.clamp(0.25, 0.75);
                     }
                 }
             }

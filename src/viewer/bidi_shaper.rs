@@ -155,9 +155,22 @@ pub fn detect_script(text: &str) -> ScriptKind {
     ScriptKind::Latin
 }
 
-fn shape_run(text: &str, script: ScriptKind, size_px: f32, rtl: bool) -> Vec<(u16, f32, f32, f32)> {
+type ShapedGlyphRun = std::sync::Arc<[(u16, f32, f32, f32)]>;
+static SHAPE_CACHE: OnceLock<Mutex<HashMap<(ScriptKind, u16, bool, String), ShapedGlyphRun>>> =
+    OnceLock::new();
+
+fn shape_run(text: &str, script: ScriptKind, size_px: f32, rtl: bool) -> ShapedGlyphRun {
+    let size_q4 = (size_px.clamp(8.0, 72.0) * 16.0).round() as u16;
+    if text.len() <= 512 {
+        let cache = SHAPE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(guard) = cache.lock() {
+            if let Some(hit) = guard.get(&(script, size_q4, rtl, text.to_string())) {
+                return std::sync::Arc::clone(hit);
+            }
+        }
+    }
     let Some(slot) = get_script_font(script) else {
-        return Vec::new();
+        return std::sync::Arc::from([]);
     };
     let face = &slot.rb_face;
     let mut buf = rustybuzz::UnicodeBuffer::new();
@@ -172,9 +185,10 @@ fn shape_run(text: &str, script: ScriptKind, size_px: f32, rtl: bool) -> Vec<(u1
         ScriptKind::Bangla => buf.set_script(rustybuzz::script::BENGALI),
         ScriptKind::Latin => buf.set_script(rustybuzz::script::LATIN),
     }
-    let output = rustybuzz::shape(&face, &[], buf);
+    let output = rustybuzz::shape(face, &[], buf);
     let upem = face.units_per_em().max(1) as f32;
-    let scale = size_px / upem;
+    let snapped_px = (size_q4 as f32) / 16.0;
+    let scale = snapped_px / upem;
 
     let infos = output.glyph_infos();
     let poss = output.glyph_positions();
@@ -187,7 +201,17 @@ fn shape_run(text: &str, script: ScriptKind, size_px: f32, rtl: bool) -> Vec<(u1
             pos.y_offset as f32 * scale,
         ));
     }
-    out
+    let arc: ShapedGlyphRun = std::sync::Arc::from(out);
+    if text.len() <= 512 {
+        let cache = SHAPE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(mut guard) = cache.lock() {
+            if guard.len() >= 4096 {
+                guard.clear();
+            }
+            guard.insert((script, size_q4, rtl, text.to_string()), std::sync::Arc::clone(&arc));
+        }
+    }
+    arc
 }
 
 fn char_strong_script(ch: char) -> Option<ScriptKind> {
@@ -248,7 +272,7 @@ pub fn measure_shaped_text(text: &str, size_px: f32) -> f32 {
         return super::ui_draw::measure_text(text, size_px, false);
     }
     let size_q4 = (size_px.clamp(8.0, 72.0) * 16.0).round() as u16;
-    if text.len() <= 96 {
+    if text.len() <= 512 {
         let cache = MEASURE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
         if let Ok(guard) = cache.lock() {
             if let Some(&w) = guard.get(&(script, size_q4, text.to_string())) {
@@ -261,22 +285,20 @@ pub fn measure_shaped_text(text: &str, size_px: f32) -> f32 {
     for (run_script, run_slice) in split_script_runs(text) {
         if run_script == ScriptKind::Latin {
             total += super::ui_draw::measure_text(run_slice, size_px, false);
+        } else if run_script == ScriptKind::Bangla {
+            // Bangla is strictly LTR; bypass BidiInfo overhead and shape directly.
+            for &(_, adv, _, _) in shape_run(run_slice, ScriptKind::Bangla, snapped_px, false).iter() {
+                total += adv;
+            }
         } else {
-            let bidi = BidiInfo::new(
-                run_slice,
-                Some(if run_script == ScriptKind::Arabic {
-                    unicode_bidi::Level::rtl()
-                } else {
-                    unicode_bidi::Level::ltr()
-                }),
-            );
+            let bidi = BidiInfo::new(run_slice, Some(unicode_bidi::Level::rtl()));
             for para in &bidi.paragraphs {
                 let line_range = para.range.clone();
                 let (levels, runs) = bidi.visual_runs(para, line_range);
                 for run in runs {
                     let slice = &run_slice[run.clone()];
                     let rtl = levels[run.start].is_rtl();
-                    for &(_, adv, _, _) in &shape_run(slice, run_script, snapped_px, rtl) {
+                    for &(_, adv, _, _) in shape_run(slice, run_script, snapped_px, rtl).iter() {
                         total += adv;
                     }
                 }
@@ -288,10 +310,10 @@ pub fn measure_shaped_text(text: &str, size_px: f32) -> f32 {
     } else {
         super::ui_draw::measure_text(text, size_px, false)
     };
-    if text.len() <= 96 {
+    if text.len() <= 512 {
         let cache = MEASURE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
         if let Ok(mut guard) = cache.lock() {
-            if guard.len() >= 4096 {
+            if guard.len() >= 8192 {
                 guard.clear();
             }
             guard.insert((script, size_q4, text.to_string()), measured);
@@ -393,7 +415,7 @@ pub fn draw_shaped_text_clipped(
                 let rtl = levels[run.start].is_rtl();
                 let shaped = shape_run(slice, script, snapped_px, rtl);
                 let mut guard = cache_lock.lock().unwrap();
-                for (gid, adv, x_off, y_off) in shaped {
+                for &(gid, adv, x_off, y_off) in shaped.iter() {
                     let key = ShapedGlyphKey { script, gid, size_q4 };
                     if !guard.map.contains_key(&key) {
                     if guard.bytes > 2 * 1024 * 1024 {

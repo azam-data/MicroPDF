@@ -287,25 +287,55 @@ fn draw_pane_scrollbar(
     );
 }
 
-/// Wraps plain or shaped text into lines fitting `max_w`.
-/// Wraps plain or shaped text into lines fitting `max_w` using exact shaped line width measurement.
+/// Wraps plain or shaped text into lines fitting `max_w` using exact shaped measurement.
+/// For LTR scripts (Latin & Bangla), word widths are summed in O(W) instead of re-shaping
+/// the growing line on every word.
 fn wrap_text_lines(text: &str, max_w: f32, size_px: f32) -> Vec<String> {
+    let has_arabic = text.chars().any(|c| {
+        let u = c as u32;
+        (0x0600..=0x06FF).contains(&u)
+            || (0x0750..=0x077F).contains(&u)
+            || (0xFB50..=0xFDFF).contains(&u)
+            || (0xFE70..=0xFEFF).contains(&u)
+    });
     let mut lines = Vec::new();
     let mut cur = String::new();
-    for word in text.split_whitespace() {
-        if cur.is_empty() {
-            cur.push_str(word);
-            continue;
+    if !has_arabic {
+        let space_w = measure_shaped_text(" ", size_px).max(size_px * 0.24);
+        let mut cur_w = 0.0f32;
+        for word in text.split_whitespace() {
+            let ww = measure_shaped_text(word, size_px);
+            if cur.is_empty() {
+                cur.push_str(word);
+                cur_w = ww;
+                continue;
+            }
+            if cur_w + space_w + ww > max_w {
+                lines.push(std::mem::take(&mut cur));
+                cur.push_str(word);
+                cur_w = ww;
+            } else {
+                cur.push(' ');
+                cur.push_str(word);
+                cur_w += space_w + ww;
+            }
         }
-        let mut cand = String::with_capacity(cur.len() + 1 + word.len());
-        cand.push_str(&cur);
-        cand.push(' ');
-        cand.push_str(word);
-        if measure_shaped_text(&cand, size_px) > max_w {
-            lines.push(std::mem::take(&mut cur));
-            cur.push_str(word);
-        } else {
-            cur = cand;
+    } else {
+        for word in text.split_whitespace() {
+            if cur.is_empty() {
+                cur.push_str(word);
+                continue;
+            }
+            let mut cand = String::with_capacity(cur.len() + 1 + word.len());
+            cand.push_str(&cur);
+            cand.push(' ');
+            cand.push_str(word);
+            if measure_shaped_text(&cand, size_px) > max_w {
+                lines.push(std::mem::take(&mut cur));
+                cur.push_str(word);
+            } else {
+                cur = cand;
+            }
         }
     }
     if !cur.is_empty() {
@@ -572,9 +602,31 @@ impl<'a> PdfViewerApp<'a> {
         area_w: u32,
         start_y: i32,
         s: f32,
-    ) -> (Vec<CardBlock>, i32) {
+    ) -> (std::sync::Arc<Vec<CardBlock>>, i32) {
+        use std::sync::{Arc, Mutex, OnceLock};
+        type Key = (u8, usize, u8, u32, i32, u16, bool);
+        static CACHE: OnceLock<Mutex<Option<(Key, Arc<Vec<CardBlock>>, i32)>>> = OnceLock::new();
+
         let body_sz = self.quran_body_px(s);
-        let body_lh = (body_sz * 1.52).round().max(16.0) as i32;
+        let key: Key = (
+            surah.num,
+            surah.ayahs.len(),
+            self.quran.lang as u8,
+            area_w,
+            start_y,
+            (body_sz * 16.0).round() as u16,
+            self.quran.dataset_is_external,
+        );
+        let cell = CACHE.get_or_init(|| Mutex::new(None));
+        if let Ok(guard) = cell.lock() {
+            if let Some((k, ref cards, total_h)) = *guard {
+                if k == key {
+                    return (Arc::clone(cards), total_h);
+                }
+            }
+        }
+
+        let body_lh = (body_sz * 1.48).round().max(16.0) as i32;
         let hdr_h = (20.0 * s).round() as i32;
         let pad_v = (9.0 * s).round() as i32;
         let card_gap = (8.0 * s).round() as i32;
@@ -611,7 +663,11 @@ impl<'a> PdfViewerApp<'a> {
         } else {
             (y - card_gap - start_y).max(0)
         };
-        (cards, total_h)
+        let arc = Arc::new(cards);
+        if let Ok(mut guard) = cell.lock() {
+            *guard = Some((key, Arc::clone(&arc), total_h));
+        }
+        (arc, total_h)
     }
 
     fn build_tafsir_cards(
@@ -620,8 +676,30 @@ impl<'a> PdfViewerApp<'a> {
         area_w: u32,
         start_y: i32,
         s: f32,
-    ) -> (Vec<TafsirCardBlock>, i32) {
+    ) -> (std::sync::Arc<Vec<TafsirCardBlock>>, i32) {
+        use std::sync::{Arc, Mutex, OnceLock};
+        type Key = (u8, usize, u8, u32, i32, u16, bool);
+        static CACHE: OnceLock<Mutex<Option<(Key, Arc<Vec<TafsirCardBlock>>, i32)>>> =
+            OnceLock::new();
+
         let body_sz = self.quran_body_px(s);
+        let key: Key = (
+            surah.num,
+            surah.ayahs.len(),
+            self.quran.lang as u8,
+            area_w,
+            start_y,
+            (body_sz * 16.0).round() as u16,
+            self.quran.dataset_is_external,
+        );
+        let cell = CACHE.get_or_init(|| Mutex::new(None));
+        if let Ok(guard) = cell.lock() {
+            if let Some((k, ref cards, total_h)) = *guard {
+                if k == key {
+                    return (Arc::clone(cards), total_h);
+                }
+            }
+        }
         let body_lh = (body_sz * 1.50).round().max(16.0) as i32;
         let ar_callout_sz = (body_sz * 1.18).clamp(13.0, 26.0);
         let ar_callout_lh = (ar_callout_sz * 1.65).round().max(22.0) as i32;
@@ -716,7 +794,11 @@ impl<'a> PdfViewerApp<'a> {
         } else {
             (y - card_gap - start_y).max(0)
         };
-        (cards, total_h)
+        let arc = Arc::new(cards);
+        if let Ok(mut guard) = cell.lock() {
+            *guard = Some((key, Arc::clone(&arc), total_h));
+        }
+        (arc, total_h)
     }
 
     fn quran_pane_body_and_max_scroll(
@@ -1462,9 +1544,9 @@ impl<'a> PdfViewerApp<'a> {
                         let (cards, total_h) = self.build_translation_cards(surah, tw, body_y, s);
                         let max_s = (total_h.max(0) as f32 - body_h.max(1) as f32).max(0.0);
                         let scroll_off = self.quran.tr_scroll.clamp(0.0, max_s) as i32;
-                        for mut c in cards {
-                            c.y -= scroll_off;
-                            if pt_in(px, py, tx + (10.0 * s).round() as i32, c.y, tw.saturating_sub((24.0 * s).round() as u32), c.h) {
+                        for c in cards.iter() {
+                            let cy = c.y - scroll_off;
+                            if pt_in(px, py, tx + (10.0 * s).round() as i32, cy, tw.saturating_sub((24.0 * s).round() as u32), c.h) {
                                 return Some(UiHit::Quran(QuranHit::SelectAyah(c.ayah_idx)));
                             }
                         }
@@ -1478,9 +1560,9 @@ impl<'a> PdfViewerApp<'a> {
                         let (cards, total_h) = self.build_tafsir_cards(surah, jw, body_y, s);
                         let max_s = (total_h.max(0) as f32 - body_h.max(1) as f32).max(0.0);
                         let scroll_off = self.quran.tj_scroll.clamp(0.0, max_s) as i32;
-                        for mut c in cards {
-                            c.y -= scroll_off;
-                            if pt_in(px, py, jx + (10.0 * s).round() as i32, c.y, jw.saturating_sub((24.0 * s).round() as u32), c.h) {
+                        for c in cards.iter() {
+                            let cy = c.y - scroll_off;
+                            if pt_in(px, py, jx + (10.0 * s).round() as i32, cy, jw.saturating_sub((24.0 * s).round() as u32), c.h) {
                                 return Some(UiHit::Quran(QuranHit::SelectAyah(c.ayah_idx)));
                             }
                         }
@@ -2776,14 +2858,14 @@ impl<'a> PdfViewerApp<'a> {
                 tiny_sz,
             );
         } else {
-        for mut c in cards {
-            c.y -= scroll_off;
-            if c.y + c.h as i32 <= body_y || c.y >= clip_bot {
+        for c in cards.iter() {
+            let cy = c.y - scroll_off;
+            if cy + c.h as i32 <= body_y || cy >= clip_bot {
                 continue;
             }
             let is_sel = c.ayah_idx == sel_idx;
-            let vy0 = c.y.max(body_y);
-            let vy1 = (c.y + c.h as i32).min(clip_bot);
+            let vy0 = cy.max(body_y);
+            let vy1 = (cy + c.h as i32).min(clip_bot);
             let vh = (vy1 - vy0).max(0) as u32;
             if vh > 2 {
                 let fill_c = if is_sel { pal.accent_soft } else { pal.card_inner };
@@ -2793,11 +2875,11 @@ impl<'a> PdfViewerApp<'a> {
             }
             let text_x = card_x + (13.0 * s).round() as i32;
             let max_tx = card_x + card_w as i32 - (10.0 * s).round() as i32;
-            let hy = c.y + pad_v;
+            let hy = cy + pad_v;
             if hy >= body_y - 3 && hy + (14.0 * s).round() as i32 <= clip_bot + 3 {
                 draw_text(buffer, buf_w, buf_h, text_x, hy, &c.header, small_sz, if is_sel { pal.accent } else { pal.muted }, true);
             }
-            let mut ly = c.y + pad_v + card_hdr_h;
+            let mut ly = cy + pad_v + card_hdr_h;
             for line in &c.lines {
                 if ly >= body_y - 4 && ly + q_body_lh <= clip_bot + 4 {
                     draw_shaped_text_clipped(buffer, buf_w, buf_h, text_x, ly, max_tx, body_y, clip_bot, line, q_body_sz, pal.fg, false);
@@ -2940,9 +3022,9 @@ impl<'a> PdfViewerApp<'a> {
             );
         }
 
-        for (ci, mut c) in cards.into_iter().enumerate() {
-            c.y -= scroll_off;
-            if c.y + c.h as i32 <= body_y || c.y >= clip_bot {
+        for (ci, c) in cards.iter().enumerate() {
+            let cy = c.y - scroll_off;
+            if cy + c.h as i32 <= body_y || cy >= clip_bot {
                 continue;
             }
             let is_sel = match self.quran.lang {
@@ -2950,8 +3032,8 @@ impl<'a> PdfViewerApp<'a> {
                 QuranLang::Bn => c.ayah_idx == sel_bn,
                 QuranLang::Both => c.ayah_idx == sel_en || c.ayah_idx == sel_bn,
             };
-            let vy0 = c.y.max(body_y);
-            let vy1 = (c.y + c.h as i32).min(clip_bot);
+            let vy0 = cy.max(body_y);
+            let vy1 = (cy + c.h as i32).min(clip_bot);
             let vh = (vy1 - vy0).max(0) as u32;
             let hdr_col = match ci % 3 {
                 0 => pal.success,
@@ -2967,12 +3049,12 @@ impl<'a> PdfViewerApp<'a> {
             }
             let text_x = card_x + (13.0 * s).round() as i32;
             let max_tx = card_x + card_w as i32 - (10.0 * s).round() as i32;
-            let hy = c.y + pad_v;
+            let hy = cy + pad_v;
             if hy >= body_y - 3 && hy + (16.0 * s).round() as i32 <= clip_bot + 3 {
                 fill_rounded_rect(buffer, buf_w, buf_h, text_x, hy + (3.0 * s).round() as i32, (6.0 * s).round().max(5.0) as u32, (6.0 * s).round().max(5.0) as u32, 3.0, hdr_col);
                 draw_shaped_text_clipped(buffer, buf_w, buf_h, text_x + (11.0 * s).round() as i32, hy, max_tx, body_y, clip_bot, &c.header, small_sz, hdr_col, false);
             }
-            let mut ly = c.y + pad_v + card_hdr_h;
+            let mut ly = cy + pad_v + card_hdr_h;
             for (bi, blk) in c.blocks.iter().enumerate() {
                 if bi > 0 {
                     ly += para_gap;
@@ -3280,7 +3362,18 @@ mod tests {
             bn_cards.iter().any(|c| c.blocks.iter().any(|b| matches!(b, TafsirBlock::ArabicCallout(_)))),
             "Bangla Tafsir cards must prepend Arabic ayah callouts"
         );
-        for c in &bn_cards {
+        let (bn_cards_cached, _) = app.build_tafsir_cards(&surah, area_w, 0, 1.0);
+        assert!(
+            std::sync::Arc::ptr_eq(&bn_cards, &bn_cards_cached),
+            "Repeated build_tafsir_cards calls with same layout params must hit the Arc cache"
+        );
+        let (tr_cards1, _) = app.build_translation_cards(&surah, area_w, 120, 1.0);
+        let (tr_cards2, _) = app.build_translation_cards(&surah, area_w, 120, 1.0);
+        assert!(
+            std::sync::Arc::ptr_eq(&tr_cards1, &tr_cards2),
+            "Repeated build_translation_cards calls with same layout params must hit the Arc cache"
+        );
+        for c in bn_cards.iter() {
             for b in &c.blocks {
                 if let TafsirBlock::Paragraph(lines) = b {
                     for ln in lines {

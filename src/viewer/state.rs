@@ -1358,6 +1358,10 @@ pub(super) enum HomeHit {
     ToggleCollapse(u8),
     // Bottom resize drag handles (0=Focus, 1=Scratch, 2=Diary, 3=Books)
     ResizeCard(u8),
+    // Vertical column width splitters (0=Left<->Middle, 1=Middle<->Right)
+    ResizeCol(u8),
+    // Formatting toolbar buttons (card_idx: 1=Scratchpad, 2=Diary; kind: 0=B, 1=I, 2=U, 3=Bullet)
+    FormatText(u8, u8),
     // Left 3 cards Expand, Calendar & Finder drill-downs (card 0=Focus, 1=Scratch, 2=Diary)
     CardExpandBtn(u8),
     CardExpandClose,
@@ -1553,6 +1557,7 @@ pub(super) enum TodoModalHit {
     CustomDaysField,
     TaskNoteField,
     EndingNoteField,
+    FormatNote(u8, u8), // (note_idx: 0=TaskNote, 1=EndingNote; kind: 0=B, 1=I, 2=U, 3=Bullet)
     ToggleDone,
     Delete,
     Cancel,
@@ -1953,6 +1958,7 @@ pub(super) struct TodayScreenState {
     pub(super) edit_cursor: usize,
     pub(super) edit_anchor: Option<usize>,
     pub(super) drag_resize: Option<u8>,
+    pub(super) drag_col_resize: Option<u8>,
     pub(super) clock_last_sec: u8,
     pub(super) pomodoro_mode: PomodoroMode,
     pub(super) pomodoro_running: bool,
@@ -1993,6 +1999,7 @@ impl Default for TodayScreenState {
             edit_cursor: 0,
             edit_anchor: None,
             drag_resize: None,
+            drag_col_resize: None,
             clock_last_sec: 255,
             pomodoro_mode: PomodoroMode::Focus,
             pomodoro_running: false,
@@ -2021,6 +2028,8 @@ impl TodayScreenState {
         self.prayer_modal = None;
         self.mark_finished_modal = None;
         self.todo_modal = None;
+        self.drag_resize = None;
+        self.drag_col_resize = None;
     }
 }
 
@@ -3748,16 +3757,53 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     /// Restores the saved session tabs from `self.pending_restore_tabs`.
+    /// Inactive PDF tabs are created as zero-RAM deferred stubs and opened on demand
+    /// when clicked, preventing multi-PDF startup freezes.
     pub(super) fn restore_pending_session(&mut self) {
         let tabs_to_restore = std::mem::take(&mut self.pending_restore_tabs);
         let target_active = self.pending_restore_active_tab;
         if tabs_to_restore.is_empty() {
             return;
         }
+        let target_idx = target_active.min(tabs_to_restore.len().saturating_sub(1));
         let mut restored_count = 0usize;
         let mut loading_count = 0usize;
+        let mut deferred_count = 0usize;
         for (idx, saved) in tabs_to_restore.into_iter().enumerate() {
-            let open_in_new = idx > 0 || !self.tabs.is_empty();
+            let is_pdf = !Self::is_doc_reader_path(&saved.path) && !Self::is_comic_path(&saved.path);
+            if is_pdf && idx != target_idx && saved.path.is_file() {
+                // Lazy PDF stub: zero disk/PDFium work and zero RAM until clicked.
+                let tab_id = self.alloc_tab_id();
+                let last_page_vm = if saved.view_mode.is_page_view() {
+                    saved.view_mode
+                } else {
+                    ViewMode::FitPage
+                };
+                self.tabs.push(DocumentTab {
+                    tab_id,
+                    loading_job_id: None,
+                    pending_restore: Some((saved.page_index, saved.view_mode)),
+                    doc: None,
+                    file_path: saved.path,
+                    view: TabViewportState {
+                        current_page_index: saved.page_index,
+                        view_mode: saved.view_mode,
+                        last_page_view_mode: last_page_vm,
+                        scroll_mode: self.view.scroll_mode,
+                        ..TabViewportState::default()
+                    },
+                    outline: TabBookmarksState::default(),
+                    grid_scroll_y: 0.0,
+                    history: TabHistoryState::default(),
+                    markdown_doc: None,
+                    md_source: None,
+                    md_editor_mode: super::text_editor::MdEditorMode::Preview,
+                    comic_doc: None,
+                });
+                deferred_count += 1;
+                continue;
+            }
+            let open_in_new = !self.tabs.is_empty();
             match self.open_document_with_outcome(saved.path, open_in_new) {
                 Ok(OpenOutcome::Opened) => {
                     let total = self.total_pages();
@@ -3787,17 +3833,18 @@ impl<'a> PdfViewerApp<'a> {
                 Err(_) => {}
             }
         }
-        if target_active < self.tabs.len() && target_active != self.active_tab {
-            self.switch_to_tab(target_active);
+        if target_idx < self.tabs.len() && target_idx != self.active_tab {
+            self.switch_to_tab(target_idx);
         }
         self.invalidate_page_caches();
+        let total_ready = restored_count + deferred_count;
         self.status_notice = Some(if loading_count == 0 {
-            format!("Restored previous session ({restored_count} tab(s))")
-        } else if restored_count == 0 {
+            format!("Restored previous session ({total_ready} tab(s))")
+        } else if total_ready == 0 {
             format!("Restoring previous session ({loading_count} tab(s) loading...)")
         } else {
             format!(
-                "Restored previous session ({restored_count} ready, {loading_count} loading...)"
+                "Restored previous session ({total_ready} ready, {loading_count} loading...)"
             )
         });
         self.update_title_bar();

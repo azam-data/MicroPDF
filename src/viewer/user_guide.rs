@@ -174,7 +174,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 5,
-                text: "When you reach the end of an EPUB book, the End-of-Book page lets you pick a 1-to-5 Gold Star rating and click Mark as Finished to log its Title, Author, Genre, Page Count, Date & Time, and Star Rating straight into your Today Finished Books logbook.",
+                text: "When you reach the end of an EPUB book, the End-of-Book page lets you pick a 1-to-5 Gold Star rating and click Mark as Finished to log its Title, Author, Genre, Page Count, Date & Time, and Star Rating straight into your Today Finished EPUBs logbook.",
             },
             GuideBlock::Heading("Distraction-Free Reading & Presentations"),
             GuideBlock::Paragraph(
@@ -687,7 +687,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Inside Today, the top vital row shows your Live Clock & Greeting, 3x2 Prayer & Sun schedule (with Sunrise/Sunset and active Salah highlight), Hydration water glass with monthly goal count, and Focus Timer (Focus / Short / Long). Below it, manage Today's Focus tasks — click '+' to open the full-screen Task Details window (Task Title, Deadline, Importance E/H/M/L, Recurring & Cycle including Daily/Weekly/Biweekly/Monthly/Quarterly/Half-Yearly/Yearly/Every N days, Task Note, and Ending Note), filter by All / Today (includes overdue & undated) / This Week / Next Week / This Month / Later, sort by Importance + Deadline, click any task to edit all fields, and search titles and notes in Finder — alongside Scratchpad notes, Work Diary reflections, a compact Reading Momentum strip, and Finished Books (+ Log Book).",
+                text: "Inside Today, the top vital row shows your Live Clock & Greeting, 3x2 Prayer & Sun schedule (with Sunrise/Sunset and active Salah highlight), Hydration water glass with monthly goal count, and Focus Timer (Focus / Short / Long). Below it, manage Today's Focus tasks — click '+' to open the full-screen Task Details window (Task Title, Deadline, Importance E/H/M/L, Recurring & Cycle including Daily/Weekly/Biweekly/Monthly/Quarterly/Half-Yearly/Yearly/Every N days, Task Note, and Ending Note), filter by All / Today (includes overdue & undated) / This Week / Next Week / This Month / Later, sort by Importance + Deadline, click any task to edit all fields, and search titles and notes in Finder — alongside Scratchpad notes, Work Diary reflections, a compact ePub Reading Momentum strip, and Finished EPUBs (+ Log Book, with a minimize button). Drag the vertical dividers between columns to adjust card widths, and use the B / I / U / • buttons (or Ctrl+B / Ctrl+I / Ctrl+U) for bold, italic, underline, and bullet lists in Scratchpad, Work Diary, and Task notes.",
             },
             GuideBlock::Step {
                 number: 3,
