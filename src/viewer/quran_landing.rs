@@ -3362,7 +3362,7 @@ mod tests {
             bn_cards.iter().any(|c| c.blocks.iter().any(|b| matches!(b, TafsirBlock::ArabicCallout(_)))),
             "Bangla Tafsir cards must prepend Arabic ayah callouts"
         );
-        let (bn_cards_cached, _) = app.build_tafsir_cards(&surah, area_w, 120, 1.0);
+        let (bn_cards_cached, _) = app.build_tafsir_cards(&surah, area_w, 0, 1.0);
         assert!(
             std::sync::Arc::ptr_eq(&bn_cards, &bn_cards_cached),
             "Repeated build_tafsir_cards calls with same layout params must hit the Arc cache"
