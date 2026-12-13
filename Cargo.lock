@@ -1506,7 +1506,7 @@ dependencies = [
 
 [[package]]
 name = "micro_pdf"
-version = "1.9.2"
+version = "1.9.3"
 dependencies = [
  "ab_glyph",
  "anyhow",

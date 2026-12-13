@@ -6,7 +6,7 @@
 
 ---
 
-## Screenshots (`v1.9.2` — Distinct UI Skin)
+## Screenshots (`v1.9.3` — Distinct UI Skin)
 
 | EPUB Book Reader (Light · 2-Page Spread & Book Drawer) | EPUB `Aa` Typography & Reading Popover |
 | :---: | :---: |
@@ -22,7 +22,7 @@
 
 ---
 
-## Download & Portable Install (`v1.9.2`)
+## Download & Portable Install (`v1.9.3`)
 
 Grab the latest portable release from **[GitHub Releases](https://github.com/azam-data/MicroPDF/releases/latest)**:
 
@@ -46,6 +46,13 @@ Grab the latest portable release from **[GitHub Releases](https://github.com/aza
 > **Linux:** Build natively from source with `cargo build --release --locked` and place `libpdfium.so` from [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) next to the `micro_pdf` binary. Non-PDF formats (Word, EPUB, Comic, Markdown, LaTeX, Today, and Quran) also launch without PDFium.
 
 ---
+
+## What's New in v1.9.3
+
+- **Offline Quran (Ampara / Juz 30) Bangla Translation, Detailed Tafsir & Smooth Scrolling:** Bundled Dr. Abu Bakr Zakaria's Bangla translation & detailed Bangla Tafsir (with Surah info & Shane Nuzul, Al-Mukhtasar fallback) plus Abdullah Yusuf Ali's 1938 Public Domain English commentary directly in the offline pack, and added bounded HarfBuzz shaping + `Arc` layout caches so scrolling Bangla Translation and Tafsir panes is buttery-smooth.
+- **Full-Screen To-Do Task Manager:** Added a `+` button in Today's Focus that opens a full-screen Task Details modal with Task Title, Deadline presets, 4-level Importance (`E` Emergency, `H` High, `M` Medium, `L` Low), Recurrence cycles (Daily, Weekly, Biweekly, Monthly, Quarterly, Half-Yearly, Yearly, Every N days), Task Note, and Ending Note; added Importance + Deadline sorting, time-range filters (`All / Today / This Week / Next Week / This Month / Later`), full click-to-edit updates, and note-inclusive Finder search.
+- **Today View Polish — Resizable Columns, Inline Formatting & Card Controls:** Added draggable vertical column dividers between To-Do, Scratchpad, and Work Diary (saved in the encrypted vault), `B / I / U / •` formatting buttons + `Ctrl/Cmd+B/I/U` shortcuts + Enter bullet continuation with live bold/italic/underline rendering in Scratchpad, Work Diary, and Task notes, renamed **ePub Reading Momentum** and **{year} FINISHED EPUBS**, and added a minimize/collapse button to Finished EPUBs.
+- **Big-PDF Open & Session-Restore Freeze Fixes:** Added a 64 KB read-ahead buffer to `ChangeGuardedFile`, bounded page-label scanning and bookmark tree loading, and deferred inactive `.pdf` tabs during session restore so they open lazily on first click with zero startup freeze or idle RAM bloat.
 
 ## What's New in v1.9.2
 
