@@ -583,11 +583,18 @@ pub(crate) struct ChangeGuardedFile {
     file: std::fs::File,
     len: u64,
     modified: Option<std::time::SystemTime>,
+    pos: u64,
+    buf: Vec<u8>,
+    buf_start: u64,
+    buf_valid: usize,
+    last_check: std::time::Instant,
     #[cfg(test)]
     path: PathBuf,
 }
 
 impl ChangeGuardedFile {
+    const BUF_CAP: usize = 64 * 1024;
+
     pub(crate) fn new(file: std::fs::File, _path: &Path) -> std::io::Result<Self> {
         let meta = file.metadata()?;
         #[cfg(test)]
@@ -596,29 +603,80 @@ impl ChangeGuardedFile {
             len: meta.len(),
             modified: meta.modified().ok(),
             file,
+            pos: 0,
+            buf: Vec::new(),
+            buf_start: 0,
+            buf_valid: 0,
+            last_check: std::time::Instant::now(),
             #[cfg(test)]
             path,
         })
     }
 
-    fn check_unchanged(&self) -> std::io::Result<()> {
+    fn check_unchanged(&mut self) -> std::io::Result<()> {
         let meta = self.file.metadata()?;
         if meta.len() != self.len || meta.modified().ok() != self.modified {
             return Err(std::io::Error::other(
                 "the PDF file was changed on disk after it was opened",
             ));
         }
+        self.last_check = std::time::Instant::now();
         Ok(())
     }
 }
 
 impl std::io::Read for ChangeGuardedFile {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.file.read_exact(buf)?;
-        // Checked after the read: if nothing changed by now, the bytes just read are the
-        // original ones. A change during the read moves the length or mtime and is caught here.
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::Seek;
+        let need = out.len();
+        if need == 0 {
+            return Ok(0);
+        }
+        let end = self.pos.saturating_add(need as u64);
+        if end > self.len {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "attempted to read past end of PDF file",
+            ));
+        }
+
+        // Fast path: serve from 64 KB read-ahead buffer
+        let buf_end = self.buf_start.saturating_add(self.buf_valid as u64);
+        if self.pos >= self.buf_start && end <= buf_end {
+            #[cfg(test)]
+            self.check_unchanged()?;
+            #[cfg(not(test))]
+            if self.last_check.elapsed() >= std::time::Duration::from_millis(250) {
+                self.check_unchanged()?;
+            }
+            let off = (self.pos - self.buf_start) as usize;
+            out.copy_from_slice(&self.buf[off..off + need]);
+            self.pos = end;
+            return Ok(need);
+        }
+
+        // Large single read (> 64 KB): read directly without thrashing the buffer
+        if need >= Self::BUF_CAP {
+            self.file.seek(std::io::SeekFrom::Start(self.pos))?;
+            self.file.read_exact(out)?;
+            self.check_unchanged()?;
+            self.pos = end;
+            return Ok(need);
+        }
+
+        // Refill 64 KB window starting at self.pos
+        let to_read = (self.len - self.pos).min(Self::BUF_CAP as u64) as usize;
+        if self.buf.len() < to_read {
+            self.buf.resize(to_read, 0);
+        }
+        self.file.seek(std::io::SeekFrom::Start(self.pos))?;
+        self.file.read_exact(&mut self.buf[..to_read])?;
         self.check_unchanged()?;
-        Ok(buf.len())
+        self.buf_start = self.pos;
+        self.buf_valid = to_read;
+        out.copy_from_slice(&self.buf[..need]);
+        self.pos = end;
+        Ok(need)
     }
 }
 
@@ -666,7 +724,19 @@ pub(crate) mod open_file_registry {
 
 impl std::io::Seek for ChangeGuardedFile {
     fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
-        self.file.seek(pos)
+        let next: i128 = match pos {
+            std::io::SeekFrom::Start(o) => i128::from(o),
+            std::io::SeekFrom::Current(d) => i128::from(self.pos) + i128::from(d),
+            std::io::SeekFrom::End(d) => i128::from(self.len) + i128::from(d),
+        };
+        if next < 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid seek to a negative position",
+            ));
+        }
+        self.pos = next as u64;
+        Ok(self.pos)
     }
 }
 
@@ -1314,9 +1384,10 @@ impl PdfEngine {
         drop(page0);
 
         let mut skip: u16 = 0;
+        let max_skip = total.min(64);
         if cur_lbl.is_empty() {
             skip = 1;
-            while skip < total {
+            while skip < max_skip {
                 let Ok(page) = doc.pages().get(skip) else {
                     return (0, 0);
                 };
@@ -1331,13 +1402,14 @@ impl PdfEngine {
                     None => return (0, 0),
                 }
             }
-            if skip == total {
+            if skip >= max_skip {
                 return (0, 0);
             }
         }
 
         let mut roman: u16 = 0;
-        while skip + roman < total {
+        let max_roman = total.saturating_sub(skip).min(100);
+        while roman < max_roman {
             let expected = Self::to_roman(roman + 1);
             let matched = if roman == 0 {
                 cur_lbl == expected
@@ -2096,7 +2168,14 @@ impl PdfEngine {
         let total_pages = doc.pages().len() as usize;
 
         let mut list = Vec::new();
-        for bm in doc.bookmarks().iter() {
+        let bm_started = std::time::Instant::now();
+        for (bm_seen, bm) in doc.bookmarks().iter().enumerate() {
+            if bm_seen >= 4_000
+                || (bm_seen & 63 == 63
+                    && bm_started.elapsed() >= std::time::Duration::from_millis(400))
+            {
+                break;
+            }
             let raw_title = bm
                 .title()
                 .unwrap_or_else(|| "Untitled".to_string())

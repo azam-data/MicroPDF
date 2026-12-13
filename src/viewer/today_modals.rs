@@ -761,6 +761,23 @@ impl<'a> PdfViewerApp<'a> {
         };
         hits.push((task_note_rect.0, task_note_rect.1, task_note_rect.2, task_note_rect.3, TodoModalHit::TaskNoteField));
         hits.push((ending_note_rect.0, ending_note_rect.1, ending_note_rect.2, ending_note_rect.3, TodoModalHit::EndingNoteField));
+        let fb_w = (22.0 * s).round() as u32;
+        let fb_h = (20.0 * s).round() as u32;
+        let fb_gap = (4.0 * s).round() as i32;
+        let fb_total = 4 * fb_w as i32 + 3 * fb_gap;
+        for (note_idx, nrect) in [(0u8, task_note_rect), (1u8, ending_note_rect)] {
+            let fx0 = nrect.0 + nrect.2 as i32 - fb_total;
+            let fy = nrect.1 - fb_h as i32 - (4.0 * s).round() as i32;
+            for k in 0..4u8 {
+                hits.push((
+                    fx0 + k as i32 * (fb_w as i32 + fb_gap),
+                    fy,
+                    fb_w,
+                    fb_h,
+                    TodoModalHit::FormatNote(note_idx, k),
+                ));
+            }
+        }
 
         // Footer buttons
         let btn_h = (32.0 * s).round() as u32;
@@ -936,6 +953,21 @@ impl<'a> PdfViewerApp<'a> {
                 | TodoModalHit::CustomDaysField
                 | TodoModalHit::TaskNoteField
                 | TodoModalHit::EndingNoteField => {}
+                TodoModalHit::FormatNote(_, kind) => {
+                    let lbl = match kind {
+                        0 => "B",
+                        1 => "I",
+                        2 => "U",
+                        _ => "•",
+                    };
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 5.0 * s, theme.surface_elevated);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 5.0 * s, theme.border_subtle);
+                    draw_centered_label(buffer, buf_w, buf_h, rx, ry, rw, rh, lbl, small_sz, theme.text_primary, kind == 0);
+                    if kind == 2 {
+                        let uy = ry + rh as i32 - (4.0 * s).round() as i32;
+                        fill_rounded_rect(buffer, buf_w, buf_h, rx + (5.0 * s).round() as i32, uy, rw.saturating_sub((10.0 * s).round() as u32), 1, 0.0, theme.text_primary);
+                    }
+                }
                 TodoModalHit::DeadlinePreset(code) => {
                     let lbl = match code {
                         0 => "Today",
@@ -1153,6 +1185,26 @@ impl<'a> PdfViewerApp<'a> {
                     tm.focus = TodoModalField::EndingNote;
                     tm.cursor = hit_test_multiline_cursor(mx, my, en_rect.0, en_rect.1, en_rect.2, &tm.ending_note, tm.ending_note_scroll, field_style, note_lh, s);
                     tm.anchor = None;
+                }
+            }
+            TodoModalHit::FormatNote(note_idx, kind) => {
+                if let Some(ref mut tm) = self.today.todo_modal {
+                    let target = if note_idx == 0 {
+                        TodoModalField::TaskNote
+                    } else {
+                        TodoModalField::EndingNote
+                    };
+                    if tm.focus != target {
+                        tm.focus = target;
+                        tm.cursor = if note_idx == 0 {
+                            tm.task_note.chars().count()
+                        } else {
+                            tm.ending_note.chars().count()
+                        };
+                        tm.anchor = None;
+                    }
+                    let buf = if note_idx == 0 { &mut tm.task_note } else { &mut tm.ending_note };
+                    super::home_page::apply_inline_format(buf, &mut tm.cursor, &mut tm.anchor, kind);
                 }
             }
             TodoModalHit::DeadlinePreset(code) => {
@@ -1413,17 +1465,7 @@ impl<'a> PdfViewerApp<'a> {
                 if matches!(focus, TodoModalField::TaskNote | TodoModalField::EndingNote) {
                     if let Some(ref mut tm) = self.today.todo_modal {
                         let buf = if focus == TodoModalField::TaskNote { &mut tm.task_note } else { &mut tm.ending_note };
-                        let len = buf.chars().count();
-                        if let Some((a, b)) = sel_range(tm.cursor, tm.anchor, len) {
-                            let ba = c2b(buf, a);
-                            let bb = c2b(buf, b);
-                            buf.replace_range(ba..bb, "");
-                            tm.cursor = a;
-                            tm.anchor = None;
-                        }
-                        let pos = c2b(buf, tm.cursor.min(buf.chars().count()));
-                        buf.insert(pos, '\n');
-                        tm.cursor += 1;
+                        super::home_page::insert_newline_with_bullet_continue(buf, &mut tm.cursor, &mut tm.anchor);
                     }
                     self.request_redraw();
                 } else {
@@ -1625,6 +1667,19 @@ impl<'a> PdfViewerApp<'a> {
                             tm.error = None;
                         }
                         self.request_redraw();
+                    }
+                } else if low == "b" || low == "i" || low == "u" {
+                    let kind = match low.as_str() {
+                        "b" => 0,
+                        "i" => 1,
+                        _ => 2,
+                    };
+                    if let Some(ref mut tm) = self.today.todo_modal {
+                        if matches!(tm.focus, TodoModalField::TaskNote | TodoModalField::EndingNote) {
+                            let buf = if tm.focus == TodoModalField::TaskNote { &mut tm.task_note } else { &mut tm.ending_note };
+                            super::home_page::apply_inline_format(buf, &mut tm.cursor, &mut tm.anchor, kind);
+                            self.request_redraw();
+                        }
                     }
                 }
                 return true;

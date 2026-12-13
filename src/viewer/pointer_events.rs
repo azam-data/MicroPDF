@@ -1188,6 +1188,7 @@ impl<'a> PdfViewerApp<'a> {
                         Some(UiHit::Quran(QuranHit::DragSplitter(
                             QuranSplitter::Sidebar | QuranSplitter::PanesHorizontal
                         )))
+                            | Some(UiHit::Home(HomeHit::ResizeCol(_)))
                     )
                 {
                     CursorIcon::ColResize

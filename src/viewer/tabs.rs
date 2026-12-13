@@ -1479,6 +1479,36 @@ impl<'a> PdfViewerApp<'a> {
         self.input_mode = InputMode::Normal;
 
         self.load_slot_into_active(target_idx);
+        // Materialize lazy deferred PDF tab on first visit
+        if self.doc.is_none()
+            && self.markdown_doc.is_none()
+            && self.comic.doc.is_none()
+            && self.bg_jobs.active_loading_job_id.is_none()
+            && target_idx < self.tabs.len()
+        {
+            if let Some((saved_page, saved_vm)) = self.tabs[target_idx].pending_restore.take() {
+                let path = self.file_path.clone();
+                if let Ok(OpenOutcome::Opened) = self.load_document_with_password(path, None) {
+                    let total = self.total_pages();
+                    if total > 0 {
+                        self.view.current_page_index = saved_page.min(total - 1);
+                    }
+                    self.view.view_mode = saved_vm;
+                    self.view.last_page_view_mode = if saved_vm.is_page_view() {
+                        saved_vm
+                    } else {
+                        ViewMode::FitPage
+                    };
+                    if self.active_tab < self.tabs.len() {
+                        self.tabs[self.active_tab].view.current_page_index =
+                            self.view.current_page_index;
+                        self.tabs[self.active_tab].view.view_mode = self.view.view_mode;
+                        self.tabs[self.active_tab].view.last_page_view_mode =
+                            self.view.last_page_view_mode;
+                    }
+                }
+            }
+        }
         self.ensure_active_tab_scrolled_into_view();
         let fname = self.filename_display();
         self.status_notice = Some(format!(

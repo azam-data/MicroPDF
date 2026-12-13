@@ -251,6 +251,233 @@ fn wrap_lines_with_ranges(text: &str, max_w: f32, style: TextStyle) -> Vec<(Stri
     out
 }
 
+/// Applies inline formatting (`0=Bold **`, `1=Italic *`, `2=Underline __`, `3=Bullet • `)
+/// to `buf` at `(cursor, anchor)`, updating `cursor` and `anchor` in place.
+pub(super) fn apply_inline_format(
+    buf: &mut String,
+    cursor: &mut usize,
+    anchor: &mut Option<usize>,
+    kind: u8,
+) {
+    let c2b = |s: &str, ci: usize| -> usize {
+        s.char_indices().nth(ci).map(|(b, _)| b).unwrap_or(s.len())
+    };
+    let len = buf.chars().count();
+    let cur = (*cursor).min(len);
+    let anc = anchor.map(|a| a.min(len));
+    let (s0, s1) = match anc {
+        Some(a) if a != cur => (a.min(cur), a.max(cur)),
+        _ => (cur, cur),
+    };
+
+    if kind == 3 {
+        // Toggle "• " at the start of every line touched by [s0..=s1]
+        let chars: Vec<char> = buf.chars().collect();
+        let mut line_starts = Vec::new();
+        let mut ls = s0;
+        while ls > 0 && chars[ls - 1] != '\n' {
+            ls -= 1;
+        }
+        line_starts.push(ls);
+        let mut i = ls;
+        while i < s1 && i < chars.len() {
+            if chars[i] == '\n' && i + 1 <= chars.len() {
+                line_starts.push(i + 1);
+            }
+            i += 1;
+        }
+        let all_bulleted = line_starts.iter().all(|&p| {
+            p + 1 < chars.len() && chars[p] == '•' && chars[p + 1] == ' '
+        });
+        let mut delta_total: isize = 0;
+        for &p in line_starts.iter().rev() {
+            let bp = c2b(buf, p);
+            if all_bulleted {
+                let bp_end = c2b(buf, p + 2);
+                buf.replace_range(bp..bp_end, "");
+                delta_total -= 2;
+            } else {
+                buf.insert_str(bp, "• ");
+                delta_total += 2;
+            }
+        }
+        if s0 == s1 {
+            *cursor = (cur as isize + delta_total).max(0) as usize;
+            *anchor = None;
+        } else {
+            let first_delta: isize = if all_bulleted { -2 } else { 2 };
+            *anchor = Some((s0 as isize + first_delta).max(0) as usize);
+            *cursor = (s1 as isize + delta_total).max(0) as usize;
+        }
+        return;
+    }
+
+    let marker = match kind {
+        0 => "**",
+        1 => "*",
+        _ => "__",
+    };
+    let mlen = marker.chars().count();
+    let b0 = c2b(buf, s0);
+    let b1 = c2b(buf, s1);
+    if s0 == s1 {
+        let pair = format!("{marker}{marker}");
+        buf.insert_str(b0, &pair);
+        *cursor = s0 + mlen;
+        *anchor = None;
+    } else {
+        let selected = buf[b0..b1].to_string();
+        if selected.starts_with(marker) && selected.ends_with(marker) && selected.len() >= marker.len() * 2 {
+            let inner = &selected[marker.len()..selected.len() - marker.len()];
+            let inner_chars = inner.chars().count();
+            buf.replace_range(b0..b1, inner);
+            *anchor = Some(s0);
+            *cursor = s0 + inner_chars;
+        } else {
+            let wrapped = format!("{marker}{selected}{marker}");
+            let wrapped_chars = wrapped.chars().count();
+            buf.replace_range(b0..b1, &wrapped);
+            *anchor = Some(s0);
+            *cursor = s0 + wrapped_chars;
+        }
+    }
+}
+
+/// Inserts a newline in a multiline formatted buffer. If the current line starts
+/// with `"• "` and has text after the bullet, continues the bullet list with `"\n• "`.
+/// If the current line is an empty `"• "` bullet, clears the bullet prefix instead.
+pub(super) fn insert_newline_with_bullet_continue(
+    buf: &mut String,
+    cursor: &mut usize,
+    anchor: &mut Option<usize>,
+) {
+    let c2b = |s: &str, ci: usize| -> usize {
+        s.char_indices().nth(ci).map(|(b, _)| b).unwrap_or(s.len())
+    };
+    let len = buf.chars().count();
+    let c = (*cursor).min(len);
+    let (s0, s1) = match (*anchor).map(|a| a.min(len)) {
+        Some(a) if a != c => (a.min(c), a.max(c)),
+        _ => (c, c),
+    };
+    if s0 == s1 {
+        let chars: Vec<char> = buf.chars().collect();
+        let mut ls = s0;
+        while ls > 0 && chars[ls - 1] != '\n' {
+            ls -= 1;
+        }
+        if ls + 1 < chars.len() && chars[ls] == '•' && chars[ls + 1] == ' ' {
+            // Check if the line only contains "• " (empty bullet item)
+            let mut le = s0;
+            while le < chars.len() && chars[le] != '\n' {
+                le += 1;
+            }
+            let after_bullet: String = chars[(ls + 2)..le].iter().collect();
+            if after_bullet.trim().is_empty() && s0 >= ls + 2 {
+                let b_ls = c2b(buf, ls);
+                let b_le = c2b(buf, le);
+                buf.replace_range(b_ls..b_le, "");
+                *cursor = ls;
+                *anchor = None;
+                return;
+            }
+            if s0 >= ls + 2 {
+                let b0 = c2b(buf, s0);
+                buf.insert_str(b0, "\n• ");
+                *cursor = s0 + 3;
+                *anchor = None;
+                return;
+            }
+        }
+    }
+    let b0 = c2b(buf, s0);
+    let b1 = c2b(buf, s1);
+    buf.replace_range(b0..b1, "\n");
+    *cursor = s0 + 1;
+    *anchor = None;
+}
+
+/// Renders a single line with live inline `**bold**`, `*italic*`, and `__underline__` styling
+/// while preserving exact character positions (markers are softly dimmed).
+#[allow(clippy::too_many_arguments)]
+fn draw_formatted_line_clipped(
+    buffer: &mut [u32],
+    buf_w: u32,
+    buf_h: u32,
+    x0: i32,
+    ty: i32,
+    max_x: i32,
+    line: &str,
+    base_style: TextStyle,
+    fg_col: u32,
+    muted_col: u32,
+) {
+    if !line.contains('*') && !line.contains("__") {
+        draw_text_styled_clipped(buffer, buf_w, buf_h, x0, ty, max_x, line, base_style, fg_col);
+        return;
+    }
+    let bytes = line.as_bytes();
+    let n = bytes.len();
+    let mut i = 0usize;
+    let mut bold = base_style.bold;
+    let mut italic = base_style.italic;
+    let mut underline = false;
+    let mut seg_start = 0usize;
+    let mut x_off = 0.0f32;
+
+    let flush = |buffer: &mut [u32],
+                 seg: &str,
+                 x_off: &mut f32,
+                 b: bool,
+                 it: bool,
+                 ul: bool,
+                 col: u32| {
+        if seg.is_empty() {
+            return;
+        }
+        let st = TextStyle { family: base_style.family, size_px: base_style.size_px, bold: b, italic: it };
+        let sx = x0 + x_off.round() as i32;
+        if sx < max_x {
+            draw_text_styled_clipped(buffer, buf_w, buf_h, sx, ty, max_x, seg, st, col);
+            let adv = measure_text_styled(seg, base_style);
+            if ul {
+                let ul_y = ty + (base_style.size_px + 1.0).round() as i32;
+                let ul_w = (adv.round() as i32).min((max_x - sx).max(0)).max(0) as u32;
+                if ul_w > 0 {
+                    fill_rect(buffer, buf_w, buf_h, sx, ul_y, ul_w, 1, col);
+                }
+            }
+            *x_off += adv;
+        }
+    };
+
+    while i < n {
+        if i + 1 < n && bytes[i] == b'*' && bytes[i + 1] == b'*' {
+            flush(buffer, &line[seg_start..i], &mut x_off, bold, italic, underline, fg_col);
+            flush(buffer, "**", &mut x_off, false, false, false, muted_col);
+            bold = !bold;
+            i += 2;
+            seg_start = i;
+        } else if i + 1 < n && bytes[i] == b'_' && bytes[i + 1] == b'_' {
+            flush(buffer, &line[seg_start..i], &mut x_off, bold, italic, underline, fg_col);
+            flush(buffer, "__", &mut x_off, false, false, false, muted_col);
+            underline = !underline;
+            i += 2;
+            seg_start = i;
+        } else if bytes[i] == b'*' {
+            flush(buffer, &line[seg_start..i], &mut x_off, bold, italic, underline, fg_col);
+            flush(buffer, "*", &mut x_off, false, false, false, muted_col);
+            italic = !italic;
+            i += 1;
+            seg_start = i;
+        } else {
+            let ch_len = line[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+            i += ch_len;
+        }
+    }
+    flush(buffer, &line[seg_start..n], &mut x_off, bold, italic, underline, fg_col);
+}
+
 /// Renders a multiline editable text area with translucent selection highlight and exact caret bar.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_editable_multiline(
@@ -312,7 +539,7 @@ pub(super) fn draw_editable_multiline(
                     fill_rounded_rect_alpha(buffer, buf_w, buf_h, x0, ty - 1, w_sel.min(max_w_clip), lh.saturating_sub(1) as u32, 3.0, 0x0025_63EB, 85);
                 }
             }
-            draw_text_styled_clipped(buffer, buf_w, buf_h, bx + pad_l, ty, bx + bw as i32 - 14, line, style, fg_col);
+            draw_formatted_line_clipped(buffer, buf_w, buf_h, bx + pad_l, ty, bx + bw as i32 - 14, line, style, fg_col, muted_col);
             let is_last = idx + 1 == lines.len();
             if focused && !caret_drawn && cursor >= *c_start && (cursor < *c_end || (cursor == *c_end && (is_last || lines[idx + 1].1 > *c_end))) {
                 let pre: String = line.chars().take(cursor - *c_start).collect();
@@ -1044,6 +1271,26 @@ impl<'a> PdfViewerApp<'a> {
         self.request_redraw();
     }
 
+    pub(super) fn handle_today_col_resize_drag(&mut self, col_idx: u8, px: f64, win_w: u32, sf: f64) {
+        let s = sf as f32;
+        let pad_x = (16.0 * s).round() as i32;
+        let content_w = win_w.saturating_sub((pad_x * 2) as u32).max(600) as f32;
+        let gap = (12.0 * s).round();
+        let rel_x = (px as f32 - pad_x as f32).clamp(0.0, content_w);
+        if col_idx == 1 {
+            // Splitter between Middle column (Scratchpad/Diary) and Right column
+            let ratio = ((rel_x - gap * 0.5) / (content_w - gap).max(1.0)).clamp(0.45, 0.82);
+            self.vault.data.col_widths[0] = ratio;
+        } else {
+            // Splitter between Left tall slot (To-Do) and Middle column (Scratchpad/Diary)
+            let left_ratio = self.vault.data.col_widths[0].clamp(0.45, 0.82);
+            let left_w = ((content_w - gap) * left_ratio).max(320.0 * s);
+            let col1_ratio = ((rel_x - gap * 0.5) / (left_w - gap).max(1.0)).clamp(0.25, 0.75);
+            self.vault.data.col_widths[1] = col1_ratio;
+        }
+        self.request_redraw();
+    }
+
     /// Records a single unique EPUB page visit into the unlocked vault (0-cost when locked).
     pub(super) fn record_epub_page_visit(&mut self) {
         if !self.vault.unlocked || self.active_doc_kind() != super::theme::DocKind::Epub {
@@ -1630,6 +1877,18 @@ impl<'a> PdfViewerApp<'a> {
                         let foot_y = cy + ch as i32 - (44.0 * s).round() as i32;
                         let save_w = (76.0 * s).round() as u32;
                         let clr_w = (76.0 * s).round() as u32;
+                        let fb_w = (22.0 * s).round() as u32;
+                        let fb_h = (24.0 * s).round() as u32;
+                        let fb_y = foot_y + (2.0 * s).round() as i32;
+                        for k in 0..4u8 {
+                            hits.push(HomeHitBox {
+                                x: cx + pad + k as i32 * (fb_w as i32 + (4.0 * s).round() as i32),
+                                y: fb_y,
+                                w: fb_w,
+                                h: fb_h,
+                                hit: HomeHit::FormatText(1, k),
+                            });
+                        }
                         hits.push(HomeHitBox { x: cx + cw as i32 - pad - save_w as i32, y: foot_y, w: save_w, h: (28.0 * s).round() as u32, hit: HomeHit::ScratchpadSave });
                         hits.push(HomeHitBox { x: cx + cw as i32 - pad - save_w as i32 - (6.0 * s).round() as i32 - clr_w as i32, y: foot_y, w: clr_w, h: (28.0 * s).round() as u32, hit: HomeHit::ScratchpadClear });
                     }
@@ -1642,8 +1901,20 @@ impl<'a> PdfViewerApp<'a> {
                         let foot_y = cy + ch as i32 - (44.0 * s).round() as i32;
                         let save_w = (96.0 * s).round() as u32;
                         let clr_w = (56.0 * s).round() as u32;
+                        let fb_w = (22.0 * s).round() as u32;
+                        let fb_h = (24.0 * s).round() as u32;
+                        let fb_y = foot_y + (2.0 * s).round() as i32;
+                        for k in 0..4u8 {
+                            hits.push(HomeHitBox {
+                                x: cx + pad + k as i32 * (fb_w as i32 + (4.0 * s).round() as i32),
+                                y: fb_y,
+                                w: fb_w,
+                                h: fb_h,
+                                hit: HomeHit::FormatText(2, k),
+                            });
+                        }
                         hits.push(HomeHitBox { x: cx + cw as i32 - pad - save_w as i32, y: foot_y, w: save_w, h: (28.0 * s).round() as u32, hit: HomeHit::DiarySave });
-                        hits.push(HomeHitBox { x: cx + cw as i32 - pad - save_w as i32 - (8.0 * s).round() as i32 - clr_w as i32, y: foot_y, w: clr_w, h: (28.0 * s).round() as u32, hit: HomeHit::DiaryClear });
+                        hits.push(HomeHitBox { x: cx + cw as i32 - pad - save_w as i32 - (6.0 * s).round() as i32 - clr_w as i32, y: foot_y, w: clr_w, h: (28.0 * s).round() as u32, hit: HomeHit::DiaryClear });
                     }
                 }
             }
@@ -1857,11 +2128,14 @@ impl<'a> PdfViewerApp<'a> {
         hits.push(HomeHitBox { x: seg_x + start_w as i32 + rst_w as i32 + act_gap * 2, y: act_y, w: skp_w, h: act_h, hit: HomeHit::TimerSkip });
 
         // ---------------------------------------------------------------------
-        // MIDDLE GRID — 12 columns (Left/Center 8 cols | Right 4 cols)
+        // MIDDLE GRID — Adjustable 3-column layout (Left | Middle | Right)
         // Auto-fits viewport height so 720p @ 100% zoom needs zero vertical scroll
         // ---------------------------------------------------------------------
         let mid_y = y0 + top_row_h as i32 + gap;
-        let left_w = ((content_w as i32 - gap) as f32 * (8.0 / 12.0)).round().max(440.0 * s) as u32;
+        let left_ratio = self.vault.data.col_widths[0].clamp(0.45, 0.82);
+        let left_w = ((content_w as i32 - gap) as f32 * left_ratio)
+            .round()
+            .clamp(340.0 * s, (content_w as f32 - 220.0 * s).max(340.0 * s)) as u32;
         let right_x = x0 + left_w as i32 + gap;
         let right_w = content_w.saturating_sub(left_w + gap as u32);
 
@@ -1876,7 +2150,7 @@ impl<'a> PdfViewerApp<'a> {
 
         let is_default_h = |val: f32, def: f32| (val - def).abs() < 1.0;
 
-        // Left/Center 8-col area:
+        // Left/Center area:
         //   Slot 0 = Full-Height Left Column
         //   Slot 1 = Middle-Top Card
         //   Slot 2 = Middle-Bottom Card
@@ -1884,7 +2158,10 @@ impl<'a> PdfViewerApp<'a> {
         let c1 = self.today.card_slots[1].min(2);
         let c2 = self.today.card_slots[2].min(2);
 
-        let half_w = ((left_w as i32 - gap) / 2).max(200) as u32;
+        let col1_ratio = self.vault.data.col_widths[1].clamp(0.25, 0.75);
+        let half_w = ((left_w as i32 - gap) as f32 * col1_ratio)
+            .round()
+            .clamp(180.0 * s, (left_w as f32 - gap as f32 - 180.0 * s).max(180.0 * s)) as u32;
         let col2_x = x0 + half_w as i32 + gap;
         let col2_w = left_w.saturating_sub(half_w + gap as u32);
 
@@ -1924,9 +2201,27 @@ impl<'a> PdfViewerApp<'a> {
             self.push_prod_card_hits(&mut hits, diary_rect, c2, 2, c2 + 1, 2, &self.today.card_modes[c2 as usize], false, s, &mut priority_menu_rect);
         }
         let col2_total_h = slot1_h + gap as u32 + slot2_h;
-        let ly = mid_y + slot0_h.max(col2_total_h) as i32 + gap;
+        let mid_col_h = slot0_h.max(col2_total_h);
+        let ly = mid_y + mid_col_h as i32 + gap;
 
-        // Right Column: Single-row Reading Momentum (4x1) + expanded 2026 Finished Books
+        // Vertical column width splitters in the gaps between the 3 columns
+        let sp_w = (gap as u32).max((10.0 * s).round() as u32);
+        hits.push(HomeHitBox {
+            x: x0 + half_w as i32,
+            y: mid_y,
+            w: sp_w,
+            h: mid_col_h,
+            hit: HomeHit::ResizeCol(0),
+        });
+        hits.push(HomeHitBox {
+            x: x0 + left_w as i32,
+            y: mid_y,
+            w: sp_w,
+            h: mid_col_h,
+            hit: HomeHit::ResizeCol(1),
+        });
+
+        // Right Column: Single-row ePub Reading Momentum (4x1) + expanded Finished EPUBs
         let mut ry = mid_y;
         let r_btn = (22.0 * s).round() as u32;
         let mom_h = if self.today.collapsed[6] { collapsed_h } else { (104.0 * s).round() as u32 };
@@ -1940,7 +2235,7 @@ impl<'a> PdfViewerApp<'a> {
         });
         ry += mom_h as i32 + gap;
 
-        // 2026 Finished Books — utilizes all remaining vertical space flush with Work Diary
+        // 2026 Finished EPUBs — utilizes all remaining vertical space flush with Work Diary
         let left_total_mid = (ly - mid_y - gap).max(0) as u32;
         let fit_books_h = left_total_mid
             .saturating_sub(mom_h + gap as u32)
@@ -1956,15 +2251,24 @@ impl<'a> PdfViewerApp<'a> {
         let b_pad = (12.0 * s).round() as i32;
         let cal_sz = (24.0 * s).round() as u32;
         let log_w = (82.0 * s).round() as u32;
+        let b_col_x = right_x + right_w as i32 - b_pad - r_btn as i32;
         hits.push(HomeHitBox {
-            x: right_x + right_w as i32 - b_pad - cal_sz as i32,
+            x: b_col_x,
+            y: ry + (8.0 * s).round() as i32,
+            w: r_btn,
+            h: r_btn,
+            hit: HomeHit::ToggleCollapse(7),
+        });
+        let b_cal_x = b_col_x - (6.0 * s).round() as i32 - cal_sz as i32;
+        hits.push(HomeHitBox {
+            x: b_cal_x,
             y: ry + (8.0 * s).round() as i32,
             w: cal_sz,
             h: cal_sz,
             hit: HomeHit::BooksCalendarToggle,
         });
         hits.push(HomeHitBox {
-            x: right_x + right_w as i32 - b_pad - cal_sz as i32 - (6.0 * s).round() as i32 - log_w as i32,
+            x: b_cal_x - (6.0 * s).round() as i32 - log_w as i32,
             y: ry + (8.0 * s).round() as i32,
             w: log_w,
             h: cal_sz,
@@ -2476,12 +2780,32 @@ impl<'a> PdfViewerApp<'a> {
         }
         let foot_div_y = cy + ch as i32 - (50.0 * s).round() as i32;
         fill_rect(buffer, buf_w, buf_h, cx + pad, foot_div_y, cw.saturating_sub((pad * 2) as u32), 1, pal.border);
+        let fmt_labels = ["B", "I", "U", "•"];
+        let mut fmt_right = cx + pad;
+        for (k, lbl) in fmt_labels.iter().enumerate() {
+            if let Some(fb) = lay.hits.iter().find(|h| h.hit == HomeHit::FormatText(1, k as u8) && ctx.contains(h)) {
+                let hov = self.hovered_widget == Some(UiHit::Home(HomeHit::FormatText(1, k as u8)));
+                fill_rounded_rect(buffer, buf_w, buf_h, fb.x, fb.y, fb.w, fb.h, 6.0 * s, if hov { pal.accent_soft } else { pal.card_inner });
+                stroke_rounded_rect(buffer, buf_w, buf_h, fb.x, fb.y, fb.w, fb.h, 6.0 * s, if hov { accent_col } else { pal.border });
+                let col = if hov { accent_col } else { pal.fg };
+                draw_centered_label(buffer, buf_w, buf_h, fb.x, fb.y, fb.w, fb.h, lbl, (11.0 * s).max(10.0), col, k == 0);
+                if k == 2 {
+                    let uy = fb.y + fb.h as i32 - (5.0 * s).round() as i32;
+                    fill_rect(buffer, buf_w, buf_h, fb.x + (6.0 * s).round() as i32, uy, fb.w.saturating_sub((12.0 * s).round() as u32), 1, col);
+                }
+                fmt_right = fmt_right.max(fb.x + fb.w as i32);
+            }
+        }
         let dirty = self.scratchpad_is_dirty();
         let status_col = if dirty { 0x00D9_7706 } else { 0x0010_B981 };
-        let status_txt = if dirty { "Unsaved changes" } else { "Saved locally" };
-        let sy = cy + ch as i32 - (31.0 * s).round() as i32;
-        draw_circle_dot(buffer, buf_w, buf_h, cx + pad + 4, sy, 3.0 * s, status_col);
-        draw_text_vcenter(buffer, buf_w, buf_h, cx + pad + 12, sy - 10, 20, cx + cw as i32 - (170.0 * s).round() as i32, status_txt, (11.0 * s).max(10.0), pal.muted, false);
+        let status_txt = if dirty { "Unsaved" } else { "Saved" };
+        let sy = cy + ch as i32 - (30.0 * s).round() as i32;
+        let status_x = fmt_right + (8.0 * s).round() as i32;
+        let status_max_x = cx + cw as i32 - (168.0 * s).round() as i32;
+        if status_x + (48.0 * s).round() as i32 <= status_max_x {
+            draw_circle_dot(buffer, buf_w, buf_h, status_x + 4, sy, 3.0 * s, status_col);
+            draw_text_vcenter(buffer, buf_w, buf_h, status_x + 12, sy - 10, 20, status_max_x, status_txt, (10.5 * s).max(9.5), pal.muted, false);
+        }
         if let Some(cb) = lay.hits.iter().find(|h| h.hit == HomeHit::ScratchpadClear && ctx.contains(h)) {
             fill_rounded_rect(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, 8.0 * s, pal.pill);
             stroke_rounded_rect(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, 8.0 * s, pal.border);
@@ -2518,7 +2842,27 @@ impl<'a> PdfViewerApp<'a> {
             draw_scrollbar(buffer, buf_w, buf_h, db.x, db.y, db.w, db.h, self.today.diary_scroll, (line_cnt as i32 * lh + 20) as f32, pal.pill, pal.muted);
         }
         let foot_y = cy + ch as i32 - (44.0 * s).round() as i32;
-        draw_text_vcenter(buffer, buf_w, buf_h, cx + pad, foot_y, (28.0 * s).round() as u32, cx + cw as i32 - (170.0 * s).round() as i32, "Entries archived to searchable logbook", (11.0 * s).max(10.0), pal.muted, false);
+        let fmt_labels = ["B", "I", "U", "•"];
+        let mut fmt_right = cx + pad;
+        for (k, lbl) in fmt_labels.iter().enumerate() {
+            if let Some(fb) = lay.hits.iter().find(|h| h.hit == HomeHit::FormatText(2, k as u8) && ctx.contains(h)) {
+                let hov = self.hovered_widget == Some(UiHit::Home(HomeHit::FormatText(2, k as u8)));
+                fill_rounded_rect(buffer, buf_w, buf_h, fb.x, fb.y, fb.w, fb.h, 6.0 * s, if hov { pal.accent_soft } else { pal.card_inner });
+                stroke_rounded_rect(buffer, buf_w, buf_h, fb.x, fb.y, fb.w, fb.h, 6.0 * s, if hov { accent_col } else { pal.border });
+                let col = if hov { accent_col } else { pal.fg };
+                draw_centered_label(buffer, buf_w, buf_h, fb.x, fb.y, fb.w, fb.h, lbl, (11.0 * s).max(10.0), col, k == 0);
+                if k == 2 {
+                    let uy = fb.y + fb.h as i32 - (5.0 * s).round() as i32;
+                    fill_rect(buffer, buf_w, buf_h, fb.x + (6.0 * s).round() as i32, uy, fb.w.saturating_sub((12.0 * s).round() as u32), 1, col);
+                }
+                fmt_right = fmt_right.max(fb.x + fb.w as i32);
+            }
+        }
+        let hint_x = fmt_right + (8.0 * s).round() as i32;
+        let hint_max_x = cx + cw as i32 - (168.0 * s).round() as i32;
+        if hint_x + (70.0 * s).round() as i32 <= hint_max_x {
+            draw_text_vcenter(buffer, buf_w, buf_h, hint_x, foot_y, (28.0 * s).round() as u32, hint_max_x, "Archived to logbook", (10.5 * s).max(9.5), pal.muted, false);
+        }
         if let Some(cb) = lay.hits.iter().find(|h| h.hit == HomeHit::DiaryClear && ctx.contains(h)) {
             fill_rounded_rect(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, 8.0 * s, pal.pill);
             draw_centered_label(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, "Clear", (11.0 * s).max(10.0), pal.fg, true);
@@ -2894,6 +3238,22 @@ impl<'a> PdfViewerApp<'a> {
             buffer, buf_w, buf_h, &lay, &pal, dark, s, r_card, clip_top, clip_bot, y, m,
         );
 
+        // Vertical column resize splitter handles
+        for sp_idx in 0..2u8 {
+            if let Some(sp) = lay.hits.iter().find(|h| h.hit == HomeHit::ResizeCol(sp_idx)) {
+                let active = self.today.drag_col_resize == Some(sp_idx)
+                    || self.hovered_widget == Some(UiHit::Home(HomeHit::ResizeCol(sp_idx)));
+                let pill_w = if active { (4.0 * s).round().max(3.0) as u32 } else { (2.0 * s).round().max(2.0) as u32 };
+                let pill_h = (38.0 * s).round().min(sp.h as f32) as u32;
+                let px = sp.x + (sp.w as i32 - pill_w as i32) / 2;
+                let py = sp.y + (sp.h as i32 - pill_h as i32) / 2;
+                if py + pill_h as i32 > clip_top && py < clip_bot {
+                    let col = if active { pal.accent } else { pal.border };
+                    fill_rounded_rect(buffer, buf_w, buf_h, px, py, pill_w, pill_h, pill_w as f32 * 0.5, col);
+                }
+            }
+        }
+
         // Page-level vertical scrollbar
         if lay.content_total_h > avail_h + 2 {
             draw_scrollbar(
@@ -3264,7 +3624,7 @@ impl<'a> PdfViewerApp<'a> {
         m: u8,
     ) {
         // =====================================================================
-        // RIGHT COLUMN 1: READING MOMENTUM (Single 4x1 Row — Frees Space for Books)
+        // RIGHT COLUMN 1: ePub Reading Momentum (Single 4x1 Row — Frees Space for EPUBs)
         // =====================================================================
         {
             let (mx, my, mw, mh) = lay.momentum_rect;
@@ -3275,7 +3635,7 @@ impl<'a> PdfViewerApp<'a> {
                 let pad = (12.0 * s).round() as i32;
                 let year_blue = if dark { 0x0060_A5FA } else { 0x0025_63EB };
                 draw_book_icon(buffer, buf_w, buf_h, mx + pad, my + (12.0 * s).round() as i32, (14.0 * s).round() as i32, year_blue);
-                draw_text_vcenter(buffer, buf_w, buf_h, mx + pad + (20.0 * s).round() as i32, my + (7.0 * s).round() as i32, (22.0 * s).round() as u32, mx + mw as i32 - (120.0 * s).round() as i32, "READING MOMENTUM", (11.5 * s).max(10.5), pal.fg, true);
+                draw_text_vcenter(buffer, buf_w, buf_h, mx + pad + (20.0 * s).round() as i32, my + (7.0 * s).round() as i32, (22.0 * s).round() as u32, mx + mw as i32 - (120.0 * s).round() as i32, "ePub Reading Momentum", (11.5 * s).max(10.5), pal.fg, true);
 
                 let badge_w = (74.0 * s).round() as u32;
                 let badge_x = mx + mw as i32 - pad - (26.0 * s).round() as i32 - badge_w as i32;
@@ -3283,6 +3643,9 @@ impl<'a> PdfViewerApp<'a> {
                 draw_centered_label(buffer, buf_w, buf_h, badge_x, my + (9.0 * s).round() as i32, badge_w, (19.0 * s).round() as u32, "Auto-tracked", (9.5 * s).max(8.5), pal.success, true);
 
                 if let Some(cb) = lay.hits.iter().find(|h| h.hit == HomeHit::ToggleCollapse(6)) {
+                    if self.hovered_widget == Some(UiHit::Home(HomeHit::ToggleCollapse(6))) {
+                        fill_rounded_rect(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, 6.0 * s, pal.pill);
+                    }
                     let ic = (12.0 * s).round() as u32;
                     draw_icon(buffer, buf_w, buf_h, if self.today.collapsed[6] { UiIcon::ChevronRight } else { UiIcon::ChevronDown }, cb.x + (cb.w as i32 - ic as i32) / 2, cb.y + (cb.h as i32 - ic as i32) / 2, ic, pal.muted);
                 }
@@ -3314,7 +3677,7 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         // =====================================================================
-        // RIGHT COLUMN 2: 2026 FINISHED BOOKS (List View + 12-Month Calendar Grid)
+        // RIGHT COLUMN 2: 2026 FINISHED EPUBS (List View + 12-Month Calendar Grid)
         // =====================================================================
         {
             let (bx, by, bw, bh) = lay.books_rect;
@@ -3330,13 +3693,13 @@ impl<'a> PdfViewerApp<'a> {
                 let books_blue = 0x0025_63EB;
 
                 draw_circle_dot(buffer, buf_w, buf_h, bx + pad + 4, by + (19.0 * s).round() as i32, 3.8 * s, 0x00F5_9E0B);
-                let b_title = format!("{y} FINISHED BOOKS");
-                draw_text_vcenter(buffer, buf_w, buf_h, bx + pad + 14, by + (8.0 * s).round() as i32, (22.0 * s).round() as u32, bx + bw as i32 - (160.0 * s).round() as i32, &b_title, (11.5 * s).max(10.5), pal.fg, true);
+                let b_title = format!("{y} FINISHED EPUBS");
+                draw_text_vcenter(buffer, buf_w, buf_h, bx + pad + 14, by + (8.0 * s).round() as i32, (22.0 * s).round() as u32, bx + bw as i32 - (184.0 * s).round() as i32, &b_title, (11.5 * s).max(10.5), pal.fg, true);
 
                 let cnt_lbl = format!("{year_books_count} finished");
                 let cnt_x = bx + pad + 14 + measure_text(&b_title, (11.5 * s).max(10.5), true).round() as i32 + 8;
                 let cnt_w = (measure_text(&cnt_lbl, (10.0 * s).max(9.0), true) + 12.0 * s).round() as u32;
-                if cnt_x + (cnt_w as i32) < bx + bw as i32 - (120.0 * s).round() as i32 {
+                if cnt_x + (cnt_w as i32) < bx + bw as i32 - (146.0 * s).round() as i32 {
                     fill_rounded_rect(buffer, buf_w, buf_h, cnt_x, by + (10.0 * s).round() as i32, cnt_w, (18.0 * s).round() as u32, 9.0 * s, pal.success_soft);
                     draw_centered_label(buffer, buf_w, buf_h, cnt_x, by + (10.0 * s).round() as i32, cnt_w, (18.0 * s).round() as u32, &cnt_lbl, (10.0 * s).max(9.0), pal.success, true);
                 }
@@ -3350,6 +3713,13 @@ impl<'a> PdfViewerApp<'a> {
                     fill_rounded_rect(buffer, buf_w, buf_h, cal_b.x, cal_b.y, cal_b.w, cal_b.h, 8.0 * s, if active { pal.accent_soft } else { pal.card_inner });
                     stroke_rounded_rect(buffer, buf_w, buf_h, cal_b.x, cal_b.y, cal_b.w, cal_b.h, 8.0 * s, if active { books_blue } else { pal.border });
                     draw_calendar_icon(buffer, buf_w, buf_h, cal_b.x + (5.0 * s).round() as i32, cal_b.y + (5.0 * s).round() as i32, (14.0 * s).round() as i32, if active { books_blue } else { pal.muted });
+                }
+                if let Some(cb) = lay.hits.iter().find(|h| h.hit == HomeHit::ToggleCollapse(7)) {
+                    if self.hovered_widget == Some(UiHit::Home(HomeHit::ToggleCollapse(7))) {
+                        fill_rounded_rect(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, 6.0 * s, pal.pill);
+                    }
+                    let ic = (12.0 * s).round() as u32;
+                    draw_icon(buffer, buf_w, buf_h, if self.today.collapsed[7] { UiIcon::ChevronRight } else { UiIcon::ChevronDown }, cb.x + (cb.w as i32 - ic as i32) / 2, cb.y + (cb.h as i32 - ic as i32) / 2, ic, pal.muted);
                 }
 
                 if !self.today.collapsed[7] {
@@ -4048,6 +4418,39 @@ impl<'a> PdfViewerApp<'a> {
             HomeHit::ResizeCard(idx) => {
                 self.today.drag_resize = Some(idx);
             }
+            HomeHit::ResizeCol(idx) => {
+                self.today.drag_col_resize = Some(idx);
+            }
+            HomeHit::FormatText(card_idx, kind) => {
+                let target_focus = if card_idx == 1 {
+                    HomeFocusField::Scratchpad
+                } else {
+                    HomeFocusField::DiaryInput
+                };
+                if self.today.focus != target_focus {
+                    self.today.focus = target_focus;
+                    let len = if card_idx == 1 {
+                        self.vault.data.scratchpad.chars().count()
+                    } else {
+                        self.today.diary_input.chars().count()
+                    };
+                    self.today.edit_cursor = len;
+                    self.today.edit_anchor = None;
+                }
+                let mut cur = self.today.edit_cursor;
+                let mut anc = self.today.edit_anchor;
+                if card_idx == 1 {
+                    apply_inline_format(&mut self.vault.data.scratchpad, &mut cur, &mut anc, kind);
+                    self.today.edit_cursor = cur;
+                    self.today.edit_anchor = anc;
+                    self.save_vault();
+                } else {
+                    apply_inline_format(&mut self.today.diary_input, &mut cur, &mut anc, kind);
+                    self.today.edit_cursor = cur;
+                    self.today.edit_anchor = anc;
+                }
+                self.ensure_today_caret_visible();
+            }
             HomeHit::CardExpandBtn(c) => {
                 self.today.expanded_card = if self.today.expanded_card == Some(c) { None } else { Some(c) };
             }
@@ -4440,6 +4843,28 @@ impl<'a> PdfViewerApp<'a> {
                         }
                         return true;
                     }
+                    "b" | "i" | "u" => {
+                        if matches!(self.today.focus, HomeFocusField::Scratchpad | HomeFocusField::DiaryInput) {
+                            let kind = match lower.as_str() {
+                                "b" => 0,
+                                "i" => 1,
+                                _ => 2,
+                            };
+                            let mut cur = self.today.edit_cursor;
+                            let mut anc = self.today.edit_anchor;
+                            if let Some((buf, _)) = self.focused_today_text_mut() {
+                                apply_inline_format(buf, &mut cur, &mut anc, kind);
+                            }
+                            self.today.edit_cursor = cur;
+                            self.today.edit_anchor = anc;
+                            if is_scratch {
+                                self.save_vault();
+                            }
+                            self.ensure_today_caret_visible();
+                            self.request_redraw();
+                        }
+                        return true;
+                    }
                     _ => return true,
                 }
             }
@@ -4604,29 +5029,22 @@ impl<'a> PdfViewerApp<'a> {
                 true
             }
             Key::Named(NamedKey::Enter) => {
-                let cursor = self.today.edit_cursor;
-                let anchor = self.today.edit_anchor;
+                let mut cur = self.today.edit_cursor;
+                let mut anc = self.today.edit_anchor;
                 let mut changed = false;
                 if let Some((buf, multiline)) = self.focused_today_text_mut() {
                     if multiline {
-                        let len = buf.chars().count();
-                        let c = cursor.min(len);
-                        let (s0, s1) = match anchor.map(|a| a.min(len)) {
-                            Some(a) if a != c => (a.min(c), a.max(c)),
-                            _ => (c, c),
-                        };
-                        let b0 = char_to_byte(buf, s0);
-                        let b1 = char_to_byte(buf, s1);
-                        buf.replace_range(b0..b1, "\n");
-                        self.today.edit_cursor = s0 + 1;
-                        self.today.edit_anchor = None;
+                        insert_newline_with_bullet_continue(buf, &mut cur, &mut anc);
                         changed = true;
                     }
                 }
                 if changed {
+                    self.today.edit_cursor = cur;
+                    self.today.edit_anchor = anc;
                     if is_scratch {
                         self.save_vault();
                     }
+                    self.ensure_today_caret_visible();
                     self.request_redraw();
                 }
                 true
@@ -5066,4 +5484,65 @@ mod tests {
         app.reading_filter = ReadingFilter::DarkInvert;
         app.draw_todo_modal(&mut buf, 1280, 720, 1.0);
     }
+
+    #[test]
+    fn test_today_formatting_col_resize_and_finished_epubs_collapse() {
+        // 1. Inline formatting: Bold wrap/unwrap, Italic, Underline, Bullet toggle
+        let mut s = "hello world".to_string();
+        let mut cur = 5;
+        let mut anc = Some(0);
+        apply_inline_format(&mut s, &mut cur, &mut anc, 0);
+        assert_eq!(s, "**hello** world");
+        assert_eq!(anc, Some(0));
+        assert_eq!(cur, 9);
+        // Unwrap bold
+        apply_inline_format(&mut s, &mut cur, &mut anc, 0);
+        assert_eq!(s, "hello world");
+        assert_eq!(cur, 5);
+        // Italic & underline
+        apply_inline_format(&mut s, &mut cur, &mut anc, 1);
+        assert_eq!(s, "*hello* world");
+        apply_inline_format(&mut s, &mut cur, &mut anc, 1);
+        apply_inline_format(&mut s, &mut cur, &mut anc, 2);
+        assert_eq!(s, "__hello__ world");
+
+        // 2. Multi-line bullet toggle and Enter continuation
+        let mut b = "first\nsecond".to_string();
+        let mut b_cur = b.chars().count();
+        let mut b_anc = Some(0);
+        apply_inline_format(&mut b, &mut b_cur, &mut b_anc, 3);
+        assert_eq!(b, "• first\n• second");
+        // Pressing Enter at end of bulleted line continues with "• "
+        b_anc = None;
+        b_cur = b.chars().count();
+        insert_newline_with_bullet_continue(&mut b, &mut b_cur, &mut b_anc);
+        assert_eq!(b, "• first\n• second\n• ");
+        // Pressing Enter on an empty bullet exits the bullet list
+        insert_newline_with_bullet_continue(&mut b, &mut b_cur, &mut b_anc);
+        assert_eq!(b, "• first\n• second\n");
+
+        // 3. Column resize drag + Finished EPUBs minimize/collapse toggle (index 7)
+        let Ok(engine) = PdfEngine::new() else {
+            return;
+        };
+        let mut app = PdfViewerApp::new(&engine, None).expect("app");
+        app.showing_today_tab = true;
+        app.vault.unlocked = true;
+        app.today.drag_col_resize = Some(0);
+        app.handle_today_col_resize_drag(0, 700.0, 1400, 1.0);
+        assert!(app.vault.data.col_widths[1] >= 0.25 && app.vault.data.col_widths[1] <= 0.75);
+        app.today.drag_col_resize = Some(1);
+        app.handle_today_col_resize_drag(1, 1050.0, 1400, 1.0);
+        assert!(app.vault.data.col_widths[0] >= 0.45 && app.vault.data.col_widths[0] <= 0.82);
+
+        // 4. Finished EPUBs minimize/collapse toggle (index 7)
+        assert!(!app.today.collapsed[7]);
+        app.handle_today_click(HomeHit::ToggleCollapse(7));
+        assert!(app.today.collapsed[7]);
+        let lay_collapsed = app.layout_today_page(1400, 900, 36, 0, 1.0);
+        assert!(lay_collapsed.books_rect.3 <= 44);
+        app.handle_today_click(HomeHit::ToggleCollapse(7));
+        assert!(!app.today.collapsed[7]);
+    }
 }
+

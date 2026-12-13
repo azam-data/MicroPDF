@@ -108,6 +108,10 @@ impl<'a> PdfViewerApp<'a> {
             self.handle_today_resize_drag(card_idx, py, sf);
             return true;
         }
+        if let Some(col_idx) = self.today.drag_col_resize {
+            self.handle_today_col_resize_drag(col_idx, px, win_w, sf);
+            return true;
+        }
         false
     }
 
@@ -119,8 +123,9 @@ impl<'a> PdfViewerApp<'a> {
             self.request_redraw();
             return true;
         }
-        if self.today.drag_resize.is_some() {
+        if self.today.drag_resize.is_some() || self.today.drag_col_resize.is_some() {
             self.today.drag_resize = None;
+            self.today.drag_col_resize = None;
             self.save_vault();
             self.request_redraw();
             return true;
