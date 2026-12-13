@@ -15,6 +15,14 @@ impl<'a> PdfViewerApp<'a> {
         let was_markdown = self.is_markdown_tab();
         if self.active_tab < self.tabs.len() {
             let slot = &mut self.tabs[self.active_tab];
+            if slot.pending_restore.is_some()
+                && self.doc.is_none()
+                && self.markdown_doc.is_none()
+                && self.comic.doc.is_none()
+                && self.bg_jobs.active_loading_job_id.is_none()
+            {
+                return;
+            }
             slot.loading_job_id = self.bg_jobs.active_loading_job_id;
             slot.doc = self.doc.take();
             slot.file_path = self.file_path.clone();
