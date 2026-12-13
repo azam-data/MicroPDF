@@ -34,9 +34,12 @@ Grab the latest portable release from **[GitHub Releases](https://github.com/aza
    ├── pdfium.dll             # Bundled PDFium engine (~7.8 MB; optional for non-PDF formats)
    ├── micropdf.ini           # Auto-created portable settings, favorites & history
    ├── micropdf_books.ini     # Auto-created portable EPUB highlights, notes & bookmarks
-   └── micropdf_assets/       # Auto-created portable signatures & stamps
-       ├── signatures/
-       └── stamps/
+   ├── micropdf_assets/       # Auto-created portable signatures & stamps
+   │   ├── signatures/
+   │   └── stamps/
+   └── ocr/                   # Optional sideloaded OCR engines (0 MB / 0 idle RAM when unused)
+       ├── tesseract.exe      # Mode 1: Make PDF Searchable (+ tessdata/*.traineddata)
+       └── models/            # Mode 2: Granite-Docling .gguf + mmproj (with llama-mtmd-cli / llama-server)
    ```
 3. *(Optional)* Verify integrity on Windows PowerShell:
    ```powershell

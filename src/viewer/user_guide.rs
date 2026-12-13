@@ -509,6 +509,27 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Paragraph(
                 "• Export to EPUB (.epub): click Export -> Export as EPUB (.epub)... (or Export / Print from Markdown/LaTeX) to package any PDF, Markdown, or LaTeX document as a portable EPUB e-book.\n• Portable LaTeX Safety Guard: if a .tex file contains complex drawn diagrams (such as TikZ or PGFPlots), MicroPDF warns you cleanly before opening.\n• Exporting PDFs to Markdown/LaTeX: click Export -> Export as Markdown (.md)... or Export as LaTeX (.tex)... (or export directly from Text View).\n• Stamps & Signatures (P): click Tools -> Stamps & Signatures... (P) to draw a signature on the built-in freehand pad (Black or Blue ink), import a transparent PNG, or customize APPROVED / CONFIDENTIAL / DRAFT / REVIEWED / COPY stamps — saved portably in ./micropdf_assets/ — then click 'Place' and drag on any page!\n• Detailed Watermarks (W): click Tools -> Add Watermark... (W) for a live-preview dialog with a scrollable System Font Dropdown, font size, color swatches, rotation (-180° to +180°), opacity, Centered/Custom/Tiled placement, and page range.",
             ),
+            GuideBlock::Heading("Making Scanned PDFs Searchable or Extracting Tables (OCR)"),
+            GuideBlock::Step {
+                number: 1,
+                text: "Open any scanned PDF and click Tools -> OCR — Recognize Text... to open the OCR dialog.",
+            },
+            GuideBlock::Step {
+                number: 2,
+                text: "Choose what you want to do: click 'Make PDF Searchable' (uses portable Tesseract to add an invisible text layer for Ctrl+F and copy-paste, including English and Bangla) OR click 'Extract Markdown / Tables' (uses portable IBM Granite-Docling to turn pages, tables, and math into clean Markdown or Word .docx).",
+            },
+            GuideBlock::Step {
+                number: 3,
+                text: "First time using OCR? Click 'Setup Guide' and 'Open ocr/ Folder' inside the dialog to drop the portable tesseract binary (and tessdata/*.traineddata) or llama-mtmd-cli / llama-server + Granite-Docling .gguf files into the ocr/ folder beside MicroPDF, then click 'Refresh'.",
+            },
+            GuideBlock::Step {
+                number: 4,
+                text: "Pick Current Page, All Pages, or a Custom Range, choose your output (Save as New PDF, Update Current PDF, Open Tab, Save .md, Export .docx, or Copy Text), and click 'Run OCR'. Press Esc or click 'Cancel OCR' anytime to stop immediately.",
+            },
+            GuideBlock::Step {
+                number: 5,
+                text: "Only want to grab a single table, formula, or paragraph? Click Tools -> Snip & OCR Region... (or click 'Snip Region' inside the OCR dialog), drag a cyan box around just that area on the page, and release — MicroPDF crops only that region for much faster OCR!",
+            },
             GuideBlock::Tip(
                 "Editor shortcuts also work automatically: Ctrl+B (Bold), Ctrl+I (Italic), Ctrl+Shift+D (Duplicate line), Alt+Up/Down (Move line), Ctrl+/ (Toggle comment), Ctrl+Z (Undo), and Ctrl+S (Save). For the cleanest handwritten signature stamp, use a PNG image with a transparent background!",
             ),

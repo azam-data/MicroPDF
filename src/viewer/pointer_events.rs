@@ -785,6 +785,12 @@ impl<'a> PdfViewerApp<'a> {
                     new_hover = Some(UiHit::SplitPages(h));
                 }
             }
+        } else if self.ocr_modal.is_some() {
+            if let Some(h) = self.hit_test_ocr_modal(position.x, position.y, win_w, win_h, sf) {
+                if h != super::ocr_modal::OcrHit::InsideModal {
+                    new_hover = Some(UiHit::Ocr(h));
+                }
+            }
         } else if self.watermark_modal.is_some() {
             if let Some(h) = self.hit_test_watermark_modal(position.x, position.y, win_w, win_h, sf) {
                 if let Some(m) = self.watermark_modal.as_mut() {
@@ -1265,7 +1271,8 @@ impl<'a> PdfViewerApp<'a> {
         } else if self.compare_mode.is_none()
             && self.view.view_mode.is_page_view()
             && new_hover.is_none()
-            && self.deskew_bar.as_ref().is_some_and(|d| d.draw_guideline)
+            && (self.deskew_bar.as_ref().is_some_and(|d| d.draw_guideline)
+                || self.mouse_mode == MouseMode::OcrSnip)
         {
             if let Some(w) = self.window.as_ref() {
                 w.set_cursor(CursorIcon::Crosshair);
@@ -1642,6 +1649,28 @@ impl<'a> PdfViewerApp<'a> {
                     None => {
                         self.split_pages_modal = None;
                         self.request_redraw();
+                    }
+                }
+            }
+            return true;
+        }
+
+        // Portable Sidecar OCR modal
+        if self.ocr_modal.is_some() {
+            if state == ElementState::Pressed && button == MouseButton::Left {
+                match self.hit_test_ocr_modal(
+                    self.cursor_pos.0,
+                    self.cursor_pos.1,
+                    win_w,
+                    win_h,
+                    scale_factor,
+                ) {
+                    Some(hit) => self.handle_ocr_click(hit),
+                    None => {
+                        if self.ocr_job.is_none() {
+                            self.ocr_modal = None;
+                            self.request_redraw();
+                        }
                     }
                 }
             }
@@ -4028,6 +4057,16 @@ impl<'a> PdfViewerApp<'a> {
                                     } else {
                                         self.mouse_mode = MouseMode::Select;
                                     }
+                                }
+                                MouseMode::OcrSnip => {
+                                    self.mouse_mode = MouseMode::Select;
+                                    let rect_pt = (
+                                        pdf_rect.left().value,
+                                        pdf_rect.bottom().value,
+                                        pdf_rect.right().value,
+                                        pdf_rect.top().value,
+                                    );
+                                    self.open_ocr_modal_for_snip(page_idx, rect_pt);
                                 }
                             }
                         }

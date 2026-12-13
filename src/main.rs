@@ -15,6 +15,7 @@ mod markdown;
 mod markdown_docx;
 mod markdown_pdf;
 mod math_render;
+mod ocr;
 mod optimize;
 mod prayer_times;
 mod print;

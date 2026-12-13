@@ -5608,6 +5608,90 @@ impl PdfEngine {
         Ok(exported)
     }
 
+    /// Renders a single PDF page to a PNG file at `dpi` for sidecar OCR.
+    /// Returns `(page_w_pt, page_h_pt, img_w_px, img_h_px, is_nearly_blank)`.
+    pub fn render_page_to_png_for_ocr(
+        doc: &PdfDocument,
+        page_index: u16,
+        dpi: u32,
+        out_png: &Path,
+    ) -> Result<(f32, f32, u32, u32, bool)> {
+        let total = doc.pages().len();
+        if page_index >= total {
+            anyhow::bail!("Page {} out of range (1..={})", page_index + 1, total);
+        }
+        let dpi_f = (dpi.clamp(72, 600)) as f32;
+        let page = doc.pages().get(page_index)?;
+        let pw = page.width().value.max(1.0);
+        let ph = page.height().value.max(1.0);
+        let px_w = ((pw / 72.0) * dpi_f).round().clamp(16.0, 9600.0) as i32;
+        let px_h = ((ph / 72.0) * dpi_f).round().clamp(16.0, 9600.0) as i32;
+        let render_cfg = PdfRenderConfig::new()
+            .set_target_width(px_w)
+            .set_target_height(px_h)
+            .render_form_data(true)
+            .render_annotations(true);
+        let bmp = page.render_with_config(&render_cfg)?;
+        let img = bmp.as_image().to_rgb8();
+        let blank = crate::ocr::is_page_nearly_blank(&img);
+        let (w, h) = img.dimensions();
+        img.save_with_format(out_png, image::ImageFormat::Png)
+            .with_context(|| format!("Failed to write OCR page PNG '{}'", out_png.display()))?;
+        Ok((pw, ph, w, h, blank))
+    }
+
+    /// Renders a cropped rectangular region (`(left_pt, bottom_pt, right_pt, top_pt)` in
+    /// PDF page points) of `page_index` to a PNG file at `dpi` for Snip & OCR.
+    ///
+    /// Returns `(page_w_pt, page_h_pt, full_img_w_px, full_img_h_px, crop_x0_px, crop_y0_px, is_nearly_blank)`.
+    pub fn render_page_region_to_png_for_ocr(
+        doc: &PdfDocument,
+        page_index: u16,
+        rect_pt: (f32, f32, f32, f32),
+        dpi: u32,
+        out_png: &Path,
+    ) -> Result<(f32, f32, u32, u32, u32, u32, bool)> {
+        let total = doc.pages().len();
+        if page_index >= total {
+            anyhow::bail!("Page {} out of range (1..={})", page_index + 1, total);
+        }
+        let dpi_f = (dpi.clamp(72, 600)) as f32;
+        let page = doc.pages().get(page_index)?;
+        let pw = page.width().value.max(1.0);
+        let ph = page.height().value.max(1.0);
+        let px_w = ((pw / 72.0) * dpi_f).round().clamp(16.0, 9600.0) as i32;
+        let px_h = ((ph / 72.0) * dpi_f).round().clamp(16.0, 9600.0) as i32;
+        let render_cfg = PdfRenderConfig::new()
+            .set_target_width(px_w)
+            .set_target_height(px_h)
+            .render_form_data(true)
+            .render_annotations(true);
+        let bmp = page.render_with_config(&render_cfg)?;
+        let full_img = bmp.as_image().to_rgb8();
+        let (fw, fh) = full_img.dimensions();
+
+        let (l_pt, b_pt, r_pt, t_pt) = rect_pt;
+        let sx = (fw as f32) / pw;
+        let sy = (fh as f32) / ph;
+        let x0 = (l_pt.min(r_pt) * sx).floor().clamp(0.0, (fw.saturating_sub(1)) as f32) as u32;
+        let x1 = (l_pt.max(r_pt) * sx).ceil().clamp((x0 + 1) as f32, fw as f32) as u32;
+        let y0 = ((ph - t_pt.max(b_pt)) * sy)
+            .floor()
+            .clamp(0.0, (fh.saturating_sub(1)) as f32) as u32;
+        let y1 = ((ph - t_pt.min(b_pt)) * sy)
+            .ceil()
+            .clamp((y0 + 1) as f32, fh as f32) as u32;
+        let cw = x1.saturating_sub(x0).max(1);
+        let ch = y1.saturating_sub(y0).max(1);
+
+        let cropped = image::imageops::crop_imm(&full_img, x0, y0, cw, ch).to_image();
+        let blank = crate::ocr::is_page_nearly_blank(&cropped);
+        cropped
+            .save_with_format(out_png, image::ImageFormat::Png)
+            .with_context(|| format!("Failed to write OCR snip PNG '{}'", out_png.display()))?;
+        Ok((pw, ph, fw, fh, x0, y0, blank))
+    }
+
     // =========================================================================
     // Tier 1.4: Document Properties Inspector & Privacy Metadata Scrubber
     // =========================================================================
