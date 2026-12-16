@@ -444,6 +444,11 @@ fn wait_child_with_cancel(
 }
 
 /// Runs Tesseract on a rendered PNG file and returns word-level bounding boxes.
+///
+/// Uses `-c tessedit_create_tsv=1 -c tessedit_create_txt=0` to a temporary `.tsv`
+/// file instead of the `tsv` config file name so portable `ocr/tessdata/` folders
+/// containing only `*.traineddata` (without `configs/tsv`) work reliably and UTF-8
+/// output (e.g. Bangla) is never mangled by the Windows console codepage.
 pub fn run_tesseract_on_png(
     tesseract_bin: &Path,
     tessdata_dir: Option<&Path>,
@@ -452,9 +457,13 @@ pub fn run_tesseract_on_png(
     dpi: u32,
     cancel: &AtomicBool,
 ) -> Result<Vec<OcrWord>> {
+    let out_base = png_path.with_extension("");
+    let tsv_path = png_path.with_extension("tsv");
+    let _ = std::fs::remove_file(&tsv_path);
+
     let mut cmd = Command::new(tesseract_bin);
     cmd.arg(png_path)
-        .arg("stdout")
+        .arg(&out_base)
         .arg("-l")
         .arg(if lang.trim().is_empty() { "eng" } else { lang.trim() })
         .arg("--dpi")
@@ -462,21 +471,42 @@ pub fn run_tesseract_on_png(
     if let Some(td) = tessdata_dir {
         cmd.arg("--tessdata-dir").arg(td);
     }
-    cmd.arg("tsv")
+    cmd.arg("-c")
+        .arg("tessedit_create_tsv=1")
+        .arg("-c")
+        .arg("tessedit_create_txt=0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     configure_hidden_command(&mut cmd);
 
-    let child = cmd
-        .spawn()
-        .with_context(|| format!("Failed to start Tesseract '{}'", tesseract_bin.display()))?;
-    let (code, stdout, stderr) = wait_child_with_cancel(child, cancel, Duration::from_secs(120))?;
+    let child = cmd.spawn().map_err(|e| {
+        #[cfg(target_os = "windows")]
+        if e.raw_os_error() == Some(740) {
+            return anyhow::anyhow!(
+                "Tesseract '{}' requires admin elevation — it looks like the UB-Mannheim installer instead of the extracted tesseract.exe binary",
+                tesseract_bin.display()
+            );
+        }
+        anyhow::anyhow!("Failed to start Tesseract '{}': {e}", tesseract_bin.display())
+    })?;
+    let (code, _stdout, stderr) = wait_child_with_cancel(child, cancel, Duration::from_secs(120))?;
     if code != 0 {
+        let _ = std::fs::remove_file(&tsv_path);
+        if code == -1073741515 {
+            anyhow::bail!(
+                "Tesseract is missing required .dll files (0xC0000135) — copy all .dll files next to tesseract.exe in ocr/"
+            );
+        }
         let err = String::from_utf8_lossy(&stderr).trim().to_string();
         anyhow::bail!("Tesseract exited with code {code}: {err}");
     }
-    let tsv = String::from_utf8_lossy(&stdout);
+
+    let tsv = std::fs::read_to_string(&tsv_path).map_err(|e| {
+        let err = String::from_utf8_lossy(&stderr).trim().to_string();
+        anyhow::anyhow!("Tesseract did not produce TSV output ({e}): {err}")
+    })?;
+    let _ = std::fs::remove_file(&tsv_path);
     Ok(parse_tesseract_tsv(&tsv))
 }
 
@@ -497,13 +527,14 @@ pub fn run_vlm_cli_on_png(
         .arg(png_path)
         .arg("-p")
         .arg(prompt)
+        .arg("-c")
+        .arg("4096")
         .arg("--temp")
         .arg("0")
         .arg("--repeat-penalty")
         .arg("1.1")
         .arg("-n")
         .arg("2048")
-        .arg("--no-display-prompt")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -514,6 +545,11 @@ pub fn run_vlm_cli_on_png(
         .with_context(|| format!("Failed to start '{}'", mtmd_bin.display()))?;
     let (code, stdout, stderr) = wait_child_with_cancel(child, cancel, Duration::from_secs(300))?;
     if code != 0 {
+        if code == -1073741515 {
+            anyhow::bail!(
+                "llama-mtmd-cli is missing required .dll files (0xC0000135) — extract all .dll files from the llama.cpp zip into ocr/"
+            );
+        }
         let err = String::from_utf8_lossy(&stderr).trim().to_string();
         anyhow::bail!("llama-mtmd-cli exited with code {code}: {err}");
     }
@@ -745,8 +781,20 @@ pub fn doctags_to_markdown(raw: &str) -> String {
         return trimmed.to_string();
     }
 
+    // Strip any stray CLI stdout header/footer outside `<doctag>...</doctag>`.
+    let scoped = if let Some(start) = trimmed.find("<doctag>") {
+        let from_start = &trimmed[start..];
+        if let Some(end) = from_start.rfind("</doctag>") {
+            &from_start[..end + "</doctag>".len()]
+        } else {
+            from_start
+        }
+    } else {
+        trimmed
+    };
+
     // Strip spatial `<loc_123>` tokens first so tags and content are clean.
-    let cleaned = strip_loc_tags(trimmed);
+    let cleaned = strip_loc_tags(scoped);
     let mut out = Vec::<String>::new();
     let mut pos = 0usize;
     let bytes = cleaned.as_bytes();

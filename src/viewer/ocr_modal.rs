@@ -2023,19 +2023,25 @@ impl<'a> PdfViewerApp<'a> {
                     .unwrap_or("ocr_output");
                 match job.md_output {
                     OcrMdOutput::OpenInTab => {
-                        let virtual_path = PathBuf::from(format!("{stem}_ocr.md"));
-                        match self.open_bytes_in_new_tab(combined.into_bytes(), virtual_path) {
-                            Ok(()) => {
-                                self.status_notice = Some(format!(
-                                    "OCR extracted {} page(s) to Markdown tab in {elapsed}s",
-                                    job.collected_md.len()
-                                ));
-                            }
-                            Err(e) => {
-                                self.status_notice =
-                                    Some(format!("Failed to open Markdown tab: {e}"));
-                            }
+                        let tab_name = format!("{stem}_ocr.md");
+                        let virtual_path = job.source_pdf.with_file_name(&tab_name);
+                        let parsed = crate::markdown::parse_markdown(&combined, &tab_name);
+                        self.attach_parsed_markdown_document(
+                            virtual_path,
+                            true,
+                            Some(combined),
+                            parsed,
+                            None,
+                        );
+                        self.history.has_unsaved_edits = true;
+                        if let Some(slot) = self.tabs.get_mut(self.active_tab) {
+                            slot.history.has_unsaved_edits = true;
                         }
+                        self.update_title_bar();
+                        self.status_notice = Some(format!(
+                            "OCR extracted {} page(s) to Markdown tab in {elapsed}s",
+                            job.collected_md.len()
+                        ));
                     }
                     OcrMdOutput::SaveMd => {
                         if let Some(ref out_path) = job.target_output_path {
