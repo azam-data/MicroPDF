@@ -472,7 +472,7 @@ fn split_line_into_cell_spans(line: &TextLine) -> Vec<(f32, f32, String)> {
     if line.runs.is_empty() {
         return Vec::new();
     }
-    let gap_thresh = (line.avg_font * 1.35).max(12.0);
+    let gap_thresh = (line.avg_font * 1.35).clamp(8.5, 16.0);
     let mut groups: Vec<Vec<TextRun>> = vec![vec![line.runs[0].clone()]];
     for r in line.runs.iter().skip(1) {
         let prev_r = groups.last().unwrap().last().unwrap().right;
@@ -546,27 +546,39 @@ fn try_extract_column_table(
         return None;
     }
 
-    // Seed column X-intervals from multi-cell rows so wide 1-cell subheaders don't fuse columns.
-    let mut seed_intervals: Vec<(f32, f32)> = Vec::new();
-    for spans in &row_spans {
-        if spans.len() >= 2 {
-            for &(l, r, _) in spans {
-                seed_intervals.push((l, r));
-            }
-        }
-    }
-    seed_intervals.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-
+    // Seed canonical column X-intervals from widest rows first so 1-span or 2-span
+    // section banners (e.g. "SAVINGS ACCOUNT | STAR SAVINGS ACCOUNT" above a 6-col
+    // borderless table) never fuse distinct data columns together.
     let merge_tol = (body_font * 0.35).max(3.0);
+    let mut row_order: Vec<usize> = (0..row_spans.len())
+        .filter(|&ri| row_spans[ri].len() >= 2)
+        .collect();
+    row_order.sort_by(|&a, &b| row_spans[b].len().cmp(&row_spans[a].len()));
+
     let mut cols: Vec<(f32, f32)> = Vec::new();
-    for (l, r) in seed_intervals {
-        if let Some(last) = cols.last_mut() {
-            if l <= last.1 + merge_tol {
-                last.1 = last.1.max(r);
-                continue;
+    for ri in row_order {
+        for &(l, r, _) in &row_spans[ri] {
+            let mut hits: Vec<usize> = Vec::new();
+            for (ci, &(cl, cr)) in cols.iter().enumerate() {
+                if l <= cr + merge_tol && r >= cl - merge_tol {
+                    hits.push(ci);
+                }
+            }
+            match hits.len() {
+                0 => {
+                    cols.push((l, r));
+                    cols.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                }
+                1 => {
+                    let ci = hits[0];
+                    cols[ci].0 = cols[ci].0.min(l);
+                    cols[ci].1 = cols[ci].1.max(r);
+                }
+                _ => {
+                    // Spanning banner cell covering >= 2 distinct columns: do not fuse them.
+                }
             }
         }
-        cols.push((l, r));
     }
 
     if cols.len() < 2 || cols.len() > 14 {
@@ -2632,43 +2644,104 @@ pub fn extract_stream_tables_from_words(words: &[WordBox], page_num: usize) -> V
     let span_x = (max_x - min_x).ceil().max(1.0) as usize;
     let avg_h = (words.iter().map(|w| w.height()).sum::<f32>() / words.len() as f32).max(6.0);
     let min_gutter_pts = (avg_h * 0.65).clamp(5.0, 18.0);
+    let cell_gap_pts = (avg_h * 1.15).clamp(5.0, 16.0);
 
-    let mut coverage = vec![0u32; span_x + 2];
+    // Split each visual row into horizontal phrase spans (cell candidates).
+    let mut row_spans: Vec<Vec<(f32, f32)>> = Vec::with_capacity(visual_rows.len());
     for (_, _, r_words) in &visual_rows {
+        let mut spans = Vec::new();
         let mut p_left = r_words[0].left;
         let mut p_right = r_words[0].right;
         for w in &r_words[1..] {
-            if w.left - p_right <= min_gutter_pts * 0.85 {
+            if w.left - p_right <= cell_gap_pts {
                 p_right = p_right.max(w.right);
             } else {
-                let b0 = ((p_left - min_x).floor().max(0.0) as usize).min(span_x);
-                let b1 = ((p_right - min_x).ceil().max(0.0) as usize).min(span_x);
-                for slot in &mut coverage[b0..=b1] {
-                    *slot += 1;
-                }
+                spans.push((p_left, p_right));
                 p_left = w.left;
                 p_right = w.right;
             }
         }
-        let b0 = ((p_left - min_x).floor().max(0.0) as usize).min(span_x);
-        let b1 = ((p_right - min_x).ceil().max(0.0) as usize).min(span_x);
-        for slot in &mut coverage[b0..=b1] {
-            *slot += 1;
+        spans.push((p_left, p_right));
+        row_spans.push(spans);
+    }
+
+    // Build X-axis coverage from multi-span tabular rows (ignoring full-width page titles,
+    // footers, and sparse spanning section banners that bridge >= 2 columns of denser rows).
+    let tab_rows: Vec<&Vec<(f32, f32)>> = row_spans.iter().filter(|sp| sp.len() >= 2).collect();
+    let dense_rows: Vec<&Vec<(f32, f32)>> = tab_rows.iter().copied().filter(|sp| sp.len() >= 3).collect();
+    let source_rows: Vec<&Vec<(f32, f32)>> = if tab_rows.len() >= 2 {
+        tab_rows
+    } else {
+        row_spans.iter().collect()
+    };
+
+    let mut coverage = vec![0u32; span_x + 2];
+    let mut used_rows = 0u32;
+    for sp in &source_rows {
+        let mut row_contributed = false;
+        for &(p_left, p_right) in *sp {
+            if dense_rows.len() >= 2 && sp.len() <= 2 {
+                let bridges_dense = dense_rows.iter().any(|dr| {
+                    dr.iter()
+                        .filter(|&&(dl, dr_r)| p_right.min(dr_r) - p_left.max(dl) > 1.0)
+                        .count()
+                        >= 2
+                });
+                if bridges_dense {
+                    continue;
+                }
+            }
+            let b0 = ((p_left - min_x).floor().max(0.0) as usize).min(span_x);
+            let b1 = ((p_right - min_x).ceil().max(0.0) as usize).min(span_x);
+            for slot in &mut coverage[b0..=b1] {
+                *slot += 1;
+            }
+            row_contributed = true;
+        }
+        if row_contributed {
+            used_rows += 1;
         }
     }
 
     let mut splits: Vec<f32> = Vec::new();
     let mut bin = 0usize;
     let min_gutter_bins = min_gutter_pts.floor().max(4.0) as usize;
+    // Allow low-noise valley gutters (<= 10% of rows, capped at 2) on tall multi-section
+    // sheets where a couple of top metadata rows have slightly different column widths.
+    let valley_max: u32 = if used_rows >= 10 {
+        (used_rows / 10).min(2)
+    } else {
+        0
+    };
     while bin <= span_x {
-        if coverage[bin] == 0 {
+        if coverage[bin] <= valley_max {
             let start = bin;
-            while bin <= span_x && coverage[bin] == 0 {
+            let mut min_v = coverage[bin];
+            while bin <= span_x && coverage[bin] <= valley_max {
+                min_v = min_v.min(coverage[bin]);
                 bin += 1;
             }
             let end = bin;
             if start > 0 && end <= span_x && (end - start) >= min_gutter_bins {
-                splits.push(min_x + ((start + end) as f32) * 0.5);
+                let valid_valley = if min_v == 0 {
+                    true
+                } else {
+                    let left_peak = coverage[start.saturating_sub(35)..start]
+                        .iter()
+                        .copied()
+                        .max()
+                        .unwrap_or(0);
+                    let right_peak = coverage[end..(end + 35).min(span_x + 1)]
+                        .iter()
+                        .copied()
+                        .max()
+                        .unwrap_or(0);
+                    let req = (min_v * 3).max(3);
+                    left_peak >= req && right_peak >= req
+                };
+                if valid_valley {
+                    splits.push(min_x + ((start + end) as f32) * 0.5);
+                }
             }
         } else {
             bin += 1;
@@ -3732,6 +3805,127 @@ mod tests {
         assert!(a3_tag.ends_with("/>") && !a3_tag.contains("t="), "A3 must be empty styled cell: {a3_tag}");
 
         assert!(ct.contains("/xl/worksheets/sheet1.xml"), "Content_Types missing sheet1");
+    }
+
+    #[test]
+    fn test_stream_borderless_multi_column_table_with_spanning_banners_and_footer() {
+        let wb = |text: &str, left: f32, right: f32, y: f32| WordBox {
+            text: text.to_string(),
+            left,
+            right,
+            bottom: y,
+            top: y + 6.5,
+        };
+        let mut words = vec![
+            // Full-width page title & subtitle spanning across gutters
+            wb("DEPOSIT", 166.0, 208.0, 700.0),
+            wb("INTEREST", 211.0, 257.0, 700.0),
+            wb("RATE", 261.0, 285.0, 700.0),
+            wb("SHEET", 288.0, 318.0, 700.0),
+            wb("(BANKING)", 322.0, 410.0, 700.0),
+            // 2-span section banner bridging Balance + Interest Rate columns
+            wb("SPECIAL", 131.0, 161.0, 624.0),
+            wb("NOTICE", 164.0, 192.0, 624.0),
+            wb("DEPOSIT", 196.0, 228.0, 624.0),
+            wb("(SND)", 231.0, 253.0, 624.0),
+            wb("INSTITUTIONAL", 355.0, 415.0, 624.0),
+            wb("ACCOUNT", 418.0, 461.0, 624.0),
+            wb("(NEXT", 464.0, 487.0, 624.0),
+            wb("GEN)", 490.0, 509.0, 624.0),
+            // 6-column borderless table header
+            wb("SL", 80.0, 88.0, 610.0),
+            wb("Average", 133.0, 164.0, 610.0),
+            wb("Balance", 167.0, 197.0, 610.0),
+            wb("Interest", 248.0, 278.0, 610.0),
+            wb("Rate", 281.0, 298.0, 610.0),
+            wb("SL", 319.0, 327.0, 610.0),
+            wb("Day-end", 373.0, 404.0, 610.0),
+            wb("Balance", 408.0, 438.0, 610.0),
+            wb("Interest", 489.0, 518.0, 610.0),
+            wb("Rate", 522.0, 538.0, 610.0),
+        ];
+        // 5 borderless data rows
+        for idx in 1..=5 {
+            let y = 610.0 - (idx as f32) * 12.5;
+            words.push(wb(&idx.to_string(), 82.0, 86.0, y));
+            words.push(wb("Tier", 140.0, 165.0, y));
+            words.push(wb("Crore", 168.0, 195.0, y));
+            words.push(wb("3.00%", 262.0, 285.0, y));
+            words.push(wb(&idx.to_string(), 321.0, 325.0, y));
+            words.push(wb("Tier", 380.0, 405.0, y));
+            words.push(wb("Crore", 408.0, 435.0, y));
+            words.push(wb("6.50%", 502.0, 525.0, y));
+        }
+        // Full-width corporate address footer spanning x=47..558
+        words.push(wb("Bank", 47.0, 68.0, 46.0));
+        words.push(wb("Asia", 70.0, 88.0, 46.0));
+        words.push(wb("PLC", 92.0, 111.0, 46.0));
+        words.push(wb("Corporate", 114.0, 160.0, 46.0));
+        words.push(wb("Office", 163.0, 210.0, 46.0));
+        words.push(wb("Karwan", 213.0, 290.0, 46.0));
+        words.push(wb("Bazar", 293.0, 360.0, 46.0));
+        words.push(wb("Dhaka", 363.0, 460.0, 46.0));
+        words.push(wb("Bangladesh", 463.0, 558.0, 46.0));
+
+        let tables = extract_stream_tables_from_words(&words, 1);
+        assert_eq!(tables.len(), 1);
+        let grid = &tables[0];
+        let header = grid
+            .rows
+            .iter()
+            .find(|r| r.first().is_some_and(|c| c == "SL"))
+            .expect("missing 6-column SL header row");
+        assert_eq!(
+            header,
+            &vec![
+                "SL".to_string(),
+                "Average Balance".to_string(),
+                "Interest Rate".to_string(),
+                "SL".to_string(),
+                "Day-end Balance".to_string(),
+                "Interest Rate".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_column_table_does_not_fuse_columns_on_two_span_section_banners() {
+        let mk_run = |text: &str, left: f32, right: f32, y: f32| TextRun {
+            text: text.to_string(),
+            left,
+            right,
+            bottom: y,
+            top: y + 6.5,
+            font_size: 6.5,
+            bold: false,
+            italic: false,
+            link: None,
+        };
+        let runs = vec![
+            // 2-span section banner overlapping columns 2+3 and 5+6
+            mk_run("SPECIAL NOTICE DEPOSIT (SND)", 131.0, 253.0, 485.0),
+            mk_run("INSTITUTIONAL ACCOUNT (NEXT GEN)", 355.0, 509.0, 485.0),
+            // 6-column header row
+            mk_run("SL", 80.0, 88.0, 471.0),
+            mk_run("Average Balance", 133.0, 197.0, 471.0),
+            mk_run("Interest Rate", 248.0, 298.0, 471.0),
+            mk_run("SL", 319.0, 327.0, 471.0),
+            mk_run("Day-end Balance", 373.0, 438.0, 471.0),
+            mk_run("Interest Rate", 489.0, 538.0, 471.0),
+            // 6-column data row
+            mk_run("1", 82.0, 86.0, 459.0),
+            mk_run("<1 Crore", 149.0, 181.0, 459.0),
+            mk_run("1.00%", 262.0, 285.0, 459.0),
+            mk_run("1", 321.0, 325.0, 459.0),
+            mk_run("<20 Crore", 387.0, 424.0, 459.0),
+            mk_run("6.00%", 502.0, 525.0, 459.0),
+        ];
+        let lines = group_single_column_lines(runs);
+        let (rows, consumed) = try_extract_column_table(&lines, 0, 6.5).expect("expected 6-col table");
+        assert_eq!(consumed, 3);
+        assert_eq!(rows[1].len(), 6, "2-span banner must not fuse the 6 columns: {rows:?}");
+        assert_eq!(rows[1], vec!["SL", "Average Balance", "Interest Rate", "SL", "Day-end Balance", "Interest Rate"]);
+        assert_eq!(rows[2], vec!["1", "<1 Crore", "1.00%", "1", "<20 Crore", "6.00%"]);
     }
 }
 

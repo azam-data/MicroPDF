@@ -510,6 +510,43 @@ pub fn run_tesseract_on_png(
     Ok(parse_tesseract_tsv(&tsv))
 }
 
+/// Official IBM `granite-docling-258M` Jinja chat template.
+///
+/// Several popular GGUF conversions (such as `infil00p/granite-docling-258M-GGUF`) omit
+/// `tokenizer.chat_template` from GGUF metadata, causing `llama.cpp` to fall back to
+/// ChatML (`<|im_start|>...<|im_end|>`) and output degenerate control-token loops.
+/// Passing this template explicitly with `--jinja --chat-template` fixes both
+/// `llama-mtmd-cli` and `llama-server` without affecting non-Docling VLMs.
+const GRANITE_DOCLING_V1_CHAT_TEMPLATE: &str = concat!(
+    "{%- for message in messages -%}",
+    "{{- '<|start_of_role|>' + message['role'] + '<|end_of_role|>' -}}",
+    "{%- if message['content'] is string -%}",
+    "{{- message['content'] -}}",
+    "{%- else -%}",
+    "{%- for part in message['content'] -%}",
+    "{%- if part['type'] == 'text' or part['type'] == 'media_marker' -%}",
+    "{{- part['text'] -}}",
+    "{%- elif part['type'] == 'image' -%}",
+    "{{- '<image>' -}}",
+    "{%- endif -%}",
+    "{%- endfor -%}",
+    "{%- endif -%}",
+    "{{- '<|end_of_text|>\\n' -}}",
+    "{%- endfor -%}",
+    "{%- if add_generation_prompt -%}",
+    "{{- '<|start_of_role|>assistant' -}}",
+    "{%- if controls -%}{{- ' ' + controls | tojson() -}}{%- endif -%}",
+    "{{- '<|end_of_role|>' -}}",
+    "{%- endif -%}"
+);
+
+/// Returns true when the selected GGUF appears to be IBM `granite-docling-258M` (v1),
+/// which expects the `<|start_of_role|>`/`<|end_of_role|>` template and DocTags output.
+pub fn is_granite_docling_v1(model: &OcrVlmModel) -> bool {
+    let lower = model.display_name.to_ascii_lowercase();
+    lower.contains("granite") && lower.contains("docling") && !lower.contains("v2")
+}
+
 /// Runs `llama-mtmd-cli` on a single page PNG with Granite-Docling (or any GGUF VLM).
 pub fn run_vlm_cli_on_png(
     mtmd_bin: &Path,
@@ -527,8 +564,12 @@ pub fn run_vlm_cli_on_png(
         .arg(png_path)
         .arg("-p")
         .arg(prompt)
-        .arg("--jinja")
-        .arg("-c")
+        .arg("--jinja");
+    if is_granite_docling_v1(model) {
+        cmd.arg("--chat-template")
+            .arg(GRANITE_DOCLING_V1_CHAT_TEMPLATE);
+    }
+    cmd.arg("-c")
         .arg("8192")
         .arg("--temp")
         .arg("0")
@@ -568,6 +609,7 @@ pub fn run_vlm_cli_on_png(
 pub struct LlamaServerSession {
     child: Child,
     port: u16,
+    is_granite_docling: bool,
 }
 
 impl Drop for LlamaServerSession {
@@ -588,6 +630,7 @@ impl LlamaServerSession {
         let port = listener.local_addr()?.port();
         drop(listener);
 
+        let is_docling_v1 = is_granite_docling_v1(model);
         let mut cmd = Command::new(server_bin);
         cmd.arg("--host")
             .arg("127.0.0.1")
@@ -597,18 +640,50 @@ impl LlamaServerSession {
             .arg(&model.model_path)
             .arg("--mmproj")
             .arg(&model.mmproj_path)
-            .arg("--jinja")
-            .arg("--special")
+            .arg("--jinja");
+        if is_docling_v1 {
+            cmd.arg("--chat-template")
+                .arg(GRANITE_DOCLING_V1_CHAT_TEMPLATE);
+        }
+        cmd.arg("--special")
             .arg("-c")
             .arg("8192")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         configure_hidden_command(&mut cmd);
 
         let mut child = cmd
             .spawn()
             .with_context(|| format!("Failed to start '{}'", server_bin.display()))?;
+
+        // Drain stderr continuously on a background thread (keeping only the last 1 KB)
+        // so the server pipe can never fill up and startup failures report real diagnostics.
+        let stderr_tail = Arc::new(std::sync::Mutex::new(String::new()));
+        if let Some(mut err_pipe) = child.stderr.take() {
+            let tail_clone = Arc::clone(&stderr_tail);
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 1024];
+                while let Ok(n) = err_pipe.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let chunk = String::from_utf8_lossy(&buf[..n]);
+                    if let Ok(mut guard) = tail_clone.lock() {
+                        guard.push_str(&chunk);
+                        if guard.len() > 1536 {
+                            let trim_at = guard.len() - 1024;
+                            let safe = guard
+                                .char_indices()
+                                .find(|(i, _)| *i >= trim_at)
+                                .map(|(i, _)| i)
+                                .unwrap_or(0);
+                            guard.drain(..safe);
+                        }
+                    }
+                }
+            });
+        }
 
         // Poll `/health` until ready (up to 60s)
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -619,10 +694,27 @@ impl LlamaServerSession {
                 anyhow::bail!("OCR cancelled by user");
             }
             if let Some(status) = child.try_wait()? {
-                anyhow::bail!("llama-server exited prematurely with status {status}");
+                std::thread::sleep(Duration::from_millis(40));
+                let tail = stderr_tail
+                    .lock()
+                    .map(|g| g.trim().to_string())
+                    .unwrap_or_default();
+                if status.code() == Some(-1073741515) {
+                    anyhow::bail!(
+                        "llama-server is missing required .dll files (0xC0000135) — extract all .dll files from the llama.cpp zip into ocr/"
+                    );
+                }
+                if tail.is_empty() {
+                    anyhow::bail!("llama-server exited prematurely with status {status}");
+                }
+                anyhow::bail!("llama-server exited prematurely ({status}): {tail}");
             }
             if http_get_health(port) {
-                return Ok(Self { child, port });
+                return Ok(Self {
+                    child,
+                    port,
+                    is_granite_docling: is_docling_v1,
+                });
             }
             if Instant::now() > deadline {
                 let _ = child.kill();
@@ -636,15 +728,22 @@ impl LlamaServerSession {
     pub fn recognize_png(&self, png_bytes: &[u8], prompt: &str) -> Result<String> {
         let b64 = base64_encode(png_bytes);
         let escaped_prompt = json_escape(prompt);
+        let stop_clause = if self.is_granite_docling {
+            "\"stop\":[\"</doctag>\",\"<|end_of_text|>\"],"
+        } else {
+            ""
+        };
         let body = format!(
             concat!(
-                "{{\"model\":\"ocr\",\"temperature\":0,\"top_k\":0,\"top_p\":1.0,\"repeat_penalty\":1.0,\"max_tokens\":4096,",
+                "{{\"model\":\"ocr\",\"temperature\":0,\"top_k\":0,\"top_p\":1.0,\"repeat_penalty\":1.0,\"max_tokens\":4096,{stop}",
                 "\"messages\":[{{\"role\":\"user\",\"content\":[",
-                "{{\"type\":\"image_url\",\"image_url\":{{\"url\":\"data:image/png;base64,{}\"}}}},",
-                "{{\"type\":\"text\",\"text\":\"{}\"}}",
+                "{{\"type\":\"image_url\",\"image_url\":{{\"url\":\"data:image/png;base64,{img}\"}}}},",
+                "{{\"type\":\"text\",\"text\":\"{prompt}\"}}",
                 "]}}]}}"
             ),
-            b64, escaped_prompt
+            stop = stop_clause,
+            img = b64,
+            prompt = escaped_prompt
         );
 
         let mut stream = TcpStream::connect(("127.0.0.1", self.port))
@@ -1050,27 +1149,66 @@ fn clean_md_cell(s: &str) -> String {
 }
 
 fn sanitize_degenerate_vlm_output(s: &str) -> String {
-    let mut kept = Vec::new();
+    const CONTROL_TOKENS: &[&str] = &[
+        "<|im_start|>",
+        "<|im_end|>",
+        "<|end_of_text|>",
+        "<|start_of_role|>",
+        "<|end_of_role|>",
+        "<end_of_utterance>",
+        "<|eot_id|>",
+    ];
+
+    let mut kept: Vec<String> = Vec::new();
     let mut br_run = 0usize;
+    let mut repeat_run = 0usize;
+    let mut prev_norm = String::new();
     let mut meaningful = 0usize;
-    for line in s.lines() {
-        let t = line.trim();
+
+    for raw_line in s.lines() {
+        let mut cleaned = raw_line.to_string();
+        for tok in CONTROL_TOKENS {
+            if cleaned.contains(tok) {
+                cleaned = cleaned.replace(tok, "");
+            }
+        }
+        let t = cleaned.trim();
         let is_br = t.eq_ignore_ascii_case("<br>")
             || t.eq_ignore_ascii_case("<br/>")
             || t.eq_ignore_ascii_case("<br />");
         if is_br {
             br_run += 1;
             if br_run <= 2 {
-                kept.push(line);
+                kept.push(cleaned);
+            }
+            continue;
+        }
+        br_run = 0;
+
+        if t.is_empty() {
+            if !kept.last().is_some_and(|l| l.trim().is_empty()) {
+                kept.push(String::new());
+            }
+            continue;
+        }
+
+        // Collapse runaway identical-line loops from quantized VLMs.
+        if t == prev_norm {
+            repeat_run += 1;
+            if repeat_run >= 8 {
+                continue;
             }
         } else {
-            br_run = 0;
-            if !t.is_empty() {
-                meaningful += 1;
-            }
-            kept.push(line);
+            prev_norm = t.to_string();
+            repeat_run = 0;
         }
+
+        if t.chars().any(char::is_alphanumeric) {
+            meaningful += 1;
+        }
+        kept.push(cleaned);
     }
+
     if meaningful == 0 {
         return String::new();
     }
@@ -1157,6 +1295,15 @@ pub fn inject_ocr_text_layer_bytes(
     cid_font.set("CIDSystemInfo", Object::Dictionary(cid_sys_info));
     cid_font.set("FontDescriptor", Object::Reference(font_desc_id));
     cid_font.set("DW", Object::Integer(500));
+    // Keep space CID (0x0020) narrow so intra-cell spaces never bloat word boxes
+    // into adjacent borderless table columns.
+    cid_font.set(
+        "W",
+        Object::Array(vec![
+            Object::Integer(32),
+            Object::Array(vec![Object::Integer(100)]),
+        ]),
+    );
     let cid_font_id = doc.add_object(Object::Dictionary(cid_font));
 
     let mut type0_font = Dictionary::new();
@@ -1190,7 +1337,7 @@ pub fn inject_ocr_text_layer_bytes(
         let mut ops = String::with_capacity(page_data.words.len() * 64 + 32);
         ops.push_str("q\nBT\n3 Tr\n");
 
-        for w in &page_data.words {
+        for (idx, w) in page_data.words.iter().enumerate() {
             let units: Vec<u16> = w.text.encode_utf16().collect();
             if units.is_empty() {
                 continue;
@@ -1210,13 +1357,25 @@ pub fn inject_ocr_text_layer_bytes(
                 100.0
             };
 
-            let mut hex = String::with_capacity((units.len() + 1) * 4);
+            // Only emit a trailing space when the next word sits closely on the same
+            // baseline (same sentence/table cell). Omitting it across wide column gaps
+            // preserves exact cell right-edges for borderless table column detection.
+            let needs_trailing_space = page_data.words.get(idx + 1).is_some_and(|next| {
+                let cur_mid_y = (w.top as f32 + w.height as f32 * 0.5) * sy;
+                let nxt_mid_y = (next.top as f32 + next.height as f32 * 0.5) * sy;
+                let same_line = (cur_mid_y - nxt_mid_y).abs() <= h_pt * 0.65;
+                let gap_pt = (next.left as f32 * sx) - (x_pt + w_pt);
+                same_line && gap_pt >= -h_pt * 0.3 && gap_pt < (h_pt * 1.15).max(8.0)
+            });
+
+            let mut hex = String::with_capacity((units.len() + usize::from(needs_trailing_space)) * 4);
             for u in &units {
                 use std::fmt::Write as _;
                 let _ = write!(&mut hex, "{u:04X}");
             }
-            // Append a trailing space so words don't glue together on copy/search.
-            hex.push_str("0020");
+            if needs_trailing_space {
+                hex.push_str("0020");
+            }
 
             use std::fmt::Write as _;
             let _ = writeln!(
@@ -1643,5 +1802,87 @@ mod tests {
     fn test_doctags_drops_degenerate_br_loop() {
         let br_spam = "<br/>\n".repeat(512);
         assert_eq!(doctags_to_markdown(&br_spam), "");
+    }
+
+    #[test]
+    fn test_doctags_drops_chatml_control_token_loop() {
+        let chatml_spam = format!("<|im_end|>\n{}", "<|im_start|>\n".repeat(512));
+        assert_eq!(doctags_to_markdown(&chatml_spam), "");
+    }
+
+    #[test]
+    fn test_is_granite_docling_v1_detection() {
+        let mk = |name: &str| OcrVlmModel {
+            display_name: name.to_string(),
+            model_path: PathBuf::from(format!("{name}.gguf")),
+            mmproj_path: PathBuf::from("mmproj.gguf"),
+            size_mb: 315,
+        };
+        assert!(is_granite_docling_v1(&mk("granite-docling-258M-Q4_K_M")));
+        assert!(is_granite_docling_v1(&mk("Granite-Docling-258M-f16")));
+        assert!(!is_granite_docling_v1(&mk("granite-docling-v2-500m-text-Q4_K_M")));
+        assert!(!is_granite_docling_v1(&mk("Qwen2.5-VL-3B-Instruct")));
+    }
+
+    #[test]
+    fn test_inject_ocr_omits_trailing_space_across_column_gaps() {
+        let tmp = make_ocr_temp_dir().unwrap();
+        let out_pdf = tmp.join("out_cols.pdf");
+
+        let mut doc = lopdf::Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let mut page_dict = Dictionary::new();
+        page_dict.set("Type", Object::Name(b"Page".to_vec()));
+        page_dict.set("Parent", Object::Reference(pages_id));
+        page_dict.set(
+            "MediaBox",
+            Object::Array(vec![0.into(), 0.into(), 600.into(), 800.into()]),
+        );
+        let page_id = doc.add_object(Object::Dictionary(page_dict));
+
+        let mut pages_dict = Dictionary::new();
+        pages_dict.set("Type", Object::Name(b"Pages".to_vec()));
+        pages_dict.set("Kids", Object::Array(vec![Object::Reference(page_id)]));
+        pages_dict.set("Count", Object::Integer(1));
+        doc.objects.insert(pages_id, Object::Dictionary(pages_dict));
+
+        let mut catalog_dict = Dictionary::new();
+        catalog_dict.set("Type", Object::Name(b"Catalog".to_vec()));
+        catalog_dict.set("Pages", Object::Reference(pages_id));
+        let catalog_id = doc.add_object(Object::Dictionary(catalog_dict));
+        doc.trailer.set("Root", catalog_id);
+
+        let mut in_bytes = Vec::new();
+        doc.save_to(&mut in_bytes).unwrap();
+
+        // Scale 1:1 (600px -> 600pt): "Average" (130..162) + "Balance" (165..197) are
+        // 3pt apart (same cell), while "Interest" starts at x=250 (53pt column gap).
+        let words = vec![OcrPageWords {
+            page_index: 0,
+            page_w_pt: 600.0,
+            page_h_pt: 800.0,
+            img_w_px: 600,
+            img_h_px: 800,
+            words: vec![
+                OcrWord { left: 130, top: 100, width: 32, height: 8, conf: 95.0, text: "Average".into() },
+                OcrWord { left: 165, top: 100, width: 32, height: 8, conf: 95.0, text: "Balance".into() },
+                OcrWord { left: 250, top: 100, width: 32, height: 8, conf: 95.0, text: "Interest".into() },
+            ],
+        }];
+
+        let count = inject_ocr_text_layer_bytes(&in_bytes, &out_pdf, &words).unwrap();
+        assert_eq!(count, 3);
+
+        let reloaded = lopdf::Document::load(&out_pdf).unwrap();
+        let pid = *reloaded.get_pages().get(&1).unwrap();
+        let content_bytes = reloaded.get_page_content(pid).unwrap();
+        let content_str = String::from_utf8_lossy(&content_bytes);
+        // "Average" (followed 3pt later by "Balance") gets trailing space 0020.
+        assert!(content_str.contains("<00410076006500720061006700650020> Tj"));
+        // "Balance" (followed 53pt later by "Interest" across a column gap) has NO trailing 0020.
+        assert!(content_str.contains("<00420061006C0061006E00630065> Tj"));
+        assert!(!content_str.contains("<00420061006C0061006E006300650020> Tj"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

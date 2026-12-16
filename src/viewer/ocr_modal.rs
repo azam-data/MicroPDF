@@ -2029,7 +2029,9 @@ impl<'a> PdfViewerApp<'a> {
                     combined.push_str(md.trim());
                 }
                 if combined.trim().is_empty() {
-                    self.status_notice = Some("OCR finished: no text detected".to_string());
+                    self.status_notice = Some(
+                        "OCR finished: vision model returned no usable text (check model & mmproj in ocr/models/)".to_string(),
+                    );
                     return;
                 }
                 let stem = job
