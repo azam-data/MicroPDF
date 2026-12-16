@@ -13,8 +13,8 @@ use super::ui_draw::*;
 use crate::engine::PdfEngine;
 use crate::ocr::{
     discover_ocr_sidecars, doctags_to_markdown, ensure_ocr_dirs, inject_ocr_text_layer,
-    make_ocr_temp_dir, run_tesseract_on_png, run_vlm_cli_on_png, LlamaServerSession,
-    OcrCancelFlag, OcrPageWords, OcrSidecarInfo, OcrVlmModel, OcrWord,
+    inject_ocr_text_layer_bytes, make_ocr_temp_dir, run_tesseract_on_png, run_vlm_cli_on_png,
+    LlamaServerSession, OcrCancelFlag, OcrPageWords, OcrSidecarInfo, OcrVlmModel, OcrWord,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1678,11 +1678,11 @@ impl<'a> PdfViewerApp<'a> {
         let llama_mtmd = st.sidecars.llama_mtmd_bin.clone();
         let llama_server = st.sidecars.llama_server_bin.clone();
         let vlm_model = st.active_vlm_model().cloned();
-        let multi_page_vlm = worker_mode == OcrMode::ExtractMarkdown && pages.len() > 1;
+        let use_vlm_server = worker_mode == OcrMode::ExtractMarkdown;
 
         std::thread::spawn(move || {
             let mut server_session: Option<LlamaServerSession> = None;
-            if multi_page_vlm {
+            if use_vlm_server {
                 if let (Some(srv), Some(mdl)) = (llama_server.as_ref(), vlm_model.as_ref()) {
                     if let Ok(sess) = LlamaServerSession::start(srv, mdl, &worker_cancel) {
                         server_session = Some(sess);
@@ -1982,7 +1982,23 @@ impl<'a> PdfViewerApp<'a> {
                 let Some(out_path) = job.target_output_path.clone() else {
                     return;
                 };
-                match inject_ocr_text_layer(&job.source_pdf, &out_path, &job.collected_words) {
+                let normalized_bytes = if self.file_path == job.source_pdf {
+                    self.doc.as_ref().and_then(|d| d.save_to_bytes().ok())
+                } else {
+                    self.engine
+                        .load_pdf_safe(&job.source_pdf)
+                        .ok()
+                        .and_then(|d| d.save_to_bytes().ok())
+                };
+                let inject_res = match normalized_bytes {
+                    Some(bytes) => {
+                        inject_ocr_text_layer_bytes(&bytes, &out_path, &job.collected_words)
+                    }
+                    None => {
+                        inject_ocr_text_layer(&job.source_pdf, &out_path, &job.collected_words)
+                    }
+                };
+                match inject_res {
                     Ok(word_count) => {
                         if job.pdf_output == OcrPdfOutput::UpdateCurrent
                             && out_path == self.file_path

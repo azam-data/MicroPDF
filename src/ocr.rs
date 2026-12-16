@@ -527,14 +527,20 @@ pub fn run_vlm_cli_on_png(
         .arg(png_path)
         .arg("-p")
         .arg(prompt)
+        .arg("--jinja")
         .arg("-c")
-        .arg("4096")
+        .arg("8192")
         .arg("--temp")
         .arg("0")
+        .arg("--top-k")
+        .arg("0")
+        .arg("--top-p")
+        .arg("1.0")
         .arg("--repeat-penalty")
-        .arg("1.1")
+        .arg("1.0")
         .arg("-n")
-        .arg("2048")
+        .arg("4096")
+        .arg("--log-disable")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -556,8 +562,9 @@ pub fn run_vlm_cli_on_png(
     Ok(String::from_utf8_lossy(&stdout).trim().to_string())
 }
 
-/// Keeps a temporary `llama-server` instance alive across a multi-page VLM OCR job
-/// so the GGUF model is loaded only once, and kills it deterministically on `Drop`.
+/// Keeps a temporary `llama-server` instance alive across a VLM OCR job
+/// so the GGUF model is loaded once with `--jinja --special` (preserving DocTags
+/// special tokens) and killed deterministically on `Drop`.
 pub struct LlamaServerSession {
     child: Child,
     port: u16,
@@ -590,8 +597,10 @@ impl LlamaServerSession {
             .arg(&model.model_path)
             .arg("--mmproj")
             .arg(&model.mmproj_path)
+            .arg("--jinja")
+            .arg("--special")
             .arg("-c")
-            .arg("4096")
+            .arg("8192")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -629,7 +638,7 @@ impl LlamaServerSession {
         let escaped_prompt = json_escape(prompt);
         let body = format!(
             concat!(
-                "{{\"model\":\"ocr\",\"temperature\":0,\"repeat_penalty\":1.1,\"max_tokens\":2048,",
+                "{{\"model\":\"ocr\",\"temperature\":0,\"top_k\":0,\"top_p\":1.0,\"repeat_penalty\":1.0,\"max_tokens\":4096,",
                 "\"messages\":[{{\"role\":\"user\",\"content\":[",
                 "{{\"type\":\"image_url\",\"image_url\":{{\"url\":\"data:image/png;base64,{}\"}}}},",
                 "{{\"type\":\"text\",\"text\":\"{}\"}}",
@@ -778,7 +787,7 @@ pub fn doctags_to_markdown(raw: &str) -> String {
         && !trimmed.contains("<section_header_")
         && !trimmed.contains("<loc_")
     {
-        return trimmed.to_string();
+        return sanitize_degenerate_vlm_output(trimmed);
     }
 
     // Strip any stray CLI stdout header/footer outside `<doctag>...</doctag>`.
@@ -1040,18 +1049,60 @@ fn clean_md_cell(s: &str) -> String {
         .join(" ")
 }
 
+fn sanitize_degenerate_vlm_output(s: &str) -> String {
+    let mut kept = Vec::new();
+    let mut br_run = 0usize;
+    let mut meaningful = 0usize;
+    for line in s.lines() {
+        let t = line.trim();
+        let is_br = t.eq_ignore_ascii_case("<br>")
+            || t.eq_ignore_ascii_case("<br/>")
+            || t.eq_ignore_ascii_case("<br />");
+        if is_br {
+            br_run += 1;
+            if br_run <= 2 {
+                kept.push(line);
+            }
+        } else {
+            br_run = 0;
+            if !t.is_empty() {
+                meaningful += 1;
+            }
+            kept.push(line);
+        }
+    }
+    if meaningful == 0 {
+        return String::new();
+    }
+    kept.join("\n").trim().to_string()
+}
+
 /// Injects an invisible (`3 Tr`) Unicode searchable text layer onto the original PDF
-/// using `lopdf`, preserving all original images, vectors, bookmarks, and annotations.
-///
-/// Uses a PDF Type0 (`Identity-H`) CIDFont with a `/ToUnicode` CMap so both Latin
-/// and complex scripts (Bangla, Arabic, CJK) are searchable via `Ctrl+F` and copy-pasteable.
+/// file at `input_pdf` using `lopdf`, preserving all original images, vectors, bookmarks,
+/// and annotations.
 pub fn inject_ocr_text_layer(
     input_pdf: &Path,
     output_pdf: &Path,
     pages: &[OcrPageWords],
 ) -> Result<usize> {
-    let mut doc = lopdf::Document::load(input_pdf)
-        .with_context(|| format!("Failed to load '{}' for OCR text injection", input_pdf.display()))?;
+    let bytes = std::fs::read(input_pdf)
+        .with_context(|| format!("Failed to read '{}' for OCR text injection", input_pdf.display()))?;
+    inject_ocr_text_layer_bytes(&bytes, output_pdf, pages)
+}
+
+/// Injects an invisible (`3 Tr`) Unicode searchable text layer onto a normalized PDF byte
+/// buffer (e.g. produced by PDFium `doc.save_to_bytes()` so scanner-PDF quirks never cause
+/// `lopdf` to drop `/XObject` image streams).
+///
+/// Uses a PDF Type0 (`Identity-H`) CIDFont with a `/ToUnicode` CMap so both Latin
+/// and complex scripts (Bangla, Arabic, CJK) are searchable via `Ctrl+F` and copy-pasteable.
+pub fn inject_ocr_text_layer_bytes(
+    input_pdf_bytes: &[u8],
+    output_pdf: &Path,
+    pages: &[OcrPageWords],
+) -> Result<usize> {
+    let mut doc = lopdf::Document::load_mem(input_pdf_bytes)
+        .context("Failed to load normalized PDF bytes for OCR text injection")?;
     let page_map = doc.get_pages(); // 1-based page_num -> ObjectId
 
     // Collect all unique UTF-16 code units used across all OCR words so we can build
@@ -1297,16 +1348,23 @@ fn append_content_stream_to_page(
         .and_then(|d| d.get(b"Contents").ok())
         .cloned();
 
+    // Flatten indirect `/Contents` arrays (e.g. `8 0 obj [14 0 R]`) because PDF
+    // forbids nested arrays inside `/Contents`.
     let new_contents = match existing {
         Some(Object::Array(mut arr)) => {
             arr.push(Object::Reference(stream_id));
             Object::Array(arr)
         }
         Some(Object::Reference(existing_ref)) => {
-            Object::Array(vec![
-                Object::Reference(existing_ref),
-                Object::Reference(stream_id),
-            ])
+            if let Ok(Object::Array(mut inner_arr)) = doc.get_object(existing_ref).cloned() {
+                inner_arr.push(Object::Reference(stream_id));
+                Object::Array(inner_arr)
+            } else {
+                Object::Array(vec![
+                    Object::Reference(existing_ref),
+                    Object::Reference(stream_id),
+                ])
+            }
         }
         _ => Object::Reference(stream_id),
     };
@@ -1506,5 +1564,84 @@ mod tests {
         assert!(raw_str.contains("3 Tr"));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_inject_flattens_indirect_contents_array_and_preserves_xobject() {
+        let tmp = make_ocr_temp_dir().unwrap();
+        let out_pdf = tmp.join("out_flat.pdf");
+
+        let mut doc = lopdf::Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let orig_stream_id = doc.add_object(Stream::new(Dictionary::new(), b"q 600 0 0 800 0 0 cm /ori1 Do Q\n".to_vec()));
+        let indirect_contents_arr_id = doc.add_object(Object::Array(vec![Object::Reference(orig_stream_id)]));
+        let xobj_id = doc.add_object(Stream::new(Dictionary::new(), vec![0xFF, 0xD8, 0xFF, 0xD9]));
+
+        let mut xobj_dict = Dictionary::new();
+        xobj_dict.set("ori1", Object::Reference(xobj_id));
+        let mut res_dict = Dictionary::new();
+        res_dict.set("XObject", Object::Dictionary(xobj_dict));
+
+        let mut page_dict = Dictionary::new();
+        page_dict.set("Type", Object::Name(b"Page".to_vec()));
+        page_dict.set("Parent", Object::Reference(pages_id));
+        page_dict.set("Contents", Object::Reference(indirect_contents_arr_id));
+        page_dict.set("Resources", Object::Dictionary(res_dict));
+        page_dict.set(
+            "MediaBox",
+            Object::Array(vec![0.into(), 0.into(), 600.into(), 800.into()]),
+        );
+        let page_id = doc.add_object(Object::Dictionary(page_dict));
+
+        let mut pages_dict = Dictionary::new();
+        pages_dict.set("Type", Object::Name(b"Pages".to_vec()));
+        pages_dict.set("Kids", Object::Array(vec![Object::Reference(page_id)]));
+        pages_dict.set("Count", Object::Integer(1));
+        doc.objects.insert(pages_id, Object::Dictionary(pages_dict));
+
+        let mut catalog_dict = Dictionary::new();
+        catalog_dict.set("Type", Object::Name(b"Catalog".to_vec()));
+        catalog_dict.set("Pages", Object::Reference(pages_id));
+        let catalog_id = doc.add_object(Object::Dictionary(catalog_dict));
+        doc.trailer.set("Root", catalog_id);
+
+        let mut in_bytes = Vec::new();
+        doc.save_to(&mut in_bytes).unwrap();
+
+        let words = vec![OcrPageWords {
+            page_index: 0,
+            page_w_pt: 600.0,
+            page_h_pt: 800.0,
+            img_w_px: 1200,
+            img_h_px: 1600,
+            words: vec![OcrWord {
+                left: 50,
+                top: 50,
+                width: 100,
+                height: 30,
+                conf: 95.0,
+                text: "Bank".to_string(),
+            }],
+        }];
+
+        let count = inject_ocr_text_layer_bytes(&in_bytes, &out_pdf, &words).unwrap();
+        assert_eq!(count, 1);
+
+        let reloaded = lopdf::Document::load(&out_pdf).unwrap();
+        let reloaded_page_id = *reloaded.get_pages().get(&1).unwrap();
+        let reloaded_page = reloaded.get_object(reloaded_page_id).unwrap().as_dict().unwrap();
+        let contents = reloaded_page.get(b"Contents").unwrap().as_array().unwrap();
+        // First item must be the original content stream directly, NOT the indirect array object.
+        assert_eq!(contents.len(), 2);
+        assert_eq!(contents[0].as_reference().unwrap(), orig_stream_id);
+        assert!(reloaded.get_object(xobj_id).is_ok());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_doctags_drops_degenerate_br_loop() {
+        let br_spam = "<br/>\n".repeat(512);
+        assert_eq!(doctags_to_markdown(&br_spam), "");
     }
 }
