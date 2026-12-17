@@ -113,13 +113,23 @@ jobs:
             $cmd = Get-Command strip -ErrorAction SilentlyContinue
             if ($cmd) { $stripBin = $cmd.Source }
           }
-          if ($stripBin) {
-            Write-Host "Stripping debug symbols with $stripBin..."
-            Get-ChildItem "ocr_dir" -Include *.dll, *.exe -File | ForEach-Object {
-              & $stripBin --strip-debug $_.FullName
-            }
-          } else {
-            Write-Warning "strip.exe not found; shipping unstripped Tesseract DLLs"
+          if (-not $stripBin) {
+            throw "strip.exe not found; refusing to ship unstripped 97 MB libtesseract-5.dll"
+          }
+          Write-Host "Stripping debug symbols with $stripBin..."
+          $filesToStrip = Get-ChildItem -Path "ocr_dir\*" -Include *.dll, *.exe -File
+          if ($filesToStrip.Count -lt 27) {
+            throw "Expected 27 OCR binaries/DLLs to strip, found $($filesToStrip.Count)"
+          }
+          foreach ($item in $filesToStrip) {
+            & $stripBin --strip-unneeded $item.FullName
+            if ($LASTEXITCODE -ne 0) { throw "strip failed on $($item.Name) ($LASTEXITCODE)" }
+          }
+          $tessDllMb = [math]::Round((Get-Item "ocr_dir/libtesseract-5.dll").Length / 1MB, 2)
+          $ocrTotalMb = [math]::Round(((Get-ChildItem "ocr_dir" -Recurse -File | Measure-Object -Property Length -Sum).Sum) / 1MB, 2)
+          Write-Host "Stripped libtesseract-5.dll: ${tessDllMb} MB (ocr_dir total before tessdata: ${ocrTotalMb} MB)"
+          if ($tessDllMb -gt 10) {
+            throw "libtesseract-5.dll is still ${tessDllMb} MB after stripping (expected < 10 MB)"
           }
 
           # 2. Download pinned tessdata_fast v4.1.0 English + Bangla models with SHA-256 verification
@@ -165,6 +175,7 @@ jobs:
           INCLUDE_OCR: ${{ github.event_name == 'pull_request' || inputs.include_ocr }}
         run: |
           $stage = "dist/MicroPDF-windows-x64"
+          $zipPath = Join-Path (Resolve-Path ".").Path "dist/MicroPDF-windows-x64.zip"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target/release/micro_pdf.exe" -Destination "$stage/micro_pdf.exe"
           if ($env:INCLUDE_PDFIUM -eq "true" -and (Test-Path "pdfium_dir/pdfium.dll")) {
@@ -173,7 +184,16 @@ jobs:
           if ($env:INCLUDE_OCR -eq "true" -and (Test-Path "ocr_dir/tesseract.exe")) {
             Copy-Item "ocr_dir" -Destination "$stage/ocr" -Recurse -Force
           }
-          Compress-Archive -Path "$stage/*" -DestinationPath "dist/MicroPDF-windows-x64.zip" -Force
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Push-Location $stage
+          try {
+            & 7z a -tzip -mx=9 $zipPath * | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "7z packaging failed ($LASTEXITCODE)" }
+          } finally {
+            Pop-Location
+          }
+          $zipMb = [math]::Round((Get-Item $zipPath).Length / 1MB, 2)
+          Write-Host "Packaged MicroPDF-windows-x64.zip: ${zipMb} MB"
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4

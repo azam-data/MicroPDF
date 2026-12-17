@@ -77,10 +77,20 @@ jobs:
             $cmd = Get-Command strip -ErrorAction SilentlyContinue
             if ($cmd) { $stripBin = $cmd.Source }
           }
-          if ($stripBin) {
-            Get-ChildItem "ocr_dir" -Include *.dll, *.exe -File | ForEach-Object {
-              & $stripBin --strip-debug $_.FullName
-            }
+          if (-not $stripBin) {
+            throw "strip.exe not found; refusing to ship unstripped 97 MB libtesseract-5.dll"
+          }
+          $filesToStrip = Get-ChildItem -Path "ocr_dir\*" -Include *.dll, *.exe -File
+          if ($filesToStrip.Count -lt 27) {
+            throw "Expected 27 OCR binaries/DLLs to strip, found $($filesToStrip.Count)"
+          }
+          foreach ($item in $filesToStrip) {
+            & $stripBin --strip-unneeded $item.FullName
+            if ($LASTEXITCODE -ne 0) { throw "strip failed on $($item.Name) ($LASTEXITCODE)" }
+          }
+          $tessDllMb = [math]::Round((Get-Item "ocr_dir/libtesseract-5.dll").Length / 1MB, 2)
+          if ($tessDllMb -gt 10) {
+            throw "libtesseract-5.dll is still ${tessDllMb} MB after stripping (expected < 10 MB)"
           }
 
           $models = @(
@@ -112,12 +122,19 @@ jobs:
         shell: pwsh
         run: |
           $stage = "dist/MicroPDF-windows-x64"
-          $zipPath = "dist/MicroPDF-windows-x64.zip"
+          $zipPath = Join-Path (Resolve-Path ".").Path "dist/MicroPDF-windows-x64.zip"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target/release/micro_pdf.exe" -Destination "$stage/micro_pdf.exe"
           Copy-Item "pdfium_dir/pdfium.dll" -Destination "$stage/pdfium.dll"
           Copy-Item "ocr_dir" -Destination "$stage/ocr" -Recurse -Force
-          Compress-Archive -Path "$stage/*" -DestinationPath $zipPath -Force
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Push-Location $stage
+          try {
+            & 7z a -tzip -mx=9 $zipPath * | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "7z packaging failed ($LASTEXITCODE)" }
+          } finally {
+            Pop-Location
+          }
 
           $exeHash = (Get-FileHash -Path "$stage/micro_pdf.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
           $zipHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
