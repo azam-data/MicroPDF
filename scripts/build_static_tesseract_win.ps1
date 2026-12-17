@@ -147,6 +147,11 @@ Invoke-Checked -File "cmake" -ArgList @("--build", (Join-Path $bldDir "leptonica
 $leptDirFwd = (Join-Path $prefix "lib/cmake/leptonica").Replace('\', '/')
 
 # 5. Build static Tesseract 5.4.1 (LSTM-only, no curl, no archive, no tiff, no training tools)
+# Work around upstream Tesseract 5.4.1 CMake bug: install(FILES $<TARGET_PDB_FILE:libtesseract> ...)
+# fails under MSVC when BUILD_SHARED_LIBS=OFF because static libraries have no linker PDB file.
+$tessCmake = Join-Path $srcDir "tesseract-5.4.1/CMakeLists.txt"
+(Get-Content $tessCmake) | Where-Object { $_ -notmatch 'TARGET_PDB_FILE:libtesseract' } | Set-Content $tessCmake
+
 Invoke-Checked -File "cmake" -ArgList (
     @("-S", (Join-Path $srcDir "tesseract-5.4.1"), "-B", (Join-Path $bldDir "tesseract")) +
     $commonFlags +
