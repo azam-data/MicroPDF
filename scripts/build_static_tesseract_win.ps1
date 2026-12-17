@@ -174,10 +174,11 @@ Invoke-Checked -File "cmake" -ArgList (
 )
 Invoke-Checked -File "cmake" -ArgList @("--build", (Join-Path $bldDir "tesseract"), "--target", "tesseract", "--parallel")
 
-$builtExe = Join-Path $bldDir "tesseract/tesseract.exe"
-if (-not (Test-Path $builtExe)) {
-    throw "Expected built binary not found at $builtExe"
+$builtExeObj = Get-ChildItem (Join-Path $bldDir "tesseract") -Recurse -Filter "tesseract.exe" -File | Select-Object -First 1
+if (-not $builtExeObj) {
+    throw "Expected built binary tesseract.exe not found under $(Join-Path $bldDir 'tesseract')"
 }
+$builtExe = $builtExeObj.FullName
 
 $outParent = Split-Path -Parent ([System.IO.Path]::GetFullPath($OutExe))
 New-Item -ItemType Directory -Force -Path $outParent | Out-Null
