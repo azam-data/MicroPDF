@@ -14,11 +14,11 @@ param(
 $ErrorActionPreference = "Stop"
 
 function Invoke-Checked {
-    param([string]$File, [string[]]$Args)
-    Write-Host ">> $File $($Args -join ' ')"
-    & $File @Args
+    param([string]$File, [string[]]$ArgList)
+    Write-Host ">> $File $($ArgList -join ' ')"
+    & $File @ArgList
     if ($LASTEXITCODE -ne 0) {
-        throw "Command failed with exit code ${LASTEXITCODE}: $File $($Args -join ' ')"
+        throw "Command failed with exit code ${LASTEXITCODE}: $File $($ArgList -join ' ')"
     }
 }
 
@@ -70,7 +70,7 @@ $archives = @(
 foreach ($a in $archives) {
     $tarPath = Join-Path $srcDir $a.Name
     Fetch-And-Verify -Url $a.Url -OutFile $tarPath -ExpectedSha256 $a.Sha
-    Invoke-Checked -File "tar" -Args @("-xzf", $tarPath, "-C", $srcDir)
+    Invoke-Checked -File "tar" -ArgList @("-xzf", $tarPath, "-C", $srcDir)
 }
 
 $commonFlags = @(
@@ -83,12 +83,12 @@ $commonFlags = @(
 )
 
 # 2. Build static zlib
-Invoke-Checked -File "cmake" -Args (
+Invoke-Checked -File "cmake" -ArgList (
     @("-S", (Join-Path $srcDir "zlib-1.3.1"), "-B", (Join-Path $bldDir "zlib")) +
     $commonFlags +
     @("-DBUILD_SHARED_LIBS=OFF", "-DZLIB_BUILD_EXAMPLES=OFF")
 )
-Invoke-Checked -File "cmake" -Args @("--build", (Join-Path $bldDir "zlib"), "--target", "install", "--parallel")
+Invoke-Checked -File "cmake" -ArgList @("--build", (Join-Path $bldDir "zlib"), "--target", "install", "--parallel")
 
 $zlibLib = Get-ChildItem (Join-Path $prefix "lib") -Filter "zlibstatic*.lib" | Select-Object -First 1
 if (-not $zlibLib) {
@@ -99,7 +99,7 @@ $zlibLibFwd = $zlibLib.FullName.Replace('\', '/')
 $incFwd = (Join-Path $prefix "include").Replace('\', '/')
 
 # 3. Build static libpng
-Invoke-Checked -File "cmake" -Args (
+Invoke-Checked -File "cmake" -ArgList (
     @("-S", (Join-Path $srcDir "libpng-1.6.44"), "-B", (Join-Path $bldDir "libpng")) +
     $commonFlags +
     @(
@@ -111,7 +111,7 @@ Invoke-Checked -File "cmake" -Args (
         "-DZLIB_INCLUDE_DIR=$incFwd"
     )
 )
-Invoke-Checked -File "cmake" -Args @("--build", (Join-Path $bldDir "libpng"), "--target", "install", "--parallel")
+Invoke-Checked -File "cmake" -ArgList @("--build", (Join-Path $bldDir "libpng"), "--target", "install", "--parallel")
 
 $pngLib = Get-ChildItem (Join-Path $prefix "lib") -Filter "libpng*static*.lib" | Select-Object -First 1
 if (-not $pngLib) {
@@ -121,7 +121,7 @@ if (-not $pngLib) { throw "Could not locate installed static libpng .lib in $pre
 $pngLibFwd = $pngLib.FullName.Replace('\', '/')
 
 # 4. Build static Leptonica (PNG + ZLIB ONLY — no TIFF, JPEG, GIF, WebP, OpenJPEG)
-Invoke-Checked -File "cmake" -Args (
+Invoke-Checked -File "cmake" -ArgList (
     @("-S", (Join-Path $srcDir "leptonica-1.84.1"), "-B", (Join-Path $bldDir "leptonica")) +
     $commonFlags +
     @(
@@ -141,12 +141,12 @@ Invoke-Checked -File "cmake" -Args (
         "-DPNG_PNG_INCLUDE_DIR=$incFwd"
     )
 )
-Invoke-Checked -File "cmake" -Args @("--build", (Join-Path $bldDir "leptonica"), "--target", "install", "--parallel")
+Invoke-Checked -File "cmake" -ArgList @("--build", (Join-Path $bldDir "leptonica"), "--target", "install", "--parallel")
 
 $leptDirFwd = (Join-Path $prefix "lib/cmake/leptonica").Replace('\', '/')
 
 # 5. Build static Tesseract 5.4.1 (LSTM-only, no curl, no archive, no tiff, no training tools)
-Invoke-Checked -File "cmake" -Args (
+Invoke-Checked -File "cmake" -ArgList (
     @("-S", (Join-Path $srcDir "tesseract-5.4.1"), "-B", (Join-Path $bldDir "tesseract")) +
     $commonFlags +
     @(
@@ -166,7 +166,7 @@ Invoke-Checked -File "cmake" -Args (
         "-DLeptonica_DIR=$leptDirFwd"
     )
 )
-Invoke-Checked -File "cmake" -Args @("--build", (Join-Path $bldDir "tesseract"), "--target", "tesseract", "--parallel")
+Invoke-Checked -File "cmake" -ArgList @("--build", (Join-Path $bldDir "tesseract"), "--target", "tesseract", "--parallel")
 
 $builtExe = Join-Path $bldDir "tesseract/tesseract.exe"
 if (-not (Test-Path $builtExe)) {
