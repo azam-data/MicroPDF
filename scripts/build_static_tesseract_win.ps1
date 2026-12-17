@@ -76,6 +76,7 @@ foreach ($a in $archives) {
 $commonFlags = @(
     "-G", "Ninja",
     "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
     "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW",
     "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
     "-DCMAKE_INSTALL_PREFIX=$prefixFwd",
