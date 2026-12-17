@@ -4463,6 +4463,11 @@ impl<'a> PdfViewerApp<'a> {
             self.handle_split_pages_key(&logical_key, text);
             return;
         }
+        // 0a6b. Portable Sidecar OCR modal
+        if self.ocr_modal.is_some() {
+            self.handle_ocr_key(&logical_key, text);
+            return;
+        }
         // 0a7. Detailed Watermark modal
         if self.watermark_modal.is_some() {
             self.handle_watermark_key(&logical_key, text);
@@ -6474,6 +6479,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
             event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
         }
         let sending_to_lp = self.lp_job.is_some() && self.poll_lp_job();
+        let running_ocr = self.ocr_job.is_some() && self.step_ocr_job();
         if (self.showing_today_tab && self.vault.unlocked) || self.today.pomodoro_running {
             self.tick_today_timers();
         }
@@ -6493,8 +6499,8 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                     Instant::now() + Duration::from_millis(16),
                 ));
             }
-        } else if sending_to_lp && self.optimize_job.is_none() && !printing {
-            // `lp` is still running: check it again soon.
+        } else if (sending_to_lp || running_ocr) && self.optimize_job.is_none() && !printing {
+            // `lp` or OCR sidecar is still running: check it again soon.
             event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
                 Instant::now() + Duration::from_millis(50),
             ));

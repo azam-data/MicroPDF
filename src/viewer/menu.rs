@@ -1135,6 +1135,14 @@ impl<'a> PdfViewerApp<'a> {
             }
             (MenuCategory::Tools, 7) => self.flatten_and_unlock_current_pdf(),
             (MenuCategory::Tools, 8) => self.open_optimize_prompt(),
+            (MenuCategory::Tools, 9) => {
+                self.open_ocr_modal();
+                return;
+            }
+            (MenuCategory::Tools, 10) => {
+                self.start_ocr_snip_mode();
+                return;
+            }
 
             // Export menu
             (MenuCategory::Export, 0) => {

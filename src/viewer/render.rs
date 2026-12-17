@@ -2331,6 +2331,7 @@ impl<'a> PdfViewerApp<'a> {
                                     MouseMode::Redact => ((220, 38, 38, 105), 0x00DC2626),
                                     MouseMode::Crop => ((5, 150, 105, 85), 0x00059669),
                                     MouseMode::StampImage => ((124, 58, 237, 85), 0x007C3AED),
+                                    MouseMode::OcrSnip => ((14, 165, 233, 64), 0x000EA5E9),
                                     _ => ((ar as u32, ag as u32, ab as u32, 40), ann_col),
                                 };
                                 blend_rect_rgba(buffer, width, height, min_x, min_y, max_x - min_x, max_y - min_y, fill_rgba);
@@ -2648,6 +2649,11 @@ impl<'a> PdfViewerApp<'a> {
         // Split to Single-Page PDFs Modal
         if self.split_pages_modal.is_some() {
             self.draw_split_pages_modal(buffer, width, height, scale_factor);
+        }
+
+        // Portable Sidecar OCR Modal
+        if self.ocr_modal.is_some() {
+            self.draw_ocr_modal(buffer, width, height, scale_factor);
         }
 
         // Detailed Watermark Modal with Live Preview

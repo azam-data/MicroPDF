@@ -32,6 +32,7 @@ use super::image_tools_modal::{
     CreatePdfImagesHit, CreatePdfImagesModalState, ExportImagesHit, ExportImagesModalState,
 };
 use super::measure::{MeasureBarHit, MeasureUnit, MeasurementResult};
+use super::ocr_modal::{OcrHit, OcrJobState, OcrModalState};
 use super::overlays::OverlayHit;
 use super::print_preview::{ManualDuplexHit, ManualDuplexWaitState, PrintPreviewHit, PrintPreviewState};
 use super::split_pages_modal::{SplitPagesHit, SplitPagesModalState};
@@ -195,6 +196,8 @@ impl MenuCategory {
                 "Compare with Another PDF...",
                 "Flatten & Unlock PDF (U)",
                 "Optimize... (Ctrl+Shift+O)",
+                "OCR — Recognize Text...",
+                "Snip & OCR Region...",
             ],
             MenuCategory::Export => &[
                 "Export as Word (.docx)...",
@@ -239,6 +242,7 @@ pub enum MouseMode {
     Redact,
     Crop,
     StampImage,
+    OcrSnip,
 }
 
 impl MouseMode {
@@ -258,6 +262,7 @@ impl MouseMode {
             MouseMode::Redact => "REDACT",
             MouseMode::Crop => "CROP",
             MouseMode::StampImage => "STAMP",
+            MouseMode::OcrSnip => "OCR SNIP",
         }
     }
 
@@ -1116,6 +1121,7 @@ pub(super) enum UiHit {
     ExportImages(ExportImagesHit),
     ExcelExport(ExcelExportHit),
     SplitPages(SplitPagesHit),
+    Ocr(OcrHit),
     Watermark(WatermarkHit),
     StampManager(StampManagerHit),
     DocProps(DocPropsHit),
@@ -2447,6 +2453,10 @@ pub struct PdfViewerApp<'a> {
     pub(super) excel_export_opts: crate::export::ExcelExportOptions,
     /// Active `Split to Single-Page PDFs` modal state (0 bytes when closed).
     pub(super) split_pages_modal: Option<SplitPagesModalState>,
+    /// Active Portable Sidecar OCR modal state (0 bytes when closed).
+    pub(super) ocr_modal: Option<OcrModalState>,
+    /// Active background streaming OCR job (0 bytes when idle).
+    pub(super) ocr_job: Option<OcrJobState>,
     /// Active Detailed Watermark modal with live preview (0 bytes when closed).
     pub(super) watermark_modal: Option<WatermarkModalState>,
     /// Active Portable Stamp & Signature Manager modal (0 bytes when closed).
@@ -2882,6 +2892,8 @@ impl<'a> PdfViewerApp<'a> {
             markdown_export_modal: None,
             excel_export_opts: crate::export::ExcelExportOptions::default(),
             split_pages_modal: None,
+            ocr_modal: None,
+            ocr_job: None,
             watermark_modal: None,
             stamp_manager_modal: None,
             doc_props_modal: None,
@@ -2955,6 +2967,7 @@ impl<'a> PdfViewerApp<'a> {
             || self.excel_export_modal.is_some()
             || self.markdown_export_modal.is_some()
             || self.split_pages_modal.is_some()
+            || self.ocr_modal.is_some()
             || self.watermark_modal.is_some()
             || self.stamp_manager_modal.is_some()
             || self.doc_props_modal.is_some()

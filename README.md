@@ -6,7 +6,7 @@
 
 ---
 
-## Screenshots (`v1.9.3` — Distinct UI Skin)
+## Screenshots (`v1.9.4` — Distinct UI Skin)
 
 | EPUB Book Reader (Light · 2-Page Spread & Book Drawer) | EPUB `Aa` Typography & Reading Popover |
 | :---: | :---: |
@@ -22,7 +22,7 @@
 
 ---
 
-## Download & Portable Install (`v1.9.3`)
+## Download & Portable Install (`v1.9.4`)
 
 Grab the latest portable release from **[GitHub Releases](https://github.com/azam-data/MicroPDF/releases/latest)**:
 
@@ -34,9 +34,12 @@ Grab the latest portable release from **[GitHub Releases](https://github.com/aza
    ├── pdfium.dll             # Bundled PDFium engine (~7.8 MB; optional for non-PDF formats)
    ├── micropdf.ini           # Auto-created portable settings, favorites & history
    ├── micropdf_books.ini     # Auto-created portable EPUB highlights, notes & bookmarks
-   └── micropdf_assets/       # Auto-created portable signatures & stamps
-       ├── signatures/
-       └── stamps/
+   ├── micropdf_assets/       # Auto-created portable signatures & stamps
+   │   ├── signatures/
+   │   └── stamps/
+   └── ocr/                   # Bundled portable Tesseract OCR (0 idle RAM; ready out of the box)
+       ├── tesseract.exe      # Single-file static PNG-only Tesseract 5 binary (~2.5 MB, 0 DLLs on Windows)
+       └── tessdata/          # Bundled eng.traineddata + ben.traineddata (drop more anytime)
    ```
 3. *(Optional)* Verify integrity on Windows PowerShell:
    ```powershell
@@ -46,6 +49,15 @@ Grab the latest portable release from **[GitHub Releases](https://github.com/aza
 > **Linux:** Build natively from source with `cargo build --release --locked` and place `libpdfium.so` from [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) next to the `micro_pdf` binary. Non-PDF formats (Word, EPUB, Comic, Markdown, LaTeX, Today, and Quran) also launch without PDFium.
 
 ---
+
+## What's New in v1.9.4
+
+- **Built-In Portable Tesseract OCR Out of the Box (`Tools -> OCR — Recognize Text...`):** Official Windows (x64) and macOS (arm64) releases now ship with portable Tesseract 5 + English (`eng`) and Bangla (`ben`) LSTM models ready to use immediately with zero external installs and zero idle RAM (Windows ships a single **2.55 MB** static PNG-only `tesseract.exe` with zero extra DLLs, keeping the full portable ZIP around **10.5 MB**; drop any additional `*.traineddata` files into `ocr/tessdata/` for more languages).
+- **Two Offline OCR Workflows + Snip & OCR Region (`Tools -> Snip & OCR Region...`):**
+  - **Make PDF Searchable:** Injects an invisible (`3 Tr`) Unicode `Identity-H` / `/ToUnicode` text layer directly onto the original PDF via `lopdf` so `Ctrl+F` and copy-paste work on English and Bangla scans without re-encoding page images or losing bookmarks/annotations.
+  - **Extract Tables & Document:** Feeds Tesseract word boxes at 300 DPI directly into MicroPDF's deterministic table & layout engine to export clean **Markdown (`.md`)** (open in a tab or save), **Word (`.docx`)**, **Excel (`.xlsx`)**, or **Clipboard** text.
+  - **Snip & OCR Region:** Drag a cyan selection box over any single table or paragraph for instant cropped OCR, with one-click `eng`, `ben`, and `eng+ben` presets and live cancel support.
+- **Merged Table Header Recognition & Rendering:** Upgraded MicroPDF's column and Stream table extractors to detect full-width table banners, offset sub-headers, and side-by-side group headers (`CellMerge`), preserving merged headers without truncation across **Text View (`T`)**, **Markdown (`.md`)**, **Word (`.docx` `<w:gridSpan>`)**, **Excel (`.xlsx` `<mergeCell>`)**, and **LaTeX (`\multicolumn`)**.
 
 ## What's New in v1.9.3
 

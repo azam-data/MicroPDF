@@ -32,7 +32,10 @@ pub enum ExportBlock {
     Paragraph(Vec<StyledSpan>),
     BulletItem(Vec<StyledSpan>),
     NumberedItem { num: String, spans: Vec<StyledSpan> },
-    Table(Vec<Vec<String>>),
+    Table {
+        rows: Vec<Vec<String>>,
+        merges: Vec<CellMerge>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -472,7 +475,7 @@ fn split_line_into_cell_spans(line: &TextLine) -> Vec<(f32, f32, String)> {
     if line.runs.is_empty() {
         return Vec::new();
     }
-    let gap_thresh = (line.avg_font * 1.35).max(12.0);
+    let gap_thresh = (line.avg_font * 1.35).clamp(8.5, 16.0);
     let mut groups: Vec<Vec<TextRun>> = vec![vec![line.runs[0].clone()]];
     for r in line.runs.iter().skip(1) {
         let prev_r = groups.last().unwrap().last().unwrap().right;
@@ -494,26 +497,72 @@ fn split_line_into_cell_spans(line: &TextLine) -> Vec<(f32, f32, String)> {
     spans
 }
 
+fn is_table_banner_candidate(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() || t.chars().count() > 85 || t.ends_with('.') {
+        return false;
+    }
+    if parse_bullet_prefix(t).is_some() || parse_numbered_prefix(t).is_some() {
+        return false;
+    }
+    // Reject footnote sentences like "*to be used by..."
+    if t.starts_with('*') && t.chars().nth(1).is_some_and(|c| c.is_ascii_lowercase()) {
+        return false;
+    }
+    !is_numeric_cell(t)
+}
+
 /// Extracts a multi-row table starting at `start` by clustering cell X-intervals across
-/// consecutive rows into canonical columns. Preserves blank cells and right-aligned numbers.
+/// consecutive rows into canonical columns, coalescing left-header / right-number split columns,
+/// and inferring horizontal `CellMerge` spans for merged title and group header rows.
 fn try_extract_column_table(
     lines: &[TextLine],
     start: usize,
     body_font: f32,
-) -> Option<(Vec<Vec<String>>, usize)> {
-    let first_spans = split_line_into_cell_spans(&lines[start]);
-    if first_spans.len() < 2 {
+) -> Option<(Vec<Vec<String>>, Vec<CellMerge>, usize)> {
+    let bf = body_font.max(6.0);
+    if lines[start].avg_font / bf >= 1.38 {
         return None;
+    }
+    let first_spans = split_line_into_cell_spans(&lines[start]);
+    if first_spans.is_empty() {
+        return None;
+    }
+    if first_spans.len() == 1 {
+        if !is_table_banner_candidate(&first_spans[0].2) {
+            return None;
+        }
+        if start + 1 >= lines.len() || (lines[start].bottom - lines[start + 1].top) > bf * 1.85 {
+            return None;
+        }
+        if lines[start + 1].avg_font / bf >= 1.38 {
+            return None;
+        }
+        let sp1 = split_line_into_cell_spans(&lines[start + 1]);
+        if sp1.len() == 1 {
+            if !is_table_banner_candidate(&sp1[0].2) {
+                return None;
+            }
+            if start + 2 >= lines.len()
+                || (lines[start + 1].bottom - lines[start + 2].top) > bf * 1.85
+                || lines[start + 2].avg_font / bf >= 1.38
+                || split_line_into_cell_spans(&lines[start + 2]).len() < 2
+            {
+                return None;
+            }
+        } else if sp1.len() < 2 {
+            return None;
+        }
     }
 
     let mut row_spans: Vec<Vec<(f32, f32, String)>> = vec![first_spans];
     let mut j = start + 1;
     while j < lines.len() {
         let vgap = lines[j - 1].bottom - lines[j].top;
-        if vgap > body_font * 2.8 || vgap < -body_font * 2.0 {
+        if vgap > bf * 2.25 || vgap < -bf * 2.0 {
             break;
         }
-        let ratio = lines[j].avg_font / body_font.max(6.0);
+        let ratio = lines[j].avg_font / bf;
         if ratio >= 1.38 {
             break;
         }
@@ -521,12 +570,29 @@ fn try_extract_column_table(
         if spans.len() >= 2 {
             row_spans.push(spans);
             j += 1;
-        } else if spans.len() == 1 {
-            // Allow a single-cell section/blank-tail row ONLY if another multi-cell row immediately follows.
-            let next_is_multi = j + 1 < lines.len()
-                && (lines[j].bottom - lines[j + 1].top) <= body_font * 2.8
-                && split_line_into_cell_spans(&lines[j + 1]).len() >= 2;
-            if next_is_multi {
+        } else if spans.len() == 1 && is_table_banner_candidate(&spans[0].2) {
+            // Allow 1 or 2 consecutive single-cell banner/section rows if a multi-cell row closely follows.
+            let next_ok = if j + 1 < lines.len()
+                && (lines[j].bottom - lines[j + 1].top) <= bf * 1.95
+                && lines[j + 1].avg_font / bf < 1.38
+            {
+                let sp_n1 = split_line_into_cell_spans(&lines[j + 1]);
+                if sp_n1.len() >= 2 {
+                    true
+                } else if sp_n1.len() == 1
+                    && is_table_banner_candidate(&sp_n1[0].2)
+                    && j + 2 < lines.len()
+                    && (lines[j + 1].bottom - lines[j + 2].top) <= bf * 1.85
+                    && lines[j + 2].avg_font / bf < 1.38
+                {
+                    split_line_into_cell_spans(&lines[j + 2]).len() >= 2
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if next_ok {
                 row_spans.push(spans);
                 j += 1;
             } else {
@@ -546,76 +612,262 @@ fn try_extract_column_table(
         return None;
     }
 
-    // Seed column X-intervals from multi-cell rows so wide 1-cell subheaders don't fuse columns.
-    let mut seed_intervals: Vec<(f32, f32)> = Vec::new();
-    for spans in &row_spans {
-        if spans.len() >= 2 {
-            for &(l, r, _) in spans {
-                seed_intervals.push((l, r));
+    // Seed canonical column X-intervals from widest rows first so 1-span or 2-span
+    // section banners (e.g. "SAVINGS ACCOUNT | STAR SAVINGS ACCOUNT" above a 6-col
+    // borderless table) never fuse distinct data columns together.
+    let merge_tol = (bf * 0.35).max(3.0);
+    let max_row_cells = row_spans.iter().map(Vec::len).max().unwrap_or(0);
+    let mut row_order: Vec<usize> = (0..row_spans.len())
+        .filter(|&ri| row_spans[ri].len() >= 2)
+        .collect();
+    row_order.sort_by(|&a, &b| row_spans[b].len().cmp(&row_spans[a].len()));
+
+    let mut cols: Vec<(f32, f32)> = Vec::new();
+    for ri in row_order {
+        for &(l, r, _) in &row_spans[ri] {
+            let mut hits: Vec<usize> = Vec::new();
+            for (ci, &(cl, cr)) in cols.iter().enumerate() {
+                if l <= cr + merge_tol && r >= cl - merge_tol {
+                    hits.push(ci);
+                }
+            }
+            match hits.len() {
+                0 => {
+                    cols.push((l, r));
+                    cols.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                }
+                1 => {
+                    let ci = hits[0];
+                    cols[ci].0 = cols[ci].0.min(l);
+                    cols[ci].1 = cols[ci].1.max(r);
+                }
+                _ => {
+                    // Spanning banner cell covering >= 2 distinct columns: do not fuse them.
+                }
             }
         }
     }
-    seed_intervals.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
 
-    let merge_tol = (body_font * 0.35).max(3.0);
-    let mut cols: Vec<(f32, f32)> = Vec::new();
-    for (l, r) in seed_intervals {
-        if let Some(last) = cols.last_mut() {
-            if l <= last.1 + merge_tol {
-                last.1 = last.1.max(r);
-                continue;
+    let best_col_for = |cols: &[(f32, f32)], l: f32, r: f32| -> usize {
+        let mut best_col = 0usize;
+        let mut best_overlap = f32::NEG_INFINITY;
+        for (ci, &(cl, cr)) in cols.iter().enumerate() {
+            let ov = r.min(cr) - l.max(cl);
+            if ov > best_overlap {
+                best_overlap = ov;
+                best_col = ci;
             }
         }
-        cols.push((l, r));
+        if best_overlap <= 0.0 {
+            let mid = (l + r) * 0.5;
+            let mut best_dist = f32::INFINITY;
+            for (ci, &(cl, cr)) in cols.iter().enumerate() {
+                let d = (mid - (cl + cr) * 0.5).abs();
+                if d < best_dist {
+                    best_dist = d;
+                    best_col = ci;
+                }
+            }
+        }
+        best_col
+    };
+
+    // Coalesce adjacent columns when a wide column has a left-aligned header and right-aligned
+    // numbers (creating cols.len() > max_row_cells where no row ever occupies both c and c+1).
+    while cols.len() > max_row_cells && cols.len() > 2 {
+        let mut best_pair: Option<(usize, f32)> = None;
+        for c in 0..(cols.len() - 1) {
+            let gap = cols[c + 1].0 - cols[c].1;
+            if gap > bf * 9.0 {
+                continue;
+            }
+            let both_used = row_spans.iter().filter(|sp| sp.len() >= 2).any(|sp| {
+                let mut has_c = false;
+                let mut has_next = false;
+                for &(l, r, _) in sp {
+                    let assigned = best_col_for(&cols, l, r);
+                    if assigned == c {
+                        has_c = true;
+                    } else if assigned == c + 1 {
+                        has_next = true;
+                    }
+                }
+                has_c && has_next
+            });
+            if !both_used && best_pair.is_none_or(|(_, best_g)| gap < best_g) {
+                best_pair = Some((c, gap));
+            }
+        }
+        if let Some((c, _)) = best_pair {
+            cols[c].0 = cols[c].0.min(cols[c + 1].0);
+            cols[c].1 = cols[c].1.max(cols[c + 1].1);
+            cols.remove(c + 1);
+        } else {
+            break;
+        }
     }
 
     if cols.len() < 2 || cols.len() > 14 {
         return None;
     }
 
-    let mut table_rows: Vec<Vec<String>> = Vec::with_capacity(row_spans.len());
-    for spans in &row_spans {
-        let mut cells = vec![String::new(); cols.len()];
-        for (l, r, txt) in spans {
-            let mut best_col = 0usize;
-            let mut best_overlap = f32::NEG_INFINITY;
-            for (ci, &(cl, cr)) in cols.iter().enumerate() {
-                let overlap = r.min(cr) - l.max(cl);
-                if overlap > best_overlap {
-                    best_overlap = overlap;
-                    best_col = ci;
-                }
-            }
-            if best_overlap <= 0.0 {
-                // Fallback to nearest column center
-                let mid = (l + r) * 0.5;
-                let mut best_dist = f32::INFINITY;
-                for (ci, &(cl, cr)) in cols.iter().enumerate() {
-                    let cmid = (cl + cr) * 0.5;
-                    let d = (mid - cmid).abs();
-                    if d < best_dist {
-                        best_dist = d;
-                        best_col = ci;
-                    }
-                }
-            }
-            if cells[best_col].is_empty() {
-                cells[best_col] = txt.clone();
-            } else {
-                cells[best_col].push(' ');
-                cells[best_col].push_str(txt);
-            }
+    // Ensure any leading 1-span title sits within the table's horizontal bounds (not prose extending outside).
+    let tbl_left = cols.first().map_or(0.0, |c| c.0);
+    let tbl_right = cols.last().map_or(0.0, |c| c.1);
+    if row_spans[0].len() == 1 {
+        let (bl, br, _) = row_spans[0][0];
+        if bl < tbl_left - bf * 3.5 || br > tbl_right + bf * 3.5 {
+            return None;
         }
-        table_rows.push(cells);
     }
 
+    let mut raw_rows: Vec<Vec<(usize, f32, f32, String)>> = Vec::with_capacity(row_spans.len());
+    for spans in &row_spans {
+        let mut assigned = Vec::with_capacity(spans.len());
+        for (l, r, txt) in spans {
+            let c = best_col_for(&cols, *l, *r);
+            assigned.push((c, *l, *r, txt.clone()));
+        }
+        raw_rows.push(assigned);
+    }
+
+    let (table_rows, merges) = build_rows_and_header_merges(&cols, &raw_rows, merge_tol);
     let end_idx = start + row_spans.len();
-    Some((table_rows, end_idx))
+    Some((table_rows, merges, end_idx))
+}
+
+fn build_rows_and_header_merges(
+    cols: &[(f32, f32)],
+    raw_rows: &[Vec<(usize, f32, f32, String)>],
+    merge_tol: f32,
+) -> (Vec<Vec<String>>, Vec<CellMerge>) {
+    let ncols = cols.len();
+    let mut table_rows: Vec<Vec<String>> = vec![vec![String::new(); ncols]; raw_rows.len()];
+    let mut merges: Vec<CellMerge> = Vec::new();
+
+    let mut seen_dense_row = false;
+    for (ri, ass) in raw_rows.iter().enumerate() {
+        let is_non_numeric_sparse =
+            !ass.is_empty() && ass.len() < ncols && !ass.iter().any(|(_, _, _, t)| is_numeric_cell(t));
+        let next_denser = ri + 1 < raw_rows.len() && raw_rows[ri + 1].len() > ass.len();
+
+        if is_non_numeric_sparse && (!seen_dense_row || ri <= 1 || next_denser) {
+            if ass.len() == 1 {
+                let (_, l, r, ref txt) = ass[0];
+                // After data/header rows have started, a 1-span label sitting strictly inside
+                // column 0 (e.g. "Operating Costs") is a left-aligned section row, not a centered title.
+                if seen_dense_row && r <= cols[0].1 + merge_tol {
+                    table_rows[ri][0] = txt.clone();
+                    continue;
+                }
+                let mid = (l + r) * 0.5;
+                let full_mid = (cols[0].0 + cols[ncols - 1].1) * 0.5;
+                let mut c_start = 0usize;
+                let mut c_end = ncols - 1;
+
+                // Check if this banner is a sub-header centered over a right-hand column group
+                // (e.g. "Tenure (in years)" over columns 1..=5 while column 0 is "Installment").
+                let mut best_err = (mid - full_mid).abs();
+                if ri + 1 < raw_rows.len() && raw_rows[ri + 1].len() >= 2 {
+                    let mut min_c = ncols;
+                    let mut max_c = 0usize;
+                    for &(nc, _, _, _) in &raw_rows[ri + 1] {
+                        min_c = min_c.min(nc);
+                        max_c = max_c.max(nc);
+                    }
+                    if min_c <= max_c && (min_c > 0 || max_c + 1 < ncols) {
+                        let sub_mid = (cols[min_c].0 + cols[max_c].1) * 0.5;
+                        let clear_of_col0 = min_c == 0 || l > cols[0].1 - merge_tol;
+                        let err = (mid - sub_mid).abs();
+                        if clear_of_col0 && err < best_err {
+                            c_start = min_c;
+                            c_end = max_c;
+                            best_err = err;
+                        }
+                    }
+                }
+                if c_start == 0 && ncols >= 3 && l > cols[0].1 + merge_tol {
+                    let sub_mid = (cols[1].0 + cols[ncols - 1].1) * 0.5;
+                    if (mid - sub_mid).abs() < best_err {
+                        c_start = 1;
+                        c_end = ncols - 1;
+                    }
+                }
+
+                table_rows[ri][c_start] = txt.clone();
+                if c_end > c_start {
+                    merges.push(CellMerge {
+                        row: ri,
+                        col: c_start,
+                        row_span: 1,
+                        col_span: c_end - c_start + 1,
+                    });
+                }
+                continue;
+            } else if ass.len() >= 2 && next_denser {
+                // Partition columns 0..ncols across the K group headers by Voronoi midpoints
+                // between adjacent header centers (e.g. "SAVINGS ACCOUNT | STAR SAVINGS ACCOUNT"
+                // each spanning 3 columns of a 6-column side-by-side table).
+                let mut sorted_ass = ass.clone();
+                sorted_ass.sort_by(|a, b| ((a.1 + a.2) * 0.5).total_cmp(&((b.1 + b.2) * 0.5)));
+                let mids: Vec<f32> = sorted_ass.iter().map(|x| (x.1 + x.2) * 0.5).collect();
+                let mut bounds = Vec::with_capacity(mids.len() + 1);
+                bounds.push(f32::NEG_INFINITY);
+                for k in 0..(mids.len() - 1) {
+                    bounds.push((mids[k] + mids[k + 1]) * 0.5);
+                }
+                bounds.push(f32::INFINITY);
+
+                let mut placed_any = false;
+                let mut row_merges = Vec::new();
+                for (k, (_, _, _, txt)) in sorted_ass.iter().enumerate() {
+                    let covered: Vec<usize> = (0..ncols)
+                        .filter(|&ci| {
+                            let cmid = (cols[ci].0 + cols[ci].1) * 0.5;
+                            cmid >= bounds[k] && cmid < bounds[k + 1]
+                        })
+                        .collect();
+                    if let (Some(&c0), Some(&c1)) = (covered.first(), covered.last()) {
+                        table_rows[ri][c0] = txt.clone();
+                        if c1 > c0 {
+                            row_merges.push(CellMerge {
+                                row: ri,
+                                col: c0,
+                                row_span: 1,
+                                col_span: c1 - c0 + 1,
+                            });
+                        }
+                        placed_any = true;
+                    }
+                }
+                if placed_any {
+                    merges.extend(row_merges);
+                    continue;
+                }
+            }
+        }
+
+        if ass.len() * 2 >= ncols || ass.iter().any(|(_, _, _, t)| is_numeric_cell(t)) {
+            seen_dense_row = true;
+        }
+        for (c, _, _, txt) in ass {
+            if table_rows[ri][*c].is_empty() {
+                table_rows[ri][*c] = txt.clone();
+            } else {
+                table_rows[ri][*c].push(' ');
+                table_rows[ri][*c].push_str(txt);
+            }
+        }
+    }
+
+    (table_rows, merges)
 }
 
 fn parse_bullet_prefix(text: &str) -> Option<&str> {
     let trimmed = text.trim_start();
-    for prefix in ["• ", "● ", "◦ ", "▪ ", "▫ ", "– ", "— ", "- ", "* "] {
+    for prefix in [
+        "• ", "● ", "◦ ", "▪ ", "▫ ", "– ", "— ", "- ", "* ", "« ", "» ",
+    ] {
         if let Some(rest) = trimmed.strip_prefix(prefix) {
             return Some(rest);
         }
@@ -679,9 +931,9 @@ fn classify_lines_into_blocks(lines: &[TextLine], body_font: f32) -> Vec<ExportB
             continue;
         }
 
-        // Check for a multi-row column-aligned table (handles blank cells & right-aligned numbers)
-        if let Some((rows, next_i)) = try_extract_column_table(lines, i, body_font) {
-            blocks.push(ExportBlock::Table(rows));
+        // Check for a multi-row column-aligned table (handles merged headers, blank cells & right-aligned numbers)
+        if let Some((rows, merges, next_i)) = try_extract_column_table(lines, i, body_font) {
+            blocks.push(ExportBlock::Table { rows, merges });
             i = next_i;
             continue;
         }
@@ -812,6 +1064,76 @@ fn detect_repeating_margin_text(all_pages: &[Vec<TextLine>]) -> std::collections
         }
     }
     repeated
+}
+
+/// Converts Tesseract `OcrPageWords` directly into structured `ExportBlock`s per page
+/// (headings, paragraphs, bullet/numbered lists, and multi-column tables with `CellMerge`
+/// merged headers), enabling fast deterministic OCR -> Markdown / Word (`.docx`) / Excel (`.xlsx`).
+pub fn ocr_pages_to_export_blocks(pages: &[crate::ocr::OcrPageWords]) -> Vec<Vec<ExportBlock>> {
+    let mut page_lines: Vec<Vec<TextLine>> = Vec::with_capacity(pages.len());
+    for p in pages {
+        if p.words.is_empty() || p.img_w_px == 0 || p.img_h_px == 0 {
+            page_lines.push(Vec::new());
+            continue;
+        }
+        let sx = p.page_w_pt.max(1.0) / (p.img_w_px as f32);
+        let sy = p.page_h_pt.max(1.0) / (p.img_h_px as f32);
+        let mut runs = Vec::with_capacity(p.words.len());
+        for w in &p.words {
+            let trimmed = w.text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let left = (w.left as f32 * sx).clamp(0.0, p.page_w_pt);
+            let width = (w.width as f32 * sx).max(1.5);
+            let right = (left + width).min(p.page_w_pt);
+            let height = (w.height as f32 * sy).clamp(4.0, 200.0);
+            let bottom = (p.page_h_pt - ((w.top + w.height) as f32 * sy)).clamp(0.0, p.page_h_pt);
+            let top = (bottom + height).min(p.page_h_pt);
+            runs.push(TextRun {
+                text: trimmed.to_string(),
+                left,
+                right,
+                bottom,
+                top,
+                font_size: height,
+                bold: false,
+                italic: false,
+                link: None,
+            });
+        }
+        page_lines.push(group_runs_into_lines(p.page_w_pt.max(1.0), runs));
+    }
+
+    let body_font = estimate_body_font_size(&page_lines);
+    let repeated = detect_repeating_margin_text(&page_lines);
+    let strip_page_nums = pages.len() > 1;
+
+    page_lines
+        .into_iter()
+        .map(|mut lines| {
+            if lines.is_empty() {
+                return Vec::new();
+            }
+            if let Some(first) = lines.first() {
+                let t = first.plain_text();
+                if repeated.contains(&t)
+                    || (strip_page_nums && t.len() <= 5 && t.chars().all(|c| c.is_ascii_digit()))
+                {
+                    lines.remove(0);
+                }
+            }
+            if let Some(last) = lines.last() {
+                let t = last.plain_text();
+                if repeated.contains(&t)
+                    || (strip_page_nums && t.len() <= 5 && t.chars().all(|c| c.is_ascii_digit()))
+                {
+                    lines.pop();
+                }
+            }
+            classify_lines_into_blocks(&lines, body_font)
+        })
+        .collect()
 }
 
 pub fn extract_document_blocks(doc: &PdfDocument) -> Vec<Vec<ExportBlock>> {
@@ -991,26 +1313,83 @@ pub fn render_blocks_to_markdown(pages: &[Vec<ExportBlock>]) -> String {
                         prev_was_list = true;
                     }
                 }
-                ExportBlock::Table(rows) => {
+                ExportBlock::Table { rows, merges } => {
                     if prev_was_list {
                         out.push('\n');
                     }
-                    if let Some(header) = rows.first() {
-                        let cols = header.len();
+                    let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+                    if cols > 0 && !rows.is_empty() {
+                        // Promote leading full-width single-cell merged title rows (e.g. "DPS+")
+                        // to clean Markdown subheadings right above the GFM pipe table.
+                        let mut start_row = 0usize;
+                        while start_row + 1 < rows.len() {
+                            let is_full_span = merges.iter().any(|m| {
+                                m.row == start_row && m.col == 0 && m.col_span >= cols
+                            });
+                            if is_full_span {
+                                let title = rows[start_row]
+                                    .first()
+                                    .map(|s| s.trim())
+                                    .unwrap_or("");
+                                if !title.is_empty() {
+                                    out.push_str(&format!("### {title}\n\n"));
+                                }
+                                start_row += 1;
+                            } else {
+                                break;
+                            }
+                        }
+
+                        // Detect right-aligned numeric columns from body rows.
+                        let mut num_hits = vec![0usize; cols];
+                        let mut non_empty = vec![0usize; cols];
+                        for r in rows.iter().skip(start_row + 1) {
+                            for (ci, c) in r.iter().enumerate().take(cols) {
+                                if !c.trim().is_empty() {
+                                    non_empty[ci] += 1;
+                                    if is_numeric_cell(c) {
+                                        num_hits[ci] += 1;
+                                    }
+                                }
+                            }
+                        }
+
+                        // Header row of GFM pipe table
+                        let header = &rows[start_row];
                         out.push('|');
-                        for c in header {
+                        for ci in 0..cols {
+                            let c = header.get(ci).map(String::as_str).unwrap_or("");
                             out.push_str(&format!(" {} |", c.replace('|', "\\|")));
                         }
                         out.push('\n');
+
+                        // Alignment separator row
                         out.push('|');
-                        for _ in 0..cols {
-                            out.push_str(" --- |");
+                        for ci in 0..cols {
+                            if non_empty[ci] > 0 && num_hits[ci] * 2 >= non_empty[ci] {
+                                out.push_str(" ---: |");
+                            } else {
+                                out.push_str(" --- |");
+                            }
                         }
                         out.push('\n');
-                        for r in rows.iter().skip(1) {
+
+                        let start_had_merge = merges.iter().any(|m| m.row == start_row && m.col_span > 1);
+                        for (rel_idx, r) in rows.iter().enumerate().skip(start_row + 1) {
+                            let row_has_merge = merges.iter().any(|m| m.row == rel_idx && m.col_span > 1);
+                            let prev_had_merge = merges.iter().any(|m| m.row + 1 == rel_idx && m.col_span > 1);
+                            let bold_row = row_has_merge
+                                || (prev_had_merge && !r.iter().any(|c| is_numeric_cell(c)))
+                                || (start_had_merge && rel_idx == start_row + 1 && !r.iter().any(|c| is_numeric_cell(c)));
                             out.push('|');
-                            for c in r {
-                                out.push_str(&format!(" {} |", c.replace('|', "\\|")));
+                            for ci in 0..cols {
+                                let raw_c = r.get(ci).map(String::as_str).unwrap_or("").trim();
+                                let escaped = raw_c.replace('|', "\\|");
+                                if bold_row && !escaped.is_empty() && !escaped.starts_with("**") {
+                                    out.push_str(&format!(" **{escaped}** |"));
+                                } else {
+                                    out.push_str(&format!(" {escaped} |"));
+                                }
                             }
                             out.push('\n');
                         }
@@ -1191,21 +1570,36 @@ pub fn render_blocks_to_latex(doc_title: &str, pages: &[Vec<ExportBlock>]) -> St
                         out.push_str(&format!("  \\item {line}\n"));
                     }
                 }
-                ExportBlock::Table(rows) => {
+                ExportBlock::Table { rows, merges } => {
                     close_list(&mut out, &mut list);
                     if let Some(header) = rows.first() {
-                        let cols = header.len().max(1);
+                        let cols = rows.iter().map(Vec::len).max().unwrap_or(header.len()).max(1);
                         let spec = "l".repeat(cols);
                         out.push_str(&format!("\\begin{{tabular}}{{{spec}}}\n\\hline\n"));
                         for (r_idx, r) in rows.iter().enumerate() {
-                            let cells: Vec<String> = r.iter().map(|c| escape_latex(c)).collect();
+                            let mut cells: Vec<String> = Vec::new();
+                            let mut c_idx = 0usize;
+                            while c_idx < cols {
+                                let txt = r.get(c_idx).map(String::as_str).unwrap_or("");
+                                if let Some(m) = merges.iter().find(|m| m.row == r_idx && m.col == c_idx && m.col_span > 1) {
+                                    let span = m.col_span.min(cols - c_idx);
+                                    cells.push(format!(
+                                        "\\multicolumn{{{span}}}{{c}}{{\\textbf{{{}}}}}",
+                                        escape_latex(txt)
+                                    ));
+                                    c_idx += span;
+                                } else {
+                                    cells.push(escape_latex(txt));
+                                    c_idx += 1;
+                                }
+                            }
                             let mut row_line = cells.join(" & ");
                             if row_line.starts_with('[') {
                                 row_line.insert_str(0, "{}");
                             }
                             out.push_str(&row_line);
                             out.push_str(" \\\\\n");
-                            if r_idx == 0 {
+                            if r_idx == 0 || merges.iter().any(|m| m.row == r_idx && m.col_span > 1) {
                                 out.push_str("\\hline\n");
                             }
                         }
@@ -1466,7 +1860,7 @@ pub fn render_blocks_to_docx(doc_title: &str, pages: &[Vec<ExportBlock>]) -> Vec
                     push_spans(&mut body, spans);
                     body.push_str("</w:p>");
                 }
-                ExportBlock::Table(rows) => {
+                ExportBlock::Table { rows, merges } => {
                     let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
                     if cols == 0 {
                         continue;
@@ -1492,21 +1886,42 @@ pub fn render_blocks_to_docx(doc_title: &str, pages: &[Vec<ExportBlock>]) -> Vec
                     }
                     body.push_str("</w:tblGrid>");
                     for (r_idx, row) in rows.iter().enumerate() {
-                        let is_hdr = r_idx == 0;
+                        let row_has_merge = merges.iter().any(|m| m.row == r_idx && m.col_span > 1);
+                        let prev_had_merge = r_idx > 0 && merges.iter().any(|m| m.row + 1 == r_idx && m.col_span > 1);
+                        let is_hdr = r_idx == 0
+                            || row_has_merge
+                            || (prev_had_merge && !row.iter().any(|c| is_numeric_cell(c)));
                         body.push_str("<w:tr>");
-                        for c_idx in 0..cols {
+                        let mut c_idx = 0usize;
+                        while c_idx < cols {
                             let cell_txt = row.get(c_idx).map(|s| s.as_str()).unwrap_or("");
+                            let span = merges
+                                .iter()
+                                .find(|m| m.row == r_idx && m.col == c_idx && m.col_span > 1)
+                                .map(|m| m.col_span.min(cols - c_idx))
+                                .unwrap_or(1);
+                            let cell_w = col_w * span;
                             body.push_str(&format!(
-                                "<w:tc><w:tcPr><w:tcW w:w=\"{col_w}\" w:type=\"dxa\"/>"
+                                "<w:tc><w:tcPr><w:tcW w:w=\"{cell_w}\" w:type=\"dxa\"/>"
                             ));
-                            if is_hdr {
+                            if span > 1 {
+                                body.push_str(&format!("<w:gridSpan w:val=\"{span}\"/>"));
+                            }
+                            if is_hdr || span > 1 {
                                 body.push_str("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"EFF6FF\"/>");
                             } else if r_idx % 2 == 0 {
                                 body.push_str("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"F8FAFC\"/>");
                             }
-                            body.push_str("</w:tcPr><w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr>");
-                            push_run(&mut body, cell_txt, is_hdr, false, false);
+                            body.push_str("</w:tcPr><w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\"/>");
+                            if span > 1 && r_idx <= 2 {
+                                body.push_str("<w:jc w:val=\"center\"/>");
+                            } else if !is_hdr && span == 1 && is_numeric_cell(cell_txt) {
+                                body.push_str("<w:jc w:val=\"right\"/>");
+                            }
+                            body.push_str("</w:pPr>");
+                            push_run(&mut body, cell_txt, is_hdr || span > 1, false, false);
                             body.push_str("</w:p></w:tc>");
+                            c_idx += span;
                         }
                         body.push_str("</w:tr>");
                     }
@@ -2632,43 +3047,104 @@ pub fn extract_stream_tables_from_words(words: &[WordBox], page_num: usize) -> V
     let span_x = (max_x - min_x).ceil().max(1.0) as usize;
     let avg_h = (words.iter().map(|w| w.height()).sum::<f32>() / words.len() as f32).max(6.0);
     let min_gutter_pts = (avg_h * 0.65).clamp(5.0, 18.0);
+    let cell_gap_pts = (avg_h * 1.15).clamp(5.0, 16.0);
 
-    let mut coverage = vec![0u32; span_x + 2];
+    // Split each visual row into horizontal phrase spans (cell candidates).
+    let mut row_spans: Vec<Vec<(f32, f32)>> = Vec::with_capacity(visual_rows.len());
     for (_, _, r_words) in &visual_rows {
+        let mut spans = Vec::new();
         let mut p_left = r_words[0].left;
         let mut p_right = r_words[0].right;
         for w in &r_words[1..] {
-            if w.left - p_right <= min_gutter_pts * 0.85 {
+            if w.left - p_right <= cell_gap_pts {
                 p_right = p_right.max(w.right);
             } else {
-                let b0 = ((p_left - min_x).floor().max(0.0) as usize).min(span_x);
-                let b1 = ((p_right - min_x).ceil().max(0.0) as usize).min(span_x);
-                for slot in &mut coverage[b0..=b1] {
-                    *slot += 1;
-                }
+                spans.push((p_left, p_right));
                 p_left = w.left;
                 p_right = w.right;
             }
         }
-        let b0 = ((p_left - min_x).floor().max(0.0) as usize).min(span_x);
-        let b1 = ((p_right - min_x).ceil().max(0.0) as usize).min(span_x);
-        for slot in &mut coverage[b0..=b1] {
-            *slot += 1;
+        spans.push((p_left, p_right));
+        row_spans.push(spans);
+    }
+
+    // Build X-axis coverage from multi-span tabular rows (ignoring full-width page titles,
+    // footers, and sparse spanning section banners that bridge >= 2 columns of denser rows).
+    let tab_rows: Vec<&Vec<(f32, f32)>> = row_spans.iter().filter(|sp| sp.len() >= 2).collect();
+    let dense_rows: Vec<&Vec<(f32, f32)>> = tab_rows.iter().copied().filter(|sp| sp.len() >= 3).collect();
+    let source_rows: Vec<&Vec<(f32, f32)>> = if tab_rows.len() >= 2 {
+        tab_rows
+    } else {
+        row_spans.iter().collect()
+    };
+
+    let mut coverage = vec![0u32; span_x + 2];
+    let mut used_rows = 0u32;
+    for sp in &source_rows {
+        let mut row_contributed = false;
+        for &(p_left, p_right) in *sp {
+            if dense_rows.len() >= 2 && sp.len() <= 2 {
+                let bridges_dense = dense_rows.iter().any(|dr| {
+                    dr.iter()
+                        .filter(|&&(dl, dr_r)| p_right.min(dr_r) - p_left.max(dl) > 1.0)
+                        .count()
+                        >= 2
+                });
+                if bridges_dense {
+                    continue;
+                }
+            }
+            let b0 = ((p_left - min_x).floor().max(0.0) as usize).min(span_x);
+            let b1 = ((p_right - min_x).ceil().max(0.0) as usize).min(span_x);
+            for slot in &mut coverage[b0..=b1] {
+                *slot += 1;
+            }
+            row_contributed = true;
+        }
+        if row_contributed {
+            used_rows += 1;
         }
     }
 
     let mut splits: Vec<f32> = Vec::new();
     let mut bin = 0usize;
     let min_gutter_bins = min_gutter_pts.floor().max(4.0) as usize;
+    // Allow low-noise valley gutters (<= 10% of rows, capped at 2) on tall multi-section
+    // sheets where a couple of top metadata rows have slightly different column widths.
+    let valley_max: u32 = if used_rows >= 10 {
+        (used_rows / 10).min(2)
+    } else {
+        0
+    };
     while bin <= span_x {
-        if coverage[bin] == 0 {
+        if coverage[bin] <= valley_max {
             let start = bin;
-            while bin <= span_x && coverage[bin] == 0 {
+            let mut min_v = coverage[bin];
+            while bin <= span_x && coverage[bin] <= valley_max {
+                min_v = min_v.min(coverage[bin]);
                 bin += 1;
             }
             let end = bin;
             if start > 0 && end <= span_x && (end - start) >= min_gutter_bins {
-                splits.push(min_x + ((start + end) as f32) * 0.5);
+                let valid_valley = if min_v == 0 {
+                    true
+                } else {
+                    let left_peak = coverage[start.saturating_sub(35)..start]
+                        .iter()
+                        .copied()
+                        .max()
+                        .unwrap_or(0);
+                    let right_peak = coverage[end..(end + 35).min(span_x + 1)]
+                        .iter()
+                        .copied()
+                        .max()
+                        .unwrap_or(0);
+                    let req = (min_v * 3).max(3);
+                    left_peak >= req && right_peak >= req
+                };
+                if valid_valley {
+                    splits.push(min_x + ((start + end) as f32) * 0.5);
+                }
             }
         } else {
             bin += 1;
@@ -2676,44 +3152,127 @@ pub fn extract_stream_tables_from_words(words: &[WordBox], page_num: usize) -> V
     }
 
     let ncols = splits.len() + 1;
-    let mut rows: Vec<Vec<String>> = Vec::with_capacity(visual_rows.len());
+    let mut col_bands: Vec<(f32, f32)> = Vec::with_capacity(ncols);
+    for ci in 0..ncols {
+        let cl = if ci == 0 { min_x } else { splits[ci - 1] };
+        let cr = if ci + 1 < ncols { splits[ci] } else { max_x };
+        col_bands.push((cl, cr));
+    }
+
+    // Build phrase-level candidates per row so sparse non-numeric spanning headers/banners
+    // stay intact instead of being chopped in half across column gutter splits.
+    let mut row_phrases: Vec<Vec<(f32, f32, String)>> = Vec::with_capacity(visual_rows.len());
     for (_, _, r_words) in &visual_rows {
-        let mut buckets: Vec<Vec<&WordBox>> = vec![Vec::new(); ncols];
-        for &w in r_words {
-            let cx = w.cx();
-            let mut col = 0usize;
-            for &sx in &splits {
-                if cx > sx {
-                    col += 1;
-                } else {
-                    break;
+        let mut phrases: Vec<(f32, f32, String)> = Vec::new();
+        let mut p_left = r_words[0].left;
+        let mut p_right = r_words[0].right;
+        let mut p_txt = r_words[0].text.trim().to_string();
+        for w in &r_words[1..] {
+            let wt = w.text.trim();
+            if w.left - p_right <= cell_gap_pts {
+                p_right = p_right.max(w.right);
+                if !wt.is_empty() {
+                    if !p_txt.is_empty() {
+                        p_txt.push(' ');
+                    }
+                    p_txt.push_str(wt);
                 }
+            } else {
+                if !p_txt.is_empty() {
+                    phrases.push((p_left, p_right, p_txt));
+                }
+                p_left = w.left;
+                p_right = w.right;
+                p_txt = wt.to_string();
             }
-            buckets[col.min(ncols - 1)].push(w);
         }
-        let row_cells: Vec<String> = buckets
-            .into_iter()
-            .map(|mut bw| {
+        if !p_txt.is_empty() {
+            phrases.push((p_left, p_right, p_txt));
+        }
+        row_phrases.push(phrases);
+    }
+
+    let col_for_x = |cx: f32| -> usize {
+        let mut col = 0usize;
+        for &sx in &splits {
+            if cx > sx {
+                col += 1;
+            } else {
+                break;
+            }
+        }
+        col.min(ncols - 1)
+    };
+
+    let mut raw_rows: Vec<Vec<(usize, f32, f32, String)>> = Vec::new();
+    for (ri, (_, _, r_words)) in visual_rows.iter().enumerate() {
+        let phrases = &row_phrases[ri];
+        if phrases.is_empty() {
+            continue;
+        }
+        let next_denser = ri + 1 < row_phrases.len() && row_phrases[ri + 1].len() > phrases.len();
+        let is_banner = ncols >= 2
+            && phrases.len() < ncols
+            && !phrases.iter().any(|(_, _, t)| is_numeric_cell(t))
+            && (ri <= 1 || next_denser);
+        if is_banner {
+            let assigned = phrases
+                .iter()
+                .map(|(l, r, t)| (col_for_x((*l + *r) * 0.5), *l, *r, t.clone()))
+                .collect();
+            raw_rows.push(assigned);
+        } else {
+            let mut buckets: Vec<Vec<&WordBox>> = vec![Vec::new(); ncols];
+            for &w in r_words {
+                buckets[col_for_x(w.cx())].push(w);
+            }
+            let mut assigned = Vec::new();
+            for (ci, mut bw) in buckets.into_iter().enumerate() {
+                if bw.is_empty() {
+                    continue;
+                }
                 bw.sort_by(|a, b| a.left.total_cmp(&b.left));
-                bw.iter()
+                let l = bw.iter().map(|w| w.left).fold(f32::INFINITY, f32::min);
+                let r = bw.iter().map(|w| w.right).fold(f32::NEG_INFINITY, f32::max);
+                let txt = bw
+                    .iter()
                     .map(|w| w.text.trim())
                     .filter(|t| !t.is_empty())
                     .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .collect();
-        if row_cells.iter().any(|c| !c.is_empty()) {
-            rows.push(row_cells);
+                    .join(" ");
+                if !txt.is_empty() {
+                    assigned.push((ci, l, r, txt));
+                }
+            }
+            if !assigned.is_empty() {
+                raw_rows.push(assigned);
+            }
         }
     }
 
-    if rows.is_empty() {
+    if raw_rows.is_empty() {
         return Vec::new();
     }
 
+    let (rows, merges) = if ncols >= 2 {
+        build_rows_and_header_merges(&col_bands, &raw_rows, cell_gap_pts)
+    } else {
+        let rows = raw_rows
+            .into_iter()
+            .map(|ass| {
+                vec![ass
+                    .into_iter()
+                    .map(|(_, _, _, t)| t)
+                    .collect::<Vec<_>>()
+                    .join(" ")]
+            })
+            .collect();
+        (rows, Vec::new())
+    };
+
     vec![ExcelTableGrid {
         rows,
-        merges: Vec::new(),
+        merges,
         page_num,
         is_lattice: false,
         bbox: (min_x, max_x, min_y, max_y),
@@ -3087,14 +3646,36 @@ pub fn render_blocks_to_xlsx(pages: &[Vec<ExportBlock>]) -> Vec<u8> {
         let page_lbl = format!("Page {}", p_idx + 1);
         for block in blocks {
             match block {
-                ExportBlock::Table(rows) if !rows.is_empty() => {
+                ExportBlock::Table { rows, merges } if !rows.is_empty() => {
                     table_num += 1;
+                    let mut hdr_rows = vec![0usize];
+                    for ri in 0..rows.len() {
+                        let has_merge = merges.iter().any(|m| m.row == ri && m.col_span > 1);
+                        let prev_merge =
+                            ri > 0 && merges.iter().any(|m| m.row + 1 == ri && m.col_span > 1);
+                        let non_num = !rows[ri].iter().any(|c| is_numeric_cell(c));
+                        if (has_merge || (prev_merge && non_num)) && !hdr_rows.contains(&ri) {
+                            hdr_rows.push(ri);
+                        }
+                    }
                     if sheets.len() < 28 {
                         let name = format!("Table {table_num} (p.{})", p_idx + 1);
-                        sheets.push((name, rows.clone(), Vec::new(), vec![0]));
-                    } else if let Some((_, last_rows, _, _)) = sheets.last_mut() {
+                        sheets.push((name, rows.clone(), merges.clone(), hdr_rows));
+                    } else if let Some((_, last_rows, last_merges, last_hdrs)) = sheets.last_mut() {
                         last_rows.push(Vec::new());
                         last_rows.push(vec![format!("Table {table_num} ({page_lbl})")]);
+                        let off = last_rows.len();
+                        for hr in hdr_rows {
+                            last_hdrs.push(off + hr);
+                        }
+                        for m in merges {
+                            last_merges.push(CellMerge {
+                                row: m.row + off,
+                                col: m.col,
+                                row_span: m.row_span,
+                                col_span: m.col_span,
+                            });
+                        }
                         last_rows.extend(rows.iter().cloned());
                     }
                 }
@@ -3123,7 +3704,7 @@ pub fn render_blocks_to_xlsx(pages: &[Vec<ExportBlock>]) -> Vec<u8> {
                         ]);
                     }
                 }
-                ExportBlock::Table(_) => {}
+                ExportBlock::Table { .. } => {}
             }
         }
     }
@@ -3204,10 +3785,13 @@ mod tests {
                 italic: false,
                 link: None,
             }]),
-            ExportBlock::Table(vec![
-                vec!["Metric".to_string(), "Value".to_string()],
-                vec!["RAM".to_string(), "16 MB".to_string()],
-            ]),
+            ExportBlock::Table {
+                rows: vec![
+                    vec!["Metric".to_string(), "Value".to_string()],
+                    vec!["RAM".to_string(), "16 MB".to_string()],
+                ],
+                merges: Vec::new(),
+            },
         ]];
 
         let md = render_blocks_to_markdown(&pages);
@@ -3307,14 +3891,15 @@ mod tests {
         let blocks = classify_lines_into_blocks(&lines, 10.0);
         assert_eq!(blocks.len(), 1);
         match &blocks[0] {
-            ExportBlock::Table(rows) => {
+            ExportBlock::Table { rows, merges } => {
                 assert_eq!(rows.len(), 9);
                 assert_eq!(rows[0], vec!["Line Item", "Q1", "Q2", "Total"]);
                 assert_eq!(rows[1], vec!["Product Revenue", "$12,450", "$14,800", "$27,250"]);
                 // Blank Q1 cell preserved in Consulting Fees row!
                 assert_eq!(rows[2], vec!["Consulting Fees", "", "$3,200", "$3,200"]);
-                // Single-cell subheader preserved!
+                // Single-cell subheader preserved unmerged in col 0!
                 assert_eq!(rows[3], vec!["Operating Costs", "", "", ""]);
+                assert!(merges.is_empty(), "left-column section row should not merge: {merges:?}");
                 assert_eq!(rows[5], vec!["Net Income", "$11,350", "$16,750", "$28,100"]);
             }
             other => panic!("Expected ExportBlock::Table, got {other:?}"),
@@ -3401,10 +3986,13 @@ mod tests {
                     link: Some("https://example.com".to_string()),
                 },
             ]),
-            ExportBlock::Table(vec![
-                vec!["Metric".to_string(), "Value".to_string(), "Growth".to_string()],
-                vec!["Revenue".to_string(), "12,450".to_string(), "25.5%".to_string()],
-            ]),
+            ExportBlock::Table {
+                rows: vec![
+                    vec!["Metric".to_string(), "Value".to_string(), "Growth".to_string()],
+                    vec!["Revenue".to_string(), "12,450".to_string(), "25.5%".to_string()],
+                ],
+                merges: Vec::new(),
+            },
         ]];
 
         let docx = render_blocks_to_docx("Q4 Report", &pages);
@@ -3457,10 +4045,13 @@ mod tests {
         // LaTeX tabular row starting with '[' must be prefixed with '{}' so LaTeX doesn't parse as \\[len]
         let tex = render_blocks_to_latex(
             "Test",
-            &[vec![ExportBlock::Table(vec![
-                vec!["Col1".to_string(), "Col2".to_string()],
-                vec!["[Note]".to_string(), "Val".to_string()],
-            ])]],
+            &[vec![ExportBlock::Table {
+                rows: vec![
+                    vec!["Col1".to_string(), "Col2".to_string()],
+                    vec!["[Note]".to_string(), "Val".to_string()],
+                ],
+                merges: Vec::new(),
+            }]],
         );
         assert!(tex.contains("{}[Note] & Val \\\\"), "tex: {tex}");
     }
@@ -3732,6 +4323,234 @@ mod tests {
         assert!(a3_tag.ends_with("/>") && !a3_tag.contains("t="), "A3 must be empty styled cell: {a3_tag}");
 
         assert!(ct.contains("/xl/worksheets/sheet1.xml"), "Content_Types missing sheet1");
+    }
+
+    #[test]
+    fn test_stream_borderless_multi_column_table_with_spanning_banners_and_footer() {
+        let wb = |text: &str, left: f32, right: f32, y: f32| WordBox {
+            text: text.to_string(),
+            left,
+            right,
+            bottom: y,
+            top: y + 6.5,
+        };
+        let mut words = vec![
+            // Full-width page title & subtitle spanning across gutters
+            wb("DEPOSIT", 166.0, 208.0, 700.0),
+            wb("INTEREST", 211.0, 257.0, 700.0),
+            wb("RATE", 261.0, 285.0, 700.0),
+            wb("SHEET", 288.0, 318.0, 700.0),
+            wb("(BANKING)", 322.0, 410.0, 700.0),
+            // 2-span section banner bridging Balance + Interest Rate columns
+            wb("SPECIAL", 131.0, 161.0, 624.0),
+            wb("NOTICE", 164.0, 192.0, 624.0),
+            wb("DEPOSIT", 196.0, 228.0, 624.0),
+            wb("(SND)", 231.0, 253.0, 624.0),
+            wb("INSTITUTIONAL", 355.0, 415.0, 624.0),
+            wb("ACCOUNT", 418.0, 461.0, 624.0),
+            wb("(NEXT", 464.0, 487.0, 624.0),
+            wb("GEN)", 490.0, 509.0, 624.0),
+            // 6-column borderless table header
+            wb("SL", 80.0, 88.0, 610.0),
+            wb("Average", 133.0, 164.0, 610.0),
+            wb("Balance", 167.0, 197.0, 610.0),
+            wb("Interest", 248.0, 278.0, 610.0),
+            wb("Rate", 281.0, 298.0, 610.0),
+            wb("SL", 319.0, 327.0, 610.0),
+            wb("Day-end", 373.0, 404.0, 610.0),
+            wb("Balance", 408.0, 438.0, 610.0),
+            wb("Interest", 489.0, 518.0, 610.0),
+            wb("Rate", 522.0, 538.0, 610.0),
+        ];
+        // 5 borderless data rows
+        for idx in 1..=5 {
+            let y = 610.0 - (idx as f32) * 12.5;
+            words.push(wb(&idx.to_string(), 82.0, 86.0, y));
+            words.push(wb("Tier", 140.0, 165.0, y));
+            words.push(wb("Crore", 168.0, 195.0, y));
+            words.push(wb("3.00%", 262.0, 285.0, y));
+            words.push(wb(&idx.to_string(), 321.0, 325.0, y));
+            words.push(wb("Tier", 380.0, 405.0, y));
+            words.push(wb("Crore", 408.0, 435.0, y));
+            words.push(wb("6.50%", 502.0, 525.0, y));
+        }
+        // Full-width corporate address footer spanning x=47..558
+        words.push(wb("Bank", 47.0, 68.0, 46.0));
+        words.push(wb("Asia", 70.0, 88.0, 46.0));
+        words.push(wb("PLC", 92.0, 111.0, 46.0));
+        words.push(wb("Corporate", 114.0, 160.0, 46.0));
+        words.push(wb("Office", 163.0, 210.0, 46.0));
+        words.push(wb("Karwan", 213.0, 290.0, 46.0));
+        words.push(wb("Bazar", 293.0, 360.0, 46.0));
+        words.push(wb("Dhaka", 363.0, 460.0, 46.0));
+        words.push(wb("Bangladesh", 463.0, 558.0, 46.0));
+
+        let tables = extract_stream_tables_from_words(&words, 1);
+        assert_eq!(tables.len(), 1);
+        let grid = &tables[0];
+        let header = grid
+            .rows
+            .iter()
+            .find(|r| r.first().is_some_and(|c| c == "SL"))
+            .expect("missing 6-column SL header row");
+        assert_eq!(
+            header,
+            &vec![
+                "SL".to_string(),
+                "Average Balance".to_string(),
+                "Interest Rate".to_string(),
+                "SL".to_string(),
+                "Day-end Balance".to_string(),
+                "Interest Rate".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_column_table_does_not_fuse_columns_on_two_span_section_banners() {
+        let mk_run = |text: &str, left: f32, right: f32, y: f32| TextRun {
+            text: text.to_string(),
+            left,
+            right,
+            bottom: y,
+            top: y + 6.5,
+            font_size: 6.5,
+            bold: false,
+            italic: false,
+            link: None,
+        };
+        let runs = vec![
+            // 2-span section banner overlapping columns 2+3 and 5+6
+            mk_run("SPECIAL NOTICE DEPOSIT (SND)", 131.0, 253.0, 485.0),
+            mk_run("INSTITUTIONAL ACCOUNT (NEXT GEN)", 355.0, 509.0, 485.0),
+            // 6-column header row
+            mk_run("SL", 80.0, 88.0, 471.0),
+            mk_run("Average Balance", 133.0, 197.0, 471.0),
+            mk_run("Interest Rate", 248.0, 298.0, 471.0),
+            mk_run("SL", 319.0, 327.0, 471.0),
+            mk_run("Day-end Balance", 373.0, 438.0, 471.0),
+            mk_run("Interest Rate", 489.0, 538.0, 471.0),
+            // 6-column data row
+            mk_run("1", 82.0, 86.0, 459.0),
+            mk_run("<1 Crore", 149.0, 181.0, 459.0),
+            mk_run("1.00%", 262.0, 285.0, 459.0),
+            mk_run("1", 321.0, 325.0, 459.0),
+            mk_run("<20 Crore", 387.0, 424.0, 459.0),
+            mk_run("6.00%", 502.0, 525.0, 459.0),
+        ];
+        let lines = group_single_column_lines(runs);
+        let (rows, merges, consumed) =
+            try_extract_column_table(&lines, 0, 6.5).expect("expected 6-col table");
+        assert_eq!(consumed, 3);
+        assert_eq!(rows[1].len(), 6, "2-span banner must not fuse the 6 columns: {rows:?}");
+        assert_eq!(
+            rows[0],
+            vec![
+                "SPECIAL NOTICE DEPOSIT (SND)",
+                "",
+                "",
+                "INSTITUTIONAL ACCOUNT (NEXT GEN)",
+                "",
+                "",
+            ]
+        );
+        assert!(
+            merges.contains(&CellMerge { row: 0, col: 0, row_span: 1, col_span: 3 })
+                && merges.contains(&CellMerge { row: 0, col: 3, row_span: 1, col_span: 3 }),
+            "expected 3-col group header merges, got {merges:?}"
+        );
+        assert_eq!(rows[1], vec!["SL", "Average Balance", "Interest Rate", "SL", "Day-end Balance", "Interest Rate"]);
+        assert_eq!(rows[2], vec!["1", "<1 Crore", "1.00%", "1", "<20 Crore", "6.00%"]);
+    }
+
+    #[test]
+    fn test_ocr_pages_merged_headers_to_markdown_docx_and_xlsx() {
+        use crate::ocr::{OcrPageWords, OcrWord};
+
+        let ow = |text: &str, left: i32, top: i32, width: i32| OcrWord {
+            text: text.to_string(),
+            left,
+            top,
+            width,
+            height: 26,
+            conf: 95.0,
+        };
+
+        // Simulates a 300 DPI scanned table with:
+        // - Row 0: Full-width merged title ("DPS+")
+        // - Row 1: Sub-span merged group header ("Tenure (in years)" over columns 1..=3)
+        // - Row 2: 4-column subheaders (Installment | 3 | 5 | 10)
+        // - Row 3..4: Data rows
+        let page = OcrPageWords {
+            page_index: 0,
+            page_w_pt: 595.0,
+            page_h_pt: 842.0,
+            img_w_px: 2480,
+            img_h_px: 3508,
+            words: vec![
+                // Full-width table title
+                ow("DPS+", 1150, 400, 140),
+                // Sub-span merged group header over columns 1..=3
+                ow("Tenure", 1280, 460, 145),
+                ow("(in", 1435, 460, 55),
+                ow("years)", 1500, 460, 130),
+                // Column headers (note left-aligned "Installment" at x=300..520, right-aligned numbers below at x=560..640 -> distinct or coalesced)
+                ow("Installment", 300, 520, 220),
+                ow("3", 1050, 520, 30),
+                ow("5", 1450, 520, 30),
+                ow("10", 1850, 520, 45),
+                // Data row 1
+                ow("1,000", 360, 580, 110),
+                ow("8.50%", 1020, 580, 100),
+                ow("8.75%", 1420, 580, 100),
+                ow("9.00%", 1820, 580, 100),
+                // Data row 2
+                ow("5,000", 360, 640, 110),
+                ow("8.60%", 1020, 640, 100),
+                ow("8.85%", 1420, 640, 100),
+                ow("9.10%", 1820, 640, 100),
+            ],
+        };
+
+        let pages = ocr_pages_to_export_blocks(&[page]);
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].len(), 1);
+        match &pages[0][0] {
+            ExportBlock::Table { rows, merges } => {
+                assert_eq!(rows.len(), 5, "rows: {rows:?}");
+                assert_eq!(rows[0][0], "DPS+");
+                assert_eq!(rows[1][1], "Tenure (in years)");
+                assert!(
+                    merges.contains(&CellMerge { row: 0, col: 0, row_span: 1, col_span: 4 }),
+                    "expected full-width DPS+ merge: {merges:?}"
+                );
+                assert!(
+                    merges.contains(&CellMerge { row: 1, col: 1, row_span: 1, col_span: 3 }),
+                    "expected B2:D2 Tenure merge: {merges:?}"
+                );
+            }
+            other => panic!("expected Table, got {other:?}"),
+        }
+
+        // Markdown promotes full-width title to ### DPS+ and bolds subheaders
+        let md = render_blocks_to_markdown(&pages);
+        assert!(md.contains("### DPS+"), "md missing ### DPS+: {md}");
+        assert!(md.contains("Tenure (in years)"), "md missing Tenure: {md}");
+        assert!(md.contains("---:"), "md missing numeric right-alignment: {md}");
+
+        // Word (.docx) emits native OOXML <w:gridSpan w:val="4"/> and <w:gridSpan w:val="3"/>
+        let docx = render_blocks_to_docx("Rates", &pages);
+        let docx_entries = read_zip_entries(&docx);
+        let doc_xml = &docx_entries.iter().find(|(n, _)| n == "word/document.xml").unwrap().1;
+        assert!(doc_xml.contains("<w:gridSpan w:val=\"4\"/>"), "docx missing gridSpan=4: {doc_xml}");
+        assert!(doc_xml.contains("<w:gridSpan w:val=\"3\"/>"), "docx missing gridSpan=3: {doc_xml}");
+
+        // Excel (.xlsx) emits native OOXML <mergeCell ref="A1:D1"/> and <mergeCell ref="B2:D2"/>
+        let xlsx = render_blocks_to_xlsx(&pages);
+        let xlsx_entries = read_zip_entries(&xlsx);
+        let sheet1 = &xlsx_entries.iter().find(|(n, _)| n == "xl/worksheets/sheet1.xml").unwrap().1;
+        assert!(sheet1.contains("<mergeCell ref=\"A1:D1\"/>"), "xlsx missing A1:D1 merge: {sheet1}");
+        assert!(sheet1.contains("<mergeCell ref=\"B2:D2\"/>"), "xlsx missing B2:D2 merge: {sheet1}");
     }
 }
 

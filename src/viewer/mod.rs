@@ -20,6 +20,7 @@ mod markdown_export_modal;
 mod markdown_view;
 mod measure;
 mod menu;
+mod ocr_modal;
 mod overlays;
 mod pointer_events;
 mod print_preview;

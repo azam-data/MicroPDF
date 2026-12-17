@@ -230,7 +230,7 @@ impl<'a> PdfViewerApp<'a> {
         let mut total_content_h = 0i32;
 
         for block in &blocks {
-            if let ExportBlock::Table(rows) = block {
+            if let ExportBlock::Table { rows, merges } = block {
                 if !rows.is_empty() {
                     let num_cols = rows.iter().map(|r| r.len()).max().unwrap_or(1).max(1);
                     let tbl_sz = (base_sz * 0.88).clamp(9.5, 24.0);
@@ -239,22 +239,63 @@ impl<'a> PdfViewerApp<'a> {
                     let tbl_x = col_x + pad_x;
                     let tbl_w = text_w.round().max(120.0) as u32;
 
-                    // Measure natural column widths & detect numeric columns for right-alignment
+                    let is_hdr_row = |ri: usize| -> bool {
+                        if ri == 0 {
+                            return true;
+                        }
+                        let has_merge = merges.iter().any(|m| m.row == ri && m.col_span > 1);
+                        if has_merge {
+                            return true;
+                        }
+                        let prev_merge = merges.iter().any(|m| m.row + 1 == ri && m.col_span > 1);
+                        prev_merge && !rows[ri].iter().any(|c| crate::export::is_numeric_cell(c))
+                    };
+
+                    // Pass 1: measure natural widths of unmerged cells & detect numeric columns
                     let mut col_nat = vec![36.0f32; num_cols];
                     let mut col_num_hits = vec![0usize; num_cols];
                     let mut col_non_empty = vec![0usize; num_cols];
                     for (ri, r) in rows.iter().enumerate() {
-                        for (ci, cell) in r.iter().enumerate().take(num_cols) {
-                            let cw = measure_text(cell, tbl_sz, ri == 0) + (cell_pad_x * 2) as f32 + 4.0;
-                            col_nat[ci] = col_nat[ci].max(cw);
-                            if ri > 0 && !cell.trim().is_empty() {
-                                col_non_empty[ci] += 1;
-                                if crate::export::is_numeric_cell(cell) {
-                                    col_num_hits[ci] += 1;
+                        let hdr = is_hdr_row(ri);
+                        let mut ci = 0usize;
+                        while ci < num_cols {
+                            let span = merges
+                                .iter()
+                                .find(|m| m.row == ri && m.col == ci && m.col_span > 1)
+                                .map(|m| m.col_span.min(num_cols - ci))
+                                .unwrap_or(1);
+                            if span == 1 {
+                                let cell = r.get(ci).map(String::as_str).unwrap_or("");
+                                let cw = measure_text(cell, tbl_sz, hdr) + (cell_pad_x * 2) as f32 + 4.0;
+                                col_nat[ci] = col_nat[ci].max(cw);
+                                if !hdr && !cell.trim().is_empty() {
+                                    col_non_empty[ci] += 1;
+                                    if crate::export::is_numeric_cell(cell) {
+                                        col_num_hits[ci] += 1;
+                                    }
+                                }
+                            }
+                            ci += span;
+                        }
+                    }
+                    // Pass 2: ensure merged cells have enough combined width across their spanned columns
+                    for m in merges {
+                        if m.col_span > 1 && m.row < rows.len() && m.col < num_cols {
+                            let span = m.col_span.min(num_cols - m.col);
+                            let cell = rows[m.row].get(m.col).map(String::as_str).unwrap_or("");
+                            if !cell.is_empty() {
+                                let needed = measure_text(cell, tbl_sz, true) + (cell_pad_x * 2) as f32 + 8.0;
+                                let cur: f32 = col_nat[m.col..m.col + span].iter().sum();
+                                if needed > cur {
+                                    let add = (needed - cur) / (span as f32);
+                                    for slot in &mut col_nat[m.col..m.col + span] {
+                                        *slot += add;
+                                    }
                                 }
                             }
                         }
                     }
+
                     let sum_nat: f32 = col_nat.iter().sum::<f32>().max(1.0);
                     let mut col_w: Vec<i32> = col_nat
                         .iter()
@@ -292,7 +333,8 @@ impl<'a> PdfViewerApp<'a> {
                             let clip_y0 = ry.max(body_top);
                             let clip_y1 = (ry + row_h).min(body_bottom);
                             if clip_y1 > clip_y0 {
-                                if ri == 0 {
+                                let hdr = is_hdr_row(ri);
+                                if hdr {
                                     fill_rect_clipped(buffer, buf_w, buf_h, tbl_x, clip_y0, tbl_w, (clip_y1 - clip_y0) as u32, hdr_bg);
                                 } else if ri % 2 == 0 {
                                     fill_rect_clipped(buffer, buf_w, buf_h, tbl_x, clip_y0, tbl_w, (clip_y1 - clip_y0) as u32, zebra_bg);
@@ -302,28 +344,38 @@ impl<'a> PdfViewerApp<'a> {
                                     fill_rect_clipped(buffer, buf_w, buf_h, tbl_x, ry + row_h - 1, tbl_w, 1, grid_col);
                                 }
                                 let mut cx = tbl_x;
-                                for ci in 0..num_cols {
-                                    let cw = col_w[ci];
+                                let mut ci = 0usize;
+                                while ci < num_cols {
+                                    let span = merges
+                                        .iter()
+                                        .find(|m| m.row == ri && m.col == ci && m.col_span > 1)
+                                        .map(|m| m.col_span.min(num_cols - ci))
+                                        .unwrap_or(1);
+                                    let span_w: i32 = col_w[ci..ci + span].iter().sum();
                                     if ci > 0 {
                                         fill_rect_clipped(buffer, buf_w, buf_h, cx, clip_y0, 1, (clip_y1 - clip_y0) as u32, grid_col);
                                     }
                                     if ry >= body_top && ry + row_h <= body_bottom + 2 {
                                         let cell_txt = r.get(ci).map(String::as_str).unwrap_or("");
                                         if !cell_txt.is_empty() {
-                                            let is_bold = ri == 0;
-                                            let inner_w = (cw - cell_pad_x * 2).max(12) as f32;
+                                            let is_bold = hdr || span > 1;
+                                            let inner_w = (span_w - cell_pad_x * 2).max(12) as f32;
                                             let clipped = truncate_ellipsis(cell_txt, inner_w, tbl_sz, is_bold);
-                                            let tx = if col_right_align[ci] {
+                                            let tx = if span > 1 {
                                                 let tw = measure_text(&clipped, tbl_sz, is_bold).ceil() as i32;
-                                                (cx + cw - cell_pad_x - tw).max(cx + cell_pad_x)
+                                                (cx + (span_w - tw) / 2).max(cx + cell_pad_x)
+                                            } else if !hdr && col_right_align[ci] {
+                                                let tw = measure_text(&clipped, tbl_sz, is_bold).ceil() as i32;
+                                                (cx + span_w - cell_pad_x - tw).max(cx + cell_pad_x)
                                             } else {
                                                 cx + cell_pad_x
                                             };
                                             let fg = if is_bold { heading_fg } else { text_fg };
-                                            draw_text_vcenter(buffer, buf_w, buf_h, tx, ry, row_h as u32, cx + cw - 3, &clipped, tbl_sz, fg, is_bold);
+                                            draw_text_vcenter(buffer, buf_w, buf_h, tx, ry, row_h as u32, cx + span_w - 3, &clipped, tbl_sz, fg, is_bold);
                                         }
                                     }
-                                    cx += cw;
+                                    cx += span_w;
+                                    ci += span;
                                 }
                             }
                         }
@@ -367,7 +419,7 @@ impl<'a> PdfViewerApp<'a> {
                     let s_all: String = spans.iter().map(|sp| sp.text.as_str()).collect();
                     (base_sz, false, (16.0 * s).round() as i32, text_fg, format!("{num}. "), s_all)
                 }
-                ExportBlock::Table(_) => unreachable!(),
+                ExportBlock::Table { .. } => unreachable!(),
             };
 
             let step = (fsz * 1.45).round().max(line_step as f32) as i32;

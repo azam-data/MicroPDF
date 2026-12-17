@@ -40,15 +40,92 @@ jobs:
           New-Item -ItemType Directory -Force -Path pdfium_dir | Out-Null
           Copy-Item $dll.FullName -Destination "pdfium_dir/pdfium.dll"
 
+      - name: Cache static PNG-only Tesseract (Windows x64)
+        id: cache-static-tess
+        uses: actions/cache@v4
+        with:
+          path: ocr_cache/tesseract.exe
+          key: static-tesseract-win-x64-v1-${{ hashFiles('scripts/build_static_tesseract_win.ps1') }}
+
+      - name: Setup MSVC developer environment for static Tesseract
+        if: steps.cache-static-tess.outputs.cache-hit != 'true'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build static PNG-only Tesseract (Windows x64)
+        if: steps.cache-static-tess.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./scripts/build_static_tesseract_win.ps1 -OutExe ocr_cache/tesseract.exe
+
+      - name: Prepare portable Tesseract OCR (Windows x64)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path ocr_dir/tessdata, ocr_tmp | Out-Null
+          Copy-Item "ocr_cache/tesseract.exe" -Destination "ocr_dir/tesseract.exe" -Force
+          $exeMb = [math]::Round((Get-Item "ocr_dir/tesseract.exe").Length / 1MB, 2)
+          Write-Host "Single-file static tesseract.exe: ${exeMb} MB (0 external DLLs)"
+          if ($exeMb -gt 12) {
+            throw "Static tesseract.exe is unexpectedly large: ${exeMb} MB"
+          }
+
+          $models = @(
+            @{ Name = "eng.traineddata"; Sha = "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2" },
+            @{ Name = "ben.traineddata"; Sha = "31163084c279aaebd376216f0c3d5c17ad4b5fee8db49dae79c20000b5de5964" }
+          )
+          foreach ($m in $models) {
+            $dst = Join-Path "ocr_dir/tessdata" $m.Name
+            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/$($m.Name)" -OutFile $dst
+            $actual = (Get-FileHash $dst -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $m.Sha) { throw "$($m.Name) SHA-256 mismatch: expected $($m.Sha) got $actual" }
+          }
+
+          Add-Type -AssemblyName System.Drawing
+          $bmp = New-Object System.Drawing.Bitmap(480, 120)
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.Clear([System.Drawing.Color]::White)
+          $font = New-Object System.Drawing.Font("Arial", 28, [System.Drawing.FontStyle]::Bold)
+          $g.DrawString("MicroPDF 2026", $font, [System.Drawing.Brushes]::Black, 30, 35)
+          $bmp.Save("$PWD\ocr_tmp\smoke.png", [System.Drawing.Imaging.ImageFormat]::Png)
+          $g.Dispose(); $font.Dispose(); $bmp.Dispose()
+
+          $savedPath = $env:PATH
+          $env:PATH = "C:\Windows\System32"
+          try {
+            & "$PWD\ocr_dir\tesseract.exe" --version
+            if ($LASTEXITCODE -ne 0) { throw "Standalone tesseract --version failed ($LASTEXITCODE)" }
+            $langs = & "$PWD\ocr_dir\tesseract.exe" --tessdata-dir "$PWD\ocr_dir\tessdata" --list-langs
+            if ($LASTEXITCODE -ne 0) { throw "Standalone tesseract --list-langs failed ($LASTEXITCODE)" }
+            if (-not ($langs -match "\beng\b") -or -not ($langs -match "\bben\b")) {
+              throw "Missing eng or ben in bundled tessdata!"
+            }
+            & "$PWD\ocr_dir\tesseract.exe" "$PWD\ocr_tmp\smoke.png" "$PWD\ocr_tmp\smoke_out" -l eng --dpi 300 --tessdata-dir "$PWD\ocr_dir\tessdata" -c tessedit_create_tsv=1 -c tessedit_create_txt=0
+            if ($LASTEXITCODE -ne 0) { throw "Standalone PNG OCR smoke test failed ($LASTEXITCODE)" }
+            $tsv = Get-Content "$PWD\ocr_tmp\smoke_out.tsv" -Raw
+            if ($tsv -notmatch "MicroPDF" -or $tsv -notmatch "2026") {
+              throw "PNG OCR smoke test did not recognize expected text! TSV: $tsv"
+            }
+          } finally {
+            $env:PATH = $savedPath
+          }
+
       - name: Package portable ZIP and generate SHA256SUMS.txt
         shell: pwsh
         run: |
           $stage = "dist/MicroPDF-windows-x64"
-          $zipPath = "dist/MicroPDF-windows-x64.zip"
+          $zipPath = Join-Path (Resolve-Path ".").Path "dist/MicroPDF-windows-x64.zip"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target/release/micro_pdf.exe" -Destination "$stage/micro_pdf.exe"
           Copy-Item "pdfium_dir/pdfium.dll" -Destination "$stage/pdfium.dll"
-          Compress-Archive -Path "$stage/*" -DestinationPath $zipPath -Force
+          Copy-Item "ocr_dir" -Destination "$stage/ocr" -Recurse -Force
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Push-Location $stage
+          try {
+            & 7z a -tzip -mx=9 $zipPath * | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "7z packaging failed ($LASTEXITCODE)" }
+          } finally {
+            Pop-Location
+          }
 
           $exeHash = (Get-FileHash -Path "$stage/micro_pdf.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
           $zipHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -94,6 +171,95 @@ jobs:
           test -n "$DYLIB"
           cp "$DYLIB" pdfium_dir/libpdfium.dylib
 
+      - name: Prepare portable Tesseract OCR (macOS arm64)
+        run: |
+          brew list tesseract >/dev/null 2>&1 || brew install tesseract
+          mkdir -p ocr_dir/lib ocr_dir/tessdata
+          TESS_BIN="$(brew --prefix tesseract)/bin/tesseract"
+          cp "$TESS_BIN" ocr_dir/tesseract
+          chmod 755 ocr_dir/tesseract
+
+          python3 - << 'PY'
+          import os, shutil, subprocess
+
+          brew_prefix = subprocess.check_output(["brew", "--prefix"], text=True).strip()
+          ocr_dir = os.path.abspath("ocr_dir")
+          lib_dir = os.path.join(ocr_dir, "lib")
+          tess_bin = os.path.join(ocr_dir, "tesseract")
+
+          def otool_deps(path):
+              out = subprocess.check_output(["otool", "-L", path], text=True)
+              deps = []
+              for line in out.splitlines()[1:]:
+                  dep = line.strip().split(" (compatibility")[0].strip()
+                  if dep:
+                      deps.append(dep)
+              return deps
+
+          def is_system(dep):
+              return dep.startswith("/usr/lib/") or dep.startswith("/System/Library/")
+
+          def resolve_dep(dep, referrer):
+              if os.path.isfile(dep):
+                  return os.path.realpath(dep)
+              if dep.startswith("@loader_path/"):
+                  cand = os.path.join(os.path.dirname(referrer), dep[len("@loader_path/"):])
+                  if os.path.isfile(cand):
+                      return os.path.realpath(cand)
+              if dep.startswith("@rpath/"):
+                  rel = dep[len("@rpath/"):]
+                  for base in [os.path.dirname(referrer), os.path.join(brew_prefix, "lib")]:
+                      cand = os.path.join(base, rel)
+                      if os.path.isfile(cand):
+                          return os.path.realpath(cand)
+              cand = os.path.join(brew_prefix, "lib", os.path.basename(dep))
+              if os.path.isfile(cand):
+                  return os.path.realpath(cand)
+              return None
+
+          visited = {}
+          queue = [(tess_bin, os.path.realpath(subprocess.check_output(["brew", "--prefix", "tesseract"], text=True).strip() + "/bin/tesseract"), True)]
+
+          while queue:
+              dst_path, orig_path, is_exe = queue.pop(0)
+              for dep in otool_deps(dst_path):
+                  if is_system(dep):
+                      continue
+                  if dep.startswith("@executable_path/lib/") or dep.startswith("@loader_path/") and os.path.dirname(dst_path) == lib_dir and os.path.basename(dep) in visited:
+                      continue
+                  resolved = resolve_dep(dep, orig_path)
+                  if not resolved:
+                      raise RuntimeError(f"Could not resolve dylib {dep} referenced by {orig_path}")
+                  base = os.path.basename(dep)
+                  dst_lib = os.path.join(lib_dir, base)
+                  if base not in visited:
+                      shutil.copy2(resolved, dst_lib)
+                      os.chmod(dst_lib, 0o755)
+                      subprocess.check_call(["install_name_tool", "-id", f"@loader_path/{base}", dst_lib])
+                      visited[base] = resolved
+                      queue.append((dst_lib, resolved, False))
+                  new_ref = f"@executable_path/lib/{base}" if is_exe else f"@loader_path/{base}"
+                  subprocess.check_call(["install_name_tool", "-change", dep, new_ref, dst_path])
+
+          for name in sorted(visited):
+              subprocess.check_call(["codesign", "--force", "--sign", "-", os.path.join(lib_dir, name)])
+          subprocess.check_call(["codesign", "--force", "--sign", "-", tess_bin])
+          PY
+
+          if otool -L ocr_dir/tesseract ocr_dir/lib/*.dylib | grep -E "/opt/homebrew|/usr/local"; then
+            echo "ERROR: Non-portable Homebrew dylib reference remained!"
+            exit 1
+          fi
+
+          curl -fsSL "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/eng.traineddata" -o ocr_dir/tessdata/eng.traineddata
+          curl -fsSL "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/4.1.0/ben.traineddata" -o ocr_dir/tessdata/ben.traineddata
+          echo "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2  ocr_dir/tessdata/eng.traineddata" | shasum -a 256 -c -
+          echo "31163084c279aaebd376216f0c3d5c17ad4b5fee8db49dae79c20000b5de5964  ocr_dir/tessdata/ben.traineddata" | shasum -a 256 -c -
+
+          ./ocr_dir/tesseract --version
+          ./ocr_dir/tesseract --tessdata-dir ./ocr_dir/tessdata --list-langs | grep -q "^eng$"
+          ./ocr_dir/tesseract --tessdata-dir ./ocr_dir/tessdata --list-langs | grep -q "^ben$"
+
       - name: Package portable ZIP and generate SHA256SUMS
         run: |
           STAGE="dist/MicroPDF-macos-arm64"
@@ -101,6 +267,7 @@ jobs:
           cp target/release/micro_pdf "$STAGE/micro_pdf"
           chmod +x "$STAGE/micro_pdf"
           cp pdfium_dir/libpdfium.dylib "$STAGE/libpdfium.dylib"
+          cp -R ocr_dir "$STAGE/ocr"
           (cd dist && zip -r MicroPDF-macos-arm64.zip MicroPDF-macos-arm64)
           BIN_HASH=$(shasum -a 256 "$STAGE/micro_pdf" | awk '{print $1}')
           ZIP_HASH=$(shasum -a 256 "dist/MicroPDF-macos-arm64.zip" | awk '{print $1}')

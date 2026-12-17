@@ -509,6 +509,27 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Paragraph(
                 "• Export to EPUB (.epub): click Export -> Export as EPUB (.epub)... (or Export / Print from Markdown/LaTeX) to package any PDF, Markdown, or LaTeX document as a portable EPUB e-book.\n• Portable LaTeX Safety Guard: if a .tex file contains complex drawn diagrams (such as TikZ or PGFPlots), MicroPDF warns you cleanly before opening.\n• Exporting PDFs to Markdown/LaTeX: click Export -> Export as Markdown (.md)... or Export as LaTeX (.tex)... (or export directly from Text View).\n• Stamps & Signatures (P): click Tools -> Stamps & Signatures... (P) to draw a signature on the built-in freehand pad (Black or Blue ink), import a transparent PNG, or customize APPROVED / CONFIDENTIAL / DRAFT / REVIEWED / COPY stamps — saved portably in ./micropdf_assets/ — then click 'Place' and drag on any page!\n• Detailed Watermarks (W): click Tools -> Add Watermark... (W) for a live-preview dialog with a scrollable System Font Dropdown, font size, color swatches, rotation (-180° to +180°), opacity, Centered/Custom/Tiled placement, and page range.",
             ),
+            GuideBlock::Heading("Making Scanned PDFs Searchable or Extracting Tables (OCR)"),
+            GuideBlock::Step {
+                number: 1,
+                text: "Open any scanned PDF and click Tools -> OCR — Recognize Text... to open the OCR dialog. Official Windows and macOS releases include portable Tesseract OCR with English (eng) and Bangla (ben) ready out of the box — no separate install needed.",
+            },
+            GuideBlock::Step {
+                number: 2,
+                text: "Choose what you want to do: click 'Make PDF Searchable' (adds an invisible text layer for Ctrl+F and copy-paste while keeping your original scan lossless) OR click 'Extract Tables & Document' (feeds Tesseract into MicroPDF's table engine to rebuild merged headers and columns into Markdown .md, Word .docx, or Excel .xlsx).",
+            },
+            GuideBlock::Step {
+                number: 3,
+                text: "Pick Current Page, All Pages, or a Custom Range — or click 'Snip Region' (or Tools -> Snip & OCR Region...) to drag a cyan box around a single table or paragraph for instant cropped OCR.",
+            },
+            GuideBlock::Step {
+                number: 4,
+                text: "Pick your language with one click (eng, ben, or eng+ben — or type any code from ocr/tessdata/) and DPI (300 DPI default), choose your output (Save as New PDF, Update Current PDF, Open .md, Save .md, Save .docx, Save .xlsx, or Copy Text), and click 'Run OCR'. Press Esc or click 'Cancel OCR' anytime to stop immediately.",
+            },
+            GuideBlock::Step {
+                number: 5,
+                text: "Need another language (Arabic, Hindi, French, German, CJK, etc.)? Click 'Languages' and 'Open ocr/ Folder' inside the OCR dialog, drop any *.traineddata file into ocr/tessdata/, and click 'Refresh'.",
+            },
             GuideBlock::Tip(
                 "Editor shortcuts also work automatically: Ctrl+B (Bold), Ctrl+I (Italic), Ctrl+Shift+D (Duplicate line), Alt+Up/Down (Move line), Ctrl+/ (Toggle comment), Ctrl+Z (Undo), and Ctrl+S (Save). For the cleanest handwritten signature stamp, use a PNG image with a transparent background!",
             ),
