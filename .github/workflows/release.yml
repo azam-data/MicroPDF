@@ -40,57 +40,33 @@ jobs:
           New-Item -ItemType Directory -Force -Path pdfium_dir | Out-Null
           Copy-Item $dll.FullName -Destination "pdfium_dir/pdfium.dll"
 
+      - name: Cache static PNG-only Tesseract (Windows x64)
+        id: cache-static-tess
+        uses: actions/cache@v4
+        with:
+          path: ocr_cache/tesseract.exe
+          key: static-tesseract-win-x64-v1-${{ hashFiles('scripts/build_static_tesseract_win.ps1') }}
+
+      - name: Setup MSVC developer environment for static Tesseract
+        if: steps.cache-static-tess.outputs.cache-hit != 'true'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build static PNG-only Tesseract (Windows x64)
+        if: steps.cache-static-tess.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./scripts/build_static_tesseract_win.ps1 -OutExe ocr_cache/tesseract.exe
+
       - name: Prepare portable Tesseract OCR (Windows x64)
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path ocr_tmp/extracted, ocr_dir/tessdata | Out-Null
-          $tessUrl = "https://github.com/UB-Mannheim/tesseract/releases/download/v5.4.0.20240606/tesseract-ocr-w64-setup-5.4.0.20240606.exe"
-          Invoke-WebRequest -Uri $tessUrl -OutFile "ocr_tmp/tesseract-setup.exe"
-          $expectedTess = "c885fff6998e0608ba4bb8ab51436e1c6775c2bafc2559a19b423e18678b60c9"
-          $actualTess = (Get-FileHash "ocr_tmp/tesseract-setup.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actualTess -ne $expectedTess) { throw "Tesseract SHA-256 mismatch: expected $expectedTess got $actualTess" }
-
-          & 7z e -y "-oocr_tmp/extracted" "ocr_tmp/tesseract-setup.exe" | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "7z extraction failed ($LASTEXITCODE)" }
-
-          $required = @(
-            "tesseract.exe",
-            "libLerc.dll", "libarchive-13.dll", "libb2-1.dll", "libbz2-1.dll",
-            "libcrypto-3-x64.dll", "libdeflate.dll", "libexpat-1.dll", "libgcc_s_seh-1.dll",
-            "libgif-7.dll", "libiconv-2.dll", "libjbig-0.dll", "libjpeg-8.dll",
-            "libleptonica-6.dll", "liblz4.dll", "liblzma-5.dll", "libopenjp2-7.dll",
-            "libpng16-16.dll", "libsharpyuv-0.dll", "libstdc++-6.dll", "libtesseract-5.dll",
-            "libtiff-6.dll", "libwebp-7.dll", "libwebpmux-3.dll", "libwinpthread-1.dll",
-            "libzstd.dll", "zlib1.dll"
-          )
-          foreach ($f in $required) {
-            $src = Join-Path "ocr_tmp/extracted" $f
-            if (-not (Test-Path $src)) { throw "Required OCR runtime file missing: $f" }
-            Copy-Item $src -Destination (Join-Path "ocr_dir" $f)
-          }
-
-          $stripBin = @(
-            "C:\msys64\mingw64\bin\strip.exe",
-            "C:\msys64\ucrt64\bin\strip.exe"
-          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $stripBin) {
-            $cmd = Get-Command strip -ErrorAction SilentlyContinue
-            if ($cmd) { $stripBin = $cmd.Source }
-          }
-          if (-not $stripBin) {
-            throw "strip.exe not found; refusing to ship unstripped 97 MB libtesseract-5.dll"
-          }
-          $filesToStrip = Get-ChildItem -Path "ocr_dir\*" -Include *.dll, *.exe -File
-          if ($filesToStrip.Count -lt 27) {
-            throw "Expected 27 OCR binaries/DLLs to strip, found $($filesToStrip.Count)"
-          }
-          foreach ($item in $filesToStrip) {
-            & $stripBin --strip-unneeded $item.FullName
-            if ($LASTEXITCODE -ne 0) { throw "strip failed on $($item.Name) ($LASTEXITCODE)" }
-          }
-          $tessDllMb = [math]::Round((Get-Item "ocr_dir/libtesseract-5.dll").Length / 1MB, 2)
-          if ($tessDllMb -gt 10) {
-            throw "libtesseract-5.dll is still ${tessDllMb} MB after stripping (expected < 10 MB)"
+          New-Item -ItemType Directory -Force -Path ocr_dir/tessdata, ocr_tmp | Out-Null
+          Copy-Item "ocr_cache/tesseract.exe" -Destination "ocr_dir/tesseract.exe" -Force
+          $exeMb = [math]::Round((Get-Item "ocr_dir/tesseract.exe").Length / 1MB, 2)
+          Write-Host "Single-file static tesseract.exe: ${exeMb} MB (0 external DLLs)"
+          if ($exeMb -gt 12) {
+            throw "Static tesseract.exe is unexpectedly large: ${exeMb} MB"
           }
 
           $models = @(
@@ -104,6 +80,15 @@ jobs:
             if ($actual -ne $m.Sha) { throw "$($m.Name) SHA-256 mismatch: expected $($m.Sha) got $actual" }
           }
 
+          Add-Type -AssemblyName System.Drawing
+          $bmp = New-Object System.Drawing.Bitmap(480, 120)
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.Clear([System.Drawing.Color]::White)
+          $font = New-Object System.Drawing.Font("Arial", 28, [System.Drawing.FontStyle]::Bold)
+          $g.DrawString("MicroPDF 2026", $font, [System.Drawing.Brushes]::Black, 30, 35)
+          $bmp.Save("$PWD\ocr_tmp\smoke.png", [System.Drawing.Imaging.ImageFormat]::Png)
+          $g.Dispose(); $font.Dispose(); $bmp.Dispose()
+
           $savedPath = $env:PATH
           $env:PATH = "C:\Windows\System32"
           try {
@@ -113,6 +98,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Standalone tesseract --list-langs failed ($LASTEXITCODE)" }
             if (-not ($langs -match "\beng\b") -or -not ($langs -match "\bben\b")) {
               throw "Missing eng or ben in bundled tessdata!"
+            }
+            & "$PWD\ocr_dir\tesseract.exe" "$PWD\ocr_tmp\smoke.png" "$PWD\ocr_tmp\smoke_out" -l eng --dpi 300 --tessdata-dir "$PWD\ocr_dir\tessdata" -c tessedit_create_tsv=1 -c tessedit_create_txt=0
+            if ($LASTEXITCODE -ne 0) { throw "Standalone PNG OCR smoke test failed ($LASTEXITCODE)" }
+            $tsv = Get-Content "$PWD\ocr_tmp\smoke_out.tsv" -Raw
+            if ($tsv -notmatch "MicroPDF" -or $tsv -notmatch "2026") {
+              throw "PNG OCR smoke test did not recognize expected text! TSV: $tsv"
             }
           } finally {
             $env:PATH = $savedPath
