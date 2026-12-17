@@ -1,6 +1,6 @@
 [package]
 name = "micro_pdf"
-version = "1.9.3"
+version = "1.9.4"
 edition = "2024"
 description = "Fast, ultra-lightweight, portable PDF viewer and power editor"
 authors = ["azam-data"]

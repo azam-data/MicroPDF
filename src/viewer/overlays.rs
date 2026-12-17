@@ -851,7 +851,7 @@ impl<'a> PdfViewerApp<'a> {
         blend_rect_rgba(buffer, buf_w, buf_h, 0, 0, buf_w, buf_h, theme.modal_scrim);
 
         let cw = ((460.0 * s).round() as u32).min(buf_w.saturating_sub(28));
-        let ch = ((240.0 * s).round() as u32).min(buf_h.saturating_sub(28));
+        let ch = ((260.0 * s).round() as u32).min(buf_h.saturating_sub(28));
         let cx = (buf_w.saturating_sub(cw) / 2) as i32;
         let cy = (buf_h.saturating_sub(ch) / 2) as i32;
         let rad = (10.0 * s).clamp(6.0, 16.0);
@@ -875,12 +875,20 @@ impl<'a> PdfViewerApp<'a> {
             draw_text(buf, buf_w, buf_h, cx + ((cw as f32 - tw) * 0.5).round() as i32, y, txt, sz, col, bold);
         };
 
-        center_text(buffer, cy + (70.0 * s).round() as i32, "MicroPDF", title_sz, theme.text_primary, true);
-        center_text(buffer, cy + (93.0 * s).round() as i32, "Version 1.9.2 — Portable PDF, Word, Comic, EPUB, MD & LaTeX", body_sz, theme.text_secondary, false);
+        center_text(buffer, cy + (68.0 * s).round() as i32, "MicroPDF", title_sz, theme.text_primary, true);
+        center_text(
+            buffer,
+            cy + (91.0 * s).round() as i32,
+            concat!("v", env!("CARGO_PKG_VERSION"), " — Portable PDF, Word, Comic, EPUB, MD & LaTeX"),
+            body_sz,
+            theme.text_secondary,
+            false,
+        );
+        center_text(buffer, cy + (111.0 * s).round() as i32, "Created by azam", body_sz, theme.text_primary, true);
         let ram = get_current_rss_mb().unwrap_or(0.0);
-        center_text(buffer, cy + (116.0 * s).round() as i32, &format!("CPU-Rendered (Zero GPU) · Current RAM: {ram:.1} MB"), sub_sz, theme.text_muted, false);
-        center_text(buffer, cy + (136.0 * s).round() as i32, "Powered by PDFium (Apache-2.0), winit, softbuffer, lopdf & ab_glyph", sub_sz, theme.text_muted, false);
-        center_text(buffer, cy + (156.0 * s).round() as i32, "MIT License · Fonts: Liberation Sans (SIL OFL) · Press ? for Shortcuts", sub_sz, theme.text_muted, false);
+        center_text(buffer, cy + (135.0 * s).round() as i32, &format!("CPU-Rendered (Zero GPU) · Current RAM: {ram:.1} MB"), sub_sz, theme.text_muted, false);
+        center_text(buffer, cy + (155.0 * s).round() as i32, "Powered by PDFium, Tesseract OCR, winit, softbuffer, lopdf & ab_glyph", sub_sz, theme.text_muted, false);
+        center_text(buffer, cy + (175.0 * s).round() as i32, "MIT License · Fonts: Liberation Sans (SIL OFL) · Press ? for Shortcuts", sub_sz, theme.text_muted, false);
 
         let btn_w = (88.0 * s).round() as u32;
         let btn_h = (28.0 * s).round() as u32;
