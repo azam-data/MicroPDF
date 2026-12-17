@@ -512,23 +512,23 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Heading("Making Scanned PDFs Searchable or Extracting Tables (OCR)"),
             GuideBlock::Step {
                 number: 1,
-                text: "Open any scanned PDF and click Tools -> OCR — Recognize Text... to open the OCR dialog.",
+                text: "Open any scanned PDF and click Tools -> OCR — Recognize Text... to open the OCR dialog. Official Windows and macOS releases include portable Tesseract OCR with English (eng) and Bangla (ben) ready out of the box — no separate install needed.",
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Choose what you want to do: click 'Make PDF Searchable' (uses portable Tesseract to add an invisible text layer for Ctrl+F and copy-paste, including English and Bangla) OR click 'Extract Markdown / Tables' (uses portable IBM Granite-Docling to turn pages, tables, and math into clean Markdown or Word .docx).",
+                text: "Choose what you want to do: click 'Make PDF Searchable' (adds an invisible text layer for Ctrl+F and copy-paste while keeping your original scan lossless) OR click 'Extract Tables & Document' (feeds Tesseract into MicroPDF's table engine to rebuild merged headers and columns into Markdown .md, Word .docx, or Excel .xlsx).",
             },
             GuideBlock::Step {
                 number: 3,
-                text: "First time using OCR? Click 'Setup Guide' and 'Open ocr/ Folder' inside the dialog to drop the portable tesseract binary (and tessdata/*.traineddata) or llama-mtmd-cli / llama-server + Granite-Docling .gguf files into the ocr/ folder beside MicroPDF, then click 'Refresh'.",
+                text: "Pick Current Page, All Pages, or a Custom Range — or click 'Snip Region' (or Tools -> Snip & OCR Region...) to drag a cyan box around a single table or paragraph for instant cropped OCR.",
             },
             GuideBlock::Step {
                 number: 4,
-                text: "Pick Current Page, All Pages, or a Custom Range, choose your output (Save as New PDF, Update Current PDF, Open Tab, Save .md, Export .docx, or Copy Text), and click 'Run OCR'. Press Esc or click 'Cancel OCR' anytime to stop immediately.",
+                text: "Pick your language with one click (eng, ben, or eng+ben — or type any code from ocr/tessdata/) and DPI (300 DPI default), choose your output (Save as New PDF, Update Current PDF, Open .md, Save .md, Save .docx, Save .xlsx, or Copy Text), and click 'Run OCR'. Press Esc or click 'Cancel OCR' anytime to stop immediately.",
             },
             GuideBlock::Step {
                 number: 5,
-                text: "Only want to grab a single table, formula, or paragraph? Click Tools -> Snip & OCR Region... (or click 'Snip Region' inside the OCR dialog), drag a cyan box around just that area on the page, and release — MicroPDF crops only that region for much faster OCR!",
+                text: "Need another language (Arabic, Hindi, French, German, CJK, etc.)? Click 'Languages' and 'Open ocr/ Folder' inside the OCR dialog, drop any *.traineddata file into ocr/tessdata/, and click 'Refresh'.",
             },
             GuideBlock::Tip(
                 "Editor shortcuts also work automatically: Ctrl+B (Bold), Ctrl+I (Italic), Ctrl+Shift+D (Duplicate line), Alt+Up/Down (Move line), Ctrl+/ (Toggle comment), Ctrl+Z (Undo), and Ctrl+S (Save). For the cleanest handwritten signature stamp, use a PNG image with a transparent background!",

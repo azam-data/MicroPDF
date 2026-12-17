@@ -1,8 +1,9 @@
-//! Portable Sidecar OCR Modal & Non-Blocking Page-Streaming Worker.
+//! Built-In Portable Tesseract OCR Modal & Non-Blocking Page-Streaming Worker.
 //!
-//! Two user-facing OCR workflows:
-//! 1. **Make PDF Searchable** (`Tesseract` sidecar -> `lopdf` invisible Unicode `3 Tr` text layer)
-//! 2. **Extract Markdown / Tables** (`Granite-Docling` GGUF via `llama-mtmd-cli` / `llama-server`)
+//! Two user-facing OCR workflows powered by portable Tesseract + MicroPDF's table engine:
+//! 1. **Make PDF Searchable** (`Tesseract` -> `lopdf` invisible Unicode `3 Tr` text layer)
+//! 2. **Extract Tables & Document** (`Tesseract` -> merged-header table & layout engine ->
+//!    Markdown `.md`, Word `.docx`, Excel `.xlsx`, or Clipboard)
 //!
 //! Zero idle RAM when closed (`ocr_modal: Option<OcrModalState>`, `ocr_job: Option<OcrJobState>`).
 
@@ -12,9 +13,8 @@ use super::state::*;
 use super::ui_draw::*;
 use crate::engine::PdfEngine;
 use crate::ocr::{
-    discover_ocr_sidecars, doctags_to_markdown, ensure_ocr_dirs, inject_ocr_text_layer,
-    inject_ocr_text_layer_bytes, make_ocr_temp_dir, run_tesseract_on_png, run_vlm_cli_on_png,
-    LlamaServerSession, OcrCancelFlag, OcrPageWords, OcrSidecarInfo, OcrVlmModel, OcrWord,
+    discover_ocr_sidecars, ensure_ocr_dirs, inject_ocr_text_layer, inject_ocr_text_layer_bytes,
+    make_ocr_temp_dir, run_tesseract_on_png, OcrCancelFlag, OcrPageWords, OcrSidecarInfo, OcrWord,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,7 +47,25 @@ pub(super) enum OcrMdOutput {
     OpenInTab,
     SaveMd,
     ExportDocx,
+    ExportXlsx,
     CopyClipboard,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum OcrLangPreset {
+    Eng,
+    Ben,
+    EngBen,
+}
+
+impl OcrLangPreset {
+    fn code(self) -> &'static str {
+        match self {
+            OcrLangPreset::Eng => "eng",
+            OcrLangPreset::Ben => "ben",
+            OcrLangPreset::EngBen => "eng+ben",
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -74,7 +92,6 @@ pub(super) struct OcrModalState {
     pub(super) lang_input: String,
     pub(super) pdf_output: OcrPdfOutput,
     pub(super) md_output: OcrMdOutput,
-    pub(super) selected_model_idx: usize,
     pub(super) focus: OcrFieldFocus,
     pub(super) show_setup_guide: bool,
     pub(super) sidecars: OcrSidecarInfo,
@@ -83,24 +100,18 @@ pub(super) struct OcrModalState {
 impl OcrModalState {
     pub(super) fn new() -> Self {
         let sidecars = discover_ocr_sidecars();
-        let default_lang = if sidecars.tesseract_langs.iter().any(|l| l == "eng")
-            && sidecars.tesseract_langs.iter().any(|l| l == "ben")
-        {
-            "eng+ben".to_string()
+        // Default to "eng" when English is available so pure-English numerals/headers
+        // are never confused by secondary scripts; users can click `ben` or `eng+ben`
+        // in one click for Bangla or bilingual documents.
+        let default_lang = if sidecars.tesseract_langs.iter().any(|l| l == "eng") {
+            "eng".to_string()
         } else if let Some(first) = sidecars.tesseract_langs.first() {
             first.clone()
         } else {
             "eng".to_string()
         };
-        let default_mode = if sidecars.tesseract_ready() {
-            OcrMode::SearchablePdf
-        } else if sidecars.vlm_ready() {
-            OcrMode::ExtractMarkdown
-        } else {
-            OcrMode::SearchablePdf
-        };
         Self {
-            mode: default_mode,
+            mode: OcrMode::SearchablePdf,
             scope: OcrScope::Current,
             custom_range: String::new(),
             snip_region: None,
@@ -108,7 +119,6 @@ impl OcrModalState {
             lang_input: default_lang,
             pdf_output: OcrPdfOutput::SaveAsNew,
             md_output: OcrMdOutput::OpenInTab,
-            selected_model_idx: 0,
             focus: OcrFieldFocus::None,
             show_setup_guide: false,
             sidecars,
@@ -135,17 +145,7 @@ impl OcrModalState {
     }
 
     pub(super) fn selected_engine_ready(&self) -> bool {
-        match self.mode {
-            OcrMode::SearchablePdf => self.sidecars.tesseract_ready(),
-            OcrMode::ExtractMarkdown => self.sidecars.vlm_ready(),
-        }
-    }
-
-    pub(super) fn active_vlm_model(&self) -> Option<&OcrVlmModel> {
-        self.sidecars
-            .vlm_models
-            .get(self.selected_model_idx)
-            .or_else(|| self.sidecars.vlm_models.first())
+        self.sidecars.tesseract_ready()
     }
 }
 
@@ -161,9 +161,9 @@ pub(super) enum OcrHit {
     ClearSnip,
     CustomRangeBox,
     LanguageBox,
+    LangPreset(OcrLangPreset),
     CycleDpi,
     PdfOutput(OcrPdfOutput),
-    CycleModel,
     MdOutput(OcrMdOutput),
     RunNow,
     CancelJob,
@@ -181,10 +181,6 @@ enum OcrWorkerCmd {
         crop_y0_px: u32,
         png_path: PathBuf,
     },
-    RecognizeVlm {
-        page_index: u16,
-        png_path: PathBuf,
-    },
     Stop,
 }
 
@@ -196,10 +192,6 @@ enum OcrWorkerReply {
         img_w_px: u32,
         img_h_px: u32,
         result: Result<Vec<OcrWord>, String>,
-    },
-    VlmDone {
-        page_index: u16,
-        result: Result<String, String>,
     },
 }
 
@@ -219,7 +211,6 @@ pub(super) struct OcrJobState {
     pub(super) pdf_output: OcrPdfOutput,
     pub(super) md_output: OcrMdOutput,
     pub(super) collected_words: Vec<OcrPageWords>,
-    pub(super) collected_md: Vec<(u16, String)>,
     pub(super) status_line: String,
     cmd_tx: Sender<OcrWorkerCmd>,
     reply_rx: Receiver<OcrWorkerReply>,
@@ -265,8 +256,7 @@ impl<'a> PdfViewerApp<'a> {
         }
         self.mouse_mode = MouseMode::OcrSnip;
         self.status_notice = Some(
-            "Snip & OCR: Drag a rectangle over any table, formula, or text (Esc to cancel)"
-                .to_string(),
+            "Snip & OCR: Drag a rectangle over any table or text block (Esc to cancel)".to_string(),
         );
         self.request_redraw();
     }
@@ -282,10 +272,7 @@ impl<'a> PdfViewerApp<'a> {
             page_index,
             rect_pt,
         });
-        // Prefer Granite-Docling for snipped tables/formulas when available.
-        if st.sidecars.vlm_ready() {
-            st.mode = OcrMode::ExtractMarkdown;
-        }
+        st.mode = OcrMode::ExtractMarkdown;
         self.ocr_modal = Some(st);
         self.request_redraw();
     }
@@ -304,7 +291,7 @@ impl<'a> PdfViewerApp<'a> {
         let base_h = if self.ocr_job.is_some() {
             240.0
         } else if st.show_setup_guide {
-            500.0
+            490.0
         } else {
             468.0
         };
@@ -318,9 +305,9 @@ impl<'a> PdfViewerApp<'a> {
         let hdr_h = (44.0 * s).round() as u32;
         let footer_h = (52.0 * s).round() as u32;
         let btn_h = (28.0 * s).round() as u32;
-        let gap = (8.0 * s).round() as i32;
+        let gap = (6.0 * s).round().max(4.0) as i32;
         let iw = mw.saturating_sub((pad * 2) as u32);
-        let mut hits = Vec::with_capacity(20);
+        let mut hits = Vec::with_capacity(24);
 
         // Header close button
         let close_sz = (24.0 * s).round() as u32;
@@ -355,7 +342,13 @@ impl<'a> PdfViewerApp<'a> {
         let card_y = my + hdr_h as i32 + (14.0 * s).round() as i32;
         let card_h = (64.0 * s).round() as u32;
         let card_w = (iw.saturating_sub(gap as u32)) / 2;
-        hits.push((mx + pad, card_y, card_w, card_h, OcrHit::Mode(OcrMode::SearchablePdf)));
+        hits.push((
+            mx + pad,
+            card_y,
+            card_w,
+            card_h,
+            OcrHit::Mode(OcrMode::SearchablePdf),
+        ));
         hits.push((
             mx + pad + card_w as i32 + gap,
             card_y,
@@ -416,22 +409,47 @@ impl<'a> PdfViewerApp<'a> {
                 hits.push((mx + pad, range_y, iw, btn_h, OcrHit::CustomRangeBox));
             }
 
-            // Mode-specific options
+            // Shared Tesseract Language + Quick Presets (eng, ben, eng+ben) + Render DPI row
             let opt1_y = range_y + btn_h as i32 + (26.0 * s).round() as i32;
+            let dpi_w = (88.0 * s).round() as u32;
+            let p_eng_w = (42.0 * s).round() as u32;
+            let p_ben_w = (42.0 * s).round() as u32;
+            let p_eb_w = (68.0 * s).round() as u32;
+            let right_total = dpi_w + p_eng_w + p_ben_w + p_eb_w + (gap as u32) * 4;
+            let lang_w = iw.saturating_sub(right_total).max(80);
+            let mut rx = mx + pad;
+            hits.push((rx, opt1_y, lang_w, btn_h, OcrHit::LanguageBox));
+            rx += lang_w as i32 + gap;
+            hits.push((
+                rx,
+                opt1_y,
+                p_eng_w,
+                btn_h,
+                OcrHit::LangPreset(OcrLangPreset::Eng),
+            ));
+            rx += p_eng_w as i32 + gap;
+            hits.push((
+                rx,
+                opt1_y,
+                p_ben_w,
+                btn_h,
+                OcrHit::LangPreset(OcrLangPreset::Ben),
+            ));
+            rx += p_ben_w as i32 + gap;
+            hits.push((
+                rx,
+                opt1_y,
+                p_eb_w,
+                btn_h,
+                OcrHit::LangPreset(OcrLangPreset::EngBen),
+            ));
+            rx += p_eb_w as i32 + gap;
+            hits.push((rx, opt1_y, dpi_w, btn_h, OcrHit::CycleDpi));
+
+            // Mode-specific Output row
+            let out_y = opt1_y + btn_h as i32 + (26.0 * s).round() as i32;
             match st.mode {
                 OcrMode::SearchablePdf => {
-                    let dpi_w = (128.0 * s).round() as u32;
-                    let lang_w = iw.saturating_sub(dpi_w + gap as u32);
-                    hits.push((mx + pad, opt1_y, lang_w, btn_h, OcrHit::LanguageBox));
-                    hits.push((
-                        mx + pad + lang_w as i32 + gap,
-                        opt1_y,
-                        dpi_w,
-                        btn_h,
-                        OcrHit::CycleDpi,
-                    ));
-
-                    let out_y = opt1_y + btn_h as i32 + (26.0 * s).round() as i32;
                     let ow = (iw.saturating_sub(gap as u32)) / 2;
                     hits.push((
                         mx + pad,
@@ -449,14 +467,12 @@ impl<'a> PdfViewerApp<'a> {
                     ));
                 }
                 OcrMode::ExtractMarkdown => {
-                    hits.push((mx + pad, opt1_y, iw, btn_h, OcrHit::CycleModel));
-
-                    let out_y = opt1_y + btn_h as i32 + (26.0 * s).round() as i32;
-                    let ow = (iw.saturating_sub((gap * 3) as u32)) / 4;
+                    let ow = (iw.saturating_sub((gap * 4) as u32)) / 5;
                     for (i, dest) in [
                         OcrMdOutput::OpenInTab,
                         OcrMdOutput::SaveMd,
                         OcrMdOutput::ExportDocx,
+                        OcrMdOutput::ExportXlsx,
                         OcrMdOutput::CopyClipboard,
                     ]
                     .iter()
@@ -522,7 +538,17 @@ impl<'a> PdfViewerApp<'a> {
             theme.shadow_max_alpha,
         );
         fill_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, rad, theme.surface_bg);
-        stroke_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, rad, theme.border_subtle);
+        stroke_rounded_rect(
+            buffer,
+            buf_w,
+            buf_h,
+            mx,
+            my,
+            mw,
+            mh,
+            rad,
+            theme.border_subtle,
+        );
 
         let header_title = if self.ocr_job.is_some() {
             "OCR — Running Recognition..."
@@ -542,7 +568,16 @@ impl<'a> PdfViewerApp<'a> {
             theme.text_primary,
             true,
         );
-        fill_rect_clipped(buffer, buf_w, buf_h, mx, my + hdr_h as i32, mw, 1, theme.divider);
+        fill_rect_clipped(
+            buffer,
+            buf_w,
+            buf_h,
+            mx,
+            my + hdr_h as i32,
+            mw,
+            1,
+            theme.divider,
+        );
 
         // Running job progress view
         if let Some(job) = self.ocr_job.as_ref() {
@@ -550,8 +585,10 @@ impl<'a> PdfViewerApp<'a> {
             let done = job.next_idx.min(total);
             let elapsed = job.started_at.elapsed().as_secs();
             let engine_lbl = match job.mode {
-                OcrMode::SearchablePdf => "Engine: Tesseract (Invisible Unicode Text Layer)",
-                OcrMode::ExtractMarkdown => "Engine: Granite-Docling (Markdown / Tables)",
+                OcrMode::SearchablePdf => "Engine: Built-in Tesseract (Invisible Unicode Text Layer)",
+                OcrMode::ExtractMarkdown => {
+                    "Engine: Built-in Tesseract + Table Engine (MD / Word / Excel)"
+                }
             };
             let y1 = my + hdr_h as i32 + (22.0 * s).round() as i32;
             draw_text(
@@ -646,8 +683,16 @@ impl<'a> PdfViewerApp<'a> {
                         true,
                     );
                 } else if hit == OcrHit::CancelJob {
-                    let bg = if hov { theme.danger } else { theme.surface_elevated };
-                    let fg = if hov { theme.text_on_accent } else { theme.danger };
+                    let bg = if hov {
+                        theme.danger
+                    } else {
+                        theme.surface_elevated
+                    };
+                    let fg = if hov {
+                        theme.text_on_accent
+                    } else {
+                        theme.danger
+                    };
                     fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, btn_rad, bg);
                     stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, btn_rad, theme.danger);
                     let lbl = "Cancel OCR";
@@ -696,37 +741,26 @@ impl<'a> PdfViewerApp<'a> {
             iw,
             strip_h,
             btn_rad,
-            if ready { theme.border_subtle } else { theme.danger },
+            if ready {
+                theme.border_subtle
+            } else {
+                theme.danger
+            },
         );
-        let status_summary = match st.mode {
-            OcrMode::SearchablePdf => {
-                if st.sidecars.tesseract_ready() {
-                    let ver = st
-                        .sidecars
-                        .tesseract_version
-                        .as_deref()
-                        .unwrap_or("Tesseract");
-                    let langs = if st.sidecars.tesseract_langs.is_empty() {
-                        "default".to_string()
-                    } else {
-                        st.sidecars.tesseract_langs.join(", ")
-                    };
-                    format!("Ready: {ver} ({langs})")
-                } else {
-                    "Missing: place tesseract in ocr/ folder".to_string()
-                }
-            }
-            OcrMode::ExtractMarkdown => {
-                if let Some(m) = st.active_vlm_model() {
-                    if st.sidecars.vlm_ready() {
-                        format!("Ready: {} ({} MB)", m.display_name, m.size_mb)
-                    } else {
-                        "Missing: place llama-mtmd-cli or llama-server in ocr/".to_string()
-                    }
-                } else {
-                    "Missing: place Granite-Docling .gguf + mmproj in ocr/models/".to_string()
-                }
-            }
+        let status_summary = if st.sidecars.tesseract_ready() {
+            let ver = st
+                .sidecars
+                .tesseract_version
+                .as_deref()
+                .unwrap_or("Tesseract");
+            let langs = if st.sidecars.tesseract_langs.is_empty() {
+                "default".to_string()
+            } else {
+                st.sidecars.tesseract_langs.join(", ")
+            };
+            format!("Ready: {ver} ({langs})")
+        } else {
+            "Missing: place portable tesseract in ocr/ folder (or install on PATH)".to_string()
         };
         let status_max_x = mx + mw as i32 - pad - (280.0 * s).round() as i32;
         draw_text_vcenter(
@@ -739,7 +773,11 @@ impl<'a> PdfViewerApp<'a> {
             status_max_x,
             &status_summary,
             sub_sz,
-            if ready { theme.text_primary } else { theme.danger },
+            if ready {
+                theme.text_primary
+            } else {
+                theme.danger
+            },
             !ready,
         );
 
@@ -747,18 +785,42 @@ impl<'a> PdfViewerApp<'a> {
         if st.show_setup_guide {
             let gy = strip_y + strip_h as i32 + (16.0 * s).round() as i32;
             let lh = (19.0 * s).round() as i32;
-            let ocr_path = st.sidecars.ocr_dir.display().to_string();
+            let tessdata_path = st.sidecars.ocr_dir.join("tessdata").display().to_string();
             let lines = [
-                ("Portable Sideload Setup (Zero OS Installs)", true),
-                ("1. Click 'Open ocr/ Folder' to create and open:", false),
-                (&ocr_path, false),
-                ("2. For Searchable PDF (Tesseract — fast, word-level, supports Bangla):", true),
-                ("   • Place tesseract(.exe) in ocr/ (or install on PATH).", false),
-                ("   • Place eng.traineddata / ben.traineddata in ocr/tessdata/.", false),
-                ("3. For Markdown / Tables / Math (IBM Granite-Docling-258M):", true),
-                ("   • Place llama-mtmd-cli(.exe) (and optional llama-server) in ocr/.", false),
-                ("   • Place granite-docling-258M*.gguf + mmproj*.gguf in ocr/models/.", false),
-                ("4. Click 'Refresh' above — MicroPDF auto-detects everything.", false),
+                ("Built-In Portable Tesseract OCR (Zero OS Installs)", true),
+                (
+                    "1. Official Windows & macOS MicroPDF releases bundle Tesseract + English",
+                    false,
+                ),
+                (
+                    "   (eng) & Bangla (ben) out of the box inside the ocr/ folder.",
+                    false,
+                ),
+                (
+                    "2. Adding More Languages (Arabic, Hindi, French, German, CJK, etc.):",
+                    true,
+                ),
+                (
+                    "   • Click 'Open ocr/ Folder' above to open the portable tessdata folder:",
+                    false,
+                ),
+                (&tessdata_path, false),
+                (
+                    "   • Download any *.traineddata file from tesseract-ocr/tessdata_fast",
+                    false,
+                ),
+                (
+                    "     into ocr/tessdata/ and click 'Refresh' above.",
+                    false,
+                ),
+                (
+                    "3. Language Tips:",
+                    true,
+                ),
+                (
+                    "   • Use 'eng' for English tables/numbers, 'ben' for Bangla, or 'eng+ben' mixed.",
+                    false,
+                ),
             ];
             for (i, (line, bold)) in lines.iter().enumerate() {
                 let col = if *bold {
@@ -849,7 +911,7 @@ impl<'a> PdfViewerApp<'a> {
                     range_y,
                     btn_h,
                     mx + mw as i32 - pad,
-                    "Only the cropped area will be sent to OCR (faster on CPU for tables & math).",
+                    "Only the cropped area will be recognized (ideal for single tables or paragraphs).",
                     sub_sz,
                     theme.text_muted,
                     false,
@@ -858,56 +920,32 @@ impl<'a> PdfViewerApp<'a> {
             let opt1_y = range_y + btn_h as i32 + (26.0 * s).round() as i32;
             let out_y = opt1_y + btn_h as i32 + (26.0 * s).round() as i32;
 
-            match st.mode {
-                OcrMode::SearchablePdf => {
-                    draw_text(
-                        buffer,
-                        buf_w,
-                        buf_h,
-                        mx + pad,
-                        opt1_y - (16.0 * s).round() as i32,
-                        "Tesseract Language(s) (e.g. eng, ben, eng+ben) & Render DPI:",
-                        sub_sz,
-                        theme.text_secondary,
-                        true,
-                    );
-                    draw_text(
-                        buffer,
-                        buf_w,
-                        buf_h,
-                        mx + pad,
-                        out_y - (16.0 * s).round() as i32,
-                        "Searchable PDF Output:",
-                        sub_sz,
-                        theme.text_secondary,
-                        true,
-                    );
-                }
-                OcrMode::ExtractMarkdown => {
-                    draw_text(
-                        buffer,
-                        buf_w,
-                        buf_h,
-                        mx + pad,
-                        opt1_y - (16.0 * s).round() as i32,
-                        "Vision Model (click to cycle models in ocr/models/):",
-                        sub_sz,
-                        theme.text_secondary,
-                        true,
-                    );
-                    draw_text(
-                        buffer,
-                        buf_w,
-                        buf_h,
-                        mx + pad,
-                        out_y - (16.0 * s).round() as i32,
-                        "Extracted Markdown Output:",
-                        sub_sz,
-                        theme.text_secondary,
-                        true,
-                    );
-                }
-            }
+            draw_text(
+                buffer,
+                buf_w,
+                buf_h,
+                mx + pad,
+                opt1_y - (16.0 * s).round() as i32,
+                "OCR Language(s) (type or click preset) & Render DPI:",
+                sub_sz,
+                theme.text_secondary,
+                true,
+            );
+            let out_lbl = match st.mode {
+                OcrMode::SearchablePdf => "Searchable PDF Output:",
+                OcrMode::ExtractMarkdown => "Structured Document & Table Output:",
+            };
+            draw_text(
+                buffer,
+                buf_w,
+                buf_h,
+                mx + pad,
+                out_y - (16.0 * s).round() as i32,
+                out_lbl,
+                sub_sz,
+                theme.text_secondary,
+                true,
+            );
         }
 
         // Footer divider & page count status
@@ -960,9 +998,23 @@ impl<'a> PdfViewerApp<'a> {
                     );
                 }
                 OcrHit::Close => {
-                    let bg = if hov { theme.hover_bg } else { theme.surface_elevated };
+                    let bg = if hov {
+                        theme.hover_bg
+                    } else {
+                        theme.surface_elevated
+                    };
                     fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, btn_rad, bg);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, btn_rad, theme.border_subtle);
+                    stroke_rounded_rect(
+                        buffer,
+                        buf_w,
+                        buf_h,
+                        bx,
+                        by,
+                        bw,
+                        bh,
+                        btn_rad,
+                        theme.border_subtle,
+                    );
                     let tw = measure_text("Cancel", body_sz, false);
                     draw_text_vcenter(
                         buffer,
@@ -987,19 +1039,23 @@ impl<'a> PdfViewerApp<'a> {
                     } else {
                         theme.surface_elevated
                     };
-                    let bdr = if active { theme.accent } else { theme.border_subtle };
+                    let bdr = if active {
+                        theme.accent
+                    } else {
+                        theme.border_subtle
+                    };
                     fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, btn_rad, bg);
                     stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, btn_rad, bdr);
                     let (t1, t2, t3) = match m {
                         OcrMode::SearchablePdf => (
                             "Make PDF Searchable",
                             "Invisible text layer (Ctrl+F & copy)",
-                            "Engine: Tesseract (fast, word-level)",
+                            "Built-in Tesseract (lossless PDF)",
                         ),
                         OcrMode::ExtractMarkdown => (
-                            "Extract Markdown / Tables",
-                            "Layout, tables, code & math -> MD/DOCX",
-                            "Engine: Granite-Docling (GGUF VLM)",
+                            "Extract Tables & Document",
+                            "Merged tables & text -> MD / Word / Excel",
+                            "Tesseract + MicroPDF Table Engine",
                         ),
                     };
                     let tx = bx + (10.0 * s).round() as i32;
@@ -1011,7 +1067,11 @@ impl<'a> PdfViewerApp<'a> {
                         by + (8.0 * s).round() as i32,
                         t1,
                         body_sz,
-                        if active { theme.accent } else { theme.text_primary },
+                        if active {
+                            theme.accent
+                        } else {
+                            theme.text_primary
+                        },
                         true,
                     );
                     draw_text(
@@ -1052,14 +1112,24 @@ impl<'a> PdfViewerApp<'a> {
                         theme.text_primary
                     };
                     fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, 4.0, bg);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, 4.0, theme.border_subtle);
+                    stroke_rounded_rect(
+                        buffer,
+                        buf_w,
+                        buf_h,
+                        bx,
+                        by,
+                        bw,
+                        bh,
+                        4.0,
+                        theme.border_subtle,
+                    );
                     let lbl = match hit {
                         OcrHit::RefreshSidecars => "Refresh",
                         OcrHit::ToggleSetupGuide => {
                             if st.show_setup_guide {
                                 "Hide Guide"
                             } else {
-                                "Setup Guide"
+                                "Languages"
                             }
                         }
                         OcrHit::OpenOcrFolder => "Open ocr/ Folder",
@@ -1094,7 +1164,11 @@ impl<'a> PdfViewerApp<'a> {
                     } else {
                         theme.text_primary
                     };
-                    let bdr = if active { theme.accent } else { theme.border_subtle };
+                    let bdr = if active {
+                        theme.accent
+                    } else {
+                        theme.border_subtle
+                    };
                     fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, btn_rad, bg);
                     stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, btn_rad, bdr);
                     let lbl = match sc {
@@ -1184,12 +1258,63 @@ impl<'a> PdfViewerApp<'a> {
                         false,
                     );
                 }
-                OcrHit::CycleDpi => {
-                    let bg = if hov { theme.hover_bg } else { theme.surface_elevated };
+                OcrHit::LangPreset(preset) => {
+                    let code = preset.code();
+                    let active = st.lang_input.trim() == code;
+                    let bg = if active {
+                        theme.accent_soft_bg
+                    } else if hov {
+                        theme.hover_bg
+                    } else {
+                        theme.surface_elevated
+                    };
+                    let bdr = if active {
+                        theme.accent
+                    } else {
+                        theme.border_subtle
+                    };
+                    let fg = if active {
+                        theme.accent
+                    } else {
+                        theme.text_secondary
+                    };
                     fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, btn_rad, bg);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, btn_rad, theme.border_subtle);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, btn_rad, bdr);
+                    let tw = measure_text(code, sub_sz, active);
+                    draw_text_vcenter(
+                        buffer,
+                        buf_w,
+                        buf_h,
+                        bx + ((bw as f32 - tw) * 0.5).round() as i32,
+                        by,
+                        bh,
+                        bx + bw as i32,
+                        code,
+                        sub_sz,
+                        fg,
+                        active,
+                    );
+                }
+                OcrHit::CycleDpi => {
+                    let bg = if hov {
+                        theme.hover_bg
+                    } else {
+                        theme.surface_elevated
+                    };
+                    fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, btn_rad, bg);
+                    stroke_rounded_rect(
+                        buffer,
+                        buf_w,
+                        buf_h,
+                        bx,
+                        by,
+                        bw,
+                        bh,
+                        btn_rad,
+                        theme.border_subtle,
+                    );
                     let lbl = format!("DPI: {}", st.dpi);
-                    let tw = measure_text(&lbl, body_sz, false);
+                    let tw = measure_text(&lbl, sub_sz, false);
                     draw_text_vcenter(
                         buffer,
                         buf_w,
@@ -1199,7 +1324,7 @@ impl<'a> PdfViewerApp<'a> {
                         bh,
                         bx + bw as i32,
                         &lbl,
-                        body_sz,
+                        sub_sz,
                         theme.text_primary,
                         false,
                     );
@@ -1218,7 +1343,11 @@ impl<'a> PdfViewerApp<'a> {
                     } else {
                         theme.text_primary
                     };
-                    let bdr = if active { theme.accent } else { theme.border_subtle };
+                    let bdr = if active {
+                        theme.accent
+                    } else {
+                        theme.border_subtle
+                    };
                     fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, btn_rad, bg);
                     stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, btn_rad, bdr);
                     let lbl = match po {
@@ -1240,39 +1369,6 @@ impl<'a> PdfViewerApp<'a> {
                         active,
                     );
                 }
-                OcrHit::CycleModel => {
-                    let bg = if hov { theme.hover_bg } else { theme.surface_elevated };
-                    fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, btn_rad, bg);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, btn_rad, theme.border_subtle);
-                    let lbl = if let Some(m) = st.active_vlm_model() {
-                        format!(
-                            "{} ({} MB)  [{}/{}]",
-                            m.display_name,
-                            m.size_mb,
-                            st.selected_model_idx + 1,
-                            st.sidecars.vlm_models.len().max(1)
-                        )
-                    } else {
-                        "No GGUF + mmproj model found in ocr/models/".to_string()
-                    };
-                    draw_text_vcenter(
-                        buffer,
-                        buf_w,
-                        buf_h,
-                        bx + (10.0 * s).round() as i32,
-                        by,
-                        bh,
-                        bx + bw as i32 - 8,
-                        &lbl,
-                        body_sz,
-                        if st.active_vlm_model().is_some() {
-                            theme.text_primary
-                        } else {
-                            theme.text_muted
-                        },
-                        false,
-                    );
-                }
                 OcrHit::MdOutput(dest) => {
                     let active = st.md_output == dest;
                     let bg = if active {
@@ -1287,13 +1383,18 @@ impl<'a> PdfViewerApp<'a> {
                     } else {
                         theme.text_primary
                     };
-                    let bdr = if active { theme.accent } else { theme.border_subtle };
+                    let bdr = if active {
+                        theme.accent
+                    } else {
+                        theme.border_subtle
+                    };
                     fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, btn_rad, bg);
                     stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, btn_rad, bdr);
                     let lbl = match dest {
-                        OcrMdOutput::OpenInTab => "Open Tab",
+                        OcrMdOutput::OpenInTab => "Open .md",
                         OcrMdOutput::SaveMd => "Save .md",
-                        OcrMdOutput::ExportDocx => "Export .docx",
+                        OcrMdOutput::ExportDocx => "Save .docx",
+                        OcrMdOutput::ExportXlsx => "Save .xlsx",
                         OcrMdOutput::CopyClipboard => "Copy Text",
                     };
                     let tw = measure_text(lbl, sub_sz, active);
@@ -1435,9 +1536,6 @@ impl<'a> PdfViewerApp<'a> {
             OcrHit::RefreshSidecars => {
                 if let Some(ref mut st) = self.ocr_modal {
                     st.sidecars = discover_ocr_sidecars();
-                    if st.selected_model_idx >= st.sidecars.vlm_models.len() {
-                        st.selected_model_idx = 0;
-                    }
                 }
             }
             OcrHit::ToggleSetupGuide => {
@@ -1446,21 +1544,20 @@ impl<'a> PdfViewerApp<'a> {
                     st.focus = OcrFieldFocus::None;
                 }
             }
-            OcrHit::OpenOcrFolder => {
-                match ensure_ocr_dirs() {
-                    Ok(dir) => {
-                        let path_str = dir.to_string_lossy().to_string();
-                        if let Err(e) = crate::ocr::open_local_folder(&dir) {
-                            self.status_notice = Some(format!("ocr/ folder created at {path_str} ({e})"));
-                        } else {
-                            self.status_notice = Some(format!("Opened OCR folder: {path_str}"));
-                        }
-                    }
-                    Err(e) => {
-                        self.status_notice = Some(format!("Could not create ocr/ folder: {e}"));
+            OcrHit::OpenOcrFolder => match ensure_ocr_dirs() {
+                Ok(dir) => {
+                    let path_str = dir.to_string_lossy().to_string();
+                    if let Err(e) = crate::ocr::open_local_folder(&dir) {
+                        self.status_notice =
+                            Some(format!("ocr/ folder created at {path_str} ({e})"));
+                    } else {
+                        self.status_notice = Some(format!("Opened OCR folder: {path_str}"));
                     }
                 }
-            }
+                Err(e) => {
+                    self.status_notice = Some(format!("Could not create ocr/ folder: {e}"));
+                }
+            },
             OcrHit::Scope(sc) => {
                 if let Some(ref mut st) = self.ocr_modal {
                     st.scope = sc;
@@ -1491,6 +1588,12 @@ impl<'a> PdfViewerApp<'a> {
                     st.focus = OcrFieldFocus::Language;
                 }
             }
+            OcrHit::LangPreset(preset) => {
+                if let Some(ref mut st) = self.ocr_modal {
+                    st.lang_input = preset.code().to_string();
+                    st.focus = OcrFieldFocus::None;
+                }
+            }
             OcrHit::CycleDpi => {
                 if let Some(ref mut st) = self.ocr_modal {
                     st.dpi = match st.dpi {
@@ -1503,14 +1606,6 @@ impl<'a> PdfViewerApp<'a> {
             OcrHit::PdfOutput(po) => {
                 if let Some(ref mut st) = self.ocr_modal {
                     st.pdf_output = po;
-                }
-            }
-            OcrHit::CycleModel => {
-                if let Some(ref mut st) = self.ocr_modal {
-                    if !st.sidecars.vlm_models.is_empty() {
-                        st.selected_model_idx =
-                            (st.selected_model_idx + 1) % st.sidecars.vlm_models.len();
-                    }
                 }
             }
             OcrHit::MdOutput(dest) => {
@@ -1595,7 +1690,8 @@ impl<'a> PdfViewerApp<'a> {
             return;
         };
         if !st.selected_engine_ready() {
-            self.status_notice = Some("Install the required OCR sidecar in ocr/ first".to_string());
+            self.status_notice =
+                Some("Tesseract OCR binary not found in ocr/ folder".to_string());
             return;
         }
         let Ok(pages) = st.resolved_pages(self.view.current_page_index, self.total_pages()) else {
@@ -1649,6 +1745,16 @@ impl<'a> PdfViewerApp<'a> {
                     };
                     Some(p)
                 }
+                OcrMdOutput::ExportXlsx => {
+                    let Some(p) = rfd::FileDialog::new()
+                        .add_filter("Excel Workbook", &["xlsx"])
+                        .set_file_name(format!("{stem}_ocr.xlsx"))
+                        .save_file()
+                    else {
+                        return;
+                    };
+                    Some(p)
+                }
                 OcrMdOutput::OpenInTab | OcrMdOutput::CopyClipboard => None,
             },
         };
@@ -1666,30 +1772,12 @@ impl<'a> PdfViewerApp<'a> {
         let (reply_tx, reply_rx) = mpsc::channel::<OcrWorkerReply>();
 
         let worker_cancel = cancel.clone();
-        let worker_mode = st.mode;
-        let worker_dpi = if st.mode == OcrMode::ExtractMarkdown {
-            180
-        } else {
-            st.dpi
-        };
+        let worker_dpi = st.dpi;
         let tesseract_bin = st.sidecars.tesseract_bin.clone();
         let tessdata_dir = st.sidecars.tessdata_dir.clone();
         let lang = st.lang_input.clone();
-        let llama_mtmd = st.sidecars.llama_mtmd_bin.clone();
-        let llama_server = st.sidecars.llama_server_bin.clone();
-        let vlm_model = st.active_vlm_model().cloned();
-        let use_vlm_server = worker_mode == OcrMode::ExtractMarkdown;
 
         std::thread::spawn(move || {
-            let mut server_session: Option<LlamaServerSession> = None;
-            if use_vlm_server {
-                if let (Some(srv), Some(mdl)) = (llama_server.as_ref(), vlm_model.as_ref()) {
-                    if let Ok(sess) = LlamaServerSession::start(srv, mdl, &worker_cancel) {
-                        server_session = Some(sess);
-                    }
-                }
-            }
-
             while let Ok(cmd) = cmd_rx.recv() {
                 if worker_cancel.load(Ordering::Relaxed) {
                     break;
@@ -1738,48 +1826,8 @@ impl<'a> PdfViewerApp<'a> {
                             result: res,
                         });
                     }
-                    OcrWorkerCmd::RecognizeVlm {
-                        page_index,
-                        png_path,
-                    } => {
-                        let prompt = "Convert this page to docling.";
-                        let res = if let Some(ref sess) = server_session {
-                            std::fs::read(&png_path)
-                                .map_err(|e| e.to_string())
-                                .and_then(|bytes| {
-                                    sess.recognize_png(&bytes, prompt)
-                                        .map_err(|e| e.to_string())
-                                })
-                                .map(|raw| doctags_to_markdown(&raw))
-                        } else if let (Some(cli), Some(mdl)) =
-                            (llama_mtmd.as_ref(), vlm_model.as_ref())
-                        {
-                            run_vlm_cli_on_png(cli, mdl, &png_path, prompt, &worker_cancel)
-                                .map(|raw| doctags_to_markdown(&raw))
-                                .map_err(|e| e.to_string())
-                        } else if let (Some(srv), Some(mdl)) =
-                            (llama_server.as_ref(), vlm_model.as_ref())
-                        {
-                            // Single-page fallback when only llama-server is present
-                            LlamaServerSession::start(srv, mdl, &worker_cancel)
-                                .and_then(|sess| {
-                                    let bytes = std::fs::read(&png_path)?;
-                                    sess.recognize_png(&bytes, prompt)
-                                })
-                                .map(|raw| doctags_to_markdown(&raw))
-                                .map_err(|e| e.to_string())
-                        } else {
-                            Err("llama-mtmd-cli / llama-server or GGUF model not found".to_string())
-                        };
-                        let _ = std::fs::remove_file(&png_path);
-                        let _ = reply_tx.send(OcrWorkerReply::VlmDone {
-                            page_index,
-                            result: res,
-                        });
-                    }
                 }
             }
-            drop(server_session);
         });
 
         self.ocr_job = Some(OcrJobState {
@@ -1797,7 +1845,6 @@ impl<'a> PdfViewerApp<'a> {
             pdf_output: st.pdf_output,
             md_output: st.md_output,
             collected_words: Vec::new(),
-            collected_md: Vec::new(),
             status_line: if st.snip_region.is_some() {
                 "Preparing snipped region...".to_string()
             } else {
@@ -1848,24 +1895,6 @@ impl<'a> PdfViewerApp<'a> {
                         }
                     }
                 }
-                Ok(OcrWorkerReply::VlmDone { page_index, result }) => {
-                    job.in_flight = false;
-                    match result {
-                        Ok(md) => {
-                            if !md.trim().is_empty() {
-                                job.collected_md.push((page_index, md));
-                            }
-                            job.next_idx += 1;
-                        }
-                        Err(e) => {
-                            self.ocr_job = None;
-                            self.ocr_modal = None;
-                            self.status_notice = Some(format!("OCR failed: {e}"));
-                            self.request_redraw();
-                            return false;
-                        }
-                    }
-                }
                 Err(mpsc::TryRecvError::Empty) => {
                     // Still recognizing; refresh elapsed timer smoothly.
                     self.request_redraw();
@@ -1896,7 +1925,6 @@ impl<'a> PdfViewerApp<'a> {
         let dpi = job.dpi;
         let snip_region = job.snip_region;
         let png_path = job.temp_dir.join(format!("ocr_p{}.png", page_index + 1));
-        let mode = job.mode;
         let cmd_tx = job.cmd_tx.clone();
 
         let render_res = self
@@ -1921,9 +1949,16 @@ impl<'a> PdfViewerApp<'a> {
         match render_res {
             Ok((pw, ph, img_w, img_h, crop_x0, crop_y0, is_blank)) => {
                 if let Some(job) = self.ocr_job.as_mut() {
-                    if is_blank && mode == OcrMode::ExtractMarkdown {
-                        // Skip blank page so VLM never hallucinates on empty white space.
+                    if is_blank {
                         let _ = std::fs::remove_file(&png_path);
+                        job.collected_words.push(OcrPageWords {
+                            page_index,
+                            page_w_pt: pw,
+                            page_h_pt: ph,
+                            img_w_px: img_w,
+                            img_h_px: img_h,
+                            words: Vec::new(),
+                        });
                         job.next_idx += 1;
                         job.status_line = format!(
                             "Skipped blank page {} ({}/{})",
@@ -1943,23 +1978,16 @@ impl<'a> PdfViewerApp<'a> {
                             )
                         };
                         job.in_flight = true;
-                        let cmd = match mode {
-                            OcrMode::SearchablePdf => OcrWorkerCmd::RecognizeTesseract {
-                                page_index,
-                                page_w_pt: pw,
-                                page_h_pt: ph,
-                                img_w_px: img_w,
-                                img_h_px: img_h,
-                                crop_x0_px: crop_x0,
-                                crop_y0_px: crop_y0,
-                                png_path,
-                            },
-                            OcrMode::ExtractMarkdown => OcrWorkerCmd::RecognizeVlm {
-                                page_index,
-                                png_path,
-                            },
-                        };
-                        let _ = cmd_tx.send(cmd);
+                        let _ = cmd_tx.send(OcrWorkerCmd::RecognizeTesseract {
+                            page_index,
+                            page_w_pt: pw,
+                            page_h_pt: ph,
+                            img_w_px: img_w,
+                            img_h_px: img_h,
+                            crop_x0_px: crop_x0,
+                            crop_y0_px: crop_y0,
+                            png_path,
+                        });
                     }
                 }
                 self.request_redraw();
@@ -2018,19 +2046,13 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             OcrMode::ExtractMarkdown => {
-                let mut combined = String::new();
-                for (i, (page_idx, md)) in job.collected_md.iter().enumerate() {
-                    if i > 0 {
-                        combined.push_str("\n\n---\n\n");
-                    }
-                    if job.pages.len() > 1 {
-                        combined.push_str(&format!("<!-- Page {} -->\n\n", page_idx + 1));
-                    }
-                    combined.push_str(md.trim());
-                }
-                if combined.trim().is_empty() {
+                let total_words: usize = job.collected_words.iter().map(|p| p.words.len()).sum();
+                let page_blocks =
+                    crate::export::ocr_pages_to_export_blocks(&job.collected_words);
+                if total_words == 0 || page_blocks.iter().all(Vec::is_empty) {
                     self.status_notice = Some(
-                        "OCR finished: vision model returned no usable text (check model & mmproj in ocr/models/)".to_string(),
+                        "OCR finished: no readable text found on the selected page(s)"
+                            .to_string(),
                     );
                     return;
                 }
@@ -2039,15 +2061,22 @@ impl<'a> PdfViewerApp<'a> {
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or("ocr_output");
+                let page_count = job
+                    .collected_words
+                    .iter()
+                    .filter(|p| !p.words.is_empty())
+                    .count();
+
                 match job.md_output {
                     OcrMdOutput::OpenInTab => {
+                        let md = crate::export::render_blocks_to_markdown(&page_blocks);
                         let tab_name = format!("{stem}_ocr.md");
                         let virtual_path = job.source_pdf.with_file_name(&tab_name);
-                        let parsed = crate::markdown::parse_markdown(&combined, &tab_name);
+                        let parsed = crate::markdown::parse_markdown(&md, &tab_name);
                         self.attach_parsed_markdown_document(
                             virtual_path,
                             true,
-                            Some(combined),
+                            Some(md),
                             parsed,
                             None,
                         );
@@ -2057,13 +2086,13 @@ impl<'a> PdfViewerApp<'a> {
                         }
                         self.update_title_bar();
                         self.status_notice = Some(format!(
-                            "OCR extracted {} page(s) to Markdown tab in {elapsed}s",
-                            job.collected_md.len()
+                            "OCR extracted {page_count} page(s) ({total_words} words) to Markdown tab in {elapsed}s"
                         ));
                     }
                     OcrMdOutput::SaveMd => {
                         if let Some(ref out_path) = job.target_output_path {
-                            match std::fs::write(out_path, combined.as_bytes()) {
+                            let md = crate::export::render_blocks_to_markdown(&page_blocks);
+                            match std::fs::write(out_path, md.as_bytes()) {
                                 Ok(()) => {
                                     self.status_notice = Some(format!(
                                         "Saved OCR Markdown to '{}' ({elapsed}s)",
@@ -2079,24 +2108,43 @@ impl<'a> PdfViewerApp<'a> {
                     }
                     OcrMdOutput::ExportDocx => {
                         if let Some(ref out_path) = job.target_output_path {
-                            let md_doc = crate::markdown::parse_markdown(&combined, stem);
-                            match crate::markdown_docx::export_markdown_to_docx(&md_doc, out_path) {
+                            let docx =
+                                crate::export::render_blocks_to_docx(stem, &page_blocks);
+                            match std::fs::write(out_path, docx) {
                                 Ok(()) => {
                                     self.status_notice = Some(format!(
-                                        "Exported OCR Word document to '{}' ({elapsed}s)",
+                                        "Saved OCR Word (.docx) with merged tables to '{}' ({elapsed}s)",
                                         out_path.display()
                                     ));
                                 }
                                 Err(e) => {
                                     self.status_notice =
-                                        Some(format!("Failed to export .docx: {e}"));
+                                        Some(format!("Failed to save .docx: {e}"));
+                                }
+                            }
+                        }
+                    }
+                    OcrMdOutput::ExportXlsx => {
+                        if let Some(ref out_path) = job.target_output_path {
+                            let xlsx = crate::export::render_blocks_to_xlsx(&page_blocks);
+                            match std::fs::write(out_path, xlsx) {
+                                Ok(()) => {
+                                    self.status_notice = Some(format!(
+                                        "Saved OCR Excel (.xlsx) with merged tables to '{}' ({elapsed}s)",
+                                        out_path.display()
+                                    ));
+                                }
+                                Err(e) => {
+                                    self.status_notice =
+                                        Some(format!("Failed to save .xlsx: {e}"));
                                 }
                             }
                         }
                     }
                     OcrMdOutput::CopyClipboard => {
-                        let chars = combined.chars().count();
-                        match Self::copy_text_to_os_clipboard(&combined) {
+                        let md = crate::export::render_blocks_to_markdown(&page_blocks);
+                        let chars = md.chars().count();
+                        match Self::copy_text_to_os_clipboard(&md) {
                             Ok(()) => {
                                 self.status_notice = Some(format!(
                                     "Copied {chars} OCR character(s) to clipboard ({elapsed}s)"

@@ -5,6 +5,7 @@ MicroPDF depends on the following components. Each keeps its own license.
 | Component | License | Notes |
 |---|---|---|
 | PDFium (`pdfium.dll` / `libpdfium`) | BSD-3-Clause (some parts Apache-2.0) | Shipped next to the executable. When you redistribute a build, include PDFium's `LICENSE` file from the pdfium-binaries archive you used. |
+| Tesseract OCR & `tessdata_fast` (`ocr/`) | Apache-2.0 | Bundled portable OCR binary and English (`eng`) + Bangla (`ben`) LSTM language models in `ocr/` (UB-Mannheim Windows build / Homebrew macOS arm64 build; zero idle RAM when unused). |
 | pdfium-render | MIT OR Apache-2.0 | Rust bindings to PDFium |
 | lopdf | MIT | PDF object editing |
 | winit | Apache-2.0 | Windowing |

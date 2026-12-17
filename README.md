@@ -37,9 +37,9 @@ Grab the latest portable release from **[GitHub Releases](https://github.com/aza
    ├── micropdf_assets/       # Auto-created portable signatures & stamps
    │   ├── signatures/
    │   └── stamps/
-   └── ocr/                   # Optional sideloaded OCR engines (0 MB / 0 idle RAM when unused)
-       ├── tesseract.exe      # Mode 1: Make PDF Searchable (+ tessdata/*.traineddata)
-       └── models/            # Mode 2: Granite-Docling .gguf + mmproj (with llama-mtmd-cli / llama-server)
+   └── ocr/                   # Bundled portable Tesseract OCR (0 idle RAM; ready out of the box)
+       ├── tesseract.exe      # Built-in Tesseract 5 binary (+ runtime DLLs/dylibs)
+       └── tessdata/          # Bundled eng.traineddata + ben.traineddata (drop more anytime)
    ```
 3. *(Optional)* Verify integrity on Windows PowerShell:
    ```powershell
