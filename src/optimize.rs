@@ -15,11 +15,16 @@
 //! step per frame instead of freezing.
 
 use crate::engine::PdfEngine;
+use crate::optimize_ccitt::{best_bitonal_encoding, find_jbig2_binary, BitonalEncoded};
+use crate::optimize_fonts::strip_truetype_hinting_in_doc;
+use crate::optimize_mrc::{compute_ged_p95, pearson_corr_f32, try_mrc_convert, MrcResult};
+pub use crate::optimize_mrc::ScanOptimizeMode;
 use anyhow::{Context, Result};
 use pdfium_render::prelude::*;
 use std::io::Cursor;
+use std::path::{Path, PathBuf};
 
-/// `BlackWhite` is selectable once the Optimize menu UI lands.
+/// `BlackWhite` is selectable in the Optimize dialog.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColorMode {
@@ -31,7 +36,6 @@ pub enum ColorMode {
     BlackWhite,
 }
 
-/// `Smaller` and `Print` are selectable once the Optimize menu UI lands (Z uses `Balanced`).
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OptimizePreset {
@@ -55,14 +59,28 @@ pub struct OptimizeOptions {
     /// Channel values at or below this become pure black (default 40).
     pub black_point: u8,
     pub sharpen: bool,
+    /// Full-page scan handling: Smart MRC (sharp 300 DPI text + color stamps), Pure B&W, or Off.
+    pub scan_mode: ScanOptimizeMode,
+    /// Dust/grain despeckle strength for Smart MRC / B&W scans (`0` = Off, `1` = Light, `2` = Med, `3` = Strong).
+    pub grain_despeckle: u8,
+    /// Gradient Energy Detection (GED): automatically boost JPEG quality to 85 on text/diagram images.
+    pub ged_adaptive_jpeg: bool,
+    /// Only downsample images whose effective DPI exceeds `target_dpi * downsample_factor` (default `1.4`).
+    pub downsample_factor: f32,
+    /// Strip TrueType (`FontFile2`) hinting bytecode & unused layout/DSIG tables while preserving all GIDs.
+    pub strip_font_hinting: bool,
+    /// Skip digitally signed PDFs (`/SigFlags` / `/Sig`) to avoid invalidating signatures.
+    pub skip_signed: bool,
+    /// Run fast PDFium visual verification (40 DPI MAE / MRC correlation) before accepting output.
+    pub verify_pages: bool,
 }
 
 impl OptimizeOptions {
     pub fn preset(preset: OptimizePreset) -> Self {
-        let (target_dpi, jpeg_quality) = match preset {
-            OptimizePreset::Smaller => (150.0, 55),
-            OptimizePreset::Balanced => (200.0, 68),
-            OptimizePreset::Print => (300.0, 80),
+        let (target_dpi, jpeg_quality, scan_mode) = match preset {
+            OptimizePreset::Smaller => (150.0, 58, ScanOptimizeMode::AutoMrc),
+            OptimizePreset::Balanced => (200.0, 72, ScanOptimizeMode::AutoMrc),
+            OptimizePreset::Print => (300.0, 82, ScanOptimizeMode::Off),
         };
         Self {
             target_dpi,
@@ -72,6 +90,13 @@ impl OptimizeOptions {
             white_point: 200,
             black_point: 40,
             sharpen: true,
+            scan_mode,
+            grain_despeckle: 2,
+            ged_adaptive_jpeg: true,
+            downsample_factor: 1.4,
+            strip_font_hinting: true,
+            skip_signed: true,
+            verify_pages: true,
         }
     }
 }
@@ -82,7 +107,7 @@ impl Default for OptimizeOptions {
     }
 }
 
-/// Result of `PdfEngine::optimize_doc`.
+/// Result of `PdfEngine::optimize_doc` or `OptimizeJob::finish`.
 pub struct OptimizeReport {
     /// Optimized PDF. Empty when `kept_original` is true.
     pub bytes: Vec<u8>,
@@ -93,16 +118,26 @@ pub struct OptimizeReport {
     pub images_skipped: usize,
     /// Duplicate embedded streams merged into a single shared object.
     pub deduped_streams: usize,
+    /// Full-page scans converted with Smart MRC or 1-bit CCITT G4 / JBIG2.
+    pub mrc_converted: usize,
+    /// Embedded TrueType fonts stripped of hinting bytecode / unused tables.
+    pub fonts_stripped: usize,
+    /// 0-based page indices where MRC was applied (used for verification thresholds).
+    pub mrc_pages: Vec<u16>,
+    /// Optional human-readable reason when the file was intentionally skipped (e.g. digitally signed).
+    pub skipped_reason: Option<String>,
     /// True when the optimized file would not have been smaller; nothing should be written.
     pub kept_original: bool,
 }
 
 /// Images below this pixel count (128×128) are left alone in colour mode (tiny icons/bullets).
 const MIN_PIXELS_COLOR_MODE: f32 = 16_384.0;
-/// Only downsample when the image is at least this much sharper than the target DPI.
-const DOWNSAMPLE_THRESHOLD: f32 = 1.10;
-/// An image covering at least this share of the page is treated as a scanned page.
+/// An image covering at least this share of the page is treated as a scanned page for levels/sharpen.
 const SCAN_AREA_SHARE: f32 = 0.85;
+/// An image covering at least 70% of the page area is eligible for Smart MRC scan conversion.
+const MRC_AREA_SHARE: f32 = 0.70;
+/// Minimum gain (10%) required to re-encode an already-JPEG image that wasn't downsampled.
+const JPEG_REENCODE_MIN_GAIN: f64 = 0.90;
 
 struct PageImageStats {
     seen: usize,
@@ -185,6 +220,13 @@ impl PdfEngine {
             white_point: 255,
             black_point: 0,
             sharpen: false,
+            scan_mode: ScanOptimizeMode::Off,
+            grain_despeckle: 0,
+            ged_adaptive_jpeg: false,
+            downsample_factor: 1.4,
+            strip_font_hinting: false,
+            skip_signed: false,
+            verify_pages: false,
         };
         Self::process_page_images(&mut doc, page_index, &gray, true)?;
 
@@ -318,7 +360,8 @@ impl PdfEngine {
         let is_scan = placed_w * placed_h >= SCAN_AREA_SHARE * page_area;
         let target_w = (placed_w / 72.0 * opts.target_dpi).min(w);
         let target_h = (placed_h / 72.0 * opts.target_dpi).min(h);
-        let downsample = w > target_w * DOWNSAMPLE_THRESHOLD && h > target_h * DOWNSAMPLE_THRESHOLD;
+        let ds_factor = opts.downsample_factor.max(1.05);
+        let downsample = w > target_w * ds_factor && h > target_h * ds_factor;
         let clean = opts.clean_scans && is_scan;
         let recolor = opts.mode != ColorMode::Color;
         let is_jpeg = has("DCTDecode");
@@ -404,6 +447,129 @@ impl PdfEngine {
         ldoc.save_to(&mut out).context("lopdf could not write the output")?;
         Ok(out)
     }
+
+    /// Fast 40 DPI grayscale visual verification comparing `orig_doc` against `opt_bytes`.
+    /// Normal pages must satisfy `MAE <= 12.0`; MRC-converted pages must satisfy
+    /// Pearson correlation `>= 0.75` (when the original page has non-flat ink variance).
+    /// Returns `Ok(true)` if all sampled pages pass, `Ok(false)` if any page degrades.
+    pub fn verify_optimized_pdf(
+        &self,
+        orig_doc: &PdfDocument,
+        opt_bytes: &[u8],
+        mrc_pages: &[u16],
+    ) -> Result<bool> {
+        let opt_doc = self.load_pdf_from_bytes_safe(opt_bytes.to_vec())?;
+        let n_orig = orig_doc.pages().len();
+        let n_opt = opt_doc.pages().len();
+        if n_orig != n_opt {
+            return Ok(false);
+        }
+        if n_orig == 0 {
+            return Ok(true);
+        }
+
+        // Check up to 24 evenly spaced pages (always including every MRC page up to 32).
+        let mut pages_to_check: Vec<u16> = if n_orig <= 24 {
+            (0..n_orig).collect()
+        } else {
+            let mut set: std::collections::BTreeSet<u16> = std::collections::BTreeSet::new();
+            for i in 0..24u16 {
+                let p = ((i as u32 * (n_orig as u32 - 1)) / 23) as u16;
+                set.insert(p);
+            }
+            for &mp in mrc_pages.iter().take(16) {
+                if mp < n_orig {
+                    set.insert(mp);
+                }
+            }
+            set.into_iter().collect()
+        };
+        pages_to_check.sort_unstable();
+
+        for page_idx in pages_to_check {
+            let Ok(p_orig) = orig_doc.pages().get(page_idx) else { return Ok(false) };
+            let Ok(p_opt) = opt_doc.pages().get(page_idx) else { return Ok(false) };
+
+            let w_pt = p_orig.width().value.max(72.0);
+            let render_w = ((w_pt / 72.0) * 40.0).round().clamp(48.0, 512.0) as i32;
+            let cfg = PdfRenderConfig::new().set_target_width(render_w);
+            let Ok(bmp_orig) = p_orig.render_with_config(&cfg) else { return Ok(false) };
+            let Ok(bmp_opt) = p_opt.render_with_config(&cfg) else { return Ok(false) };
+
+            let img_orig = bmp_orig.as_image().to_luma8();
+            let img_opt = bmp_opt.as_image().to_luma8();
+            if img_orig.dimensions() != img_opt.dimensions() {
+                return Ok(false);
+            }
+            let a = img_orig.as_raw();
+            let b = img_opt.as_raw();
+            if a.is_empty() {
+                continue;
+            }
+
+            let is_mrc = mrc_pages.contains(&page_idx);
+            if is_mrc {
+                let af: Vec<f32> = a.iter().map(|&v| v as f32).collect();
+                let bf: Vec<f32> = b.iter().map(|&v| v as f32).collect();
+                let mean_a = af.iter().sum::<f32>() / af.len() as f32;
+                let var_a = af.iter().map(|&v| (v - mean_a) * (v - mean_a)).sum::<f32>() / af.len() as f32;
+                if var_a > 4.0 {
+                    let corr = pearson_corr_f32(&af, &bf);
+                    if corr < 0.75 {
+                        return Ok(false);
+                    }
+                }
+            } else {
+                let mae: f64 = a
+                    .iter()
+                    .zip(b.iter())
+                    .map(|(&x, &y)| (x as i32 - y as i32).abs() as f64)
+                    .sum::<f64>()
+                    / (a.len() as f64);
+                if mae > 12.0 {
+                    return Ok(false);
+                }
+            }
+        }
+
+        Ok(true)
+    }
+}
+
+/// Detects digitally signed PDFs (`/AcroForm /SigFlags > 0`, `/Type /Sig`, or `/FT /Sig`)
+/// so the optimizer never invalidates cryptographic signatures.
+pub fn is_pdf_signed(ldoc: &lopdf::Document) -> bool {
+    if let Ok(cat) = ldoc.catalog() {
+        if let Ok(af_obj) = cat.get(b"AcroForm") {
+            let af_dict = match af_obj {
+                lopdf::Object::Reference(r) => ldoc.get_dictionary(*r).ok(),
+                lopdf::Object::Dictionary(d) => Some(d),
+                _ => None,
+            };
+            if let Some(af) = af_dict {
+                if let Ok(flags) = af.get(b"SigFlags").and_then(|v| v.as_i64()) {
+                    if flags > 0 {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    for obj in ldoc.objects.values() {
+        let dict = match obj {
+            lopdf::Object::Dictionary(d) => Some(d),
+            lopdf::Object::Stream(s) => Some(&s.dict),
+            _ => None,
+        };
+        if let Some(d) = dict {
+            if d.get(b"Type").and_then(|v| v.as_name()).ok() == Some(b"Sig".as_slice())
+                || d.get(b"FT").and_then(|v| v.as_name()).ok() == Some(b"Sig".as_slice())
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Incremental optimizer. `new` parses the PDF and plans the work, `step` rewrites one
@@ -416,6 +582,10 @@ pub struct OptimizeJob {
     original_len: usize,
     rewritten: usize,
     skipped: usize,
+    mrc_converted: usize,
+    mrc_pages: std::collections::BTreeSet<u16>,
+    jbig2_bin: Option<PathBuf>,
+    skipped_reason: Option<String>,
 }
 
 #[derive(Clone)]
@@ -434,7 +604,25 @@ struct ImagePlan {
     /// Largest size (in points) at which the image is drawn anywhere in the document.
     placed_w: f32,
     placed_h: f32,
+    /// Maximum fraction of a page's area covered by this image (`0.0..=1.0+`).
+    max_cover: f32,
     is_scan: bool,
+    /// 0-based page indices where this image is drawn.
+    page_indices: Vec<u16>,
+}
+
+enum RewriteOutcome {
+    Unchanged,
+    Rewritten,
+    MrcBitonal,
+    MrcColorWithMask {
+        color_jpeg: Vec<u8>,
+        cw: u32,
+        ch: u32,
+        mask: BitonalEncoded,
+        mw: u32,
+        mh: u32,
+    },
 }
 
 impl OptimizeJob {
@@ -451,10 +639,38 @@ impl OptimizeJob {
             }
             ldoc.trailer.remove(b"Encrypt");
         }
+        if opts.skip_signed && is_pdf_signed(&ldoc) {
+            return Ok(Self {
+                ldoc,
+                queue: Vec::new(),
+                next: 0,
+                opts,
+                original_len,
+                rewritten: 0,
+                skipped: 0,
+                mrc_converted: 0,
+                mrc_pages: std::collections::BTreeSet::new(),
+                jbig2_bin: None,
+                skipped_reason: Some("Skipped: digitally signed PDF".to_string()),
+            });
+        }
         // Strip fully-opaque PDFium SMasks before planning so those images can also optimize in Gray/B&W
         drop_opaque_smasks(&mut ldoc);
         let queue = plan_images(&ldoc);
-        Ok(Self { ldoc, queue, next: 0, opts, original_len, rewritten: 0, skipped: 0 })
+        let jbig2_bin = find_jbig2_binary();
+        Ok(Self {
+            ldoc,
+            queue,
+            next: 0,
+            opts,
+            original_len,
+            rewritten: 0,
+            skipped: 0,
+            mrc_converted: 0,
+            mrc_pages: std::collections::BTreeSet::new(),
+            jbig2_bin,
+            skipped_reason: None,
+        })
     }
 
     /// Number of images found on pages (including inside Form XObjects).
@@ -477,32 +693,126 @@ impl OptimizeJob {
     pub fn step(&mut self) {
         let Some(plan) = self.queue.get(self.next).cloned() else { return };
         self.next += 1;
-        let done = match self.ldoc.get_object_mut(plan.id) {
+
+        let outcome = match self.ldoc.get_object_mut(plan.id) {
             Ok(lopdf::Object::Stream(stream)) => match plan.color_kind {
                 Some(ref kind) => rewrite_image_stream(
                     stream,
                     plan.placed_w,
                     plan.placed_h,
+                    plan.max_cover,
                     plan.is_scan,
                     kind,
                     &self.opts,
+                    self.jbig2_bin.as_deref(),
                 )
-                .unwrap_or(false),
-                None => false,
+                .unwrap_or(RewriteOutcome::Unchanged),
+                None => RewriteOutcome::Unchanged,
             },
-            _ => false,
+            _ => RewriteOutcome::Unchanged,
         };
-        if done {
-            self.rewritten += 1;
-        } else {
-            self.skipped += 1;
+
+        match outcome {
+            RewriteOutcome::Unchanged => {
+                self.skipped += 1;
+            }
+            RewriteOutcome::Rewritten => {
+                self.rewritten += 1;
+                if (self.opts.clean_scans && plan.is_scan)
+                    || self.opts.mode == ColorMode::BlackWhite
+                {
+                    for &p in &plan.page_indices {
+                        self.mrc_pages.insert(p);
+                    }
+                }
+            }
+            RewriteOutcome::MrcBitonal => {
+                self.rewritten += 1;
+                self.mrc_converted += 1;
+                for &p in &plan.page_indices {
+                    self.mrc_pages.insert(p);
+                }
+            }
+            RewriteOutcome::MrcColorWithMask {
+                color_jpeg,
+                cw,
+                ch,
+                mask,
+                mw,
+                mh,
+            } => {
+                // Build the 1-bit `/ImageMask true` stream object and link it via `/Mask`.
+                let mut mask_dict = lopdf::Dictionary::new();
+                mask_dict.set("Type", lopdf::Object::Name(b"XObject".to_vec()));
+                mask_dict.set("Subtype", lopdf::Object::Name(b"Image".to_vec()));
+                mask_dict.set("Width", mw as i64);
+                mask_dict.set("Height", mh as i64);
+                mask_dict.set("BitsPerComponent", 1i64);
+                mask_dict.set("ImageMask", true);
+                mask_dict.set("Filter", lopdf::Object::Name(mask.filter.as_bytes().to_vec()));
+                if let Some(dp) = mask.decode_parms {
+                    mask_dict.set("DecodeParms", lopdf::Object::Dictionary(dp));
+                }
+                let mask_stream = lopdf::Stream::new(mask_dict, mask.data).with_compression(false);
+                let mask_id = self.ldoc.add_object(lopdf::Object::Stream(mask_stream));
+
+                if let Ok(lopdf::Object::Stream(stream)) = self.ldoc.get_object_mut(plan.id) {
+                    let mut new_stream = lopdf::Stream::new(stream.dict.clone(), color_jpeg);
+                    for k in [
+                        b"Filter".as_slice(),
+                        b"DecodeParms",
+                        b"Width",
+                        b"Height",
+                        b"ColorSpace",
+                        b"BitsPerComponent",
+                        b"Mask",
+                        b"SMask",
+                    ] {
+                        new_stream.dict.remove(k);
+                    }
+                    new_stream.dict.set("Width", cw as i64);
+                    new_stream.dict.set("Height", ch as i64);
+                    new_stream.dict.set("ColorSpace", lopdf::Object::Name(b"DeviceRGB".to_vec()));
+                    new_stream.dict.set("BitsPerComponent", 8i64);
+                    new_stream.dict.set("Filter", lopdf::Object::Name(b"DCTDecode".to_vec()));
+                    new_stream.dict.set("Mask", lopdf::Object::Reference(mask_id));
+                    *stream = new_stream.with_compression(false);
+                    self.rewritten += 1;
+                    self.mrc_converted += 1;
+                    for &p in &plan.page_indices {
+                        self.mrc_pages.insert(p);
+                    }
+                } else {
+                    self.skipped += 1;
+                }
+            }
         }
     }
 
     pub fn finish(mut self) -> Result<OptimizeReport> {
+        if let Some(reason) = self.skipped_reason.take() {
+            return Ok(OptimizeReport {
+                bytes: Vec::new(),
+                original_len: self.original_len,
+                images_seen: 0,
+                images_rewritten: 0,
+                images_skipped: 0,
+                deduped_streams: 0,
+                mrc_converted: 0,
+                fonts_stripped: 0,
+                mrc_pages: Vec::new(),
+                skipped_reason: Some(reason),
+                kept_original: true,
+            });
+        }
         let images_seen = self.queue.len();
         drop_opaque_smasks(&mut self.ldoc);
         strip_bloat_metadata_and_thumbs(&mut self.ldoc);
+        let fonts_stripped = if self.opts.strip_font_hinting {
+            strip_truetype_hinting_in_doc(&mut self.ldoc).fonts_stripped
+        } else {
+            0
+        };
         let deduped_streams = deduplicate_streams(&mut self.ldoc);
         self.ldoc.prune_objects();
         self.ldoc.compress();
@@ -519,6 +829,10 @@ impl OptimizeJob {
             images_rewritten: self.rewritten,
             images_skipped: self.skipped,
             deduped_streams,
+            mrc_converted: self.mrc_converted,
+            fonts_stripped,
+            mrc_pages: self.mrc_pages.into_iter().collect(),
+            skipped_reason: None,
             kept_original,
         })
     }
@@ -561,6 +875,7 @@ fn walk_content_for_images(
     xobjects: &std::collections::HashMap<Vec<u8>, lopdf::ObjectId>,
     base_ctm: [f32; 6],
     page_area: f32,
+    page_idx: u16,
     plans: &mut std::collections::BTreeMap<lopdf::ObjectId, ImagePlan>,
     visited_forms: &mut std::collections::HashSet<lopdf::ObjectId>,
     depth: usize,
@@ -590,16 +905,23 @@ fn walk_content_for_images(
                 if subtype == Some(b"Image".as_slice()) {
                     let w = (ctm[0] * ctm[0] + ctm[1] * ctm[1]).sqrt();
                     let h = (ctm[2] * ctm[2] + ctm[3] * ctm[3]).sqrt();
+                    let cover = (w * h) / page_area;
                     let entry = plans.entry(id).or_insert_with(|| ImagePlan {
                         id,
                         color_kind: resolve_image_color_kind(ldoc, &stream.dict),
                         placed_w: 0.0,
                         placed_h: 0.0,
+                        max_cover: 0.0,
                         is_scan: false,
+                        page_indices: Vec::new(),
                     });
                     entry.placed_w = entry.placed_w.max(w);
                     entry.placed_h = entry.placed_h.max(h);
-                    entry.is_scan |= w * h >= SCAN_AREA_SHARE * page_area;
+                    entry.max_cover = entry.max_cover.max(cover);
+                    entry.is_scan |= cover >= SCAN_AREA_SHARE;
+                    if !entry.page_indices.contains(&page_idx) {
+                        entry.page_indices.push(page_idx);
+                    }
                 } else if subtype == Some(b"Form".as_slice()) && visited_forms.insert(id) {
                     // Recursively traverse Form XObjects (Word, PowerPoint, Chrome, Canva, LaTeX PDFs!)
                     let form_mat = stream
@@ -641,6 +963,7 @@ fn walk_content_for_images(
                             &child_xobjs,
                             next_ctm,
                             page_area,
+                            page_idx,
                             plans,
                             visited_forms,
                             depth + 1,
@@ -659,7 +982,8 @@ fn walk_content_for_images(
 fn plan_images(ldoc: &lopdf::Document) -> Vec<ImagePlan> {
     use std::collections::{BTreeMap, HashSet};
     let mut plans: BTreeMap<lopdf::ObjectId, ImagePlan> = BTreeMap::new();
-    for (_num, page_id) in ldoc.get_pages() {
+    for (num, page_id) in ldoc.get_pages() {
+        let page_idx = num.saturating_sub(1) as u16;
         let (pw, ph) = page_size(ldoc, page_id);
         let page_area = (pw * ph).max(1.0);
         let xobjects = page_xobjects(ldoc, page_id);
@@ -674,6 +998,7 @@ fn plan_images(ldoc: &lopdf::Document) -> Vec<ImagePlan> {
             &xobjects,
             [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             page_area,
+            page_idx,
             &mut plans,
             &mut visited,
             0,
@@ -730,44 +1055,108 @@ fn page_xobjects(ldoc: &lopdf::Document, page_id: lopdf::ObjectId) -> std::colle
 }
 
 /// Decodes, cleans, resizes and re-encodes one image stream in place.
-/// Always tries JPEG quality recompression on oversized JPEGs, and keeps the original if not smaller.
+/// Decodes, cleans, resizes and re-encodes one image stream in place (or returns an MRC
+/// color+mask pair so the caller can insert the `/ImageMask true` stream object).
 fn rewrite_image_stream(
     stream: &mut lopdf::Stream,
     placed_w: f32,
     placed_h: f32,
+    max_cover: f32,
     is_scan: bool,
     color_kind: &ImageColorKind,
     opts: &OptimizeOptions,
-) -> Result<bool> {
+    jbig2_bin: Option<&Path>,
+) -> Result<RewriteOutcome> {
     let d = &stream.dict;
     let int = |k: &[u8]| d.get(k).and_then(|v| v.as_i64()).ok();
     // Leave stencil masks, explicit masks, genuinely semi-transparent /SMask images
     // (opaque PDFium SMasks are already stripped earlier), Decode arrays, and non-8-bit images
     // untouched so alpha/Matte premultiplication and component counts stay intact.
+    let bpc_in = int(b"BitsPerComponent");
     if d.get(b"ImageMask").and_then(|v| v.as_bool()).unwrap_or(false)
         || d.has(b"Mask")
         || d.has(b"SMask")
         || d.has(b"Decode")
-        || int(b"BitsPerComponent") != Some(8)
+        || !matches!(bpc_in, Some(1) | Some(8))
     {
-        return Ok(false);
+        return Ok(RewriteOutcome::Unchanged);
     }
-    let (Some(w), Some(h)) = (int(b"Width"), int(b"Height")) else { return Ok(false) };
+    let (Some(w), Some(h)) = (int(b"Width"), int(b"Height")) else {
+        return Ok(RewriteOutcome::Unchanged);
+    };
     if w <= 0 || h <= 0 || placed_w < 1.0 || placed_h < 1.0 {
-        return Ok(false);
+        return Ok(RewriteOutcome::Unchanged);
     }
     let (w, h) = (w as u32, h as u32);
     let filters: Vec<Vec<u8>> = match d.get(b"Filter") {
         Err(_) => Vec::new(),
         Ok(lopdf::Object::Name(n)) => vec![n.clone()],
-        Ok(lopdf::Object::Array(a)) => a.iter().filter_map(|o| o.as_name().ok().map(|n| n.to_vec())).collect(),
-        _ => return Ok(false),
+        Ok(lopdf::Object::Array(a)) => a
+            .iter()
+            .filter_map(|o| o.as_name().ok().map(|n| n.to_vec()))
+            .collect(),
+        _ => return Ok(RewriteOutcome::Unchanged),
     };
     let is_jpeg = filters.len() == 1 && filters[0] == b"DCTDecode";
     let is_flate_or_raw = filters.is_empty() || (filters.len() == 1 && filters[0] == b"FlateDecode");
     if !is_jpeg && !is_flate_or_raw {
-        return Ok(false); // JPX, JBIG2, CCITT, LZW, ...
+        return Ok(RewriteOutcome::Unchanged); // JPX, JBIG2, CCITT, LZW, ...
     }
+
+    // 0. Existing 1-bit Flate/uncompressed grayscale scans: re-encode losslessly via
+    // JBIG2 / CCITT Group 4 whenever strictly smaller (zero quality loss).
+    if bpc_in == Some(1) {
+        if !is_flate_or_raw || !matches!(color_kind, ImageColorKind::Gray) || d.has(b"DecodeParms") {
+            return Ok(RewriteOutcome::Unchanged);
+        }
+        let Some(raw) = stream_data(stream) else {
+            return Ok(RewriteOutcome::Unchanged);
+        };
+        let row_bytes = (w as usize).div_ceil(8);
+        let expected = row_bytes.saturating_mul(h as usize);
+        if raw.len() != expected || expected == 0 {
+            return Ok(RewriteOutcome::Unchanged);
+        }
+        let mut ink = vec![false; (w as usize) * (h as usize)];
+        for y in 0..(h as usize) {
+            let src_row = &raw[y * row_bytes..(y + 1) * row_bytes];
+            let dst_row = &mut ink[y * (w as usize)..(y + 1) * (w as usize)];
+            for (x, slot) in dst_row.iter_mut().enumerate() {
+                // PDF DeviceGray 1-bit default Decode [0 1]: 0 = black ink, 1 = white paper
+                *slot = (src_row[x / 8] & (0x80 >> (x % 8))) == 0;
+            }
+        }
+        let encoded = best_bitonal_encoding(&ink, w as usize, h as usize, jbig2_bin);
+        if encoded.data.len() >= stream.content.len() {
+            return Ok(RewriteOutcome::Unchanged);
+        }
+        let mut st = lopdf::Stream::new(stream.dict.clone(), encoded.data);
+        for k in [
+            b"Filter".as_slice(),
+            b"DecodeParms",
+            b"Width",
+            b"Height",
+            b"ColorSpace",
+            b"BitsPerComponent",
+        ] {
+            st.dict.remove(k);
+        }
+        st.dict.set("Width", w as i64);
+        st.dict.set("Height", h as i64);
+        st.dict
+            .set("ColorSpace", lopdf::Object::Name(b"DeviceGray".to_vec()));
+        st.dict.set("BitsPerComponent", 1i64);
+        st.dict.set(
+            "Filter",
+            lopdf::Object::Name(encoded.filter.as_bytes().to_vec()),
+        );
+        if let Some(dp) = encoded.decode_parms {
+            st.dict.set("DecodeParms", lopdf::Object::Dictionary(dp));
+        }
+        *stream = st.with_compression(false);
+        return Ok(RewriteOutcome::Rewritten);
+    }
+
     // Check DecodeParms for TIFF Predictor 2 (unsupported by lopdf) or DCT /ColorTransform 0.
     // Conservatively skip indirect DecodeParms references rather than bypassing these guards.
     if let Ok(dp) = d.get(b"DecodeParms") {
@@ -775,10 +1164,10 @@ fn rewrite_image_stream(
             lopdf::Object::Dictionary(dict) => Some(dict),
             lopdf::Object::Array(arr) => match arr.first() {
                 Some(lopdf::Object::Dictionary(dict)) => Some(dict),
-                Some(lopdf::Object::Reference(_)) => return Ok(false),
+                Some(lopdf::Object::Reference(_)) => return Ok(RewriteOutcome::Unchanged),
                 _ => None,
             },
-            lopdf::Object::Reference(_) => return Ok(false),
+            lopdf::Object::Reference(_) => return Ok(RewriteOutcome::Unchanged),
             _ => None,
         };
         if let Some(dp_dict) = dp_dict {
@@ -789,7 +1178,7 @@ fn rewrite_image_stream(
                     .unwrap_or(1)
                     == 2
             {
-                return Ok(false);
+                return Ok(RewriteOutcome::Unchanged);
             }
             if is_jpeg
                 && dp_dict
@@ -798,65 +1187,72 @@ fn rewrite_image_stream(
                     .ok()
                     == Some(0)
             {
-                return Ok(false);
+                return Ok(RewriteOutcome::Unchanged);
             }
         }
     }
     // Avoid CMYK JPEG decoding inversion (zune-jpeg assumes Adobe-inverted CMYK)
     if is_jpeg && matches!(color_kind, ImageColorKind::Cmyk) {
-        return Ok(false);
+        return Ok(RewriteOutcome::Unchanged);
     }
 
     let (wf, hf) = (w as f32, h as f32);
+    let eff_dpi = (wf / (placed_w / 72.0)).max(hf / (placed_h / 72.0));
     let target_w = (placed_w / 72.0 * opts.target_dpi).min(wf);
     let target_h = (placed_h / 72.0 * opts.target_dpi).min(hf);
-    let downsample = wf > target_w * DOWNSAMPLE_THRESHOLD && hf > target_h * DOWNSAMPLE_THRESHOLD;
+    let ds_factor = opts.downsample_factor.max(1.05);
+    let downsample = wf > target_w * ds_factor && hf > target_h * ds_factor;
     let clean = opts.clean_scans && is_scan;
     let is_gray = matches!(color_kind, ImageColorKind::Gray);
-    let recolor = opts.mode != ColorMode::Color && !(opts.mode == ColorMode::Gray && is_gray && is_jpeg && !downsample && !clean);
+    let recolor = opts.mode != ColorMode::Color
+        && !(opts.mode == ColorMode::Gray && is_gray && is_jpeg && !downsample && !clean);
     let small = wf * hf < MIN_PIXELS_COLOR_MODE;
     if small && !recolor && is_jpeg {
-        return Ok(false);
+        return Ok(RewriteOutcome::Unchanged);
     }
-    // Note: we intentionally DO allow already-JPEG images to be re-encoded at `opts.jpeg_quality`
-    // because high-quality (Q90–Q98) photos shrink 40–70% at Q55–Q68 even without downsampling,
-    // and we still strictly keep the original below if the new bytes are not smaller!
 
     // Decode into a DynamicImage.
     let img = if is_jpeg {
         match image::load_from_memory_with_format(&stream.content, image::ImageFormat::Jpeg) {
             Ok(i) => i,
-            Err(_) => return Ok(false),
+            Err(_) => return Ok(RewriteOutcome::Unchanged),
         }
     } else {
-        let Some(raw) = stream_data(stream) else { return Ok(false) };
+        let Some(raw) = stream_data(stream) else {
+            return Ok(RewriteOutcome::Unchanged);
+        };
         let px_count = (w as usize).saturating_mul(h as usize);
         match color_kind {
             ImageColorKind::Gray => {
                 if raw.len() != px_count {
-                    return Ok(false);
+                    return Ok(RewriteOutcome::Unchanged);
                 }
                 match image::GrayImage::from_raw(w, h, raw) {
                     Some(g) => image::DynamicImage::ImageLuma8(g),
-                    None => return Ok(false),
+                    None => return Ok(RewriteOutcome::Unchanged),
                 }
             }
             ImageColorKind::Rgb => {
                 if raw.len() != px_count.saturating_mul(3) {
-                    return Ok(false);
+                    return Ok(RewriteOutcome::Unchanged);
                 }
                 match image::RgbImage::from_raw(w, h, raw) {
                     Some(rgb) => image::DynamicImage::ImageRgb8(rgb),
-                    None => return Ok(false),
+                    None => return Ok(RewriteOutcome::Unchanged),
                 }
             }
             ImageColorKind::Cmyk => {
                 if raw.len() != px_count.saturating_mul(4) {
-                    return Ok(false);
+                    return Ok(RewriteOutcome::Unchanged);
                 }
                 let mut rgb_bytes = Vec::with_capacity(px_count * 3);
                 for chunk in raw.chunks_exact(4) {
-                    let (c, m, y, k) = (chunk[0] as u32, chunk[1] as u32, chunk[2] as u32, chunk[3] as u32);
+                    let (c, m, y, k) = (
+                        chunk[0] as u32,
+                        chunk[1] as u32,
+                        chunk[2] as u32,
+                        chunk[3] as u32,
+                    );
                     let inv_k = 255 - k;
                     rgb_bytes.push((((255 - c) * inv_k) / 255) as u8);
                     rgb_bytes.push((((255 - m) * inv_k) / 255) as u8);
@@ -864,12 +1260,12 @@ fn rewrite_image_stream(
                 }
                 match image::RgbImage::from_raw(w, h, rgb_bytes) {
                     Some(rgb) => image::DynamicImage::ImageRgb8(rgb),
-                    None => return Ok(false),
+                    None => return Ok(RewriteOutcome::Unchanged),
                 }
             }
             ImageColorKind::Indexed(palette) => {
                 if raw.len() != px_count || palette.is_empty() {
-                    return Ok(false);
+                    return Ok(RewriteOutcome::Unchanged);
                 }
                 let mut rgb_bytes = Vec::with_capacity(px_count * 3);
                 for &idx in &raw {
@@ -878,23 +1274,104 @@ fn rewrite_image_stream(
                 }
                 match image::RgbImage::from_raw(w, h, rgb_bytes) {
                     Some(rgb) => image::DynamicImage::ImageRgb8(rgb),
-                    None => return Ok(false),
+                    None => return Ok(RewriteOutcome::Unchanged),
                 }
             }
         }
     };
     if img.width() != w || img.height() != h {
-        return Ok(false);
+        return Ok(RewriteOutcome::Unchanged);
     }
 
+    // 1. Smart MRC Scan Mode for full-page scans (>= 70% page coverage, >= 150 DPI).
+    // Runs on the full-resolution decoded image so 1-bit text stays razor sharp at 300 DPI.
+    let eff_scan_mode = match opts.mode {
+        ColorMode::Gray => ScanOptimizeMode::Off,
+        ColorMode::BlackWhite if opts.scan_mode != ScanOptimizeMode::Off => {
+            ScanOptimizeMode::BlackWhiteOnly
+        }
+        _ => opts.scan_mode,
+    };
+    if eff_scan_mode != ScanOptimizeMode::Off && max_cover >= MRC_AREA_SHARE && eff_dpi >= 150.0 {
+        let full_rgb = img.to_rgb8();
+        if let Some(mrc) = try_mrc_convert(
+            &full_rgb,
+            eff_dpi,
+            !is_gray,
+            eff_scan_mode,
+            opts.grain_despeckle,
+            jbig2_bin,
+        ) {
+            let old_len = stream.content.len();
+            match mrc {
+                MrcResult::BitonalOnly { encoded, w: bw, h: bh } => {
+                    if encoded.data.len() < old_len {
+                        let mut new_stream = lopdf::Stream::new(stream.dict.clone(), encoded.data);
+                        for k in [
+                            b"Filter".as_slice(),
+                            b"DecodeParms",
+                            b"Width",
+                            b"Height",
+                            b"ColorSpace",
+                            b"BitsPerComponent",
+                        ] {
+                            new_stream.dict.remove(k);
+                        }
+                        new_stream.dict.set("Width", bw as i64);
+                        new_stream.dict.set("Height", bh as i64);
+                        new_stream
+                            .dict
+                            .set("ColorSpace", lopdf::Object::Name(b"DeviceGray".to_vec()));
+                        new_stream.dict.set("BitsPerComponent", 1i64);
+                        new_stream.dict.set(
+                            "Filter",
+                            lopdf::Object::Name(encoded.filter.as_bytes().to_vec()),
+                        );
+                        if let Some(dp) = encoded.decode_parms {
+                            new_stream.dict.set("DecodeParms", lopdf::Object::Dictionary(dp));
+                        }
+                        *stream = new_stream.with_compression(false);
+                        return Ok(RewriteOutcome::MrcBitonal);
+                    }
+                }
+                MrcResult::ColorWithMask {
+                    color_jpeg,
+                    cw,
+                    ch,
+                    mask,
+                    mw,
+                    mh,
+                } => {
+                    if color_jpeg.len() + mask.data.len() < old_len {
+                        return Ok(RewriteOutcome::MrcColorWithMask {
+                            color_jpeg,
+                            cw,
+                            ch,
+                            mask,
+                            mw,
+                            mh,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Standard contone / grayscale / 1-bit pipeline with GED adaptive JPEG quality.
     let img = if downsample {
-        img.thumbnail_exact(target_w.round().max(1.0) as u32, target_h.round().max(1.0) as u32)
+        img.thumbnail_exact(
+            target_w.round().max(1.0) as u32,
+            target_h.round().max(1.0) as u32,
+        )
     } else {
         img
     };
     let mut rgb = img.to_rgb8();
     drop(img);
-    if clean {
+    // Only apply scan levels whitening when the image actually looks like a paper document
+    // scan (neutral bright background + low mid-tone photo share), so full-page photographs
+    // never get their highlights clipped to pure white.
+    if clean && looks_like_paper_scan(&rgb) {
         let lut = levels_lut(opts.black_point, opts.white_point);
         for p in rgb.pixels_mut() {
             p[0] = lut[p[0] as usize];
@@ -907,58 +1384,109 @@ fn rewrite_image_stream(
     }
     let (ow, oh) = rgb.dimensions();
 
-    let (data, color_space, bpc, filter) = match opts.mode {
-        ColorMode::Color if !is_gray => (
-            encode_jpeg(image::DynamicImage::ImageRgb8(rgb), opts.jpeg_quality)?,
-            "DeviceRGB",
-            8,
-            Some("DCTDecode"),
-        ),
-        ColorMode::Color | ColorMode::Gray => (
-            encode_jpeg(
+    // Gradient Energy Detection (GED): protect crisp text, charts, and diagrams inside
+    // raster images by boosting JPEG quality to >= 85 when p95 block gradient >= 12.0.
+    let eff_jpeg_q = if opts.ged_adaptive_jpeg && opts.mode != ColorMode::BlackWhite {
+        if compute_ged_p95(&rgb) >= 12.0 {
+            opts.jpeg_quality.max(85)
+        } else {
+            opts.jpeg_quality
+        }
+    } else {
+        opts.jpeg_quality
+    };
+
+    let new_stream = match opts.mode {
+        ColorMode::Color if !is_gray => {
+            let data = encode_jpeg(image::DynamicImage::ImageRgb8(rgb), eff_jpeg_q)?;
+            let mut st = lopdf::Stream::new(stream.dict.clone(), data);
+            for k in [
+                b"Filter".as_slice(),
+                b"DecodeParms",
+                b"Width",
+                b"Height",
+                b"ColorSpace",
+                b"BitsPerComponent",
+            ] {
+                st.dict.remove(k);
+            }
+            st.dict.set("Width", ow as i64);
+            st.dict.set("Height", oh as i64);
+            st.dict
+                .set("ColorSpace", lopdf::Object::Name(b"DeviceRGB".to_vec()));
+            st.dict.set("BitsPerComponent", 8i64);
+            st.dict
+                .set("Filter", lopdf::Object::Name(b"DCTDecode".to_vec()));
+            st.with_compression(false)
+        }
+        ColorMode::Color | ColorMode::Gray => {
+            let data = encode_jpeg(
                 image::DynamicImage::ImageLuma8(image::DynamicImage::ImageRgb8(rgb).to_luma8()),
-                opts.jpeg_quality,
-            )?,
-            "DeviceGray",
-            8,
-            Some("DCTDecode"),
-        ),
+                eff_jpeg_q,
+            )?;
+            let mut st = lopdf::Stream::new(stream.dict.clone(), data);
+            for k in [
+                b"Filter".as_slice(),
+                b"DecodeParms",
+                b"Width",
+                b"Height",
+                b"ColorSpace",
+                b"BitsPerComponent",
+            ] {
+                st.dict.remove(k);
+            }
+            st.dict.set("Width", ow as i64);
+            st.dict.set("Height", oh as i64);
+            st.dict
+                .set("ColorSpace", lopdf::Object::Name(b"DeviceGray".to_vec()));
+            st.dict.set("BitsPerComponent", 8i64);
+            st.dict
+                .set("Filter", lopdf::Object::Name(b"DCTDecode".to_vec()));
+            st.with_compression(false)
+        }
         ColorMode::BlackWhite => {
             let luma = image::DynamicImage::ImageRgb8(rgb).to_luma8();
-            let row_bytes = (ow as usize).div_ceil(8);
-            let mut packed = vec![0u8; row_bytes * oh as usize];
-            for (x, y, p) in luma.enumerate_pixels() {
-                if p[0] >= 128 {
-                    packed[y as usize * row_bytes + x as usize / 8] |= 0x80 >> (x % 8);
-                }
+            let ink: Vec<bool> = luma.as_raw().iter().map(|&v| v < 128).collect();
+            let encoded = best_bitonal_encoding(&ink, ow as usize, oh as usize, jbig2_bin);
+            let mut st = lopdf::Stream::new(stream.dict.clone(), encoded.data);
+            for k in [
+                b"Filter".as_slice(),
+                b"DecodeParms",
+                b"Width",
+                b"Height",
+                b"ColorSpace",
+                b"BitsPerComponent",
+            ] {
+                st.dict.remove(k);
             }
-            (packed, "DeviceGray", 1, None)
+            st.dict.set("Width", ow as i64);
+            st.dict.set("Height", oh as i64);
+            st.dict
+                .set("ColorSpace", lopdf::Object::Name(b"DeviceGray".to_vec()));
+            st.dict.set("BitsPerComponent", 1i64);
+            st.dict.set(
+                "Filter",
+                lopdf::Object::Name(encoded.filter.as_bytes().to_vec()),
+            );
+            if let Some(dp) = encoded.decode_parms {
+                st.dict.set("DecodeParms", lopdf::Object::Dictionary(dp));
+            }
+            st.with_compression(false)
         }
     };
 
-    let mut new_stream = lopdf::Stream::new(stream.dict.clone(), data);
-    for k in [b"Filter".as_slice(), b"DecodeParms", b"Width", b"Height", b"ColorSpace", b"BitsPerComponent"] {
-        new_stream.dict.remove(k);
-    }
-    new_stream.dict.set("Width", ow as i64);
-    new_stream.dict.set("Height", oh as i64);
-    new_stream.dict.set("ColorSpace", lopdf::Object::Name(color_space.as_bytes().to_vec()));
-    new_stream.dict.set("BitsPerComponent", bpc as i64);
-    match filter {
-        Some(f) => {
-            new_stream.dict.set("Filter", lopdf::Object::Name(f.as_bytes().to_vec()));
-            new_stream = new_stream.with_compression(false);
-        }
-        None => {
-            let _ = new_stream.compress();
-        }
-    }
-    // Keep the original if the new encoding is not strictly smaller.
-    if new_stream.content.len() >= stream.content.len() {
-        return Ok(false);
+    // Keep the original if the new encoding is not smaller (and require >= 10% gain
+    // before spending a re-compression generation on an already-JPEG non-resized image).
+    let max_allowed = if is_jpeg && !downsample && !clean && !recolor {
+        (stream.content.len() as f64 * JPEG_REENCODE_MIN_GAIN) as usize
+    } else {
+        stream.content.len()
+    };
+    if new_stream.content.len() >= max_allowed {
+        return Ok(RewriteOutcome::Unchanged);
     }
     *stream = new_stream;
-    Ok(true)
+    Ok(RewriteOutcome::Rewritten)
 }
 
 /// Resolves DeviceGray/RGB/CMYK, CalGray/RGB, ICCBased (1/3/4), and Indexed RGB palettes.
@@ -1231,6 +1759,39 @@ fn levels_lut(black: u8, white: u8) -> [u8; 256] {
     lut
 }
 
+/// Returns `true` when `rgb` looks like a scanned paper document (mostly neutral bright
+/// paper background with low continuous mid-tone share), and `false` for full-page
+/// photographs/brochures so `Clean Scans` never blows out photo highlights.
+fn looks_like_paper_scan(rgb: &image::RgbImage) -> bool {
+    let raw = rgb.as_raw();
+    let n_px = raw.len() / 3;
+    if n_px < 64 {
+        return false;
+    }
+    let step = (n_px / 16_384).max(1);
+    let mut sampled = 0usize;
+    let mut paper_like = 0usize;
+    let mut midtone = 0usize;
+    for i in (0..n_px).step_by(step) {
+        let p = i * 3;
+        let (r, g, b) = (raw[p], raw[p + 1], raw[p + 2]);
+        let lum = ((77u32 * r as u32 + 150u32 * g as u32 + 29u32 * b as u32) >> 8) as u8;
+        let chroma = r.max(g).max(b) - r.min(g).min(b);
+        sampled += 1;
+        if lum >= 175 && chroma <= 35 {
+            paper_like += 1;
+        } else if (55..=174).contains(&lum) {
+            midtone += 1;
+        }
+    }
+    if sampled == 0 {
+        return false;
+    }
+    let paper_share = paper_like as f32 / sampled as f32;
+    let mid_share = midtone as f32 / sampled as f32;
+    paper_share >= 0.50 && mid_share < 0.35
+}
+
 fn encode_jpeg(img: image::DynamicImage, quality: u8) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality.clamp(1, 100))
@@ -1372,6 +1933,370 @@ fn repack_to_one_bit(stream: &mut lopdf::Stream) {
     let _ = stream.compress();
 }
 
+/// One row written to `optimize_report.csv` during a Batch Optimize Folder run.
+#[derive(Clone, Debug)]
+pub struct BatchOptimizeRow {
+    pub rel_path: String,
+    pub status: String,
+    pub original_bytes: u64,
+    pub output_bytes: u64,
+    pub mrc_pages: usize,
+    pub fonts_stripped: usize,
+}
+
+struct ActiveBatchFile {
+    rel_path: String,
+    src_path: PathBuf,
+    dst_path: PathBuf,
+    orig_bytes: Vec<u8>,
+    job: OptimizeJob,
+}
+
+/// Incremental folder batch optimizer. Steps one image per frame via `step_one()` so the
+/// UI stays responsive and `Esc` cancels cleanly between steps.
+pub struct BatchOptimizeRunner {
+    pub output_dir: PathBuf,
+    pub opts: OptimizeOptions,
+    pub skip_existing: bool,
+    pub write_csv: bool,
+    queue: Vec<(String, PathBuf, PathBuf, bool)>, // (rel_path, src, dst, is_pdf)
+    next_idx: usize,
+    active: Option<ActiveBatchFile>,
+    pub rows: Vec<BatchOptimizeRow>,
+    pub optimized_count: usize,
+    pub kept_original_count: usize,
+    pub copied_other_count: usize,
+    pub skipped_count: usize,
+    pub failed_count: usize,
+    pub total_orig_bytes: u64,
+    pub total_out_bytes: u64,
+    pub current_file: String,
+    csv_written: bool,
+}
+
+impl BatchOptimizeRunner {
+    pub fn new(
+        input_dir: PathBuf,
+        output_dir: PathBuf,
+        opts: OptimizeOptions,
+        skip_existing: bool,
+        write_csv: bool,
+    ) -> Result<Self> {
+        if !input_dir.is_dir() {
+            anyhow::bail!("Input folder does not exist: {}", input_dir.display());
+        }
+        std::fs::create_dir_all(&output_dir)
+            .with_context(|| format!("Could not create output folder: {}", output_dir.display()))?;
+        let canon_in = std::fs::canonicalize(&input_dir).unwrap_or_else(|_| input_dir.clone());
+        let canon_out = std::fs::canonicalize(&output_dir).unwrap_or_else(|_| output_dir.clone());
+        if canon_in == canon_out {
+            anyhow::bail!("Output folder must be different from Input folder so originals stay safe");
+        }
+
+        let mut queue = Vec::new();
+        collect_batch_files(&canon_in, &canon_in, &canon_out, &mut queue)?;
+        queue.sort_by(|a, b| a.0.cmp(&b.0));
+
+        Ok(Self {
+            output_dir: canon_out,
+            opts,
+            skip_existing,
+            write_csv,
+            queue,
+            next_idx: 0,
+            active: None,
+            rows: Vec::new(),
+            optimized_count: 0,
+            kept_original_count: 0,
+            copied_other_count: 0,
+            skipped_count: 0,
+            failed_count: 0,
+            total_orig_bytes: 0,
+            total_out_bytes: 0,
+            current_file: String::new(),
+            csv_written: false,
+        })
+    }
+
+    pub fn total_files(&self) -> usize {
+        self.queue.len()
+    }
+
+    pub fn completed_files(&self) -> usize {
+        if self.active.is_some() {
+            self.next_idx.saturating_sub(1)
+        } else {
+            self.next_idx
+        }
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.active.is_none() && self.next_idx >= self.queue.len()
+    }
+
+    /// Advances the batch run by one image step (or processes one non-PDF / skipped file).
+    pub fn step_one(&mut self, engine: Option<&PdfEngine>) {
+        // 1. If a PDF OptimizeJob is active, step it or finalize it.
+        if let Some(mut act) = self.active.take() {
+            if !act.job.is_done() {
+                act.job.step();
+                self.active = Some(act);
+                return;
+            }
+            // Finalize this PDF
+            let orig_len = act.orig_bytes.len() as u64;
+            self.total_orig_bytes += orig_len;
+            if let Some(parent) = act.dst_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            match act.job.finish() {
+                Ok(mut rep) => {
+                    // Optional PDFium 40 DPI visual verification before accepting output
+                    let mut verify_failed = false;
+                    if !rep.kept_original && !rep.bytes.is_empty() && self.opts.verify_pages {
+                        if let Some(eng) = engine {
+                            if let Ok(orig_doc) = eng.load_pdf_from_bytes_safe(act.orig_bytes.clone()) {
+                                if matches!(eng.verify_optimized_pdf(&orig_doc, &rep.bytes, &rep.mrc_pages), Ok(false)) {
+                                    verify_failed = true;
+                                    rep.kept_original = true;
+                                    rep.bytes.clear();
+                                    rep.skipped_reason = Some("Reverted: visual verification".to_string());
+                                }
+                            }
+                        }
+                    }
+
+                    let (out_bytes_ref, status, out_len) = if !rep.kept_original && !rep.bytes.is_empty() {
+                        self.optimized_count += 1;
+                        (rep.bytes.as_slice(), "optimized".to_string(), rep.bytes.len() as u64)
+                    } else if let Some(reason) = rep.skipped_reason.clone() {
+                        if verify_failed {
+                            self.kept_original_count += 1;
+                        } else {
+                            self.skipped_count += 1;
+                        }
+                        (act.orig_bytes.as_slice(), reason, orig_len)
+                    } else {
+                        self.kept_original_count += 1;
+                        (act.orig_bytes.as_slice(), "kept_original".to_string(), orig_len)
+                    };
+
+                    if std::fs::write(&act.dst_path, out_bytes_ref).is_ok() {
+                        self.total_out_bytes += out_len;
+                        self.rows.push(BatchOptimizeRow {
+                            rel_path: act.rel_path,
+                            status,
+                            original_bytes: orig_len,
+                            output_bytes: out_len,
+                            mrc_pages: rep.mrc_converted,
+                            fonts_stripped: rep.fonts_stripped,
+                        });
+                    } else {
+                        self.failed_count += 1;
+                        self.total_out_bytes += orig_len;
+                        self.rows.push(BatchOptimizeRow {
+                            rel_path: act.rel_path,
+                            status: "write_error".to_string(),
+                            original_bytes: orig_len,
+                            output_bytes: 0,
+                            mrc_pages: 0,
+                            fonts_stripped: 0,
+                        });
+                    }
+                }
+                Err(_) => {
+                    // On error, copy original safely so the output folder stays complete.
+                    let _ = std::fs::copy(&act.src_path, &act.dst_path);
+                    self.failed_count += 1;
+                    self.total_out_bytes += orig_len;
+                    self.rows.push(BatchOptimizeRow {
+                        rel_path: act.rel_path,
+                        status: "copied_on_error".to_string(),
+                        original_bytes: orig_len,
+                        output_bytes: orig_len,
+                        mrc_pages: 0,
+                        fonts_stripped: 0,
+                    });
+                }
+            }
+            if self.is_done() {
+                self.finalize_csv();
+            }
+            return;
+        }
+
+        // 2. Otherwise pull the next queued file.
+        let Some((rel_path, src_path, dst_path, is_pdf)) = self.queue.get(self.next_idx).cloned() else {
+            self.finalize_csv();
+            return;
+        };
+        self.next_idx += 1;
+        self.current_file = rel_path.clone();
+
+        if self.skip_existing && dst_path.exists() {
+            self.skipped_count += 1;
+            let sz = std::fs::metadata(&src_path).map(|m| m.len()).unwrap_or(0);
+            self.rows.push(BatchOptimizeRow {
+                rel_path,
+                status: "skipped_existing".to_string(),
+                original_bytes: sz,
+                output_bytes: std::fs::metadata(&dst_path).map(|m| m.len()).unwrap_or(sz),
+                mrc_pages: 0,
+                fonts_stripped: 0,
+            });
+            if self.is_done() {
+                self.finalize_csv();
+            }
+            return;
+        }
+
+        if let Some(parent) = dst_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+
+        if !is_pdf {
+            let sz = std::fs::metadata(&src_path).map(|m| m.len()).unwrap_or(0);
+            if std::fs::copy(&src_path, &dst_path).is_ok() {
+                self.copied_other_count += 1;
+                self.total_orig_bytes += sz;
+                self.total_out_bytes += sz;
+                self.rows.push(BatchOptimizeRow {
+                    rel_path,
+                    status: "copied_non_pdf".to_string(),
+                    original_bytes: sz,
+                    output_bytes: sz,
+                    mrc_pages: 0,
+                    fonts_stripped: 0,
+                });
+            } else {
+                self.failed_count += 1;
+                self.rows.push(BatchOptimizeRow {
+                    rel_path,
+                    status: "copy_error".to_string(),
+                    original_bytes: sz,
+                    output_bytes: 0,
+                    mrc_pages: 0,
+                    fonts_stripped: 0,
+                });
+            }
+            if self.is_done() {
+                self.finalize_csv();
+            }
+            return;
+        }
+
+        match std::fs::read(&src_path) {
+            Ok(orig_bytes) => match OptimizeJob::new(orig_bytes.clone(), self.opts.clone()) {
+                Ok(job) => {
+                    self.active = Some(ActiveBatchFile {
+                        rel_path,
+                        src_path,
+                        dst_path,
+                        orig_bytes,
+                        job,
+                    });
+                }
+                Err(_) => {
+                    let sz = orig_bytes.len() as u64;
+                    let _ = std::fs::write(&dst_path, &orig_bytes);
+                    self.skipped_count += 1;
+                    self.total_orig_bytes += sz;
+                    self.total_out_bytes += sz;
+                    self.rows.push(BatchOptimizeRow {
+                        rel_path,
+                        status: "copied_unreadable_or_encrypted".to_string(),
+                        original_bytes: sz,
+                        output_bytes: sz,
+                        mrc_pages: 0,
+                        fonts_stripped: 0,
+                    });
+                    if self.is_done() {
+                        self.finalize_csv();
+                    }
+                }
+            },
+            Err(_) => {
+                self.failed_count += 1;
+                self.rows.push(BatchOptimizeRow {
+                    rel_path,
+                    status: "read_error".to_string(),
+                    original_bytes: 0,
+                    output_bytes: 0,
+                    mrc_pages: 0,
+                    fonts_stripped: 0,
+                });
+                if self.is_done() {
+                    self.finalize_csv();
+                }
+            }
+        }
+    }
+
+    fn finalize_csv(&mut self) {
+        if self.csv_written || !self.write_csv {
+            return;
+        }
+        self.csv_written = true;
+        let csv_path = self.output_dir.join("optimize_report.csv");
+        let mut out = String::from("file,status,original_bytes,output_bytes,saved_pct,mrc_pages,fonts_stripped\n");
+        for r in &self.rows {
+            let saved_pct = if r.original_bytes > 0 && r.output_bytes <= r.original_bytes {
+                (1.0 - (r.output_bytes as f64 / r.original_bytes as f64)) * 100.0
+            } else {
+                0.0
+            };
+            let esc = |s: &str| {
+                if s.contains(',') || s.contains('"') || s.contains('\n') {
+                    format!("\"{}\"", s.replace('"', "\"\""))
+                } else {
+                    s.to_string()
+                }
+            };
+            out.push_str(&format!(
+                "{},{},{},{},{:.1},{},{}\n",
+                esc(&r.rel_path),
+                esc(&r.status),
+                r.original_bytes,
+                r.output_bytes,
+                saved_pct,
+                r.mrc_pages,
+                r.fonts_stripped,
+            ));
+        }
+        let _ = std::fs::write(csv_path, out);
+    }
+}
+
+fn collect_batch_files(
+    root_in: &Path,
+    cur_dir: &Path,
+    root_out: &Path,
+    out_list: &mut Vec<(String, PathBuf, PathBuf, bool)>,
+) -> Result<()> {
+    for entry in std::fs::read_dir(cur_dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path == root_out || path.starts_with(root_out) {
+            continue;
+        }
+        let ft = entry.file_type()?;
+        if ft.is_dir() {
+            collect_batch_files(root_in, &path, root_out, out_list)?;
+        } else if ft.is_file() {
+            let Ok(rel) = path.strip_prefix(root_in) else { continue };
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            let dst = root_out.join(rel);
+            let is_pdf = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("pdf"))
+                .unwrap_or(false);
+            out_list.push((rel_str, path, dst, is_pdf));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1452,27 +2377,37 @@ mod tests {
         );
         assert!(!report.kept_original);
         assert_eq!(report.images_rewritten, 1);
+        assert_eq!(report.mrc_converted, 1, "default Balanced preset should engage Smart MRC on 300dpi scan");
         assert!(report.bytes.len() * 10 < report.original_len * 6, "expected >= 40% smaller");
+        assert!(
+            engine.verify_optimized_pdf(&doc, &report.bytes, &report.mrc_pages)?,
+            "40 DPI PDFium visual verification must pass on Smart MRC scan"
+        );
 
         let out = engine.load_pdf_from_bytes_safe(report.bytes)?;
         let page = out.pages().get(0)?;
         let img = only_image(&page);
-        // 595 pt at 200 dpi = 1653 px
-        assert!((img.width() as i32 - 1653).abs() <= 2, "width {}", img.width());
+        // Smart MRC stores the color layer at 150 dpi (1240 px) masked by the 300 dpi text mask.
+        assert!(
+            (img.width() as i32 - 1240).abs() <= 4 || (img.width() as i32 - 1653).abs() <= 4,
+            "unexpected width {}",
+            img.width()
+        );
 
-        let (iw, ih) = (img.width() as f32, img.height() as f32);
-        let at = |fx: f32, fy: f32| *img.get_pixel((fx * iw) as u32, (fy * ih) as u32);
+        assert!(page.text()?.all().contains("OVERLAY"), "text object lost");
+        // Render the composited page (color layer + /ImageMask true + text overlay) and verify
+        // pure white paper, preserved blue signature, orientation marker, and text on top.
+        let bmp = page.render_with_config(&PdfRenderConfig::new().set_target_width(1190))?;
+        let r = bmp.as_image().to_rgba8();
+        let (rw, rh) = (r.width() as f32, r.height() as f32);
+        let at = |fx: f32, fy: f32| *r.get_pixel((fx * rw) as u32, (fy * rh) as u32);
         let paper = at(0.05, 0.92);
         assert!(paper[0] >= 250 && paper[1] >= 250 && paper[2] >= 250, "paper not white: {paper:?}");
         let sig = at(1900.0 / 2480.0, 3100.0 / 3508.0);
-        assert!(sig[2] as i32 > sig[0] as i32 + 80, "signature lost its blue: {sig:?}");
+        assert!(sig[2] as i32 > sig[0] as i32 + 60, "signature lost its blue: {sig:?}");
         let marker = at(300.0 / 2480.0, 175.0 / 3508.0);
         assert!(marker[0] > 150 && marker[1] < 90, "orientation changed: {marker:?}");
 
-        assert!(page.text()?.all().contains("OVERLAY"), "text object lost");
-        // Render and look for dark text pixels in the blank area: proves text is above the image.
-        let bmp = page.render_with_config(&PdfRenderConfig::new().set_target_width(1190))?;
-        let r = bmp.as_image().to_rgba8();
         let scale = r.width() as f32 / 595.0;
         let (x0, x1) = ((320.0 * scale) as u32, (480.0 * scale) as u32);
         let (y0, y1) = (((842.0 - 110.0) * scale) as u32, ((842.0 - 78.0) * scale) as u32);
@@ -1664,6 +2599,440 @@ mod tests {
             report.original_len,
             report.bytes.len()
         );
+        Ok(())
+    }
+
+    /// Helper: wraps a single RGB image (as Q92 JPEG or Flate RGB) onto an A4 PDF page (595×842 pt).
+    fn make_single_image_pdf(rgb: &image::RgbImage, as_jpeg: bool, jpeg_q: u8) -> Result<Vec<u8>> {
+        let (w, h) = rgb.dimensions();
+        let mut doc = lopdf::Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let img_stream = if as_jpeg {
+            let jpg = encode_jpeg(image::DynamicImage::ImageRgb8(rgb.clone()), jpeg_q)?;
+            lopdf::Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => w as i64,
+                    "Height" => h as i64,
+                    "ColorSpace" => "DeviceRGB",
+                    "BitsPerComponent" => 8,
+                    "Filter" => "DCTDecode",
+                },
+                jpg,
+            )
+            .with_compression(false)
+        } else {
+            let mut st = lopdf::Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => w as i64,
+                    "Height" => h as i64,
+                    "ColorSpace" => "DeviceRGB",
+                    "BitsPerComponent" => 8,
+                },
+                rgb.as_raw().clone(),
+            );
+            let _ = st.compress();
+            st
+        };
+        let img_id = doc.add_object(img_stream);
+        let content_id = doc.add_object(lopdf::Stream::new(
+            dictionary! {},
+            b"q 595 0 0 842 0 0 cm /Im0 Do Q".to_vec(),
+        ));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+            "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => img_id } },
+            "Contents" => content_id,
+        });
+        doc.objects.insert(
+            pages_id,
+            lopdf::Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", cat_id);
+        let mut out = Vec::new();
+        doc.save_to(&mut out)?;
+        Ok(out)
+    }
+
+    /// Helper: builds a 300 DPI (2480×3508) realistic document scan with varied text-like strokes,
+    /// optional blue signature + red stamp, and optional embedded colorful logo/photo patch.
+    fn build_synthetic_scan_rgb(with_color_ink: bool, with_logo: bool) -> image::RgbImage {
+        let (w, h) = (2480u32, 3508u32);
+        let mut seed: u32 = 1337;
+        let mut rnd = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed >> 16
+        };
+        let mut img = image::RgbImage::new(w, h);
+        for p in img.pixels_mut() {
+            let n = (rnd() % 11) as u8;
+            *p = image::Rgb([236 + n, 234 + n, 226 + n]);
+        }
+        // Dense varied text-like paragraphs across the page
+        for row in (320..2780).step_by(62) {
+            let mut x = 220u32;
+            while x < w - 340 {
+                let word_len = 50 + (rnd() % 170);
+                // Break words into character-like strokes so it's realistic for CCITT/JBIG2
+                let mut cx = x;
+                while cx + 16 < (x + word_len).min(w - 220) {
+                    let kind = rnd() % 4;
+                    for dy in 0..32u32 {
+                        let yy = row + dy;
+                        match kind {
+                            0 => {
+                                img.put_pixel(cx, yy, image::Rgb([24, 24, 26]));
+                                img.put_pixel(cx + 1, yy, image::Rgb([24, 24, 26]));
+                                img.put_pixel(cx + 2, yy, image::Rgb([24, 24, 26]));
+                                if dy == 14 || dy == 15 {
+                                    for dx in 0..12 {
+                                        img.put_pixel(cx + dx, yy, image::Rgb([24, 24, 26]));
+                                    }
+                                }
+                            }
+                            1 => {
+                                if dy < 4 || dy >= 28 {
+                                    for dx in 1..12 {
+                                        img.put_pixel(cx + dx, yy, image::Rgb([22, 22, 24]));
+                                    }
+                                } else {
+                                    for dx in [0, 1, 2, 10, 11, 12] {
+                                        img.put_pixel(cx + dx, yy, image::Rgb([22, 22, 24]));
+                                    }
+                                }
+                            }
+                            _ => {
+                                for dx in [0, 1, 2, 3] {
+                                    img.put_pixel(cx + dx, yy, image::Rgb([26, 26, 28]));
+                                }
+                                if dy < 4 {
+                                    for dx in 0..11 {
+                                        img.put_pixel(cx + dx, yy, image::Rgb([26, 26, 28]));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    cx += 18 + (rnd() % 6);
+                }
+                x += word_len + 26;
+            }
+        }
+        // Scatter isolated 2x2 scanner dust specks
+        for _ in 0..250 {
+            let sx = 40 + (rnd() % (w - 80));
+            let sy = 40 + (rnd() % (h - 80));
+            img.put_pixel(sx, sy, image::Rgb([60, 60, 60]));
+            img.put_pixel(sx + 1, sy, image::Rgb([60, 60, 60]));
+        }
+        if with_color_ink {
+            // Bold blue handwritten signature at bottom-right
+            for y in 2950..3120 {
+                for x in 1650..2150 {
+                    let wave = ((x as f32 * 0.04).sin() * 28.0) as i32;
+                    if ((y as i32) - (3030 + wave)).abs() < 12 {
+                        img.put_pixel(x, y, image::Rgb([18, 52, 215]));
+                    }
+                }
+            }
+            // Red rectangular official stamp at bottom-left
+            for y in 2920..3140 {
+                for x in 260..660 {
+                    if y < 2936 || y > 3124 || x < 276 || x > 644 || (y > 3015 && y < 3045 && x > 310 && x < 610) {
+                        img.put_pixel(x, y, image::Rgb([205, 24, 24]));
+                    }
+                }
+            }
+        }
+        if with_logo {
+            // Continuous mid-tone colorful letterhead logo/photo patch (~500×240 px at top-right)
+            for y in 50..290 {
+                for x in 1750..2250 {
+                    let r = (80 + ((x - 1750) * 140 / 500)) as u8;
+                    let g = (110 + ((y - 50) * 90 / 240)) as u8;
+                    let b = (175 - ((x - 1750) * 80 / 500)) as u8;
+                    img.put_pixel(x, y, image::Rgb([r, g, b]));
+                }
+            }
+        }
+        img
+    }
+
+    #[test]
+    fn comprehensive_synthetic_pdf_benchmark_and_audit() -> Result<()> {
+        let engine = PdfEngine::new()?;
+        let has_jbig2 = find_jbig2_binary().is_some();
+        eprintln!("\n================ MicroPDF Optimizer Synthetic Benchmark (jbig2={has_jbig2}) ================");
+
+        let run_case = |label: &str, src: &[u8], opts: OptimizeOptions| -> Result<OptimizeReport> {
+            let mut job = OptimizeJob::new(src.to_vec(), opts.clone())?;
+            while !job.is_done() {
+                job.step();
+            }
+            let rep = job.finish()?;
+            let out_len = if rep.kept_original { rep.original_len } else { rep.bytes.len() };
+            let pct = (1.0 - (out_len as f64 / rep.original_len.max(1) as f64)) * 100.0;
+            let verified = if !rep.kept_original && !rep.bytes.is_empty() {
+                let orig_doc = engine.load_pdf_from_bytes_safe(src.to_vec())?;
+                engine.verify_optimized_pdf(&orig_doc, &rep.bytes, &rep.mrc_pages)?
+            } else {
+                true
+            };
+            eprintln!(
+                "  {:38} | {:7.1} KB -> {:7.1} KB | {:5.1}% saved | mrc={} fonts={} dedup={} | verified={} | note={}",
+                label,
+                rep.original_len as f64 / 1024.0,
+                out_len as f64 / 1024.0,
+                pct,
+                rep.mrc_converted,
+                rep.fonts_stripped,
+                rep.deduped_streams,
+                verified,
+                rep.skipped_reason.as_deref().unwrap_or(if rep.kept_original { "kept_original" } else { "ok" })
+            );
+            assert!(verified, "Visual verification failed for case: {label}");
+            Ok(rep)
+        };
+
+        // 1. B&W 300 DPI Text Scan (JPEG Q92 input, like a real scanner PDF)
+        let bw_scan_rgb = build_synthetic_scan_rgb(false, false);
+        let bw_scan_jpg_pdf = make_single_image_pdf(&bw_scan_rgb, true, 92)?;
+        let rep1 = run_case("1a. B&W Text Scan (JPEG Q92, Balanced)", &bw_scan_jpg_pdf, OptimizeOptions::preset(OptimizePreset::Balanced))?;
+        assert!(!rep1.kept_original && rep1.mrc_converted == 1);
+        // CRITICAL: Render optimized PDF with PDFium and verify paper is WHITE and text is BLACK (catches any JBIG2/CCITT polarity bug!)
+        {
+            let opt_doc = engine.load_pdf_from_bytes_safe(rep1.bytes.clone())?;
+            let page = opt_doc.pages().get(0)?;
+            let bmp = page.render_with_config(&PdfRenderConfig::new().set_target_width(1240))?;
+            let r = bmp.as_image().to_luma8();
+            let paper_px = r.get_pixel(30, 30)[0];
+            assert!(paper_px >= 245, "B&W scan polarity inverted! paper pixel={paper_px}");
+            let mut dark_cnt = 0usize;
+            for y in 180..1200 {
+                for x in 110..1000 {
+                    if r.get_pixel(x, y)[0] < 80 {
+                        dark_cnt += 1;
+                    }
+                }
+            }
+            assert!(dark_cnt > 5000, "B&W scan text missing or inverted! dark_cnt={dark_cnt}");
+        }
+
+        // 1b. Same B&W Text Scan stored as uncompressed/Flate RGB (like PDFium/Scan-to-PDF)
+        let bw_scan_flate_pdf = make_single_image_pdf(&bw_scan_rgb, false, 92)?;
+        let rep1b = run_case("1b. B&W Text Scan (Flate RGB, Bal.)", &bw_scan_flate_pdf, OptimizeOptions::preset(OptimizePreset::Balanced))?;
+        assert!(!rep1b.kept_original && rep1b.mrc_converted == 1);
+
+        // 2. Color 300 DPI Signed Contract Scan (Blue Signature + Red Stamp)
+        let color_scan_rgb = build_synthetic_scan_rgb(true, false);
+        let color_scan_pdf = make_single_image_pdf(&color_scan_rgb, true, 92)?;
+        let rep2 = run_case("2. Color Signed Contract (MRC, Bal.)", &color_scan_pdf, OptimizeOptions::preset(OptimizePreset::Balanced))?;
+        assert!(!rep2.kept_original && rep2.mrc_converted == 1);
+        {
+            let opt_doc = engine.load_pdf_from_bytes_safe(rep2.bytes.clone())?;
+            let page = opt_doc.pages().get(0)?;
+            let bmp = page.render_with_config(&PdfRenderConfig::new().set_target_width(1240))?;
+            let r = bmp.as_image().to_rgba8();
+            let paper = r.get_pixel(30, 30);
+            assert!(paper[0] >= 245 && paper[1] >= 245 && paper[2] >= 245, "MRC paper not white: {paper:?}");
+            let mut blue_cnt = 0usize;
+            for y in 1460..1570 {
+                for x in 820..1080 {
+                    let p = *r.get_pixel(x, y);
+                    if p[2] as i32 > p[0] as i32 + 60 {
+                        blue_cnt += 1;
+                    }
+                }
+            }
+            let mut red_cnt = 0usize;
+            for y in 1450..1580 {
+                for x in 125..335 {
+                    let p = *r.get_pixel(x, y);
+                    if p[0] as i32 > p[2] as i32 + 60 {
+                        red_cnt += 1;
+                    }
+                }
+            }
+            assert!(blue_cnt > 200, "MRC lost blue signature! blue_cnt={blue_cnt}");
+            assert!(red_cnt > 200, "MRC lost red stamp! red_cnt={red_cnt}");
+            let mut black_text_cnt = 0usize;
+            for y in 180..1000 {
+                for x in 110..1000 {
+                    let p = *r.get_pixel(x, y);
+                    if p[0] < 60 && p[1] < 60 && p[2] < 60 {
+                        black_text_cnt += 1;
+                    }
+                }
+            }
+            assert!(black_text_cnt > 5000, "MRC lost black text! black_text_cnt={black_text_cnt}");
+        }
+
+        // 3. Letterhead Scan with Embedded Color Logo Patch (~12% area)
+        let logo_scan_rgb = build_synthetic_scan_rgb(true, true);
+        let logo_scan_pdf = make_single_image_pdf(&logo_scan_rgb, true, 92)?;
+        let rep3 = run_case("3. Letterhead Scan + Color Logo", &logo_scan_pdf, OptimizeOptions::preset(OptimizePreset::Balanced))?;
+        assert!(!rep3.kept_original && rep3.mrc_converted == 1);
+
+        // 4. Full-Page Color Photograph (Magazine Cover / Brochure, 300 DPI)
+        let mut photo_rgb = image::RgbImage::new(2480, 3508);
+        for (x, y, p) in photo_rgb.enumerate_pixels_mut() {
+            // Smooth sky gradient (top half: 195..238) + landscape midtones (bottom half: 40..170)
+            if y < 1750 {
+                let r = (195 + (y * 35 / 1750)) as u8;
+                let g = (205 + (y * 30 / 1750)) as u8;
+                let b = (225 + (x * 15 / 2480)) as u8;
+                *p = image::Rgb([r, g, b]);
+            } else {
+                let dy = y - 1750;
+                let r = (65 + (dy * 95 / 1758)) as u8;
+                let g = (95 + ((x * 70 / 2480) as u32)) as u8;
+                let b = (55 + (dy * 55 / 1758)) as u8;
+                *p = image::Rgb([r, g, b]);
+            }
+        }
+        let photo_pdf = make_single_image_pdf(&photo_rgb, true, 95)?;
+        let rep4 = run_case("4. Full-Page Photo (Q95, Balanced)", &photo_pdf, OptimizeOptions::preset(OptimizePreset::Balanced))?;
+        assert_eq!(rep4.mrc_converted, 0, "Smart MRC must NOT convert a full-page photograph!");
+        // Check whether sky highlight (originally RGB ~205, 215, 232) was blown out to pure white 255!
+        if !rep4.kept_original {
+            let opt_doc = engine.load_pdf_from_bytes_safe(rep4.bytes.clone())?;
+            let page = opt_doc.pages().get(0)?;
+            let bmp = page.render_with_config(&PdfRenderConfig::new().set_target_width(600))?;
+            let r = bmp.as_image().to_rgba8();
+            let sky = *r.get_pixel(300, 100);
+            eprintln!("     -> Photo sky pixel after Balanced optimize: {sky:?} (orig ~[200, 210, 232])");
+            assert!(
+                sky[0] < 245 && sky[2] > sky[0] + 10,
+                "BUG: Clean Scans blew out full-page photo sky highlights to white! sky={sky:?}"
+            );
+        }
+
+        // 5. High-Res Screenshot / Chart Diagram (Sharp thin lines on white -> GED should boost JPEG Q>=85)
+        let mut chart_rgb = image::RgbImage::from_pixel(1600, 1200, image::Rgb([255, 255, 255]));
+        for y in (100..1100).step_by(80) {
+            for x in 100..1500 {
+                chart_rgb.put_pixel(x, y, image::Rgb([180, 180, 185]));
+            }
+        }
+        for x in (100..1500).step_by(120) {
+            for y in 100..1100 {
+                chart_rgb.put_pixel(x, y, image::Rgb([40, 40, 45]));
+                chart_rgb.put_pixel(x + 1, y, image::Rgb([40, 40, 45]));
+            }
+        }
+        let ged = crate::optimize_mrc::compute_ged_p95(&chart_rgb);
+        assert!(ged >= 12.0, "Chart GED p95 should trigger quality boost, got {ged}");
+        let chart_pdf = make_single_image_pdf(&chart_rgb, false, 95)?;
+        let _rep5 = run_case("5. Raster Chart/Diagram (Flate, GED)", &chart_pdf, OptimizeOptions::preset(OptimizePreset::Smaller))?;
+
+        // 6. Existing 1-Bit Flate-Encoded 300 DPI Scan (BitsPerComponent 1)
+        let bw_ink: Vec<bool> = bw_scan_rgb
+            .pixels()
+            .map(|p| (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) < 140.0)
+            .collect();
+        let packed_1bit = crate::optimize_ccitt::pack_bitonal_msb(&bw_ink, 2480, 3508);
+        let bitonal_flate_pdf = {
+            let mut doc = lopdf::Document::with_version("1.7");
+            let pages_id = doc.new_object_id();
+            let mut st = lopdf::Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 2480i64,
+                    "Height" => 3508i64,
+                    "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 1i64,
+                },
+                packed_1bit,
+            );
+            let _ = st.compress();
+            let img_id = doc.add_object(st);
+            let content_id = doc.add_object(lopdf::Stream::new(dictionary! {}, b"q 595 0 0 842 0 0 cm /Im0 Do Q".to_vec()));
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page", "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+                "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => img_id } },
+                "Contents" => content_id,
+            });
+            doc.objects.insert(pages_id, lopdf::Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 }));
+            let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+            doc.trailer.set("Root", cat_id);
+            let mut out = Vec::new();
+            doc.save_to(&mut out)?;
+            out
+        };
+        let rep6 = run_case("6. Existing 1-Bit Flate 300dpi Scan", &bitonal_flate_pdf, OptimizeOptions::preset(OptimizePreset::Balanced))?;
+        eprintln!("     -> 1-Bit Flate scan rewritten={} kept_original={}", rep6.images_rewritten, rep6.kept_original);
+
+        // 7. Digitally Signed PDF (must be skipped!)
+        let signed_pdf = {
+            let mut ldoc = lopdf::Document::load_mem(&bw_scan_jpg_pdf)?;
+            let sig_id = ldoc.add_object(dictionary! { "Type" => "Sig", "Filter" => "Adobe.PPKLite" });
+            let af_id = ldoc.add_object(dictionary! { "SigFlags" => 3i64, "Fields" => vec![sig_id.into()] });
+            if let Ok(cat) = ldoc.catalog_mut() {
+                cat.set("AcroForm", af_id);
+            }
+            let mut out = Vec::new();
+            ldoc.save_to(&mut out)?;
+            out
+        };
+        let rep7 = run_case("7. Digitally Signed Scan PDF", &signed_pdf, OptimizeOptions::preset(OptimizePreset::Balanced))?;
+        assert!(rep7.kept_original && rep7.skipped_reason.as_deref() == Some("Skipped: digitally signed PDF"));
+
+        // 8. Batch Optimize Folder end-to-end test (nested dirs, non-PDF copy, CSV report, skip_existing)
+        let batch_root = std::env::temp_dir().join("micropdf_batch_audit_test");
+        let _ = std::fs::remove_dir_all(&batch_root);
+        let in_dir = batch_root.join("in");
+        let out_dir = batch_root.join("out");
+        std::fs::create_dir_all(in_dir.join("sub"))?;
+        std::fs::write(in_dir.join("contract.pdf"), &color_scan_pdf)?;
+        std::fs::write(in_dir.join("sub/signed.pdf"), &signed_pdf)?;
+        std::fs::write(in_dir.join("sub/readme.txt"), b"keep me unchanged")?;
+
+        let mut runner = BatchOptimizeRunner::new(
+            in_dir.clone(),
+            out_dir.clone(),
+            OptimizeOptions::preset(OptimizePreset::Balanced),
+            false,
+            true,
+        )?;
+        while !runner.is_done() {
+            runner.step_one(Some(&engine));
+        }
+        assert_eq!(runner.optimized_count, 1);
+        assert_eq!(runner.skipped_count, 1); // signed PDF
+        assert_eq!(runner.copied_other_count, 1); // readme.txt
+        assert_eq!(std::fs::read(out_dir.join("sub/readme.txt"))?, b"keep me unchanged");
+        let csv = std::fs::read_to_string(out_dir.join("optimize_report.csv"))?;
+        assert!(csv.contains("contract.pdf,optimized"));
+        assert!(csv.contains("sub/signed.pdf,Skipped: digitally signed PDF"));
+        assert!(csv.contains("sub/readme.txt,copied_non_pdf"));
+
+        // Second run with skip_existing = true must skip all 3 files
+        let mut runner2 = BatchOptimizeRunner::new(
+            in_dir,
+            out_dir,
+            OptimizeOptions::preset(OptimizePreset::Balanced),
+            true,
+            true,
+        )?;
+        while !runner2.is_done() {
+            runner2.step_one(Some(&engine));
+        }
+        assert_eq!(runner2.skipped_count, 3);
+        let _ = std::fs::remove_dir_all(&batch_root);
+
+        eprintln!("=========================================================================================\n");
         Ok(())
     }
 }

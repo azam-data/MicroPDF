@@ -1232,6 +1232,9 @@ mod tests {
                 preset: crate::optimize::OptimizePreset::Balanced,
                 mode: crate::optimize::ColorMode::Color,
                 clean_scans: true,
+                scan_mode: crate::optimize::ScanOptimizeMode::AutoMrc,
+                grain_despeckle: 2,
+                strip_font_hinting: true,
                 previewing: false,
             }
         );

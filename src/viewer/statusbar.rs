@@ -117,6 +117,9 @@ impl<'a> PdfViewerApp<'a> {
                 preset,
                 mode,
                 clean_scans,
+                scan_mode,
+                grain_despeckle,
+                strip_font_hinting,
                 previewing,
             } => {
                 let preset_lbl = match preset {
@@ -131,6 +134,18 @@ impl<'a> PdfViewerApp<'a> {
                         "B/W (signatures will look jagged)"
                     }
                 };
+                let scan_lbl = match scan_mode {
+                    crate::optimize::ScanOptimizeMode::AutoMrc => "MRC",
+                    crate::optimize::ScanOptimizeMode::BlackWhiteOnly => "B&W",
+                    crate::optimize::ScanOptimizeMode::Off => "Off",
+                };
+                let grain_lbl = match grain_despeckle {
+                    0 => "Off",
+                    1 => "Light",
+                    2 => "Med",
+                    _ => "Strong",
+                };
+                let font_lbl = if *strip_font_hinting { "Strip" } else { "Keep" };
                 let clean_lbl = if *clean_scans { "ON" } else { "OFF" };
                 let prev_lbl = if *previewing {
                     "[P]Preview:ON"
@@ -138,7 +153,7 @@ impl<'a> PdfViewerApp<'a> {
                     "[P]Preview"
                 };
                 Some(format!(
-                    "OPTIMIZE: [1/2/3]{preset_lbl} [C/G/B]{mode_lbl} [S]Clean:{clean_lbl} {prev_lbl} | Enter=Run Esc=Cancel"
+                    "OPTIMIZE: [1/2/3]{preset_lbl} [C/G/B]{mode_lbl} [M]Scan:{scan_lbl} [D]Grain:{grain_lbl} [F]Fonts:{font_lbl} [S]Clean:{clean_lbl} {prev_lbl} | Enter=Run Esc=Cancel"
                 ))
             }
             InputMode::PrintPrompt {

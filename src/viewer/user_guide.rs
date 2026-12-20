@@ -566,21 +566,38 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
                 number: 2,
                 text: "Click 'Strip Personal Metadata & XMP' to erase hidden personal details in one click without changing a single word on your pages, then press S to save.",
             },
-            GuideBlock::Heading("Shrinking Huge PDFs for Email or Upload (Optimize)"),
+            GuideBlock::Heading("Shrinking Huge PDFs Without Hurting Text Quality (Optimize)"),
             GuideBlock::Step {
                 number: 1,
-                text: "Click Tools -> Optimize... (or press Ctrl+Shift+O) to open the Optimizer card.",
+                text: "Click Tools -> Optimize... (or press Ctrl+Shift+O) to open the High-Fidelity Optimizer card.",
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Pick a preset: Smaller (150 DPI, best for email), Balanced (200 DPI, everyday sharp), or Print (300 DPI). Choose Color, Gray, or crisp Black & White, and click Preview to check quality before running.",
+                text: "Pick a Quality Preset (Smaller 150dpi, Balanced 200dpi, or Print 300dpi) and Color Mode (Color, Grayscale, or 1-Bit B/W). MicroPDF automatically detects sharp text and diagrams inside images and protects them with higher JPEG quality.",
             },
             GuideBlock::Step {
                 number: 3,
-                text: "Click Optimize! MicroPDF writes a brand-new '<filename>_optimized.pdf' right beside your original (your original file is NEVER overwritten), and tells you the exact MB saved.",
+                text: "For scanned pages, keep Scan Mode on 'Smart MRC' (M) — it stores scanned text as a razor-sharp 300 DPI mask while keeping blue signatures, red stamps, and logos in color! Adjust Grain (D) to clean scanner dust, keep 'Strip Fonts' (F) on to shrink embedded TrueType fonts safely, and click Preview Page (P) to check the result.",
+            },
+            GuideBlock::Step {
+                number: 4,
+                text: "Click Optimize (Enter)! MicroPDF automatically skips digitally signed PDFs, checks page quality before saving, and writes '<filename>_optimized.pdf' beside your original (your original is NEVER overwritten).",
+            },
+            GuideBlock::Heading("Optimizing an Entire Folder of PDFs at Once (Batch Optimize)"),
+            GuideBlock::Step {
+                number: 1,
+                text: "Click Tools -> Batch Optimize Folder... (works even from the Welcome screen without opening a PDF first).",
+            },
+            GuideBlock::Step {
+                number: 2,
+                text: "Click Browse... to choose your Input Folder and Output Folder (your original folder is never modified). Pick your preset, Scan Mode, Grain, and whether to skip already-optimized files or save an 'optimize_report.csv' summary.",
+            },
+            GuideBlock::Step {
+                number: 3,
+                text: "Click Start Batch. MicroPDF mirrors your folder tree, optimizes every PDF while copying non-PDF files unchanged, and lets you press Esc anytime to cancel cleanly.",
             },
             GuideBlock::Tip(
-                "Need to lock edits or remove copy/print restrictions from a PDF you own? Click Tools -> Flatten & Unlock PDF (U). Press Esc anytime to cancel a running optimization job.",
+                "Need to lock edits or remove copy/print restrictions from a PDF you own? Click Tools -> Flatten & Unlock PDF (U). Press Esc anytime to cancel a running single-file or batch optimization job.",
             ),
         ],
     },

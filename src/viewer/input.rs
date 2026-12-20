@@ -3312,7 +3312,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
-    /// Opens the interactive Optimize menu in the bottom command bar (`Tools -> Optimize...`).
+    /// Opens the interactive Optimize dialog (`Tools -> Optimize...`).
     pub(super) fn open_optimize_prompt(&mut self) {
         if self.doc.is_none() {
             return;
@@ -3321,10 +3321,137 @@ impl<'a> PdfViewerApp<'a> {
             preset: crate::optimize::OptimizePreset::Balanced,
             mode: crate::optimize::ColorMode::Color,
             clean_scans: true,
+            scan_mode: crate::optimize::ScanOptimizeMode::AutoMrc,
+            grain_despeckle: 2,
+            strip_font_hinting: true,
             previewing: false,
         };
         self.status_notice = None;
         self.update_title_bar();
+        self.request_redraw();
+    }
+
+    /// Opens the `Tools -> Batch Optimize Folder...` modal (works even with no PDF open).
+    pub(super) fn open_batch_optimize_modal(&mut self) {
+        self.open_menu = None;
+        if self.batch_optimize.is_none() {
+            let default_in = self
+                .file_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+                .map(|p| p.to_path_buf());
+            let default_out = default_in.as_ref().map(|d| {
+                let name = d.file_name().and_then(|s| s.to_str()).unwrap_or("pdfs");
+                d.parent().unwrap_or(d).join(format!("{name}_optimized"))
+            });
+            self.batch_optimize = Some(BatchOptimizeModal {
+                input_dir: default_in,
+                output_dir: default_out,
+                preset: crate::optimize::OptimizePreset::Balanced,
+                scan_mode: crate::optimize::ScanOptimizeMode::AutoMrc,
+                grain_despeckle: 2,
+                strip_font_hinting: true,
+                skip_existing: true,
+                write_csv: true,
+                runner: None,
+                last_summary: None,
+            });
+        }
+        self.request_redraw();
+    }
+
+    pub(super) fn start_batch_optimize_run(&mut self) {
+        let Some(ref mut bm) = self.batch_optimize else {
+            return;
+        };
+        if bm.runner.is_some() {
+            return;
+        }
+        let (Some(in_dir), Some(out_dir)) = (bm.input_dir.clone(), bm.output_dir.clone()) else {
+            bm.last_summary = Some("Please select both Input and Output folders first.".to_string());
+            self.request_redraw();
+            return;
+        };
+        let mut opts = crate::optimize::OptimizeOptions::preset(bm.preset);
+        opts.scan_mode = bm.scan_mode;
+        opts.grain_despeckle = bm.grain_despeckle;
+        opts.strip_font_hinting = bm.strip_font_hinting;
+        match crate::optimize::BatchOptimizeRunner::new(
+            in_dir,
+            out_dir,
+            opts,
+            bm.skip_existing,
+            bm.write_csv,
+        ) {
+            Ok(runner) => {
+                let total = runner.total_files();
+                if total == 0 {
+                    bm.last_summary = Some("No files found in input folder.".to_string());
+                } else {
+                    bm.last_summary = None;
+                    bm.runner = Some(runner);
+                    self.status_notice = Some(format!(
+                        "Batch optimizing {total} file(s)... (Esc to cancel)"
+                    ));
+                }
+            }
+            Err(e) => {
+                bm.last_summary = Some(format!("Batch error: {e}"));
+            }
+        }
+        self.update_title_bar();
+        self.request_redraw();
+    }
+
+    pub(super) fn step_batch_optimize(&mut self) -> bool {
+        let Some(ref mut bm) = self.batch_optimize else {
+            return false;
+        };
+        let Some(ref mut runner) = bm.runner else {
+            return false;
+        };
+        runner.step_one(Some(self.engine));
+        if runner.is_done() {
+            let saved_pct = if runner.total_orig_bytes > 0 && runner.total_out_bytes <= runner.total_orig_bytes {
+                (1.0 - (runner.total_out_bytes as f64 / runner.total_orig_bytes as f64)) * 100.0
+            } else {
+                0.0
+            };
+            let mb = |b: u64| (b as f64) / (1024.0 * 1024.0);
+            let summary = format!(
+                "Done: {} opt, {} kept, {} copied, {} skipped ({:.1} -> {:.1} MB, {:.0}% saved)",
+                runner.optimized_count,
+                runner.kept_original_count,
+                runner.copied_other_count,
+                runner.skipped_count,
+                mb(runner.total_orig_bytes),
+                mb(runner.total_out_bytes),
+                saved_pct,
+            );
+            bm.last_summary = Some(summary.clone());
+            bm.runner = None;
+            self.status_notice = Some(format!("Batch Optimize — {summary}"));
+            self.update_title_bar();
+            self.request_redraw();
+            false
+        } else {
+            self.request_redraw();
+            true
+        }
+    }
+
+    pub(super) fn cancel_or_close_batch_optimize(&mut self) {
+        if let Some(ref mut bm) = self.batch_optimize {
+            if bm.runner.is_some() {
+                bm.runner = None;
+                bm.last_summary = Some("Batch optimization cancelled.".to_string());
+                self.status_notice = Some("Batch optimization cancelled".to_string());
+                self.update_title_bar();
+                self.request_redraw();
+                return;
+            }
+        }
+        self.batch_optimize = None;
         self.request_redraw();
     }
 
@@ -3368,6 +3495,7 @@ impl<'a> PdfViewerApp<'a> {
             }
         };
 
+        let verify_pages = opts.verify_pages;
         let job = match crate::optimize::OptimizeJob::new(raw_bytes, opts) {
             Ok(j) => j,
             Err(e) => {
@@ -3389,6 +3517,7 @@ impl<'a> PdfViewerApp<'a> {
             roman_end: self.outline.roman_end,
             bookmarks: self.outline.bookmarks.clone(),
             redacted: self.history.redacted,
+            verify_pages,
         });
 
         if is_done {
@@ -3455,8 +3584,14 @@ impl<'a> PdfViewerApp<'a> {
             }
         };
         let orig_len = active.disk_size.max(report.original_len);
+        if let Some(ref reason) = report.skipped_reason {
+            self.status_notice = Some(format!("Optimize: {reason}; nothing written"));
+            self.update_title_bar();
+            self.request_redraw();
+            return;
+        }
         if report.kept_original {
-            self.status_notice = Some(if report.images_seen == 0 && report.deduped_streams == 0 {
+            self.status_notice = Some(if report.images_seen == 0 && report.deduped_streams == 0 && report.fonts_stripped == 0 {
                 "Optimize: PDF is already compact (text/vector only — no images to compress); nothing written".to_string()
             } else {
                 format!(
@@ -3467,6 +3602,24 @@ impl<'a> PdfViewerApp<'a> {
             self.update_title_bar();
             self.request_redraw();
             return;
+        }
+
+        // Fast 40 DPI visual verification against the open document before writing to disk.
+        if active.verify_pages {
+            if let Some(doc) = self.doc.as_ref() {
+                if matches!(
+                    self.engine.verify_optimized_pdf(doc, &report.bytes, &report.mrc_pages),
+                    Ok(false)
+                ) {
+                    self.status_notice = Some(
+                        "Optimize reverted: visual verification detected quality drop; nothing written"
+                            .to_string(),
+                    );
+                    self.update_title_bar();
+                    self.request_redraw();
+                    return;
+                }
+            }
         }
 
         let (final_bytes, warning) = match PdfEngine::embed_metadata_in_pdf_bytes_with_skip(
@@ -3506,6 +3659,16 @@ impl<'a> PdfViewerApp<'a> {
                 } else {
                     0
                 };
+                let mrc_part = if report.mrc_converted > 0 {
+                    format!(", {} MRC", report.mrc_converted)
+                } else {
+                    String::new()
+                };
+                let font_part = if report.fonts_stripped > 0 {
+                    format!(", {} fonts", report.fonts_stripped)
+                } else {
+                    String::new()
+                };
                 let dedup_part = if report.deduped_streams > 0 {
                     format!(", {} deduped", report.deduped_streams)
                 } else {
@@ -3517,11 +3680,13 @@ impl<'a> PdfViewerApp<'a> {
                     String::new()
                 };
                 self.status_notice = Some(format!(
-                    "Optimized {} -> {} ({}% smaller; {} image(s) recompressed{}{}) -> '{}'{}",
+                    "Optimized {} -> {} ({}% smaller; {} image(s) recompressed{}{}{}{}) -> '{}'{}",
                     fmt_size(orig_len),
                     fmt_size(new_len),
                     saved_pct,
                     report.images_rewritten,
+                    mrc_part,
+                    font_part,
                     skip_part,
                     dedup_part,
                     active.out_name,
@@ -3538,11 +3703,15 @@ impl<'a> PdfViewerApp<'a> {
 
     /// Renders a transient 1-page preview of the current page with the selected `OptimizeOptions`
     /// directly into `self.cached_page` and drops all temporary buffers immediately (zero permanent RAM).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_optimize_preview_current_page(
         &mut self,
         preset: crate::optimize::OptimizePreset,
         mode: crate::optimize::ColorMode,
         clean_scans: bool,
+        scan_mode: crate::optimize::ScanOptimizeMode,
+        grain_despeckle: u8,
+        strip_font_hinting: bool,
     ) {
         let Some(doc) = self.doc.as_ref() else {
             return;
@@ -3556,6 +3725,10 @@ impl<'a> PdfViewerApp<'a> {
         let mut opts = crate::optimize::OptimizeOptions::preset(preset);
         opts.mode = mode;
         opts.clean_scans = clean_scans;
+        opts.scan_mode = scan_mode;
+        opts.grain_despeckle = grain_despeckle;
+        opts.strip_font_hinting = strip_font_hinting;
+        opts.verify_pages = false;
 
         let preview_bytes_res: anyhow::Result<Vec<u8>> = (|| {
             let mut temp_doc = self.engine.pdfium()?.create_new_pdf()?;
@@ -4125,6 +4298,9 @@ impl<'a> PdfViewerApp<'a> {
                 preset,
                 mode,
                 clean_scans,
+                scan_mode,
+                grain_despeckle,
+                strip_font_hinting,
                 previewing,
             } => {
                 if previewing {
@@ -4133,6 +4309,9 @@ impl<'a> PdfViewerApp<'a> {
                 let mut opts = crate::optimize::OptimizeOptions::preset(preset);
                 opts.mode = mode;
                 opts.clean_scans = clean_scans;
+                opts.scan_mode = scan_mode;
+                opts.grain_despeckle = grain_despeckle;
+                opts.strip_font_hinting = strip_font_hinting;
                 self.start_optimize_job(opts);
                 return;
             }
@@ -5238,6 +5417,9 @@ impl<'a> PdfViewerApp<'a> {
                             crate::optimize::OptimizePreset,
                             crate::optimize::ColorMode,
                             bool,
+                            crate::optimize::ScanOptimizeMode,
+                            u8,
+                            bool,
                         )>> = None;
                         match &mut self.input_mode {
                             InputMode::SearchText { query_input } => {
@@ -5323,6 +5505,9 @@ impl<'a> PdfViewerApp<'a> {
                                 preset,
                                 mode,
                                 clean_scans,
+                                scan_mode,
+                                grain_despeckle,
+                                strip_font_hinting,
                                 previewing,
                             } => {
                                 let mut changed_opts = false;
@@ -5353,6 +5538,28 @@ impl<'a> PdfViewerApp<'a> {
                                             *mode = crate::optimize::ColorMode::BlackWhite;
                                             changed_opts = true;
                                         }
+                                        'm' | 'M' => {
+                                            *scan_mode = match *scan_mode {
+                                                crate::optimize::ScanOptimizeMode::AutoMrc => {
+                                                    crate::optimize::ScanOptimizeMode::BlackWhiteOnly
+                                                }
+                                                crate::optimize::ScanOptimizeMode::BlackWhiteOnly => {
+                                                    crate::optimize::ScanOptimizeMode::Off
+                                                }
+                                                crate::optimize::ScanOptimizeMode::Off => {
+                                                    crate::optimize::ScanOptimizeMode::AutoMrc
+                                                }
+                                            };
+                                            changed_opts = true;
+                                        }
+                                        'd' | 'D' => {
+                                            *grain_despeckle = (*grain_despeckle + 1) % 4;
+                                            changed_opts = true;
+                                        }
+                                        'f' | 'F' => {
+                                            *strip_font_hinting = !*strip_font_hinting;
+                                            changed_opts = true;
+                                        }
                                         's' | 'S' | ' ' => {
                                             *clean_scans = !*clean_scans;
                                             changed_opts = true;
@@ -5366,8 +5573,14 @@ impl<'a> PdfViewerApp<'a> {
                                 }
                                 if toggled_preview || (changed_opts && *previewing) {
                                     if *previewing {
-                                        opt_preview_action =
-                                            Some(Some((*preset, *mode, *clean_scans)));
+                                        opt_preview_action = Some(Some((
+                                            *preset,
+                                            *mode,
+                                            *clean_scans,
+                                            *scan_mode,
+                                            *grain_despeckle,
+                                            *strip_font_hinting,
+                                        )));
                                     } else {
                                         opt_preview_action = Some(None);
                                     }
@@ -5413,8 +5626,8 @@ impl<'a> PdfViewerApp<'a> {
                         }
                         if let Some(action) = opt_preview_action {
                             match action {
-                                Some((p, m, cs)) => {
-                                    self.render_optimize_preview_current_page(p, m, cs);
+                                Some((p, m, cs, sm, gd, sfh)) => {
+                                    self.render_optimize_preview_current_page(p, m, cs, sm, gd, sfh);
                                 }
                                 None => {
                                     self.invalidate_page_caches();
@@ -5765,6 +5978,8 @@ impl<'a> PdfViewerApp<'a> {
                     self.status_notice = Some("Cleared text search highlights".to_string());
                     self.update_title_bar();
                     self.request_redraw();
+                } else if self.batch_optimize.is_some() {
+                    self.cancel_or_close_batch_optimize();
                 } else if self.optimize_job.is_some() {
                     self.cancel_optimize_job();
                 } else if self.print_job.is_some() {
@@ -6472,6 +6687,13 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
             if still_running {
                 event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
             }
+        }
+        let batch_running = self
+            .batch_optimize
+            .as_ref()
+            .is_some_and(|bm| bm.runner.is_some());
+        if batch_running && self.step_batch_optimize() {
+            event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
         }
         // One printed page per iteration while a print job runs.
         let printing = self.print_job.is_some() && self.step_print_job();

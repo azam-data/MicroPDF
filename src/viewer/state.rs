@@ -196,6 +196,7 @@ impl MenuCategory {
                 "Compare with Another PDF...",
                 "Flatten & Unlock PDF (U)",
                 "Optimize... (Ctrl+Shift+O)",
+                "Batch Optimize Folder...",
                 "OCR — Recognize Text...",
                 "Snip & OCR Region...",
             ],
@@ -1728,6 +1729,9 @@ pub(super) enum InputMode {
         preset: crate::optimize::OptimizePreset,
         mode: crate::optimize::ColorMode,
         clean_scans: bool,
+        scan_mode: crate::optimize::ScanOptimizeMode,
+        grain_despeckle: u8,
+        strip_font_hinting: bool,
         previewing: bool,
     },
     /// Legacy print prompt retained for existing tests; interactive printing uses `print_preview`.
@@ -1871,6 +1875,21 @@ pub(super) struct ActiveOptimizeJob {
     pub(super) roman_end: usize,
     pub(super) bookmarks: Vec<Bookmark>,
     pub(super) redacted: bool,
+    pub(super) verify_pages: bool,
+}
+
+/// Zero-idle-RAM modal state for `Tools -> Batch Optimize Folder...`.
+pub(super) struct BatchOptimizeModal {
+    pub(super) input_dir: Option<PathBuf>,
+    pub(super) output_dir: Option<PathBuf>,
+    pub(super) preset: crate::optimize::OptimizePreset,
+    pub(super) scan_mode: crate::optimize::ScanOptimizeMode,
+    pub(super) grain_despeckle: u8,
+    pub(super) strip_font_hinting: bool,
+    pub(super) skip_existing: bool,
+    pub(super) write_csv: bool,
+    pub(super) runner: Option<crate::optimize::BatchOptimizeRunner>,
+    pub(super) last_summary: Option<String>,
 }
 
 /// Honest status returned by document-open helpers so callers distinguish immediate opens
@@ -2387,6 +2406,8 @@ pub struct PdfViewerApp<'a> {
     pub(super) deskew_bar: Option<DeskewBarState>,
     /// Incremental PDF optimization job driven one `step()` per event-loop iteration (`Esc` cancels).
     pub(super) optimize_job: Option<ActiveOptimizeJob>,
+    /// Active Batch Optimize Folder modal & incremental runner (0 bytes when closed).
+    pub(super) batch_optimize: Option<BatchOptimizeModal>,
     /// Thumbnail Grid View state & bounded thumbnail cache (A1-b).
     pub(super) grid: GridState,
     /// Left Bookmark Sidebar (`B` to toggle).
@@ -2855,6 +2876,7 @@ impl<'a> PdfViewerApp<'a> {
             compare_mode: None,
             deskew_bar: None,
             optimize_job: None,
+            batch_optimize: None,
             grid: GridState::default(),
             show_bookmarks: false,
             last_wheel_turn: None,

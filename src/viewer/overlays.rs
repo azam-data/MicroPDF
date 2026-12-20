@@ -20,8 +20,21 @@ pub(super) enum OverlayHit {
     SearchClose,
     OptimizePreset(u8),
     OptimizeColor(u8),
+    OptimizeScanMode(u8),
+    OptimizeCycleGrain,
+    OptimizeToggleFonts,
     OptimizeToggleClean,
     OptimizeTogglePreview,
+    BatchPickInput,
+    BatchPickOutput,
+    BatchPreset(u8),
+    BatchScanMode(u8),
+    BatchCycleGrain,
+    BatchToggleFonts,
+    BatchToggleSkip,
+    BatchToggleCsv,
+    BatchStart,
+    BatchClose,
     PageTurnPreset(u16),
     PromptSubmit,
     PromptCancel,
@@ -283,6 +296,10 @@ impl<'a> PdfViewerApp<'a> {
         top_bars_h: u32,
         sf: f64,
     ) {
+        if let Some(ref bm) = self.batch_optimize {
+            self.draw_batch_optimize_modal(buffer, buf_w, buf_h, top_bars_h, sf, bm);
+            return;
+        }
         let theme = self.ui_theme();
         let s = sf as f32;
         match &self.input_mode {
@@ -419,9 +436,25 @@ impl<'a> PdfViewerApp<'a> {
                 preset,
                 mode,
                 clean_scans,
+                scan_mode,
+                grain_despeckle,
+                strip_font_hinting,
                 previewing,
             } => {
-                self.draw_optimize_card(buffer, buf_w, buf_h, top_bars_h, sf, *preset, *mode, *clean_scans, *previewing);
+                self.draw_optimize_card(
+                    buffer,
+                    buf_w,
+                    buf_h,
+                    top_bars_h,
+                    sf,
+                    *preset,
+                    *mode,
+                    *clean_scans,
+                    *scan_mode,
+                    *grain_despeckle,
+                    *strip_font_hinting,
+                    *previewing,
+                );
             }
             _ => {
                 self.draw_generic_prompt_card(buffer, buf_w, buf_h, top_bars_h, sf);
@@ -431,8 +464,8 @@ impl<'a> PdfViewerApp<'a> {
 
     fn layout_optimize_card(&self, buf_w: u32, top_bars_h: u32, sf: f64) -> ((i32, i32, u32, u32), Vec<BoxHit>) {
         let s = sf as f32;
-        let cw = ((420.0 * s).round() as u32).min(buf_w.saturating_sub(24));
-        let ch = (218.0 * s).round() as u32;
+        let cw = ((440.0 * s).round() as u32).min(buf_w.saturating_sub(24));
+        let ch = (314.0 * s).round() as u32;
         let cx = (buf_w.saturating_sub(cw) / 2) as i32;
         let cy = top_bars_h as i32 + (18.0 * s).round() as i32;
 
@@ -441,31 +474,46 @@ impl<'a> PdfViewerApp<'a> {
         let gap = (6.0 * s).round() as i32;
         let row_h = (27.0 * s).round() as u32;
         let w3 = (iw.saturating_sub((gap * 2) as u32)) / 3;
+        let w2 = (iw.saturating_sub(gap as u32)) / 2;
         let mut hits = Vec::new();
 
+        // Row 1: Quality Preset (0..3)
         let y1 = cy + (54.0 * s).round() as i32;
         hits.push(BoxHit { x: cx + pad, y: y1, w: w3, h: row_h, hit: OverlayHit::OptimizePreset(0) });
         hits.push(BoxHit { x: cx + pad + w3 as i32 + gap, y: y1, w: w3, h: row_h, hit: OverlayHit::OptimizePreset(1) });
         hits.push(BoxHit { x: cx + pad + (w3 as i32 + gap) * 2, y: y1, w: iw.saturating_sub(w3 * 2 + (gap * 2) as u32), h: row_h, hit: OverlayHit::OptimizePreset(2) });
 
+        // Row 2: Color Mode (3..6)
         let y2 = y1 + row_h as i32 + (22.0 * s).round() as i32;
         hits.push(BoxHit { x: cx + pad, y: y2, w: w3, h: row_h, hit: OverlayHit::OptimizeColor(0) });
         hits.push(BoxHit { x: cx + pad + w3 as i32 + gap, y: y2, w: w3, h: row_h, hit: OverlayHit::OptimizeColor(1) });
         hits.push(BoxHit { x: cx + pad + (w3 as i32 + gap) * 2, y: y2, w: iw.saturating_sub(w3 * 2 + (gap * 2) as u32), h: row_h, hit: OverlayHit::OptimizeColor(2) });
 
-        let y3 = y2 + row_h as i32 + (12.0 * s).round() as i32;
-        let w2 = (iw.saturating_sub(gap as u32)) / 2;
-        hits.push(BoxHit { x: cx + pad, y: y3, w: w2, h: row_h, hit: OverlayHit::OptimizeToggleClean });
-        hits.push(BoxHit { x: cx + pad + w2 as i32 + gap, y: y3, w: iw.saturating_sub(w2 + gap as u32), h: row_h, hit: OverlayHit::OptimizeTogglePreview });
+        // Row 3: Scan Mode (6..9)
+        let y3 = y2 + row_h as i32 + (22.0 * s).round() as i32;
+        hits.push(BoxHit { x: cx + pad, y: y3, w: w3, h: row_h, hit: OverlayHit::OptimizeScanMode(0) });
+        hits.push(BoxHit { x: cx + pad + w3 as i32 + gap, y: y3, w: w3, h: row_h, hit: OverlayHit::OptimizeScanMode(1) });
+        hits.push(BoxHit { x: cx + pad + (w3 as i32 + gap) * 2, y: y3, w: iw.saturating_sub(w3 * 2 + (gap * 2) as u32), h: row_h, hit: OverlayHit::OptimizeScanMode(2) });
 
-        let y4 = cy + ch as i32 - (40.0 * s).round() as i32;
+        // Row 4: Grain Despeckle + Strip Font Hinting (9..11)
+        let y4 = y3 + row_h as i32 + (10.0 * s).round() as i32;
+        hits.push(BoxHit { x: cx + pad, y: y4, w: w2, h: row_h, hit: OverlayHit::OptimizeCycleGrain });
+        hits.push(BoxHit { x: cx + pad + w2 as i32 + gap, y: y4, w: iw.saturating_sub(w2 + gap as u32), h: row_h, hit: OverlayHit::OptimizeToggleFonts });
+
+        // Row 5: Clean Scans + Preview Page (11..13)
+        let y5 = y4 + row_h as i32 + (8.0 * s).round() as i32;
+        hits.push(BoxHit { x: cx + pad, y: y5, w: w2, h: row_h, hit: OverlayHit::OptimizeToggleClean });
+        hits.push(BoxHit { x: cx + pad + w2 as i32 + gap, y: y5, w: iw.saturating_sub(w2 + gap as u32), h: row_h, hit: OverlayHit::OptimizeTogglePreview });
+
+        // Row 6: Optimize + Cancel (13..15)
+        let y6 = cy + ch as i32 - (40.0 * s).round() as i32;
         let btn_h = (28.0 * s).round() as u32;
         let cancel_w = (80.0 * s).round() as u32;
-        let run_w = (120.0 * s).round() as u32;
+        let run_w = (128.0 * s).round() as u32;
         let cancel_x = cx + cw as i32 - pad - cancel_w as i32;
         let run_x = cancel_x - run_w as i32 - gap;
-        hits.push(BoxHit { x: run_x, y: y4, w: run_w, h: btn_h, hit: OverlayHit::PromptSubmit });
-        hits.push(BoxHit { x: cancel_x, y: y4, w: cancel_w, h: btn_h, hit: OverlayHit::PromptCancel });
+        hits.push(BoxHit { x: run_x, y: y6, w: run_w, h: btn_h, hit: OverlayHit::PromptSubmit });
+        hits.push(BoxHit { x: cancel_x, y: y6, w: cancel_w, h: btn_h, hit: OverlayHit::PromptCancel });
 
         ((cx, cy, cw, ch), hits)
     }
@@ -481,6 +529,9 @@ impl<'a> PdfViewerApp<'a> {
         preset: crate::optimize::OptimizePreset,
         mode: crate::optimize::ColorMode,
         clean_scans: bool,
+        scan_mode: crate::optimize::ScanOptimizeMode,
+        grain_despeckle: u8,
+        strip_font_hinting: bool,
         previewing: bool,
     ) {
         let theme = self.ui_theme();
@@ -496,7 +547,7 @@ impl<'a> PdfViewerApp<'a> {
         let lbl_sz = (10.5 * s).clamp(9.0, 22.0);
         let body_sz = (11.5 * s).clamp(10.0, 24.0);
 
-        draw_text(buffer, buf_w, buf_h, cx + pad, cy + (12.0 * s).round() as i32, "Optimize PDF", title_sz, theme.text_primary, true);
+        draw_text(buffer, buf_w, buf_h, cx + pad, cy + (12.0 * s).round() as i32, "Optimize PDF (High-Fidelity)", title_sz, theme.text_primary, true);
         fill_rect_clipped(buffer, buf_w, buf_h, cx + 1, cy + (34.0 * s).round() as i32, cw.saturating_sub(2), 1, theme.divider);
 
         let draw_pill = |buf: &mut [u32], b: BoxHit, txt: &str, active: bool| {
@@ -525,16 +576,196 @@ impl<'a> PdfViewerApp<'a> {
         draw_pill(buffer, hits[4], "Grayscale", mode == crate::optimize::ColorMode::Gray);
         draw_pill(buffer, hits[5], "1-Bit B/W", mode == crate::optimize::ColorMode::BlackWhite);
 
-        draw_pill(buffer, hits[6], if clean_scans { "✓ Clean Scans (S)" } else { "Clean Scans (S)" }, clean_scans);
-        draw_pill(buffer, hits[7], if previewing { "✓ Preview Page (P)" } else { "Preview Page (P)" }, previewing);
+        draw_text(buffer, buf_w, buf_h, cx + pad, hits[6].y - (15.0 * s).round() as i32, "Scan Mode (M) — 300dpi text + color stamps", lbl_sz, theme.text_muted, true);
+        draw_pill(buffer, hits[6], "Smart MRC", scan_mode == crate::optimize::ScanOptimizeMode::AutoMrc);
+        draw_pill(buffer, hits[7], "B&W Scan", scan_mode == crate::optimize::ScanOptimizeMode::BlackWhiteOnly);
+        draw_pill(buffer, hits[8], "Photo / Off", scan_mode == crate::optimize::ScanOptimizeMode::Off);
 
-        let run_b = hits[8];
+        let grain_lbl = match grain_despeckle {
+            0 => "Grain: Off (D)",
+            1 => "Grain: Light (D)",
+            2 => "Grain: Med (D)",
+            _ => "Grain: Strong (D)",
+        };
+        draw_pill(buffer, hits[9], grain_lbl, grain_despeckle > 0);
+        draw_pill(buffer, hits[10], if strip_font_hinting { "✓ Strip Fonts (F)" } else { "Keep Fonts (F)" }, strip_font_hinting);
+
+        draw_pill(buffer, hits[11], if clean_scans { "✓ Clean Scans (S)" } else { "Clean Scans (S)" }, clean_scans);
+        draw_pill(buffer, hits[12], if previewing { "✓ Preview Page (P)" } else { "Preview Page (P)" }, previewing);
+
+        let run_b = hits[13];
         let run_hov = self.hovered_widget == Some(UiHit::Overlay(OverlayHit::PromptSubmit));
         fill_rounded_rect(buffer, buf_w, buf_h, run_b.x, run_b.y, run_b.w, run_b.h, (6.0 * s).max(4.0), if run_hov { theme.accent_hover } else { theme.accent });
         let rtw = measure_text("Optimize (Enter)", body_sz, true);
         draw_text_vcenter(buffer, buf_w, buf_h, run_b.x + ((run_b.w as f32 - rtw) * 0.5).round() as i32, run_b.y, run_b.h, run_b.x + run_b.w as i32, "Optimize (Enter)", body_sz, theme.text_on_accent, true);
 
-        draw_pill(buffer, hits[9], "Cancel", false);
+        draw_pill(buffer, hits[14], "Cancel", false);
+    }
+
+    fn layout_batch_optimize_modal(&self, buf_w: u32, top_bars_h: u32, sf: f64) -> ((i32, i32, u32, u32), Vec<BoxHit>) {
+        let s = sf as f32;
+        let cw = ((520.0 * s).round() as u32).min(buf_w.saturating_sub(24));
+        let ch = (388.0 * s).round() as u32;
+        let cx = (buf_w.saturating_sub(cw) / 2) as i32;
+        let cy = top_bars_h as i32 + (22.0 * s).round() as i32;
+
+        let pad = (16.0 * s).round() as i32;
+        let iw = cw.saturating_sub((pad * 2) as u32);
+        let gap = (6.0 * s).round() as i32;
+        let row_h = (28.0 * s).round() as u32;
+        let w3 = (iw.saturating_sub((gap * 2) as u32)) / 3;
+        let w2 = (iw.saturating_sub(gap as u32)) / 2;
+        let pick_w = (96.0 * s).round() as u32;
+        let mut hits = Vec::new();
+
+        // 0: Input folder picker
+        let y_in = cy + (54.0 * s).round() as i32;
+        hits.push(BoxHit { x: cx + pad + iw as i32 - pick_w as i32, y: y_in, w: pick_w, h: row_h, hit: OverlayHit::BatchPickInput });
+
+        // 1: Output folder picker
+        let y_out = y_in + row_h as i32 + (22.0 * s).round() as i32;
+        hits.push(BoxHit { x: cx + pad + iw as i32 - pick_w as i32, y: y_out, w: pick_w, h: row_h, hit: OverlayHit::BatchPickOutput });
+
+        // 2..5: Preset
+        let y_pr = y_out + row_h as i32 + (24.0 * s).round() as i32;
+        hits.push(BoxHit { x: cx + pad, y: y_pr, w: w3, h: row_h, hit: OverlayHit::BatchPreset(0) });
+        hits.push(BoxHit { x: cx + pad + w3 as i32 + gap, y: y_pr, w: w3, h: row_h, hit: OverlayHit::BatchPreset(1) });
+        hits.push(BoxHit { x: cx + pad + (w3 as i32 + gap) * 2, y: y_pr, w: iw.saturating_sub(w3 * 2 + (gap * 2) as u32), h: row_h, hit: OverlayHit::BatchPreset(2) });
+
+        // 5..8: Scan Mode
+        let y_sm = y_pr + row_h as i32 + (22.0 * s).round() as i32;
+        hits.push(BoxHit { x: cx + pad, y: y_sm, w: w3, h: row_h, hit: OverlayHit::BatchScanMode(0) });
+        hits.push(BoxHit { x: cx + pad + w3 as i32 + gap, y: y_sm, w: w3, h: row_h, hit: OverlayHit::BatchScanMode(1) });
+        hits.push(BoxHit { x: cx + pad + (w3 as i32 + gap) * 2, y: y_sm, w: iw.saturating_sub(w3 * 2 + (gap * 2) as u32), h: row_h, hit: OverlayHit::BatchScanMode(2) });
+
+        // 8..10: Grain + Strip Fonts
+        let y_o1 = y_sm + row_h as i32 + (10.0 * s).round() as i32;
+        hits.push(BoxHit { x: cx + pad, y: y_o1, w: w2, h: row_h, hit: OverlayHit::BatchCycleGrain });
+        hits.push(BoxHit { x: cx + pad + w2 as i32 + gap, y: y_o1, w: iw.saturating_sub(w2 + gap as u32), h: row_h, hit: OverlayHit::BatchToggleFonts });
+
+        // 10..12: Skip Existing + Write CSV Report
+        let y_o2 = y_o1 + row_h as i32 + (8.0 * s).round() as i32;
+        hits.push(BoxHit { x: cx + pad, y: y_o2, w: w2, h: row_h, hit: OverlayHit::BatchToggleSkip });
+        hits.push(BoxHit { x: cx + pad + w2 as i32 + gap, y: y_o2, w: iw.saturating_sub(w2 + gap as u32), h: row_h, hit: OverlayHit::BatchToggleCsv });
+
+        // 12..14: Start + Close/Cancel
+        let y_btn = cy + ch as i32 - (40.0 * s).round() as i32;
+        let btn_h = (28.0 * s).round() as u32;
+        let close_w = (96.0 * s).round() as u32;
+        let start_w = (132.0 * s).round() as u32;
+        let close_x = cx + cw as i32 - pad - close_w as i32;
+        let start_x = close_x - start_w as i32 - gap;
+        hits.push(BoxHit { x: start_x, y: y_btn, w: start_w, h: btn_h, hit: OverlayHit::BatchStart });
+        hits.push(BoxHit { x: close_x, y: y_btn, w: close_w, h: btn_h, hit: OverlayHit::BatchClose });
+
+        ((cx, cy, cw, ch), hits)
+    }
+
+    fn draw_batch_optimize_modal(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        top_bars_h: u32,
+        sf: f64,
+        bm: &BatchOptimizeModal,
+    ) {
+        let theme = self.ui_theme();
+        let s = sf as f32;
+        let ((cx, cy, cw, ch), hits) = self.layout_batch_optimize_modal(buf_w, top_bars_h, sf);
+        let rad = (10.0 * s).clamp(6.0, 16.0);
+        draw_soft_shadow(buffer, buf_w, buf_h, cx, cy, cw, ch, rad, (12.0 * s).round() as i32, (4.0 * s).round() as i32, theme.shadow_rgb, theme.shadow_max_alpha);
+        fill_rounded_rect(buffer, buf_w, buf_h, cx, cy, cw, ch, rad, theme.surface_bg);
+        stroke_rounded_rect(buffer, buf_w, buf_h, cx, cy, cw, ch, rad, theme.border_subtle);
+
+        let pad = (16.0 * s).round() as i32;
+        let title_sz = (14.5 * s).clamp(11.5, 30.0);
+        let lbl_sz = (10.5 * s).clamp(9.0, 22.0);
+        let body_sz = (11.5 * s).clamp(10.0, 24.0);
+
+        draw_text(buffer, buf_w, buf_h, cx + pad, cy + (12.0 * s).round() as i32, "Batch Optimize Folder", title_sz, theme.text_primary, true);
+        fill_rect_clipped(buffer, buf_w, buf_h, cx + 1, cy + (34.0 * s).round() as i32, cw.saturating_sub(2), 1, theme.divider);
+
+        let draw_pill = |buf: &mut [u32], b: BoxHit, txt: &str, active: bool| {
+            let hov = self.hovered_widget == Some(UiHit::Overlay(b.hit));
+            let bg = if active { theme.accent_soft_bg } else if hov { theme.hover_bg } else { theme.surface_elevated };
+            let fg = if active { theme.accent_soft_fg } else { theme.text_primary };
+            let brd = if active { theme.accent } else { theme.border_subtle };
+            fill_rounded_rect(buf, buf_w, buf_h, b.x, b.y, b.w, b.h, (5.0 * s).max(3.0), bg);
+            stroke_rounded_rect(buf, buf_w, buf_h, b.x, b.y, b.w, b.h, (5.0 * s).max(3.0), brd);
+            let tw = measure_text(txt, body_sz, active);
+            draw_text_vcenter(buf, buf_w, buf_h, b.x + ((b.w as f32 - tw) * 0.5).round() as i32, b.y, b.h, b.x + b.w as i32 - 2, txt, body_sz, fg, active);
+        };
+
+        let draw_path_box = |buf: &mut [u32], btn: BoxHit, label: &str, path: Option<&std::path::PathBuf>| {
+            draw_text(buf, buf_w, buf_h, cx + pad, btn.y - (15.0 * s).round() as i32, label, lbl_sz, theme.text_muted, true);
+            let box_w = (btn.x - (cx + pad) - (6.0 * s).round() as i32).max(40) as u32;
+            fill_rounded_rect(buf, buf_w, buf_h, cx + pad, btn.y, box_w, btn.h, (5.0 * s).max(3.0), theme.surface_elevated);
+            stroke_rounded_rect(buf, buf_w, buf_h, cx + pad, btn.y, box_w, btn.h, (5.0 * s).max(3.0), theme.border_subtle);
+            let txt = path.map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| "(Click Browse...)".to_string());
+            let fg = if path.is_some() { theme.text_primary } else { theme.text_muted };
+            draw_text_vcenter(buf, buf_w, buf_h, cx + pad + (8.0 * s).round() as i32, btn.y, btn.h, cx + pad + box_w as i32 - 6, &txt, body_sz, fg, false);
+            draw_pill(buf, btn, "Browse...", false);
+        };
+
+        draw_path_box(buffer, hits[0], "Input Folder (scans subfolders recursively)", bm.input_dir.as_ref());
+        draw_path_box(buffer, hits[1], "Output Folder (originals are never overwritten)", bm.output_dir.as_ref());
+
+        draw_text(buffer, buf_w, buf_h, cx + pad, hits[2].y - (15.0 * s).round() as i32, "Quality Preset", lbl_sz, theme.text_muted, true);
+        draw_pill(buffer, hits[2], "Smaller 150dpi", bm.preset == crate::optimize::OptimizePreset::Smaller);
+        draw_pill(buffer, hits[3], "Balanced 200dpi", bm.preset == crate::optimize::OptimizePreset::Balanced);
+        draw_pill(buffer, hits[4], "Print 300dpi", bm.preset == crate::optimize::OptimizePreset::Print);
+
+        draw_text(buffer, buf_w, buf_h, cx + pad, hits[5].y - (15.0 * s).round() as i32, "Scan Mode", lbl_sz, theme.text_muted, true);
+        draw_pill(buffer, hits[5], "Smart MRC", bm.scan_mode == crate::optimize::ScanOptimizeMode::AutoMrc);
+        draw_pill(buffer, hits[6], "B&W Scan", bm.scan_mode == crate::optimize::ScanOptimizeMode::BlackWhiteOnly);
+        draw_pill(buffer, hits[7], "Photo / Off", bm.scan_mode == crate::optimize::ScanOptimizeMode::Off);
+
+        let grain_lbl = match bm.grain_despeckle {
+            0 => "Grain: Off",
+            1 => "Grain: Light",
+            2 => "Grain: Med",
+            _ => "Grain: Strong",
+        };
+        draw_pill(buffer, hits[8], grain_lbl, bm.grain_despeckle > 0);
+        draw_pill(buffer, hits[9], if bm.strip_font_hinting { "✓ Strip Font Hinting" } else { "Keep Font Hinting" }, bm.strip_font_hinting);
+
+        draw_pill(buffer, hits[10], if bm.skip_existing { "✓ Skip Existing Files" } else { "Overwrite Output" }, bm.skip_existing);
+        draw_pill(buffer, hits[11], if bm.write_csv { "✓ Write CSV Report" } else { "No CSV Report" }, bm.write_csv);
+
+        // Progress bar / summary strip
+        let y_prog = hits[10].y + hits[10].h as i32 + (12.0 * s).round() as i32;
+        let iw = cw.saturating_sub((pad * 2) as u32);
+        if let Some(ref runner) = bm.runner {
+            let total = runner.total_files().max(1);
+            let done = runner.completed_files().min(total);
+            let frac = (done as f32 / total as f32).clamp(0.0, 1.0);
+            let bar_h = (8.0 * s).round().max(4.0) as u32;
+            fill_rounded_rect(buffer, buf_w, buf_h, cx + pad, y_prog, iw, bar_h, (4.0 * s).max(2.0), theme.surface_elevated);
+            let fill_w = ((iw as f32) * frac).round() as u32;
+            if fill_w > 0 {
+                fill_rounded_rect(buffer, buf_w, buf_h, cx + pad, y_prog, fill_w, bar_h, (4.0 * s).max(2.0), theme.accent);
+            }
+            let status_txt = format!("File {done} / {total}: {}", runner.current_file);
+            draw_text(buffer, buf_w, buf_h, cx + pad, y_prog + bar_h as i32 + (5.0 * s).round() as i32, &status_txt, lbl_sz, theme.text_primary, false);
+        } else if let Some(ref summary) = bm.last_summary {
+            draw_text(buffer, buf_w, buf_h, cx + pad, y_prog + (2.0 * s).round() as i32, summary, lbl_sz, theme.accent, true);
+        } else {
+            draw_text(buffer, buf_w, buf_h, cx + pad, y_prog + (2.0 * s).round() as i32, "Signed PDFs are safely skipped; non-PDFs are copied unchanged.", lbl_sz, theme.text_muted, false);
+        }
+
+        let running = bm.runner.is_some();
+        let can_start = !running && bm.input_dir.is_some() && bm.output_dir.is_some();
+        let start_b = hits[12];
+        let start_hov = can_start && self.hovered_widget == Some(UiHit::Overlay(OverlayHit::BatchStart));
+        let start_bg = if !can_start { theme.surface_elevated } else if start_hov { theme.accent_hover } else { theme.accent };
+        let start_fg = if !can_start { theme.text_muted } else { theme.text_on_accent };
+        fill_rounded_rect(buffer, buf_w, buf_h, start_b.x, start_b.y, start_b.w, start_b.h, (6.0 * s).max(4.0), start_bg);
+        let start_lbl = if running { "Running..." } else { "Start Batch" };
+        let stw = measure_text(start_lbl, body_sz, true);
+        draw_text_vcenter(buffer, buf_w, buf_h, start_b.x + ((start_b.w as f32 - stw) * 0.5).round() as i32, start_b.y, start_b.h, start_b.x + start_b.w as i32, start_lbl, body_sz, start_fg, true);
+
+        draw_pill(buffer, hits[13], if running { "Cancel (Esc)" } else { "Close" }, false);
     }
 
     fn layout_generic_prompt_card(&self, buf_w: u32, top_bars_h: u32, sf: f64) -> ((i32, i32, u32, u32), Vec<BoxHit>) {
@@ -736,6 +967,17 @@ impl<'a> PdfViewerApp<'a> {
     ) -> Option<OverlayHit> {
         let ix = mx.round() as i32;
         let iy = my.round() as i32;
+        if self.batch_optimize.is_some() {
+            let ((cx, cy, cw, ch), hits) = self.layout_batch_optimize_modal(buf_w, top_bars_h, sf);
+            if ix < cx || ix >= cx + cw as i32 || iy < cy || iy >= cy + ch as i32 {
+                return None;
+            }
+            return hits
+                .into_iter()
+                .find(|h| h.contains(ix, iy))
+                .map(|h| h.hit)
+                .or(Some(OverlayHit::InsideModal));
+        }
         match &self.input_mode {
             InputMode::Normal => None,
             InputMode::RestoreSessionPrompt { .. } if !self.has_any_document() => None,
@@ -992,60 +1234,262 @@ impl<'a> PdfViewerApp<'a> {
             }
             OverlayHit::OptimizePreset(p) => {
                 let mut preview_args = None;
-                if let InputMode::OptimizePrompt { preset, mode, clean_scans, previewing } = &mut self.input_mode {
+                if let InputMode::OptimizePrompt {
+                    preset,
+                    mode,
+                    clean_scans,
+                    scan_mode,
+                    grain_despeckle,
+                    strip_font_hinting,
+                    previewing,
+                } = &mut self.input_mode
+                {
                     *preset = match p {
                         0 => crate::optimize::OptimizePreset::Smaller,
                         2 => crate::optimize::OptimizePreset::Print,
                         _ => crate::optimize::OptimizePreset::Balanced,
                     };
                     if *previewing {
-                        preview_args = Some((*preset, *mode, *clean_scans));
+                        preview_args = Some((*preset, *mode, *clean_scans, *scan_mode, *grain_despeckle, *strip_font_hinting));
                     }
                 }
-                if let Some((pr, md, cs)) = preview_args {
-                    self.render_optimize_preview_current_page(pr, md, cs);
+                if let Some((pr, md, cs, sm, gd, sfh)) = preview_args {
+                    self.render_optimize_preview_current_page(pr, md, cs, sm, gd, sfh);
                 }
             }
             OverlayHit::OptimizeColor(c) => {
                 let mut preview_args = None;
-                if let InputMode::OptimizePrompt { preset, mode, clean_scans, previewing } = &mut self.input_mode {
+                if let InputMode::OptimizePrompt {
+                    preset,
+                    mode,
+                    clean_scans,
+                    scan_mode,
+                    grain_despeckle,
+                    strip_font_hinting,
+                    previewing,
+                } = &mut self.input_mode
+                {
                     *mode = match c {
                         1 => crate::optimize::ColorMode::Gray,
                         2 => crate::optimize::ColorMode::BlackWhite,
                         _ => crate::optimize::ColorMode::Color,
                     };
                     if *previewing {
-                        preview_args = Some((*preset, *mode, *clean_scans));
+                        preview_args = Some((*preset, *mode, *clean_scans, *scan_mode, *grain_despeckle, *strip_font_hinting));
                     }
                 }
-                if let Some((pr, md, cs)) = preview_args {
-                    self.render_optimize_preview_current_page(pr, md, cs);
+                if let Some((pr, md, cs, sm, gd, sfh)) = preview_args {
+                    self.render_optimize_preview_current_page(pr, md, cs, sm, gd, sfh);
+                }
+            }
+            OverlayHit::OptimizeScanMode(m) => {
+                let mut preview_args = None;
+                if let InputMode::OptimizePrompt {
+                    preset,
+                    mode,
+                    clean_scans,
+                    scan_mode,
+                    grain_despeckle,
+                    strip_font_hinting,
+                    previewing,
+                } = &mut self.input_mode
+                {
+                    *scan_mode = match m {
+                        1 => crate::optimize::ScanOptimizeMode::BlackWhiteOnly,
+                        2 => crate::optimize::ScanOptimizeMode::Off,
+                        _ => crate::optimize::ScanOptimizeMode::AutoMrc,
+                    };
+                    if *previewing {
+                        preview_args = Some((*preset, *mode, *clean_scans, *scan_mode, *grain_despeckle, *strip_font_hinting));
+                    }
+                }
+                if let Some((pr, md, cs, sm, gd, sfh)) = preview_args {
+                    self.render_optimize_preview_current_page(pr, md, cs, sm, gd, sfh);
+                }
+            }
+            OverlayHit::OptimizeCycleGrain => {
+                let mut preview_args = None;
+                if let InputMode::OptimizePrompt {
+                    preset,
+                    mode,
+                    clean_scans,
+                    scan_mode,
+                    grain_despeckle,
+                    strip_font_hinting,
+                    previewing,
+                } = &mut self.input_mode
+                {
+                    *grain_despeckle = (*grain_despeckle + 1) % 4;
+                    if *previewing {
+                        preview_args = Some((*preset, *mode, *clean_scans, *scan_mode, *grain_despeckle, *strip_font_hinting));
+                    }
+                }
+                if let Some((pr, md, cs, sm, gd, sfh)) = preview_args {
+                    self.render_optimize_preview_current_page(pr, md, cs, sm, gd, sfh);
+                }
+            }
+            OverlayHit::OptimizeToggleFonts => {
+                let mut preview_args = None;
+                if let InputMode::OptimizePrompt {
+                    preset,
+                    mode,
+                    clean_scans,
+                    scan_mode,
+                    grain_despeckle,
+                    strip_font_hinting,
+                    previewing,
+                } = &mut self.input_mode
+                {
+                    *strip_font_hinting = !*strip_font_hinting;
+                    if *previewing {
+                        preview_args = Some((*preset, *mode, *clean_scans, *scan_mode, *grain_despeckle, *strip_font_hinting));
+                    }
+                }
+                if let Some((pr, md, cs, sm, gd, sfh)) = preview_args {
+                    self.render_optimize_preview_current_page(pr, md, cs, sm, gd, sfh);
                 }
             }
             OverlayHit::OptimizeToggleClean => {
                 let mut preview_args = None;
-                if let InputMode::OptimizePrompt { preset, mode, clean_scans, previewing } = &mut self.input_mode {
+                if let InputMode::OptimizePrompt {
+                    preset,
+                    mode,
+                    clean_scans,
+                    scan_mode,
+                    grain_despeckle,
+                    strip_font_hinting,
+                    previewing,
+                } = &mut self.input_mode
+                {
                     *clean_scans = !*clean_scans;
                     if *previewing {
-                        preview_args = Some((*preset, *mode, *clean_scans));
+                        preview_args = Some((*preset, *mode, *clean_scans, *scan_mode, *grain_despeckle, *strip_font_hinting));
                     }
                 }
-                if let Some((pr, md, cs)) = preview_args {
-                    self.render_optimize_preview_current_page(pr, md, cs);
+                if let Some((pr, md, cs, sm, gd, sfh)) = preview_args {
+                    self.render_optimize_preview_current_page(pr, md, cs, sm, gd, sfh);
                 }
             }
             OverlayHit::OptimizeTogglePreview => {
                 let mut preview_action = None;
-                if let InputMode::OptimizePrompt { preset, mode, clean_scans, previewing } = &mut self.input_mode {
+                if let InputMode::OptimizePrompt {
+                    preset,
+                    mode,
+                    clean_scans,
+                    scan_mode,
+                    grain_despeckle,
+                    strip_font_hinting,
+                    previewing,
+                } = &mut self.input_mode
+                {
                     *previewing = !*previewing;
-                    preview_action = Some(if *previewing { Some((*preset, *mode, *clean_scans)) } else { None });
+                    preview_action = Some(if *previewing {
+                        Some((*preset, *mode, *clean_scans, *scan_mode, *grain_despeckle, *strip_font_hinting))
+                    } else {
+                        None
+                    });
                 }
                 if let Some(act) = preview_action {
                     match act {
-                        Some((pr, md, cs)) => self.render_optimize_preview_current_page(pr, md, cs),
+                        Some((pr, md, cs, sm, gd, sfh)) => {
+                            self.render_optimize_preview_current_page(pr, md, cs, sm, gd, sfh)
+                        }
                         None => self.invalidate_page_caches(),
                     }
                 }
+            }
+            OverlayHit::BatchPickInput => {
+                if let Some(ref mut bm) = self.batch_optimize {
+                    if bm.runner.is_none() {
+                        if let Some(dir) = rfd::FileDialog::new()
+                            .set_title("Select Input Folder of PDFs to Optimize")
+                            .pick_folder()
+                        {
+                            if bm.output_dir.is_none() {
+                                let name = dir
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("pdfs");
+                                let suggested = dir
+                                    .parent()
+                                    .unwrap_or(&dir)
+                                    .join(format!("{name}_optimized"));
+                                bm.output_dir = Some(suggested);
+                            }
+                            bm.input_dir = Some(dir);
+                            bm.last_summary = None;
+                        }
+                    }
+                }
+            }
+            OverlayHit::BatchPickOutput => {
+                if let Some(ref mut bm) = self.batch_optimize {
+                    if bm.runner.is_none() {
+                        if let Some(dir) = rfd::FileDialog::new()
+                            .set_title("Select Output Folder for Optimized PDFs")
+                            .pick_folder()
+                        {
+                            bm.output_dir = Some(dir);
+                            bm.last_summary = None;
+                        }
+                    }
+                }
+            }
+            OverlayHit::BatchPreset(p) => {
+                if let Some(ref mut bm) = self.batch_optimize {
+                    if bm.runner.is_none() {
+                        bm.preset = match p {
+                            0 => crate::optimize::OptimizePreset::Smaller,
+                            2 => crate::optimize::OptimizePreset::Print,
+                            _ => crate::optimize::OptimizePreset::Balanced,
+                        };
+                    }
+                }
+            }
+            OverlayHit::BatchScanMode(m) => {
+                if let Some(ref mut bm) = self.batch_optimize {
+                    if bm.runner.is_none() {
+                        bm.scan_mode = match m {
+                            1 => crate::optimize::ScanOptimizeMode::BlackWhiteOnly,
+                            2 => crate::optimize::ScanOptimizeMode::Off,
+                            _ => crate::optimize::ScanOptimizeMode::AutoMrc,
+                        };
+                    }
+                }
+            }
+            OverlayHit::BatchCycleGrain => {
+                if let Some(ref mut bm) = self.batch_optimize {
+                    if bm.runner.is_none() {
+                        bm.grain_despeckle = (bm.grain_despeckle + 1) % 4;
+                    }
+                }
+            }
+            OverlayHit::BatchToggleFonts => {
+                if let Some(ref mut bm) = self.batch_optimize {
+                    if bm.runner.is_none() {
+                        bm.strip_font_hinting = !bm.strip_font_hinting;
+                    }
+                }
+            }
+            OverlayHit::BatchToggleSkip => {
+                if let Some(ref mut bm) = self.batch_optimize {
+                    if bm.runner.is_none() {
+                        bm.skip_existing = !bm.skip_existing;
+                    }
+                }
+            }
+            OverlayHit::BatchToggleCsv => {
+                if let Some(ref mut bm) = self.batch_optimize {
+                    if bm.runner.is_none() {
+                        bm.write_csv = !bm.write_csv;
+                    }
+                }
+            }
+            OverlayHit::BatchStart => {
+                self.start_batch_optimize_run();
+            }
+            OverlayHit::BatchClose => {
+                self.cancel_or_close_batch_optimize();
             }
             OverlayHit::PageTurnPreset(ms) => {
                 if let InputMode::PageTurnSpeed { input } = &mut self.input_mode {

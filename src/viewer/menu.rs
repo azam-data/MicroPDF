@@ -364,7 +364,8 @@ impl<'a> PdfViewerApp<'a> {
                 3 => is_pdf || is_md_doc,
                 _ => is_pdf,
             },
-            MenuCategory::Page | MenuCategory::Tools => is_pdf,
+            MenuCategory::Page => is_pdf,
+            MenuCategory::Tools => idx == 9 || is_pdf,
             MenuCategory::Export => match idx {
                 5 => is_pdf || is_md_tex || is_word,
                 _ => is_pdf,
@@ -1136,10 +1137,14 @@ impl<'a> PdfViewerApp<'a> {
             (MenuCategory::Tools, 7) => self.flatten_and_unlock_current_pdf(),
             (MenuCategory::Tools, 8) => self.open_optimize_prompt(),
             (MenuCategory::Tools, 9) => {
-                self.open_ocr_modal();
+                self.open_batch_optimize_modal();
                 return;
             }
             (MenuCategory::Tools, 10) => {
+                self.open_ocr_modal();
+                return;
+            }
+            (MenuCategory::Tools, 11) => {
                 self.start_ocr_snip_mode();
                 return;
             }

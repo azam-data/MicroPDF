@@ -47,8 +47,15 @@ jobs:
           path: ocr_cache/tesseract.exe
           key: static-tesseract-win-x64-v1-${{ hashFiles('scripts/build_static_tesseract_win.ps1') }}
 
-      - name: Setup MSVC developer environment for static Tesseract
-        if: steps.cache-static-tess.outputs.cache-hit != 'true'
+      - name: Cache static jbig2 (Windows x64)
+        id: cache-static-jbig2
+        uses: actions/cache@v4
+        with:
+          path: ocr_cache/jbig2.exe
+          key: static-jbig2-win-x64-v1-${{ hashFiles('scripts/build_static_jbig2_win.ps1') }}
+
+      - name: Setup MSVC developer environment for static tools
+        if: steps.cache-static-tess.outputs.cache-hit != 'true' || steps.cache-static-jbig2.outputs.cache-hit != 'true'
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
@@ -58,15 +65,25 @@ jobs:
         shell: pwsh
         run: ./scripts/build_static_tesseract_win.ps1 -OutExe ocr_cache/tesseract.exe
 
-      - name: Prepare portable Tesseract OCR (Windows x64)
+      - name: Build static jbig2 (Windows x64)
+        if: steps.cache-static-jbig2.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./scripts/build_static_jbig2_win.ps1 -OutExe ocr_cache/jbig2.exe
+
+      - name: Prepare portable Tesseract OCR & jbig2 (Windows x64)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path ocr_dir/tessdata, ocr_tmp | Out-Null
           Copy-Item "ocr_cache/tesseract.exe" -Destination "ocr_dir/tesseract.exe" -Force
+          Copy-Item "ocr_cache/jbig2.exe" -Destination "ocr_dir/jbig2.exe" -Force
           $exeMb = [math]::Round((Get-Item "ocr_dir/tesseract.exe").Length / 1MB, 2)
-          Write-Host "Single-file static tesseract.exe: ${exeMb} MB (0 external DLLs)"
+          $jb2Mb = [math]::Round((Get-Item "ocr_dir/jbig2.exe").Length / 1MB, 2)
+          Write-Host "Single-file static tesseract.exe: ${exeMb} MB, jbig2.exe: ${jb2Mb} MB (0 external DLLs)"
           if ($exeMb -gt 12) {
             throw "Static tesseract.exe is unexpectedly large: ${exeMb} MB"
+          }
+          if ($jb2Mb -gt 6) {
+            throw "Static jbig2.exe is unexpectedly large: ${jb2Mb} MB"
           }
 
           $models = @(
@@ -89,6 +106,11 @@ jobs:
           $bmp.Save("$PWD\ocr_tmp\smoke.png", [System.Drawing.Imaging.ImageFormat]::Png)
           $g.Dispose(); $font.Dispose(); $bmp.Dispose()
 
+          $pbmHeader = [System.Text.Encoding]::ASCII.GetBytes("P4`n64 64`n")
+          $pbmBody = New-Object byte[] (8 * 64)
+          for ($i = 0; $i -lt $pbmBody.Length; $i++) { $pbmBody[$i] = if (($i % 7) -eq 0) { 0xFF } else { 0x00 } }
+          [System.IO.File]::WriteAllBytes("$PWD\ocr_tmp\smoke.pbm", $pbmHeader + $pbmBody)
+
           $savedPath = $env:PATH
           $env:PATH = "C:\Windows\System32"
           try {
@@ -104,6 +126,11 @@ jobs:
             $tsv = Get-Content "$PWD\ocr_tmp\smoke_out.tsv" -Raw
             if ($tsv -notmatch "MicroPDF" -or $tsv -notmatch "2026") {
               throw "PNG OCR smoke test did not recognize expected text! TSV: $tsv"
+            }
+            $jb2Proc = Start-Process -FilePath "$PWD\ocr_dir\jbig2.exe" -ArgumentList @("-p", "$PWD\ocr_tmp\smoke.pbm") -NoNewWindow -Wait -PassThru -RedirectStandardOutput "$PWD\ocr_tmp\smoke.jb2"
+            if ($jb2Proc.ExitCode -ne 0) { throw "Standalone jbig2.exe -p smoke test failed ($($jb2Proc.ExitCode))" }
+            if (-not (Test-Path "$PWD\ocr_tmp\smoke.jb2") -or (Get-Item "$PWD\ocr_tmp\smoke.jb2").Length -lt 16) {
+              throw "jbig2.exe -p did not produce expected JBIG2 stream on stdout"
             }
           } finally {
             $env:PATH = $savedPath
@@ -171,13 +198,24 @@ jobs:
           test -n "$DYLIB"
           cp "$DYLIB" pdfium_dir/libpdfium.dylib
 
-      - name: Prepare portable Tesseract OCR (macOS arm64)
+      - name: Prepare portable Tesseract OCR & jbig2 (macOS arm64)
         run: |
           brew list tesseract >/dev/null 2>&1 || brew install tesseract
-          mkdir -p ocr_dir/lib ocr_dir/tessdata
+          mkdir -p ocr_dir/lib ocr_dir/tessdata jbig2_tmp
           TESS_BIN="$(brew --prefix tesseract)/bin/tesseract"
           cp "$TESS_BIN" ocr_dir/tesseract
           chmod 755 ocr_dir/tesseract
+
+          curl -fsSL "https://github.com/agl/jbig2enc/archive/4553595aa094cad7d55c4efc9657ea31db23c742.tar.gz" -o jbig2_tmp/jbig2enc.tar.gz
+          echo "c758d0c41aaaad266f53f3cbef2560b0df8886293add1dcb0eba80c2ff6ca873  jbig2_tmp/jbig2enc.tar.gz" | shasum -a 256 -c -
+          tar -xzf jbig2_tmp/jbig2enc.tar.gz -C jbig2_tmp
+          JB2_SRC="jbig2_tmp/jbig2enc-4553595aa094cad7d55c4efc9657ea31db23c742/src"
+          LEPT_PREFIX="$(brew --prefix leptonica)"
+          clang++ -O2 -std=c++11 -DVERSION=\"0.29\" -I"$LEPT_PREFIX/include" -I"$JB2_SRC" \
+            "$JB2_SRC/jbig2.cc" "$JB2_SRC/jbig2arith.cc" "$JB2_SRC/jbig2comparator.cc" \
+            "$JB2_SRC/jbig2enc.cc" "$JB2_SRC/jbig2sym.cc" \
+            -L"$LEPT_PREFIX/lib" -lleptonica -o ocr_dir/jbig2
+          chmod 755 ocr_dir/jbig2
 
           python3 - << 'PY'
           import os, shutil, subprocess
@@ -186,6 +224,7 @@ jobs:
           ocr_dir = os.path.abspath("ocr_dir")
           lib_dir = os.path.join(ocr_dir, "lib")
           tess_bin = os.path.join(ocr_dir, "tesseract")
+          jb2_bin = os.path.join(ocr_dir, "jbig2")
 
           def otool_deps(path):
               out = subprocess.check_output(["otool", "-L", path], text=True)
@@ -218,7 +257,10 @@ jobs:
               return None
 
           visited = {}
-          queue = [(tess_bin, os.path.realpath(subprocess.check_output(["brew", "--prefix", "tesseract"], text=True).strip() + "/bin/tesseract"), True)]
+          queue = [
+              (tess_bin, os.path.realpath(subprocess.check_output(["brew", "--prefix", "tesseract"], text=True).strip() + "/bin/tesseract"), True),
+              (jb2_bin, jb2_bin, True),
+          ]
 
           while queue:
               dst_path, orig_path, is_exe = queue.pop(0)
@@ -244,9 +286,10 @@ jobs:
           for name in sorted(visited):
               subprocess.check_call(["codesign", "--force", "--sign", "-", os.path.join(lib_dir, name)])
           subprocess.check_call(["codesign", "--force", "--sign", "-", tess_bin])
+          subprocess.check_call(["codesign", "--force", "--sign", "-", jb2_bin])
           PY
 
-          if otool -L ocr_dir/tesseract ocr_dir/lib/*.dylib | grep -E "/opt/homebrew|/usr/local"; then
+          if otool -L ocr_dir/tesseract ocr_dir/jbig2 ocr_dir/lib/*.dylib | grep -E "/opt/homebrew|/usr/local"; then
             echo "ERROR: Non-portable Homebrew dylib reference remained!"
             exit 1
           fi
@@ -259,6 +302,9 @@ jobs:
           ./ocr_dir/tesseract --version
           ./ocr_dir/tesseract --tessdata-dir ./ocr_dir/tessdata --list-langs | grep -q "^eng$"
           ./ocr_dir/tesseract --tessdata-dir ./ocr_dir/tessdata --list-langs | grep -q "^ben$"
+          python3 -c 'open("jbig2_tmp/smoke.pbm","wb").write(b"P4\n64 64\n" + bytes(0xFF if i%7==0 else 0 for i in range(8*64)))'
+          ./ocr_dir/jbig2 -p jbig2_tmp/smoke.pbm > jbig2_tmp/smoke.jb2
+          test "$(wc -c < jbig2_tmp/smoke.jb2)" -ge 16
 
       - name: Package portable ZIP and generate SHA256SUMS
         run: |
