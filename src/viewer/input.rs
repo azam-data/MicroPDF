@@ -4516,6 +4516,39 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
             }
+            InputMode::WhiteoutTypeOver {
+                page_idx,
+                pdf_rect,
+                bg_rgb,
+                text_input,
+            } => {
+                let text = text_input.trim().to_string();
+                self.push_undo_snapshot();
+                if let Some(doc) = self.doc.as_mut() {
+                    match PdfEngine::apply_whiteout_and_type_over(
+                        doc, page_idx, pdf_rect, bg_rgb, &text, 12.0,
+                    ) {
+                        Ok(()) => {
+                            self.history.has_unsaved_edits = true;
+                            self.invalidate_page_caches();
+                            self.grid.thumbnail_cache.remove(&page_idx);
+                            let action = if text.is_empty() {
+                                "Applied visual whiteout"
+                            } else {
+                                "Applied Whiteout & Type Over"
+                            };
+                            self.status_notice = Some(format!(
+                                "{action} on Page {} (Visual cover-up — not Redaction; Ctrl/Cmd+Z to undo)",
+                                page_idx + 1
+                            ));
+                        }
+                        Err(e) => {
+                            let _ = self.history.undo_stack.pop_back();
+                            self.status_notice = Some(format!("Whiteout error: {e}"));
+                        }
+                    }
+                }
+            }
             InputMode::EditFormField {
                 page_idx,
                 annot_idx,
@@ -5212,6 +5245,7 @@ impl<'a> PdfViewerApp<'a> {
                                     | InputMode::FreeTextPrompt { text_input, .. }
                                     | InputMode::EditAnnotationText { text_input, .. }
                                     | InputMode::EditPageObjectText { text_input, .. }
+                                    | InputMode::WhiteoutTypeOver { text_input, .. }
                                     | InputMode::EditFormField { value_input: text_input, .. }
                                     | InputMode::AddBookmark { title_input: text_input }
                                     | InputMode::EditBookmark { title_input: text_input, .. } => {
@@ -5255,6 +5289,7 @@ impl<'a> PdfViewerApp<'a> {
                             | InputMode::FreeTextPrompt { text_input, .. }
                             | InputMode::EditAnnotationText { text_input, .. }
                             | InputMode::EditPageObjectText { text_input, .. }
+                            | InputMode::WhiteoutTypeOver { text_input, .. }
                             | InputMode::EditFormField { value_input: text_input, .. }
                             | InputMode::AddBookmark { title_input: text_input }
                             | InputMode::EditBookmark { title_input: text_input, .. } => text_input.clear(),
@@ -5324,6 +5359,7 @@ impl<'a> PdfViewerApp<'a> {
                         | InputMode::FreeTextPrompt { text_input, .. }
                         | InputMode::EditAnnotationText { text_input, .. }
                             | InputMode::EditPageObjectText { text_input, .. }
+                            | InputMode::WhiteoutTypeOver { text_input, .. }
                         | InputMode::EditFormField { value_input: text_input, .. }
                         | InputMode::AddBookmark { title_input: text_input }
                         | InputMode::EditBookmark { title_input: text_input, .. } => text_input.clear(),
@@ -5362,6 +5398,7 @@ impl<'a> PdfViewerApp<'a> {
                         | InputMode::FreeTextPrompt { text_input, .. }
                         | InputMode::EditAnnotationText { text_input, .. }
                             | InputMode::EditPageObjectText { text_input, .. }
+                            | InputMode::WhiteoutTypeOver { text_input, .. }
                         | InputMode::EditFormField { value_input: text_input, .. } => {
                             text_input.pop();
                         }
@@ -5522,6 +5559,7 @@ impl<'a> PdfViewerApp<'a> {
                             | InputMode::FreeTextPrompt { text_input, .. }
                             | InputMode::EditAnnotationText { text_input, .. }
                             | InputMode::EditPageObjectText { text_input, .. }
+                            | InputMode::WhiteoutTypeOver { text_input, .. }
                             | InputMode::EditFormField { value_input: text_input, .. }
                             | InputMode::AddBookmark {
                                 title_input: text_input,

@@ -94,6 +94,10 @@ impl<'a> PdfViewerApp<'a> {
                 "FILL FORM FIELD '{}': {}_  (Enter to save, Esc to cancel)",
                 field_name, value_input
             )),
+            InputMode::WhiteoutTypeOver { text_input, .. } => Some(format!(
+                "WHITEOUT & TYPE OVER (Visual cover-up — not Redaction): {}_  (Enter apply, blank for plain whiteout, Esc cancel)",
+                text_input
+            )),
             InputMode::ConfirmExternalUrl { url } => Some(format!(
                 "OPEN EXTERNAL URL IN BROWSER? {}  (Press Enter to confirm, Esc to cancel)",
                 url

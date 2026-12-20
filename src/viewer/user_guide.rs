@@ -244,7 +244,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Heading("Highlighting, Sticky Notes, Pen & Shapes"),
             GuideBlock::Step {
                 number: 1,
-                text: "Open the Edit menu (or click the annotation icons on the top toolbar) and pick a tool: Highlight, Underline, Strikethrough, Sticky Note, Freehand Pen, Text Box, Rectangle, or Arrow.",
+                text: "Open the Edit menu (or click the annotation icons on the top toolbar) and pick a tool: Highlight, Underline, Strikethrough, Sticky Note, Freehand Pen, Text Box, Rectangle, Arrow, Circle / Ellipse, or Straight Line.",
             },
             GuideBlock::Step {
                 number: 2,
@@ -252,7 +252,16 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 3,
-                text: "Drag from your start word across lines to your end word to highlight, underline, or strikethrough text cleanly in reading order (scanned pages without embedded text fall back to a smooth rectangle), click a spot to attach a Sticky Note or Text Box, or drag on the page to draw freehand ink, rectangles, or arrows. Press Esc when finished to return to Select mode.",
+                text: "Drag from your start word across lines to your end word to highlight, underline, or strikethrough text cleanly in reading order (scanned pages without embedded text fall back to a smooth rectangle), click a spot to attach a Sticky Note or Text Box, or drag on the page to draw smoothed freehand ink, rectangles, arrows, circles/ellipses, or straight lines (hold Shift while drawing a line to snap to 45°). Press Esc when finished to return to Select mode.",
+            },
+            GuideBlock::Heading("Whiteout & Type Over (Visual Cover-Up for Scanned PDFs)"),
+            GuideBlock::Step {
+                number: 1,
+                text: "Click Edit -> Whiteout & Type Over (Visual Cover-Up) and drag a box over the old text or scanned area you want to cover.",
+            },
+            GuideBlock::Step {
+                number: 2,
+                text: "MicroPDF automatically samples the surrounding paper color, opens a prompt for your replacement text (or leave it blank for a plain whiteout patch), and places crisp new text on top. Note: this is a visual cover-up — use Edit -> Mouse Mode: Black-Box Redact to permanently purge sensitive information.",
             },
             GuideBlock::Heading("Reading, Moving, Editing & Deleting Existing Annotations"),
             GuideBlock::Step {
@@ -261,7 +270,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Right-click ANY annotation on the page (Highlight, Note, Text Box, Pen, Shape) to open the Annotation Inspector: Edit Text, click any of the 7 color dots to recolor it, or Delete Annotation.",
+                text: "Right-click ANY annotation on the page (Highlight, Note, Text Box, Pen, Rectangle, Arrow, Circle, Line) to open the Annotation Inspector: Edit Text, click any of the 7 color dots to recolor it, or Delete Annotation.",
             },
             GuideBlock::Step {
                 number: 3,
@@ -307,7 +316,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
                 text: "Drag a rectangle on the PDF page where you want the image to appear (or click once to place it at default size). JPEG files are embedded directly without recompression bloat.",
             },
             GuideBlock::Tip(
-                "Every annotation edit, form entry, and page-object move/resize/rotate/delete supports Ctrl+Z (Undo) and Ctrl+Y (Redo). Want to lock a filled form so nobody can alter your answers? Use Tools -> Flatten & Unlock PDF after saving a copy.",
+                "Every annotation edit, whiteout, form entry, and page-object move/resize/rotate/delete supports Ctrl+Z (Undo) and Ctrl+Y (Redo). Want to lock a filled form so nobody can alter your answers? Use Tools -> Flatten & Unlock PDF after saving a copy.",
             ),
         ],
     },

@@ -2299,6 +2299,49 @@ impl<'a> PdfViewerApp<'a> {
                             super::ui_draw::draw_line_aa(buffer, width, height, sx2 as f32, sy2 as f32, bx + px * hw, by + py * hw, thick, col);
                             super::ui_draw::draw_line_aa(buffer, width, height, sx2 as f32, sy2 as f32, bx - px * hw, by - py * hw, thick, col);
                         }
+                    } else if self.mouse_mode == MouseMode::LineShape {
+                        let col = self.annotation_color.u32_rgb();
+                        let thick = (2.2 * scale_factor as f32).clamp(1.6, 5.0);
+                        let (mut ex, mut ey) = (sx2 as f32, sy2 as f32);
+                        if self.shift_pressed {
+                            let dx = ex - sx1 as f32;
+                            let dy = ey - sy1 as f32;
+                            let len = dx.hypot(dy);
+                            if len > 1.0 {
+                                let step = std::f32::consts::FRAC_PI_4;
+                                let ang = (dy.atan2(dx) / step).round() * step;
+                                ex = sx1 as f32 + len * ang.cos();
+                                ey = sy1 as f32 + len * ang.sin();
+                            }
+                        }
+                        super::ui_draw::draw_line_aa(
+                            buffer, width, height, sx1 as f32, sy1 as f32, ex, ey, thick, col,
+                        );
+                    } else if self.mouse_mode == MouseMode::CircleShape {
+                        let col = self.annotation_color.u32_rgb();
+                        let thick = (2.0 * scale_factor as f32).clamp(1.5, 4.5);
+                        let cx = ((sx1 + sx2) * 0.5) as f32;
+                        let cy = ((sy1 + sy2) * 0.5) as f32;
+                        let rx = ((sx2 - sx1).abs() * 0.5) as f32;
+                        let ry = ((sy2 - sy1).abs() * 0.5) as f32;
+                        if rx >= 2.0 && ry >= 2.0 {
+                            let segs = 36usize;
+                            for i in 0..segs {
+                                let a0 = (i as f32) * std::f32::consts::TAU / (segs as f32);
+                                let a1 = ((i + 1) as f32) * std::f32::consts::TAU / (segs as f32);
+                                super::ui_draw::draw_line_aa(
+                                    buffer,
+                                    width,
+                                    height,
+                                    cx + rx * a0.cos(),
+                                    cy + ry * a0.sin(),
+                                    cx + rx * a1.cos(),
+                                    cy + ry * a1.sin(),
+                                    thick,
+                                    col,
+                                );
+                            }
+                        }
                     } else if !(matches!(
                         self.mouse_mode,
                         MouseMode::Select
@@ -2331,6 +2374,7 @@ impl<'a> PdfViewerApp<'a> {
                                     MouseMode::Underline | MouseMode::Strikethrough => ((ar as u32, ag as u32, ab as u32, 48), ann_col),
                                     MouseMode::RectShape => ((ar as u32, ag as u32, ab as u32, 22), ann_col),
                                     MouseMode::Redact => ((220, 38, 38, 105), 0x00DC2626),
+                                    MouseMode::Whiteout => ((255, 255, 255, 215), 0x0064748B),
                                     MouseMode::Crop => ((5, 150, 105, 85), 0x00059669),
                                     MouseMode::StampImage => ((124, 58, 237, 85), 0x007C3AED),
                                     MouseMode::InsertImage => ((14, 165, 233, 72), 0x000EA5E9),
