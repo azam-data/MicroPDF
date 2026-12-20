@@ -1072,11 +1072,12 @@ fn rewrite_image_stream(
     // Leave stencil masks, explicit masks, genuinely semi-transparent /SMask images
     // (opaque PDFium SMasks are already stripped earlier), Decode arrays, and non-8-bit images
     // untouched so alpha/Matte premultiplication and component counts stay intact.
+    let bpc_in = int(b"BitsPerComponent");
     if d.get(b"ImageMask").and_then(|v| v.as_bool()).unwrap_or(false)
         || d.has(b"Mask")
         || d.has(b"SMask")
         || d.has(b"Decode")
-        || int(b"BitsPerComponent") != Some(8)
+        || !matches!(bpc_in, Some(1) | Some(8))
     {
         return Ok(RewriteOutcome::Unchanged);
     }
@@ -1101,6 +1102,61 @@ fn rewrite_image_stream(
     if !is_jpeg && !is_flate_or_raw {
         return Ok(RewriteOutcome::Unchanged); // JPX, JBIG2, CCITT, LZW, ...
     }
+
+    // 0. Existing 1-bit Flate/uncompressed grayscale scans: re-encode losslessly via
+    // JBIG2 / CCITT Group 4 whenever strictly smaller (zero quality loss).
+    if bpc_in == Some(1) {
+        if !is_flate_or_raw || !matches!(color_kind, ImageColorKind::Gray) || d.has(b"DecodeParms") {
+            return Ok(RewriteOutcome::Unchanged);
+        }
+        let Some(raw) = stream_data(stream) else {
+            return Ok(RewriteOutcome::Unchanged);
+        };
+        let row_bytes = (w as usize).div_ceil(8);
+        let expected = row_bytes.saturating_mul(h as usize);
+        if raw.len() != expected || expected == 0 {
+            return Ok(RewriteOutcome::Unchanged);
+        }
+        let mut ink = vec![false; (w as usize) * (h as usize)];
+        for y in 0..(h as usize) {
+            let src_row = &raw[y * row_bytes..(y + 1) * row_bytes];
+            let dst_row = &mut ink[y * (w as usize)..(y + 1) * (w as usize)];
+            for (x, slot) in dst_row.iter_mut().enumerate() {
+                // PDF DeviceGray 1-bit default Decode [0 1]: 0 = black ink, 1 = white paper
+                *slot = (src_row[x / 8] & (0x80 >> (x % 8))) == 0;
+            }
+        }
+        let encoded = best_bitonal_encoding(&ink, w as usize, h as usize, jbig2_bin);
+        if encoded.data.len() >= stream.content.len() {
+            return Ok(RewriteOutcome::Unchanged);
+        }
+        let mut st = lopdf::Stream::new(stream.dict.clone(), encoded.data);
+        for k in [
+            b"Filter".as_slice(),
+            b"DecodeParms",
+            b"Width",
+            b"Height",
+            b"ColorSpace",
+            b"BitsPerComponent",
+        ] {
+            st.dict.remove(k);
+        }
+        st.dict.set("Width", w as i64);
+        st.dict.set("Height", h as i64);
+        st.dict
+            .set("ColorSpace", lopdf::Object::Name(b"DeviceGray".to_vec()));
+        st.dict.set("BitsPerComponent", 1i64);
+        st.dict.set(
+            "Filter",
+            lopdf::Object::Name(encoded.filter.as_bytes().to_vec()),
+        );
+        if let Some(dp) = encoded.decode_parms {
+            st.dict.set("DecodeParms", lopdf::Object::Dictionary(dp));
+        }
+        *stream = st.with_compression(false);
+        return Ok(RewriteOutcome::Rewritten);
+    }
+
     // Check DecodeParms for TIFF Predictor 2 (unsupported by lopdf) or DCT /ColorTransform 0.
     // Conservatively skip indirect DecodeParms references rather than bypassing these guards.
     if let Ok(dp) = d.get(b"DecodeParms") {
@@ -1312,7 +1368,10 @@ fn rewrite_image_stream(
     };
     let mut rgb = img.to_rgb8();
     drop(img);
-    if clean {
+    // Only apply scan levels whitening when the image actually looks like a paper document
+    // scan (neutral bright background + low mid-tone photo share), so full-page photographs
+    // never get their highlights clipped to pure white.
+    if clean && looks_like_paper_scan(&rgb) {
         let lut = levels_lut(opts.black_point, opts.white_point);
         for p in rgb.pixels_mut() {
             p[0] = lut[p[0] as usize];
@@ -1698,6 +1757,39 @@ fn levels_lut(black: u8, white: u8) -> [u8; 256] {
         *slot = (((v as f32) - b) * 255.0 / (w - b)).round().clamp(0.0, 255.0) as u8;
     }
     lut
+}
+
+/// Returns `true` when `rgb` looks like a scanned paper document (mostly neutral bright
+/// paper background with low continuous mid-tone share), and `false` for full-page
+/// photographs/brochures so `Clean Scans` never blows out photo highlights.
+fn looks_like_paper_scan(rgb: &image::RgbImage) -> bool {
+    let raw = rgb.as_raw();
+    let n_px = raw.len() / 3;
+    if n_px < 64 {
+        return false;
+    }
+    let step = (n_px / 16_384).max(1);
+    let mut sampled = 0usize;
+    let mut paper_like = 0usize;
+    let mut midtone = 0usize;
+    for i in (0..n_px).step_by(step) {
+        let p = i * 3;
+        let (r, g, b) = (raw[p], raw[p + 1], raw[p + 2]);
+        let lum = ((77u32 * r as u32 + 150u32 * g as u32 + 29u32 * b as u32) >> 8) as u8;
+        let chroma = r.max(g).max(b) - r.min(g).min(b);
+        sampled += 1;
+        if lum >= 175 && chroma <= 35 {
+            paper_like += 1;
+        } else if (55..=174).contains(&lum) {
+            midtone += 1;
+        }
+    }
+    if sampled == 0 {
+        return false;
+    }
+    let paper_share = paper_like as f32 / sampled as f32;
+    let mid_share = midtone as f32 / sampled as f32;
+    paper_share >= 0.50 && mid_share < 0.35
 }
 
 fn encode_jpeg(img: image::DynamicImage, quality: u8) -> Result<Vec<u8>> {
@@ -2507,6 +2599,440 @@ mod tests {
             report.original_len,
             report.bytes.len()
         );
+        Ok(())
+    }
+
+    /// Helper: wraps a single RGB image (as Q92 JPEG or Flate RGB) onto an A4 PDF page (595×842 pt).
+    fn make_single_image_pdf(rgb: &image::RgbImage, as_jpeg: bool, jpeg_q: u8) -> Result<Vec<u8>> {
+        let (w, h) = rgb.dimensions();
+        let mut doc = lopdf::Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let img_stream = if as_jpeg {
+            let jpg = encode_jpeg(image::DynamicImage::ImageRgb8(rgb.clone()), jpeg_q)?;
+            lopdf::Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => w as i64,
+                    "Height" => h as i64,
+                    "ColorSpace" => "DeviceRGB",
+                    "BitsPerComponent" => 8,
+                    "Filter" => "DCTDecode",
+                },
+                jpg,
+            )
+            .with_compression(false)
+        } else {
+            let mut st = lopdf::Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => w as i64,
+                    "Height" => h as i64,
+                    "ColorSpace" => "DeviceRGB",
+                    "BitsPerComponent" => 8,
+                },
+                rgb.as_raw().clone(),
+            );
+            let _ = st.compress();
+            st
+        };
+        let img_id = doc.add_object(img_stream);
+        let content_id = doc.add_object(lopdf::Stream::new(
+            dictionary! {},
+            b"q 595 0 0 842 0 0 cm /Im0 Do Q".to_vec(),
+        ));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+            "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => img_id } },
+            "Contents" => content_id,
+        });
+        doc.objects.insert(
+            pages_id,
+            lopdf::Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", cat_id);
+        let mut out = Vec::new();
+        doc.save_to(&mut out)?;
+        Ok(out)
+    }
+
+    /// Helper: builds a 300 DPI (2480×3508) realistic document scan with varied text-like strokes,
+    /// optional blue signature + red stamp, and optional embedded colorful logo/photo patch.
+    fn build_synthetic_scan_rgb(with_color_ink: bool, with_logo: bool) -> image::RgbImage {
+        let (w, h) = (2480u32, 3508u32);
+        let mut seed: u32 = 1337;
+        let mut rnd = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed >> 16
+        };
+        let mut img = image::RgbImage::new(w, h);
+        for p in img.pixels_mut() {
+            let n = (rnd() % 11) as u8;
+            *p = image::Rgb([236 + n, 234 + n, 226 + n]);
+        }
+        // Dense varied text-like paragraphs across the page
+        for row in (320..2780).step_by(62) {
+            let mut x = 220u32;
+            while x < w - 340 {
+                let word_len = 50 + (rnd() % 170);
+                // Break words into character-like strokes so it's realistic for CCITT/JBIG2
+                let mut cx = x;
+                while cx + 16 < (x + word_len).min(w - 220) {
+                    let kind = rnd() % 4;
+                    for dy in 0..32u32 {
+                        let yy = row + dy;
+                        match kind {
+                            0 => {
+                                img.put_pixel(cx, yy, image::Rgb([24, 24, 26]));
+                                img.put_pixel(cx + 1, yy, image::Rgb([24, 24, 26]));
+                                img.put_pixel(cx + 2, yy, image::Rgb([24, 24, 26]));
+                                if dy == 14 || dy == 15 {
+                                    for dx in 0..12 {
+                                        img.put_pixel(cx + dx, yy, image::Rgb([24, 24, 26]));
+                                    }
+                                }
+                            }
+                            1 => {
+                                if dy < 4 || dy >= 28 {
+                                    for dx in 1..12 {
+                                        img.put_pixel(cx + dx, yy, image::Rgb([22, 22, 24]));
+                                    }
+                                } else {
+                                    for dx in [0, 1, 2, 10, 11, 12] {
+                                        img.put_pixel(cx + dx, yy, image::Rgb([22, 22, 24]));
+                                    }
+                                }
+                            }
+                            _ => {
+                                for dx in [0, 1, 2, 3] {
+                                    img.put_pixel(cx + dx, yy, image::Rgb([26, 26, 28]));
+                                }
+                                if dy < 4 {
+                                    for dx in 0..11 {
+                                        img.put_pixel(cx + dx, yy, image::Rgb([26, 26, 28]));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    cx += 18 + (rnd() % 6);
+                }
+                x += word_len + 26;
+            }
+        }
+        // Scatter isolated 2x2 scanner dust specks
+        for _ in 0..250 {
+            let sx = 40 + (rnd() % (w - 80));
+            let sy = 40 + (rnd() % (h - 80));
+            img.put_pixel(sx, sy, image::Rgb([60, 60, 60]));
+            img.put_pixel(sx + 1, sy, image::Rgb([60, 60, 60]));
+        }
+        if with_color_ink {
+            // Bold blue handwritten signature at bottom-right
+            for y in 2950..3120 {
+                for x in 1650..2150 {
+                    let wave = ((x as f32 * 0.04).sin() * 28.0) as i32;
+                    if ((y as i32) - (3030 + wave)).abs() < 12 {
+                        img.put_pixel(x, y, image::Rgb([18, 52, 215]));
+                    }
+                }
+            }
+            // Red rectangular official stamp at bottom-left
+            for y in 2920..3140 {
+                for x in 260..660 {
+                    if y < 2936 || y > 3124 || x < 276 || x > 644 || (y > 3015 && y < 3045 && x > 310 && x < 610) {
+                        img.put_pixel(x, y, image::Rgb([205, 24, 24]));
+                    }
+                }
+            }
+        }
+        if with_logo {
+            // Continuous mid-tone colorful letterhead logo/photo patch (~500×240 px at top-right)
+            for y in 50..290 {
+                for x in 1750..2250 {
+                    let r = (80 + ((x - 1750) * 140 / 500)) as u8;
+                    let g = (110 + ((y - 50) * 90 / 240)) as u8;
+                    let b = (175 - ((x - 1750) * 80 / 500)) as u8;
+                    img.put_pixel(x, y, image::Rgb([r, g, b]));
+                }
+            }
+        }
+        img
+    }
+
+    #[test]
+    fn comprehensive_synthetic_pdf_benchmark_and_audit() -> Result<()> {
+        let engine = PdfEngine::new()?;
+        let has_jbig2 = find_jbig2_binary().is_some();
+        eprintln!("\n================ MicroPDF Optimizer Synthetic Benchmark (jbig2={has_jbig2}) ================");
+
+        let run_case = |label: &str, src: &[u8], opts: OptimizeOptions| -> Result<OptimizeReport> {
+            let mut job = OptimizeJob::new(src.to_vec(), opts.clone())?;
+            while !job.is_done() {
+                job.step();
+            }
+            let rep = job.finish()?;
+            let out_len = if rep.kept_original { rep.original_len } else { rep.bytes.len() };
+            let pct = (1.0 - (out_len as f64 / rep.original_len.max(1) as f64)) * 100.0;
+            let verified = if !rep.kept_original && !rep.bytes.is_empty() {
+                let orig_doc = engine.load_pdf_from_bytes_safe(src.to_vec())?;
+                engine.verify_optimized_pdf(&orig_doc, &rep.bytes, &rep.mrc_pages)?
+            } else {
+                true
+            };
+            eprintln!(
+                "  {:38} | {:7.1} KB -> {:7.1} KB | {:5.1}% saved | mrc={} fonts={} dedup={} | verified={} | note={}",
+                label,
+                rep.original_len as f64 / 1024.0,
+                out_len as f64 / 1024.0,
+                pct,
+                rep.mrc_converted,
+                rep.fonts_stripped,
+                rep.deduped_streams,
+                verified,
+                rep.skipped_reason.as_deref().unwrap_or(if rep.kept_original { "kept_original" } else { "ok" })
+            );
+            assert!(verified, "Visual verification failed for case: {label}");
+            Ok(rep)
+        };
+
+        // 1. B&W 300 DPI Text Scan (JPEG Q92 input, like a real scanner PDF)
+        let bw_scan_rgb = build_synthetic_scan_rgb(false, false);
+        let bw_scan_jpg_pdf = make_single_image_pdf(&bw_scan_rgb, true, 92)?;
+        let rep1 = run_case("1a. B&W Text Scan (JPEG Q92, Balanced)", &bw_scan_jpg_pdf, OptimizeOptions::preset(OptimizePreset::Balanced))?;
+        assert!(!rep1.kept_original && rep1.mrc_converted == 1);
+        // CRITICAL: Render optimized PDF with PDFium and verify paper is WHITE and text is BLACK (catches any JBIG2/CCITT polarity bug!)
+        {
+            let opt_doc = engine.load_pdf_from_bytes_safe(rep1.bytes.clone())?;
+            let page = opt_doc.pages().get(0)?;
+            let bmp = page.render_with_config(&PdfRenderConfig::new().set_target_width(1240))?;
+            let r = bmp.as_image().to_luma8();
+            let paper_px = r.get_pixel(30, 30)[0];
+            assert!(paper_px >= 245, "B&W scan polarity inverted! paper pixel={paper_px}");
+            let mut dark_cnt = 0usize;
+            for y in 180..1200 {
+                for x in 110..1000 {
+                    if r.get_pixel(x, y)[0] < 80 {
+                        dark_cnt += 1;
+                    }
+                }
+            }
+            assert!(dark_cnt > 5000, "B&W scan text missing or inverted! dark_cnt={dark_cnt}");
+        }
+
+        // 1b. Same B&W Text Scan stored as uncompressed/Flate RGB (like PDFium/Scan-to-PDF)
+        let bw_scan_flate_pdf = make_single_image_pdf(&bw_scan_rgb, false, 92)?;
+        let rep1b = run_case("1b. B&W Text Scan (Flate RGB, Bal.)", &bw_scan_flate_pdf, OptimizeOptions::preset(OptimizePreset::Balanced))?;
+        assert!(!rep1b.kept_original && rep1b.mrc_converted == 1);
+
+        // 2. Color 300 DPI Signed Contract Scan (Blue Signature + Red Stamp)
+        let color_scan_rgb = build_synthetic_scan_rgb(true, false);
+        let color_scan_pdf = make_single_image_pdf(&color_scan_rgb, true, 92)?;
+        let rep2 = run_case("2. Color Signed Contract (MRC, Bal.)", &color_scan_pdf, OptimizeOptions::preset(OptimizePreset::Balanced))?;
+        assert!(!rep2.kept_original && rep2.mrc_converted == 1);
+        {
+            let opt_doc = engine.load_pdf_from_bytes_safe(rep2.bytes.clone())?;
+            let page = opt_doc.pages().get(0)?;
+            let bmp = page.render_with_config(&PdfRenderConfig::new().set_target_width(1240))?;
+            let r = bmp.as_image().to_rgba8();
+            let paper = r.get_pixel(30, 30);
+            assert!(paper[0] >= 245 && paper[1] >= 245 && paper[2] >= 245, "MRC paper not white: {paper:?}");
+            let mut blue_cnt = 0usize;
+            for y in 1460..1570 {
+                for x in 820..1080 {
+                    let p = *r.get_pixel(x, y);
+                    if p[2] as i32 > p[0] as i32 + 60 {
+                        blue_cnt += 1;
+                    }
+                }
+            }
+            let mut red_cnt = 0usize;
+            for y in 1450..1580 {
+                for x in 125..335 {
+                    let p = *r.get_pixel(x, y);
+                    if p[0] as i32 > p[2] as i32 + 60 {
+                        red_cnt += 1;
+                    }
+                }
+            }
+            assert!(blue_cnt > 200, "MRC lost blue signature! blue_cnt={blue_cnt}");
+            assert!(red_cnt > 200, "MRC lost red stamp! red_cnt={red_cnt}");
+            let mut black_text_cnt = 0usize;
+            for y in 180..1000 {
+                for x in 110..1000 {
+                    let p = *r.get_pixel(x, y);
+                    if p[0] < 60 && p[1] < 60 && p[2] < 60 {
+                        black_text_cnt += 1;
+                    }
+                }
+            }
+            assert!(black_text_cnt > 5000, "MRC lost black text! black_text_cnt={black_text_cnt}");
+        }
+
+        // 3. Letterhead Scan with Embedded Color Logo Patch (~12% area)
+        let logo_scan_rgb = build_synthetic_scan_rgb(true, true);
+        let logo_scan_pdf = make_single_image_pdf(&logo_scan_rgb, true, 92)?;
+        let rep3 = run_case("3. Letterhead Scan + Color Logo", &logo_scan_pdf, OptimizeOptions::preset(OptimizePreset::Balanced))?;
+        assert!(!rep3.kept_original && rep3.mrc_converted == 1);
+
+        // 4. Full-Page Color Photograph (Magazine Cover / Brochure, 300 DPI)
+        let mut photo_rgb = image::RgbImage::new(2480, 3508);
+        for (x, y, p) in photo_rgb.enumerate_pixels_mut() {
+            // Smooth sky gradient (top half: 195..238) + landscape midtones (bottom half: 40..170)
+            if y < 1750 {
+                let r = (195 + (y * 35 / 1750)) as u8;
+                let g = (205 + (y * 30 / 1750)) as u8;
+                let b = (225 + (x * 15 / 2480)) as u8;
+                *p = image::Rgb([r, g, b]);
+            } else {
+                let dy = y - 1750;
+                let r = (65 + (dy * 95 / 1758)) as u8;
+                let g = (95 + ((x * 70 / 2480) as u32)) as u8;
+                let b = (55 + (dy * 55 / 1758)) as u8;
+                *p = image::Rgb([r, g, b]);
+            }
+        }
+        let photo_pdf = make_single_image_pdf(&photo_rgb, true, 95)?;
+        let rep4 = run_case("4. Full-Page Photo (Q95, Balanced)", &photo_pdf, OptimizeOptions::preset(OptimizePreset::Balanced))?;
+        assert_eq!(rep4.mrc_converted, 0, "Smart MRC must NOT convert a full-page photograph!");
+        // Check whether sky highlight (originally RGB ~205, 215, 232) was blown out to pure white 255!
+        if !rep4.kept_original {
+            let opt_doc = engine.load_pdf_from_bytes_safe(rep4.bytes.clone())?;
+            let page = opt_doc.pages().get(0)?;
+            let bmp = page.render_with_config(&PdfRenderConfig::new().set_target_width(600))?;
+            let r = bmp.as_image().to_rgba8();
+            let sky = *r.get_pixel(300, 100);
+            eprintln!("     -> Photo sky pixel after Balanced optimize: {sky:?} (orig ~[200, 210, 232])");
+            assert!(
+                sky[0] < 245 && sky[2] > sky[0] + 10,
+                "BUG: Clean Scans blew out full-page photo sky highlights to white! sky={sky:?}"
+            );
+        }
+
+        // 5. High-Res Screenshot / Chart Diagram (Sharp thin lines on white -> GED should boost JPEG Q>=85)
+        let mut chart_rgb = image::RgbImage::from_pixel(1600, 1200, image::Rgb([255, 255, 255]));
+        for y in (100..1100).step_by(80) {
+            for x in 100..1500 {
+                chart_rgb.put_pixel(x, y, image::Rgb([180, 180, 185]));
+            }
+        }
+        for x in (100..1500).step_by(120) {
+            for y in 100..1100 {
+                chart_rgb.put_pixel(x, y, image::Rgb([40, 40, 45]));
+                chart_rgb.put_pixel(x + 1, y, image::Rgb([40, 40, 45]));
+            }
+        }
+        let ged = crate::optimize_mrc::compute_ged_p95(&chart_rgb);
+        assert!(ged >= 12.0, "Chart GED p95 should trigger quality boost, got {ged}");
+        let chart_pdf = make_single_image_pdf(&chart_rgb, false, 95)?;
+        let _rep5 = run_case("5. Raster Chart/Diagram (Flate, GED)", &chart_pdf, OptimizeOptions::preset(OptimizePreset::Smaller))?;
+
+        // 6. Existing 1-Bit Flate-Encoded 300 DPI Scan (BitsPerComponent 1)
+        let bw_ink: Vec<bool> = bw_scan_rgb
+            .pixels()
+            .map(|p| (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) < 140.0)
+            .collect();
+        let packed_1bit = crate::optimize_ccitt::pack_bitonal_msb(&bw_ink, 2480, 3508);
+        let bitonal_flate_pdf = {
+            let mut doc = lopdf::Document::with_version("1.7");
+            let pages_id = doc.new_object_id();
+            let mut st = lopdf::Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 2480i64,
+                    "Height" => 3508i64,
+                    "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 1i64,
+                },
+                packed_1bit,
+            );
+            let _ = st.compress();
+            let img_id = doc.add_object(st);
+            let content_id = doc.add_object(lopdf::Stream::new(dictionary! {}, b"q 595 0 0 842 0 0 cm /Im0 Do Q".to_vec()));
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page", "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+                "Resources" => dictionary! { "XObject" => dictionary! { "Im0" => img_id } },
+                "Contents" => content_id,
+            });
+            doc.objects.insert(pages_id, lopdf::Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 }));
+            let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+            doc.trailer.set("Root", cat_id);
+            let mut out = Vec::new();
+            doc.save_to(&mut out)?;
+            out
+        };
+        let rep6 = run_case("6. Existing 1-Bit Flate 300dpi Scan", &bitonal_flate_pdf, OptimizeOptions::preset(OptimizePreset::Balanced))?;
+        eprintln!("     -> 1-Bit Flate scan rewritten={} kept_original={}", rep6.images_rewritten, rep6.kept_original);
+
+        // 7. Digitally Signed PDF (must be skipped!)
+        let signed_pdf = {
+            let mut ldoc = lopdf::Document::load_mem(&bw_scan_jpg_pdf)?;
+            let sig_id = ldoc.add_object(dictionary! { "Type" => "Sig", "Filter" => "Adobe.PPKLite" });
+            let af_id = ldoc.add_object(dictionary! { "SigFlags" => 3i64, "Fields" => vec![sig_id.into()] });
+            if let Ok(cat) = ldoc.catalog_mut() {
+                cat.set("AcroForm", af_id);
+            }
+            let mut out = Vec::new();
+            ldoc.save_to(&mut out)?;
+            out
+        };
+        let rep7 = run_case("7. Digitally Signed Scan PDF", &signed_pdf, OptimizeOptions::preset(OptimizePreset::Balanced))?;
+        assert!(rep7.kept_original && rep7.skipped_reason.as_deref() == Some("Skipped: digitally signed PDF"));
+
+        // 8. Batch Optimize Folder end-to-end test (nested dirs, non-PDF copy, CSV report, skip_existing)
+        let batch_root = std::env::temp_dir().join("micropdf_batch_audit_test");
+        let _ = std::fs::remove_dir_all(&batch_root);
+        let in_dir = batch_root.join("in");
+        let out_dir = batch_root.join("out");
+        std::fs::create_dir_all(in_dir.join("sub"))?;
+        std::fs::write(in_dir.join("contract.pdf"), &color_scan_pdf)?;
+        std::fs::write(in_dir.join("sub/signed.pdf"), &signed_pdf)?;
+        std::fs::write(in_dir.join("sub/readme.txt"), b"keep me unchanged")?;
+
+        let mut runner = BatchOptimizeRunner::new(
+            in_dir.clone(),
+            out_dir.clone(),
+            OptimizeOptions::preset(OptimizePreset::Balanced),
+            false,
+            true,
+        )?;
+        while !runner.is_done() {
+            runner.step_one(Some(&engine));
+        }
+        assert_eq!(runner.optimized_count, 1);
+        assert_eq!(runner.skipped_count, 1); // signed PDF
+        assert_eq!(runner.copied_other_count, 1); // readme.txt
+        assert_eq!(std::fs::read(out_dir.join("sub/readme.txt"))?, b"keep me unchanged");
+        let csv = std::fs::read_to_string(out_dir.join("optimize_report.csv"))?;
+        assert!(csv.contains("contract.pdf,optimized"));
+        assert!(csv.contains("sub/signed.pdf,Skipped: digitally signed PDF"));
+        assert!(csv.contains("sub/readme.txt,copied_non_pdf"));
+
+        // Second run with skip_existing = true must skip all 3 files
+        let mut runner2 = BatchOptimizeRunner::new(
+            in_dir,
+            out_dir,
+            OptimizeOptions::preset(OptimizePreset::Balanced),
+            true,
+            true,
+        )?;
+        while !runner2.is_done() {
+            runner2.step_one(Some(&engine));
+        }
+        assert_eq!(runner2.skipped_count, 3);
+        let _ = std::fs::remove_dir_all(&batch_root);
+
+        eprintln!("=========================================================================================\n");
         Ok(())
     }
 }
