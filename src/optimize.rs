@@ -718,6 +718,13 @@ impl OptimizeJob {
             }
             RewriteOutcome::Rewritten => {
                 self.rewritten += 1;
+                if (self.opts.clean_scans && plan.is_scan)
+                    || self.opts.mode == ColorMode::BlackWhite
+                {
+                    for &p in &plan.page_indices {
+                        self.mrc_pages.insert(p);
+                    }
+                }
             }
             RewriteOutcome::MrcBitonal => {
                 self.rewritten += 1;
