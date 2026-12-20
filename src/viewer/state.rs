@@ -176,6 +176,9 @@ impl MenuCategory {
                 "Mouse Mode: Crop Page Area",
                 "Edit Page Objects (Move / Resize / Delete)",
                 "Insert Image onto Page...",
+                "Annotate: Circle / Ellipse",
+                "Annotate: Straight Line",
+                "Whiteout & Type Over (Visual Cover-Up)",
             ],
             MenuCategory::Page => &[
                 "Jump to Page... (G)",
@@ -241,8 +244,11 @@ pub enum MouseMode {
     FreeText,
     RectShape,
     ArrowShape,
+    CircleShape,
+    LineShape,
     Measure,
     Redact,
+    Whiteout,
     Crop,
     StampImage,
     OcrSnip,
@@ -263,8 +269,11 @@ impl MouseMode {
             MouseMode::FreeText => "TextBox",
             MouseMode::RectShape => "Rect",
             MouseMode::ArrowShape => "Arrow",
+            MouseMode::CircleShape => "Circle",
+            MouseMode::LineShape => "Line",
             MouseMode::Measure => "Ruler",
             MouseMode::Redact => "REDACT",
+            MouseMode::Whiteout => "WHITEOUT",
             MouseMode::Crop => "CROP",
             MouseMode::StampImage => "STAMP",
             MouseMode::OcrSnip => "OCR SNIP",
@@ -284,6 +293,8 @@ impl MouseMode {
                 | MouseMode::FreeText
                 | MouseMode::RectShape
                 | MouseMode::ArrowShape
+                | MouseMode::CircleShape
+                | MouseMode::LineShape
         )
     }
 }
@@ -1736,6 +1747,13 @@ pub(super) enum InputMode {
         annot_idx: usize,
         field_name: String,
         value_input: String,
+    },
+    /// Pragmatic "Whiteout + Type Over" prompt (visual cover-up, NOT cryptographic redaction).
+    WhiteoutTypeOver {
+        page_idx: u16,
+        pdf_rect: PdfRect,
+        bg_rgb: (u8, u8, u8),
+        text_input: String,
     },
     ConfirmExternalUrl {
         url: String,

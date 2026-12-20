@@ -3085,6 +3085,50 @@ impl PdfEngine {
         Ok(())
     }
 
+    /// Simplifies a 2D polyline using the Ramer–Douglas–Peucker algorithm so freehand
+    /// ink strokes remain smooth and compact without dense jagged cursor vertices.
+    pub fn simplify_rdp(points: &[(f32, f32)], epsilon: f32) -> Vec<(f32, f32)> {
+        if points.len() <= 2 || epsilon <= 0.0 {
+            return points.to_vec();
+        }
+        let first = points[0];
+        let last = points[points.len() - 1];
+        let dx = last.0 - first.0;
+        let dy = last.1 - first.1;
+        let len_sq = dx * dx + dy * dy;
+
+        let mut max_dist_sq = -1.0f32;
+        let mut split_idx = 0usize;
+        for (i, &p) in points.iter().enumerate().skip(1).take(points.len() - 2) {
+            let d_sq = if len_sq < 1e-8 {
+                let ex = p.0 - first.0;
+                let ey = p.1 - first.1;
+                ex * ex + ey * ey
+            } else {
+                let t = (((p.0 - first.0) * dx + (p.1 - first.1) * dy) / len_sq).clamp(0.0, 1.0);
+                let proj_x = first.0 + t * dx;
+                let proj_y = first.1 + t * dy;
+                let ex = p.0 - proj_x;
+                let ey = p.1 - proj_y;
+                ex * ex + ey * ey
+            };
+            if d_sq > max_dist_sq {
+                max_dist_sq = d_sq;
+                split_idx = i;
+            }
+        }
+
+        if max_dist_sq > epsilon * epsilon {
+            let mut left = Self::simplify_rdp(&points[..=split_idx], epsilon);
+            let right = Self::simplify_rdp(&points[split_idx..], epsilon);
+            left.pop();
+            left.extend_from_slice(&right);
+            left
+        } else {
+            vec![first, last]
+        }
+    }
+
     /// Adds a smooth vector freehand pen stroke stored inside a PDF annotation on `page_index`.
     pub fn add_freehand_ink(
         doc: &mut PdfDocument,
@@ -3096,21 +3140,27 @@ impl PdfEngine {
         if points.len() < 2 {
             return Ok(());
         }
+        let simplified = Self::simplify_rdp(points, 1.1);
+        let pts = if simplified.len() >= 2 {
+            simplified.as_slice()
+        } else {
+            points
+        };
         let stroke = color.stroke_pdf_color();
         let sw = stroke_width.clamp(0.8, 8.0);
         let mut path = PdfPagePathObject::new(
             doc,
-            PdfPoints::new(points[0].0),
-            PdfPoints::new(points[0].1),
+            PdfPoints::new(pts[0].0),
+            PdfPoints::new(pts[0].1),
             Some(stroke),
             Some(PdfPoints::new(sw)),
             None,
         )?;
-        let mut min_x = points[0].0;
-        let mut max_x = points[0].0;
-        let mut min_y = points[0].1;
-        let mut max_y = points[0].1;
-        for &(x, y) in points.iter().skip(1) {
+        let mut min_x = pts[0].0;
+        let mut max_x = pts[0].0;
+        let mut min_y = pts[0].1;
+        let mut max_y = pts[0].1;
+        for &(x, y) in pts.iter().skip(1) {
             path.line_to(PdfPoints::new(x), PdfPoints::new(y))?;
             min_x = min_x.min(x);
             max_x = max_x.max(x);
@@ -3292,6 +3342,183 @@ impl PdfEngine {
         let _ = annot.set_creator("MicroPDF:Arrow");
         annot.objects_mut().add_path_object(shaft)?;
         annot.objects_mut().add_path_object(head)?;
+        Ok(())
+    }
+
+    /// Adds a crisp stroked Circle / Ellipse shape stored inside a PDF annotation
+    /// (with a guaranteed `/AP` normal appearance stream for cross-viewer fidelity).
+    pub fn add_circle_shape(
+        doc: &mut PdfDocument,
+        page_index: u16,
+        pdf_rect: PdfRect,
+        color: AnnotationColor,
+        stroke_width: f32,
+    ) -> Result<()> {
+        let Some(norm) = Self::normalize_sel_rect(pdf_rect) else {
+            return Ok(());
+        };
+        let sw = stroke_width.clamp(0.8, 8.0);
+        let stroke = color.stroke_pdf_color();
+        let cx = (norm.left().value + norm.right().value) * 0.5;
+        let cy = (norm.bottom().value + norm.top().value) * 0.5;
+        let rx = (norm.right().value - norm.left().value) * 0.5;
+        let ry = (norm.top().value - norm.bottom().value) * 0.5;
+        if rx < 1.5 || ry < 1.5 {
+            return Ok(());
+        }
+        // Standard 4-arc cubic Bézier ellipse approximation (kappa = 4*(sqrt(2)-1)/3)
+        let kx = rx * 0.552_284_75;
+        let ky = ry * 0.552_284_75;
+        let mut path = PdfPagePathObject::new(
+            doc,
+            PdfPoints::new(cx + rx),
+            PdfPoints::new(cy),
+            Some(stroke),
+            Some(PdfPoints::new(sw)),
+            None,
+        )?;
+        path.bezier_to(
+            PdfPoints::new(cx),
+            PdfPoints::new(cy + ry),
+            PdfPoints::new(cx + rx),
+            PdfPoints::new(cy + ky),
+            PdfPoints::new(cx + kx),
+            PdfPoints::new(cy + ry),
+        )?;
+        path.bezier_to(
+            PdfPoints::new(cx - rx),
+            PdfPoints::new(cy),
+            PdfPoints::new(cx - kx),
+            PdfPoints::new(cy + ry),
+            PdfPoints::new(cx - rx),
+            PdfPoints::new(cy + ky),
+        )?;
+        path.bezier_to(
+            PdfPoints::new(cx),
+            PdfPoints::new(cy - ry),
+            PdfPoints::new(cx - rx),
+            PdfPoints::new(cy - ky),
+            PdfPoints::new(cx - kx),
+            PdfPoints::new(cy - ry),
+        )?;
+        path.bezier_to(
+            PdfPoints::new(cx + rx),
+            PdfPoints::new(cy),
+            PdfPoints::new(cx + kx),
+            PdfPoints::new(cy - ry),
+            PdfPoints::new(cx + rx),
+            PdfPoints::new(cy - ky),
+        )?;
+        path.close_path()?;
+
+        let bounds = PdfRect::new_from_values(
+            (norm.bottom().value - sw - 1.5).max(0.0),
+            (norm.left().value - sw - 1.5).max(0.0),
+            norm.top().value + sw + 1.5,
+            norm.right().value + sw + 1.5,
+        );
+        let mut page = doc.pages_mut().get(page_index)?;
+        let mut annot = page.annotations_mut().create_stamp_annotation()?;
+        let _ = annot.set_is_printed(true);
+        let _ = annot.set_bounds(bounds);
+        let _ = annot.set_creator("MicroPDF:Circle");
+        annot.objects_mut().add_path_object(path)?;
+        Ok(())
+    }
+
+    /// Adds a crisp stroked Straight Line shape from `(x1, y1)` to `(x2, y2)` stored inside
+    /// a PDF annotation (with a guaranteed `/AP` normal appearance stream).
+    pub fn add_line_shape(
+        doc: &mut PdfDocument,
+        page_index: u16,
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        color: AnnotationColor,
+        stroke_width: f32,
+    ) -> Result<()> {
+        let len = (x2 - x1).hypot(y2 - y1);
+        if len < 3.0 {
+            return Ok(());
+        }
+        let sw = stroke_width.clamp(0.8, 8.0);
+        let stroke = color.stroke_pdf_color();
+        let line_obj = PdfPagePathObject::new_line(
+            doc,
+            PdfPoints::new(x1),
+            PdfPoints::new(y1),
+            PdfPoints::new(x2),
+            PdfPoints::new(y2),
+            stroke,
+            PdfPoints::new(sw),
+        )?;
+        let bounds = PdfRect::new_from_values(
+            (y1.min(y2) - sw - 2.0).max(0.0),
+            (x1.min(x2) - sw - 2.0).max(0.0),
+            y1.max(y2) + sw + 2.0,
+            x1.max(x2) + sw + 2.0,
+        );
+        let mut page = doc.pages_mut().get(page_index)?;
+        let mut annot = page.annotations_mut().create_stamp_annotation()?;
+        let _ = annot.set_is_printed(true);
+        let _ = annot.set_bounds(bounds);
+        let _ = annot.set_creator("MicroPDF:Line");
+        annot.objects_mut().add_path_object(line_obj)?;
+        Ok(())
+    }
+
+    /// Pragmatic "Whiteout + Type Over" visual cover-up:
+    /// 1. Places an opaque filled rectangle in `bg_rgb` (sampled from surrounding paper or white)
+    ///    directly into the page content stream to visually cover old/scanned content.
+    /// 2. If `text` is non-empty, places a fresh full-font `PdfPageTextObject` on top with
+    ///    automatic contrast ink (black on light background, white on dark background).
+    ///
+    /// NOTE: This is a **visual cover-up**, NOT cryptographic redaction — underlying content
+    /// remains in the PDF stream (use `Black-Box Redact` to permanently purge sensitive data).
+    pub fn apply_whiteout_and_type_over(
+        doc: &mut PdfDocument,
+        page_index: u16,
+        pdf_rect: PdfRect,
+        bg_rgb: (u8, u8, u8),
+        text: &str,
+        font_size: f32,
+    ) -> Result<()> {
+        let Some(norm) = Self::normalize_sel_rect(pdf_rect) else {
+            return Ok(());
+        };
+        let bg_color = PdfColor::new(bg_rgb.0, bg_rgb.1, bg_rgb.2, 255);
+        let mask_rect = PdfPagePathObject::new_rect(doc, norm, None, None, Some(bg_color))?;
+
+        let trimmed = text.trim();
+        let text_obj = if !trimmed.is_empty() {
+            let font = crate::fonts::load_pdf_font_by_name(doc, "Helvetica (Built-in)");
+            let box_h = (norm.top().value - norm.bottom().value).max(8.0);
+            let fsz = font_size.clamp(7.0, 48.0).min((box_h * 0.78).max(7.0));
+            let luma = 0.299 * (bg_rgb.0 as f32)
+                + 0.587 * (bg_rgb.1 as f32)
+                + 0.114 * (bg_rgb.2 as f32);
+            let ink = if luma >= 128.0 {
+                PdfColor::new(17, 24, 39, 255)
+            } else {
+                PdfColor::new(248, 250, 252, 255)
+            };
+            let mut tobj = PdfPageTextObject::new(doc, trimmed, font, PdfPoints::new(fsz))?;
+            let _ = tobj.set_fill_color(ink);
+            let tx = norm.left().value + 2.0;
+            let ty = norm.bottom().value + ((box_h - fsz) * 0.5).max(1.0);
+            tobj.translate(PdfPoints::new(tx), PdfPoints::new(ty))?;
+            Some(tobj)
+        } else {
+            None
+        };
+
+        let mut page = doc.pages_mut().get(page_index)?;
+        page.objects_mut().add_path_object(mask_rect)?;
+        if let Some(tobj) = text_obj {
+            page.objects_mut().add_text_object(tobj)?;
+        }
+        page.regenerate_content()?;
         Ok(())
     }
 
@@ -5173,6 +5400,8 @@ impl PdfEngine {
                     "MicroPDF:Ink" => ("Ink Pen", false),
                     "MicroPDF:Rect" => ("Rectangle", false),
                     "MicroPDF:Arrow" => ("Arrow", false),
+                    "MicroPDF:Circle" => ("Circle", false),
+                    "MicroPDF:Line" => ("Line", false),
                     _ => ("Stamp", false),
                 },
                 _ => ("Annotation", false),
@@ -5317,7 +5546,12 @@ impl PdfEngine {
                         let _ = obj.set_fill_color(stroke);
                     }
                 }
-                "MicroPDF:Underline" | "MicroPDF:Strikeout" | "MicroPDF:Ink" | "MicroPDF:Rect" => {
+                "MicroPDF:Underline"
+                | "MicroPDF:Strikeout"
+                | "MicroPDF:Ink"
+                | "MicroPDF:Rect"
+                | "MicroPDF:Circle"
+                | "MicroPDF:Line" => {
                     for mut obj in stamp.objects_mut().iter() {
                         let _ = obj.set_stroke_color(stroke);
                     }
@@ -7044,5 +7278,105 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn test_simplify_rdp_compacts_dense_ink_polyline() {
+        // Dense nearly-collinear segment + sharp corner + dense straight segment
+        let mut pts = Vec::new();
+        for i in 0..=40 {
+            let x = i as f32 * 2.0;
+            let y = 10.0 + ((i % 2) as f32) * 0.25; // tiny sub-pixel jitter
+            pts.push((x, y));
+        }
+        for i in 1..=40 {
+            let x = 80.0;
+            let y = 10.0 + i as f32 * 2.0;
+            pts.push((x, y));
+        }
+        let simplified = PdfEngine::simplify_rdp(&pts, 1.1);
+        assert!(
+            simplified.len() <= 5,
+            "RDP should compact 81-point L-shape to <= 5 vertices, got {}",
+            simplified.len()
+        );
+        assert_eq!(simplified.first().copied(), Some(pts[0]));
+        assert_eq!(simplified.last().copied(), pts.last().copied());
+        // Corner near (80.0, 10.0) must be preserved
+        assert!(
+            simplified
+                .iter()
+                .any(|&(x, y)| (x - 80.0).abs() < 2.0 && (y - 10.0).abs() < 2.0),
+            "RDP must preserve the sharp corner at (80, 10)"
+        );
+    }
+
+    #[test]
+    fn test_circle_line_ink_ap_streams_and_whiteout_type_over() {
+        let Ok(engine) = PdfEngine::new() else {
+            return;
+        };
+        let Ok(pdfium) = engine.pdfium() else {
+            return;
+        };
+        let mut doc = pdfium.create_new_pdf().unwrap();
+        doc.pages_mut()
+            .create_page_at_end(PdfPagePaperSize::a4())
+            .unwrap();
+
+        // 1. Add Circle, Straight Line, and RDP-smoothed Ink annotations
+        let circle_rect = PdfRect::new_from_values(500.0, 80.0, 580.0, 180.0);
+        PdfEngine::add_circle_shape(&mut doc, 0, circle_rect, AnnotationColor::Blue, 2.0).unwrap();
+        PdfEngine::add_line_shape(&mut doc, 0, 80.0, 460.0, 260.0, 460.0, AnnotationColor::Red, 2.0)
+            .unwrap();
+        let dense_ink: Vec<(f32, f32)> = (0..30).map(|i| (80.0 + i as f32 * 4.0, 420.0)).collect();
+        PdfEngine::add_freehand_ink(&mut doc, 0, &dense_ink, AnnotationColor::Green, 2.0).unwrap();
+
+        // 2. Apply Whiteout & Type Over (visual cover-up + fresh text object)
+        let wo_rect = PdfRect::new_from_values(300.0, 80.0, 330.0, 260.0);
+        PdfEngine::apply_whiteout_and_type_over(
+            &mut doc,
+            0,
+            wo_rect,
+            (252, 250, 245),
+            "Updated Total: $42.00",
+            12.0,
+        )
+        .unwrap();
+
+        // 3. Save to bytes and verify via lopdf that EVERY annotation has an /AP appearance stream
+        let saved_bytes = doc.save_to_bytes().unwrap();
+        let lo_doc = lopdf::Document::load_mem(&saved_bytes).unwrap();
+        let pages = lo_doc.get_pages();
+        let p1_id = *pages.get(&1).unwrap();
+        let p1_dict = lo_doc.get_object(p1_id).unwrap().as_dict().unwrap();
+        let annots = p1_dict.get(b"Annots").unwrap();
+        let annot_arr = match annots {
+            lopdf::Object::Array(a) => a.clone(),
+            lopdf::Object::Reference(r) => lo_doc.get_object(*r).unwrap().as_array().unwrap().clone(),
+            _ => panic!("Expected /Annots array"),
+        };
+        assert_eq!(annot_arr.len(), 3, "Expected Circle, Line, and Ink annotations");
+        for item in &annot_arr {
+            let adict = match item {
+                lopdf::Object::Reference(r) => lo_doc.get_object(*r).unwrap().as_dict().unwrap(),
+                lopdf::Object::Dictionary(d) => d,
+                _ => panic!("Expected annotation dictionary"),
+            };
+            assert!(
+                adict.get(b"AP").is_ok(),
+                "Every MicroPDF annotation must serialize a cross-viewer /AP appearance stream"
+            );
+        }
+
+        // 4. Reload in PDFium and verify Whiteout + Type Over text is present
+        let reloaded = engine.load_pdf_from_bytes_safe(saved_bytes).unwrap();
+        let page = reloaded.pages().get(0).unwrap();
+        let extracted = page.text().unwrap().all();
+        assert!(
+            extracted.contains("Updated Total: $42.00"),
+            "Expected Whiteout & Type Over text in reloaded PDF, got: {extracted:?}"
+        );
+    }
 }
+
 

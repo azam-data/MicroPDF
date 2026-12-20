@@ -856,6 +856,13 @@ impl<'a> PdfViewerApp<'a> {
                     false,
                 );
             }
+            InputMode::WhiteoutTypeOver { text_input, .. } => (
+                "Whiteout & Type Over (Visual Cover-Up)",
+                "Type replacement text (or leave blank for plain whiteout). Not cryptographic redaction.",
+                text_input.clone(),
+                "Apply",
+                false,
+            ),
             InputMode::ConfirmExternalUrl { url } => ("Open External Link?", "This will open in your default browser:", url.clone(), "Open", true),
             InputMode::PasswordPrompt { path, password_input, attempts_left, .. } => {
                 let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("document.pdf");
@@ -1062,7 +1069,7 @@ impl<'a> PdfViewerApp<'a> {
             ("Ctrl+Z / Y", "Undo (Ctrl+Z) / Redo (Ctrl+Y or Ctrl+Shift+Z)"),
             ("Ctrl+B/I/D", "Editor: Bold / Italic / Dup (Shift+D) / Comment (/)"),
             ("Pop Out ↗", "Detach .md/.tex Editor Window (Dock Back restores Split)"),
-            ("Drag Text", "PDF Highlight/Underline/Select (multi-line); EPUB Highlight"),
+            ("Drag Text", "Highlight/Underline/Select; Shapes (Shift=45° Line); Whiteout"),
             ("Arrows/Pg", "Quran Landing: Scroll Active Card, L/R Ayah, [T/L/R] Swap"),
             ("Shift+M / X", "Combine PDFs / Split & Extract Pages"),
             ("N / H / P", "Page Numbers / Header & Footer / Stamps & Signatures"),

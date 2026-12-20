@@ -3692,6 +3692,59 @@ impl<'a> PdfViewerApp<'a> {
                             return;
                         }
 
+                        // Straight Line shape commit (directional drag with optional Shift 45° snap)
+                        if self.mouse_mode == MouseMode::LineShape {
+                            if !is_click {
+                                let (mut ex, mut ey) = (sx2, sy2);
+                                if self.shift_pressed {
+                                    let dx = ex - sx1;
+                                    let dy = ey - sy1;
+                                    let len = dx.hypot(dy);
+                                    if len > 1.0 {
+                                        let step = std::f64::consts::FRAC_PI_4;
+                                        let ang = (dy.atan2(dx) / step).round() * step;
+                                        ex = sx1 + len * ang.cos();
+                                        ey = sy1 + len * ang.sin();
+                                    }
+                                }
+                                if let (
+                                    Some((p1, x1, y1)),
+                                    Some((p2, x2, y2)),
+                                ) = (
+                                    self.screen_point_to_pdf_point(sx1, sy1),
+                                    self.screen_point_to_pdf_point(ex, ey),
+                                ) {
+                                    if p1 == p2 {
+                                        let color = self.annotation_color;
+                                        self.push_undo_snapshot();
+                                        if let Some(doc) = self.doc.as_mut() {
+                                            match PdfEngine::add_line_shape(
+                                                doc, p1, x1.value, y1.value, x2.value, y2.value, color, 2.0,
+                                            ) {
+                                                Ok(()) => {
+                                                    self.history.has_unsaved_edits = true;
+                                                    self.invalidate_page_caches();
+                                                    self.grid.thumbnail_cache.remove(&p1);
+                                                    self.status_notice = Some(format!(
+                                                        "Added {} line on Page {} (Ctrl/Cmd+Z to undo)",
+                                                        color.label(),
+                                                        p1 + 1
+                                                    ));
+                                                }
+                                                Err(e) => {
+                                                    let _ = self.history.undo_stack.pop_back();
+                                                    self.status_notice = Some(format!("Line error: {e}"));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            self.update_title_bar();
+                            self.request_redraw();
+                            return;
+                        }
+
                         if is_click && self.mouse_mode != MouseMode::StampImage {
                             if let Some(link_target) =
                                 self.resolve_link_at_screen_pos(sx2, sy2)
@@ -3992,13 +4045,112 @@ impl<'a> PdfViewerApp<'a> {
                                         }
                                     }
                                 }
+                                MouseMode::CircleShape => {
+                                    let color = self.annotation_color;
+                                    self.push_undo_snapshot();
+                                    if let Some(doc) = self.doc.as_mut() {
+                                        match PdfEngine::add_circle_shape(
+                                            doc, page_idx, pdf_rect, color, 2.0,
+                                        ) {
+                                            Ok(()) => {
+                                                self.history.has_unsaved_edits = true;
+                                                self.invalidate_page_caches();
+                                                self.grid.thumbnail_cache.remove(&page_idx);
+                                                self.status_notice = Some(format!(
+                                                    "Added {} circle/ellipse on Page {} (Ctrl/Cmd+Z to undo)",
+                                                    color.label(),
+                                                    page_idx + 1
+                                                ));
+                                            }
+                                            Err(e) => {
+                                                let _ = self.history.undo_stack.pop_back();
+                                                self.status_notice =
+                                                    Some(format!("Circle error: {e}"));
+                                            }
+                                        }
+                                    }
+                                }
                                 MouseMode::StickyNote
                                 | MouseMode::InkPen
                                 | MouseMode::FreeText
                                 | MouseMode::ArrowShape
+                                | MouseMode::LineShape
                                 | MouseMode::Measure
                                 | MouseMode::EditObject
                                 | MouseMode::InsertImage => {}
+                                MouseMode::Whiteout => {
+                                    // Sample median border pixel color from cached page bitmap (fallback white)
+                                    let mut bg_rgb = (255u8, 255u8, 255u8);
+                                    if let Some(cp) = self.cached_page.as_ref() {
+                                        if cp.page_index == page_idx
+                                            && cp.bitmap_width > 0
+                                            && cp.bitmap_height > 0
+                                        {
+                                            let (_, (px, py, pw, ph)) =
+                                                self.resolve_target_page_and_draw_rect(sx1, sy1);
+                                            if pw > 0 && ph > 0 {
+                                                let bx0 = (((sx1.min(sx2) - px as f64) / pw as f64)
+                                                    * cp.bitmap_width as f64)
+                                                    .round()
+                                                    as i32;
+                                                let bx1 = (((sx1.max(sx2) - px as f64) / pw as f64)
+                                                    * cp.bitmap_width as f64)
+                                                    .round()
+                                                    as i32;
+                                                let by0 = (((sy1.min(sy2) - py as f64) / ph as f64)
+                                                    * cp.bitmap_height as f64)
+                                                    .round()
+                                                    as i32;
+                                                let by1 = (((sy1.max(sy2) - py as f64) / ph as f64)
+                                                    * cp.bitmap_height as f64)
+                                                    .round()
+                                                    as i32;
+                                                let bw = cp.bitmap_width as i32;
+                                                let bh = cp.bitmap_height as i32;
+                                                let mut rs = Vec::with_capacity(48);
+                                                let mut gs = Vec::with_capacity(48);
+                                                let mut bs = Vec::with_capacity(48);
+                                                let mut sample = |x: i32, y: i32| {
+                                                    if x >= 0 && x < bw && y >= 0 && y < bh {
+                                                        let idx = (y as usize) * (bw as usize)
+                                                            + (x as usize);
+                                                        if let Some(&p) = cp.pixels.get(idx) {
+                                                            rs.push(((p >> 16) & 0xFF) as u8);
+                                                            gs.push(((p >> 8) & 0xFF) as u8);
+                                                            bs.push((p & 0xFF) as u8);
+                                                        }
+                                                    }
+                                                };
+                                                for k in 0..12 {
+                                                    let t = k as f32 / 11.0;
+                                                    let x = bx0 + ((bx1 - bx0) as f32 * t).round() as i32;
+                                                    let y = by0 + ((by1 - by0) as f32 * t).round() as i32;
+                                                    sample(x, by0 - 2);
+                                                    sample(x, by1 + 2);
+                                                    sample(bx0 - 2, y);
+                                                    sample(bx1 + 2, y);
+                                                }
+                                                if !rs.is_empty() {
+                                                    rs.sort_unstable();
+                                                    gs.sort_unstable();
+                                                    bs.sort_unstable();
+                                                    let mid = rs.len() / 2;
+                                                    bg_rgb = (rs[mid], gs[mid], bs[mid]);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    self.input_mode = InputMode::WhiteoutTypeOver {
+                                        page_idx,
+                                        pdf_rect,
+                                        bg_rgb,
+                                        text_input: String::new(),
+                                    };
+                                    self.status_notice = Some(format!(
+                                        "Whiteout sampled background RGB({}, {}, {}). Type replacement text or press Enter for plain whiteout.",
+                                        bg_rgb.0, bg_rgb.1, bg_rgb.2
+                                    ));
+                                }
                                 MouseMode::Redact => {
                                     self.push_undo_snapshot();
                                     if let Some(doc) = self.doc.as_mut() {
