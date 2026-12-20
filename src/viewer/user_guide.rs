@@ -146,6 +146,19 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Tip(
                 "MicroPDF automatically remembers your favorite Reading Mode and the last page & zoom for up to 50 files you have read! Toggling View -> Switch Light / Dark UI automatically pairs Dark UI with Night Amber mode and Light UI with Paper (E-Ink) mode, and you can also adjust scale anytime via View -> UI Scale: Larger (+10%).",
             ),
+            GuideBlock::Heading("Showing or Hiding PDF Layers"),
+            GuideBlock::Step {
+                number: 1,
+                text: "Some PDFs (such as architectural blueprints, maps, or multi-language brochures) contain separate layers. Click View -> PDF Layers (Show / Hide)... to see every layer in the file.",
+            },
+            GuideBlock::Step {
+                number: 2,
+                text: "Click any layer checkbox (or use Up/Down arrows and press Space or Enter) to show or hide it immediately on screen. Click Show All (A) or Hide All (H) to toggle every layer at once, then press Esc or Done.",
+            },
+            GuideBlock::Step {
+                number: 3,
+                text: "Press Ctrl+Z to undo any layer change, or press S to save your chosen layer visibility into the PDF.",
+            },
             GuideBlock::Heading("Switching Between Classic and Distinct UI Skin"),
             GuideBlock::Step {
                 number: 1,

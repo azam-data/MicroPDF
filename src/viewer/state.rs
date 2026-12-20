@@ -160,6 +160,7 @@ impl MenuCategory {
                 "UI Scale: Smaller (-10%)",
                 "UI Scale: Reset 100%",
                 "Switch Light / Dark UI",
+                "PDF Layers (Show / Hide)...",
             ],
             MenuCategory::Edit => &[
                 "Undo (Ctrl+Z / Cmd+Z)",
@@ -1804,6 +1805,12 @@ pub(super) enum InputMode {
     SignPdfPassphrasePrompt {
         p12_path: PathBuf,
         passphrase_input: String,
+    },
+    /// Interactive PDF Layers (Optional Content Groups / OCG) modal (0 bytes when closed).
+    PdfLayersModal {
+        layers: Vec<crate::pdf_layers::PdfLayerInfo>,
+        selected_idx: usize,
+        scroll_offset: usize,
     },
     ConfirmExternalUrl {
         url: String,

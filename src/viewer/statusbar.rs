@@ -171,6 +171,13 @@ impl<'a> PdfViewerApp<'a> {
                     "SIGN PDF with '{fname}' — Certificate Passphrase: {masked}_  (Enter Sign & Save As, Esc cancel)"
                 ))
             }
+            InputMode::PdfLayersModal { layers, .. } => {
+                let shown = layers.iter().filter(|l| l.visible).count();
+                Some(format!(
+                    "PDF LAYERS ({shown}/{} visible) — Click or ↑/↓ + Space/Enter to toggle, A=Show All, H=Hide All, Esc=Done",
+                    layers.len()
+                ))
+            }
             InputMode::ConfirmExternalUrl { url } => Some(format!(
                 "OPEN EXTERNAL URL IN BROWSER? {}  (Press Enter to confirm, Esc to cancel)",
                 url
