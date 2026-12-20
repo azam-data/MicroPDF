@@ -6,7 +6,7 @@
 
 ---
 
-## Screenshots (`v1.9.4` — Distinct UI Skin)
+## Screenshots (`v1.9.5` — Distinct UI Skin)
 
 | EPUB Book Reader (Light · 2-Page Spread & Book Drawer) | EPUB `Aa` Typography & Reading Popover |
 | :---: | :---: |
@@ -22,7 +22,7 @@
 
 ---
 
-## Download & Portable Install (`v1.9.4`)
+## Download & Portable Install (`v1.9.5`)
 
 Grab the latest portable release from **[GitHub Releases](https://github.com/azam-data/MicroPDF/releases/latest)**:
 
@@ -50,6 +50,15 @@ Grab the latest portable release from **[GitHub Releases](https://github.com/aza
 
 ---
 
+## What's New in v1.9.5
+
+- **High-Fidelity PDF Optimizer & Batch Folder Workflow (`Ctrl+Shift+O`, `Tools -> Optimize / Compress PDF...`, `Batch Optimize Folder...`):** Shrink scanned and mixed PDFs without sacrificing text crispness using **Smart MRC** layer separation, **CCITT Group 4** lossless monochrome compression, **Grain/Despeckle**, **font hinting stripping**, live page preview, and a resumable batch folder runner with optional CSV savings report.
+- **Direct Page-Object Editing, Image Insertion & Link Editor (`Edit -> Edit Page Objects`, `Insert Image onto Page...`, `Add Link...`):** Select text blocks, images, or vector paths with 60 FPS selection boxes, 8 resize handles (`Shift` aspect lock), rotation (`Shift` 15° snap), Arrow nudge (`1 pt` / `10 pt`), `Delete`, zero-RAM command-pattern Undo/Redo, **Rich Text Style editing** (`E`/double-click with `Tab` font, `↑`/`↓` size, `F2` color), **Copy/Paste/Duplicate (`Ctrl+C`/`V`/`D`)** across pages, **Bring to Front (`]`)**, **`Shift+Click` Multi-Select + Alignment (`L`/`C`/`R`/`T`/`M`/`B`)**, lossless JPEG/PNG/WebP/BMP insertion, and clickable URL / Page-Jump link creation.
+- **Whiteout & Type Over + Annotation Polish (`Edit -> Whiteout & Type Over`, `Circle / Ellipse`, `Straight Line`):** Cover scanned/broken-font regions using median border background color sampling and type crisp replacement text on top (clearly labeled as visual cover-up, not cryptographic redaction), plus **Circle/Ellipse** and **Straight Line** (`Shift` 45° snap) annotations with guaranteed `/AP` appearance streams and **Ramer–Douglas–Peucker** freehand ink stroke smoothing.
+- **Forms Builder, Dropdowns, Stroke Width & Annotations Summary (`Edit -> Form Builder`, `Cycle Stroke Width`, `Tools -> Export Annotations Summary (.md)...`):** Fill interactive AcroForm **Dropdowns / ListBoxes** alongside Text/Checkbox/Radio fields, draw new fillable **Text Fields & Checkboxes** onto any static PDF, cycle pen/shape stroke thickness (`1 / 2 / 3.5 / 5 pt`), and export a page-grouped Markdown review report of all document highlights and comments.
+- **PDF Security, Metadata Editor, Incremental Save & Digital Signatures (`File -> Edit Metadata...`, `Protect / Encrypt PDF...`, `Sign PDF (.pfx/.p12)...`, `Verify Digital Signatures`, `Save Mode: Incremental`):** Edit `/Info` Title/Author/Subject/Keywords inline, encrypt PDFs with pure-Rust standard **AES-128-CBC (V=4/R=4)** open passwords and Print/Copy/Edit permissions (0 new crates), sign & verify PDFs with PKCS#12 (`.pfx`/`.p12`) detached SHA-256 digital signatures, and toggle between Compact Full Rewrite and Fast Incremental Save modes.
+- **PDF Layers — Optional Content Groups (`View -> PDF Layers (Show / Hide)...`):** Inspect and toggle PDF OCG layers (CAD blueprints, maps, multi-language brochures) live with zero idle RAM, `Show All (A)` / `Hide All (H)` controls, full `Ctrl+Z` undo, and saveable default layer visibility.
+
 ## What's New in v1.9.4
 
 - **Built-In Portable Tesseract OCR Out of the Box (`Tools -> OCR — Recognize Text...`):** Official Windows (x64) and macOS (arm64) releases now ship with portable Tesseract 5 + English (`eng`) and Bangla (`ben`) LSTM models ready to use immediately with zero external installs and zero idle RAM (Windows ships a single **2.55 MB** static PNG-only `tesseract.exe` with zero extra DLLs, keeping the full portable ZIP around **10.5 MB**; drop any additional `*.traineddata` files into `ocr/tessdata/` for more languages).
@@ -58,11 +67,6 @@ Grab the latest portable release from **[GitHub Releases](https://github.com/aza
   - **Extract Tables & Document:** Feeds Tesseract word boxes at 300 DPI directly into MicroPDF's deterministic table & layout engine to export clean **Markdown (`.md`)** (open in a tab or save), **Word (`.docx`)**, **Excel (`.xlsx`)**, or **Clipboard** text.
   - **Snip & OCR Region:** Drag a cyan selection box over any single table or paragraph for instant cropped OCR, with one-click `eng`, `ben`, and `eng+ben` presets and live cancel support.
 - **Merged Table Header Recognition & Rendering:** Upgraded MicroPDF's column and Stream table extractors to detect full-width table banners, offset sub-headers, and side-by-side group headers (`CellMerge`), preserving merged headers without truncation across **Text View (`T`)**, **Markdown (`.md`)**, **Word (`.docx` `<w:gridSpan>`)**, **Excel (`.xlsx` `<mergeCell>`)**, and **LaTeX (`\multicolumn`)**.
-- **Direct Page-Object Editing, Image Insertion & Link Editor (`Edit -> Edit Page Objects`, `Insert Image onto Page...`, `Add Link...`):** Select text blocks, images, or vector paths with 60 FPS selection boxes, 8 resize handles (`Shift` aspect lock), rotation (`Shift` 15° snap), Arrow nudge (`1 pt` / `10 pt`), `Delete`, zero-RAM command-pattern Undo/Redo, **Rich Text Style editing** (`E`/double-click with `Tab` font, `↑`/`↓` size, `F2` color), **Copy/Paste/Duplicate (`Ctrl+C`/`V`/`D`)** across pages, **Bring to Front (`]`)**, **`Shift+Click` Multi-Select + Alignment (`L`/`C`/`R`/`T`/`M`/`B`)**, lossless JPEG/PNG/WebP/BMP insertion, and clickable URL / Page-Jump link creation.
-- **Whiteout & Type Over + Annotation Polish (`Edit -> Whiteout & Type Over`, `Circle / Ellipse`, `Straight Line`):** Cover scanned/broken-font regions using median border background color sampling and type crisp replacement text on top (clearly labeled as visual cover-up, not cryptographic redaction), plus **Circle/Ellipse** and **Straight Line** (`Shift` 45° snap) annotations with guaranteed `/AP` appearance streams and **Ramer–Douglas–Peucker** freehand ink stroke smoothing.
-- **Forms Builder, Dropdowns, Stroke Width & Annotations Summary (`Edit -> Form Builder`, `Cycle Stroke Width`, `Tools -> Export Annotations Summary (.md)...`):** Fill interactive AcroForm **Dropdowns / ListBoxes** alongside Text/Checkbox/Radio fields, draw new fillable **Text Fields & Checkboxes** onto any static PDF, cycle pen/shape stroke thickness (`1 / 2 / 3.5 / 5 pt`), and export a page-grouped Markdown review report of all document highlights and comments.
-- **PDF Security, Metadata Editor, Incremental Save & Digital Signatures (`File -> Edit Metadata...`, `Protect / Encrypt PDF...`, `Sign PDF (.pfx/.p12)...`, `Verify Digital Signatures`, `Save Mode: Incremental`):** Edit `/Info` Title/Author/Subject/Keywords inline, encrypt PDFs with pure-Rust standard **AES-128-CBC (V=4/R=4)** open passwords and Print/Copy/Edit permissions (0 new crates), sign & verify PDFs with PKCS#12 (`.pfx`/`.p12`) detached SHA-256 digital signatures, and toggle between Compact Full Rewrite and Fast Incremental Save modes.
-- **PDF Layers — Optional Content Groups (`View -> PDF Layers (Show / Hide)...`):** Inspect and toggle PDF OCG layers (CAD blueprints, maps, multi-language brochures) live with zero idle RAM, `Show All (A)` / `Hide All (H)` controls, full `Ctrl+Z` undo, and saveable default layer visibility.
 
 ## What's New in v1.9.3
 
