@@ -4480,17 +4480,24 @@ impl<'a> PdfViewerApp<'a> {
                 page_idx,
                 obj_idx,
                 text_input,
+                font_idx,
+                font_size_pt,
+                color_idx,
             } => {
                 let text = text_input.trim().to_string();
                 if !text.is_empty() {
+                    let font_name = super::object_editor::object_text_font_pdf_name(font_idx);
+                    let color_rgb = super::object_editor::object_text_color_rgb(color_idx);
                     self.push_undo_snapshot();
                     let res = self.doc.as_mut().map(|doc| {
-                        crate::page_edit::replace_text_object(
+                        crate::page_edit::replace_text_object_styled(
                             doc,
                             page_idx,
                             obj_idx,
                             &text,
-                            "Helvetica (Built-in)",
+                            font_name,
+                            Some(font_size_pt),
+                            Some(color_rgb),
                         )
                     });
                     match res {
@@ -4499,11 +4506,14 @@ impl<'a> PdfViewerApp<'a> {
                             self.grid.thumbnail_cache.remove(&page_idx);
                             self.refresh_object_editor_index();
                             if let Some(ed) = self.object_editor.as_mut() {
-                                ed.selected = Some(new_idx);
+                                ed.selected = ed.entries.iter().position(|e| e.index == new_idx);
+                                ed.selected_extra.clear();
                             }
                             self.status_notice = Some(format!(
-                                "Replaced text object on Page {} with full font (Cmd/Ctrl+Z to undo)",
-                                page_idx + 1
+                                "Updated text object on Page {} ({} {:.0}pt; Cmd/Ctrl+Z to undo)",
+                                page_idx + 1,
+                                super::object_editor::object_text_font_label(font_idx),
+                                font_size_pt
                             ));
                         }
                         Some(Err(e)) => {
@@ -4512,6 +4522,64 @@ impl<'a> PdfViewerApp<'a> {
                         }
                         None => {
                             let _ = self.history.undo_stack.pop_back();
+                        }
+                    }
+                }
+            }
+            InputMode::AddLinkPrompt {
+                page_idx,
+                pdf_rect,
+                target_input,
+            } => {
+                let raw = target_input.trim().to_string();
+                if !raw.is_empty() {
+                    let stripped_num = raw.strip_prefix('#').unwrap_or(&raw);
+                    let link_target = if let Ok(pnum) = stripped_num.parse::<u16>() {
+                        if pnum >= 1 {
+                            Some(crate::page_edit::LinkTarget::Page(pnum - 1))
+                        } else {
+                            None
+                        }
+                    } else {
+                        let url = if raw.contains("://") || raw.starts_with("mailto:") {
+                            raw.clone()
+                        } else {
+                            format!("https://{raw}")
+                        };
+                        Some(crate::page_edit::LinkTarget::Uri(url))
+                    };
+                    if let Some(target) = link_target {
+                        self.push_undo_snapshot();
+                        let res = self
+                            .doc
+                            .as_ref()
+                            .ok_or_else(|| anyhow::anyhow!("No open PDF"))
+                            .and_then(|d| Ok(d.save_to_bytes()?))
+                            .and_then(|bytes| {
+                                crate::page_edit::add_link_annotation_bytes(
+                                    &bytes, page_idx, pdf_rect, &target,
+                                )
+                            })
+                            .and_then(|updated| self.engine.load_pdf_from_bytes_safe(updated));
+                        match res {
+                            Ok(new_doc) => {
+                                self.doc = Some(new_doc);
+                                self.history.has_unsaved_edits = true;
+                                self.invalidate_page_caches();
+                                self.grid.thumbnail_cache.remove(&page_idx);
+                                let desc = match target {
+                                    crate::page_edit::LinkTarget::Page(p) => format!("Page {}", p + 1),
+                                    crate::page_edit::LinkTarget::Uri(u) => u,
+                                };
+                                self.status_notice = Some(format!(
+                                    "Added clickable link -> {desc} on Page {} (Ctrl/Cmd+Z to undo)",
+                                    page_idx + 1
+                                ));
+                            }
+                            Err(e) => {
+                                let _ = self.history.undo_stack.pop_back();
+                                self.status_notice = Some(format!("Add link error: {e}"));
+                            }
                         }
                     }
                 }
@@ -5246,6 +5314,7 @@ impl<'a> PdfViewerApp<'a> {
                                     | InputMode::EditAnnotationText { text_input, .. }
                                     | InputMode::EditPageObjectText { text_input, .. }
                                     | InputMode::WhiteoutTypeOver { text_input, .. }
+                                    | InputMode::AddLinkPrompt { target_input: text_input, .. }
                                     | InputMode::EditFormField { value_input: text_input, .. }
                                     | InputMode::AddBookmark { title_input: text_input }
                                     | InputMode::EditBookmark { title_input: text_input, .. } => {
@@ -5290,6 +5359,7 @@ impl<'a> PdfViewerApp<'a> {
                             | InputMode::EditAnnotationText { text_input, .. }
                             | InputMode::EditPageObjectText { text_input, .. }
                             | InputMode::WhiteoutTypeOver { text_input, .. }
+                                    | InputMode::AddLinkPrompt { target_input: text_input, .. }
                             | InputMode::EditFormField { value_input: text_input, .. }
                             | InputMode::AddBookmark { title_input: text_input }
                             | InputMode::EditBookmark { title_input: text_input, .. } => text_input.clear(),
@@ -5360,6 +5430,7 @@ impl<'a> PdfViewerApp<'a> {
                         | InputMode::EditAnnotationText { text_input, .. }
                             | InputMode::EditPageObjectText { text_input, .. }
                             | InputMode::WhiteoutTypeOver { text_input, .. }
+                                    | InputMode::AddLinkPrompt { target_input: text_input, .. }
                         | InputMode::EditFormField { value_input: text_input, .. }
                         | InputMode::AddBookmark { title_input: text_input }
                         | InputMode::EditBookmark { title_input: text_input, .. } => text_input.clear(),
@@ -5399,6 +5470,7 @@ impl<'a> PdfViewerApp<'a> {
                         | InputMode::EditAnnotationText { text_input, .. }
                             | InputMode::EditPageObjectText { text_input, .. }
                             | InputMode::WhiteoutTypeOver { text_input, .. }
+                                    | InputMode::AddLinkPrompt { target_input: text_input, .. }
                         | InputMode::EditFormField { value_input: text_input, .. } => {
                             text_input.pop();
                         }
@@ -5432,6 +5504,10 @@ impl<'a> PdfViewerApp<'a> {
                         }
                         self.update_title_bar();
                         self.request_redraw();
+                    } else if let InputMode::EditPageObjectText { font_idx, .. } = &mut self.input_mode {
+                        *font_idx = (*font_idx + 1) % super::object_editor::OBJECT_TEXT_FONTS.len();
+                        self.update_title_bar();
+                        self.request_redraw();
                     }
                 }
                 Key::Named(NamedKey::ArrowUp) => {
@@ -5439,11 +5515,26 @@ impl<'a> PdfViewerApp<'a> {
                         *copies = (*copies + 1).min(99);
                         self.update_title_bar();
                         self.request_redraw();
+                    } else if let InputMode::EditPageObjectText { font_size_pt, .. } = &mut self.input_mode {
+                        *font_size_pt = (*font_size_pt + 1.0).min(144.0);
+                        self.update_title_bar();
+                        self.request_redraw();
                     }
                 }
                 Key::Named(NamedKey::ArrowDown) => {
                     if let InputMode::PrintPrompt { copies, .. } = &mut self.input_mode {
                         *copies = copies.saturating_sub(1).max(1);
+                        self.update_title_bar();
+                        self.request_redraw();
+                    } else if let InputMode::EditPageObjectText { font_size_pt, .. } = &mut self.input_mode {
+                        *font_size_pt = (*font_size_pt - 1.0).max(6.0);
+                        self.update_title_bar();
+                        self.request_redraw();
+                    }
+                }
+                Key::Named(NamedKey::F2) => {
+                    if let InputMode::EditPageObjectText { color_idx, .. } = &mut self.input_mode {
+                        *color_idx = (*color_idx + 1) % super::object_editor::OBJECT_TEXT_COLORS.len();
                         self.update_title_bar();
                         self.request_redraw();
                     }
@@ -5560,6 +5651,7 @@ impl<'a> PdfViewerApp<'a> {
                             | InputMode::EditAnnotationText { text_input, .. }
                             | InputMode::EditPageObjectText { text_input, .. }
                             | InputMode::WhiteoutTypeOver { text_input, .. }
+                                    | InputMode::AddLinkPrompt { target_input: text_input, .. }
                             | InputMode::EditFormField { value_input: text_input, .. }
                             | InputMode::AddBookmark {
                                 title_input: text_input,
@@ -5953,85 +6045,138 @@ impl<'a> PdfViewerApp<'a> {
         // 4. Normal Mode hotkeys
         if self.mouse_mode == MouseMode::EditObject
             && self.view.view_mode.is_page_view()
-            && !self.ctrl_pressed
             && !self.alt_pressed
         {
-            let has_sel = self
-                .object_editor
-                .as_ref()
-                .is_some_and(|ed| ed.selected.is_some());
-            match &logical_key {
-                Key::Named(NamedKey::Delete) | Key::Named(NamedKey::Backspace) if has_sel => {
-                    if self.object_editor_delete_selected() {
-                        self.update_title_bar();
-                        self.request_redraw();
+            if self.ctrl_pressed {
+                if let Key::Character(c) = &logical_key {
+                    if c.eq_ignore_ascii_case("c") && self.object_editor_copy_selected() {
+                        return;
                     }
-                    return;
-                }
-                Key::Named(NamedKey::ArrowLeft) if has_sel => {
-                    let step = if self.shift_pressed { 10.0 } else { 1.0 };
-                    if self.object_editor_nudge_selected(-step, 0.0) {
-                        self.update_title_bar();
-                        self.request_redraw();
+                    if c.eq_ignore_ascii_case("v") && self.object_editor_paste() {
+                        return;
                     }
-                    return;
-                }
-                Key::Named(NamedKey::ArrowRight) if has_sel => {
-                    let step = if self.shift_pressed { 10.0 } else { 1.0 };
-                    if self.object_editor_nudge_selected(step, 0.0) {
-                        self.update_title_bar();
-                        self.request_redraw();
+                    if c.eq_ignore_ascii_case("d") && self.object_editor_duplicate_selected() {
+                        return;
                     }
-                    return;
                 }
-                Key::Named(NamedKey::ArrowUp) if has_sel => {
-                    let step = if self.shift_pressed { 10.0 } else { 1.0 };
-                    if self.object_editor_nudge_selected(0.0, step) {
-                        self.update_title_bar();
-                        self.request_redraw();
-                    }
-                    return;
-                }
-                Key::Named(NamedKey::ArrowDown) if has_sel => {
-                    let step = if self.shift_pressed { 10.0 } else { 1.0 };
-                    if self.object_editor_nudge_selected(0.0, -step) {
-                        self.update_title_bar();
-                        self.request_redraw();
-                    }
-                    return;
-                }
-                Key::Named(NamedKey::Enter) if has_sel => {
-                    if self.object_editor_edit_selected_text() {
-                        self.update_title_bar();
-                        self.request_redraw();
-                    }
-                    return;
-                }
-                Key::Character(c) if has_sel && c.eq_ignore_ascii_case("e") => {
-                    if self.object_editor_edit_selected_text() {
-                        self.update_title_bar();
-                        self.request_redraw();
-                    }
-                    return;
-                }
-                Key::Named(NamedKey::Escape) => {
-                    if has_sel {
-                        if let Some(ed) = self.object_editor.as_mut() {
-                            ed.selected = None;
-                            ed.drag = None;
+            } else {
+                let has_sel = self
+                    .object_editor
+                    .as_ref()
+                    .is_some_and(|ed| ed.selected.is_some());
+                let has_multi = self
+                    .object_editor
+                    .as_ref()
+                    .is_some_and(|ed| ed.selected.is_some() && !ed.selected_extra.is_empty());
+                match &logical_key {
+                    Key::Named(NamedKey::Delete) | Key::Named(NamedKey::Backspace) if has_sel => {
+                        if self.object_editor_delete_selected() {
+                            self.update_title_bar();
+                            self.request_redraw();
                         }
-                        self.status_notice = Some(
-                            "Deselected object. Click another object or press Esc again to exit Edit Page Objects."
-                                .to_string(),
-                        );
-                        self.update_title_bar();
-                        self.request_redraw();
-                    } else {
-                        self.exit_object_edit_mode();
+                        return;
                     }
-                    return;
+                    Key::Named(NamedKey::ArrowLeft) if has_sel => {
+                        let step = if self.shift_pressed { 10.0 } else { 1.0 };
+                        if self.object_editor_nudge_selected(-step, 0.0) {
+                            self.update_title_bar();
+                            self.request_redraw();
+                        }
+                        return;
+                    }
+                    Key::Named(NamedKey::ArrowRight) if has_sel => {
+                        let step = if self.shift_pressed { 10.0 } else { 1.0 };
+                        if self.object_editor_nudge_selected(step, 0.0) {
+                            self.update_title_bar();
+                            self.request_redraw();
+                        }
+                        return;
+                    }
+                    Key::Named(NamedKey::ArrowUp) if has_sel => {
+                        let step = if self.shift_pressed { 10.0 } else { 1.0 };
+                        if self.object_editor_nudge_selected(0.0, step) {
+                            self.update_title_bar();
+                            self.request_redraw();
+                        }
+                        return;
+                    }
+                    Key::Named(NamedKey::ArrowDown) if has_sel => {
+                        let step = if self.shift_pressed { 10.0 } else { 1.0 };
+                        if self.object_editor_nudge_selected(0.0, -step) {
+                            self.update_title_bar();
+                            self.request_redraw();
+                        }
+                        return;
+                    }
+                    Key::Named(NamedKey::Enter) if has_sel => {
+                        if self.object_editor_edit_selected_text() {
+                            self.update_title_bar();
+                            self.request_redraw();
+                        }
+                        return;
+                    }
+                    Key::Character(c) if has_sel && c.eq_ignore_ascii_case("e") => {
+                        if self.object_editor_edit_selected_text() {
+                            self.update_title_bar();
+                            self.request_redraw();
+                        }
+                        return;
+                    }
+                    Key::Character(c) if has_sel && c.as_str() == "]" => {
+                        if self.object_editor_bring_to_front() {
+                            return;
+                        }
+                    }
+                    Key::Character(c) if has_multi && c.eq_ignore_ascii_case("l") => {
+                        if self.object_editor_align_selected(crate::page_edit::AlignKind::Left) {
+                            return;
+                        }
+                    }
+                    Key::Character(c) if has_multi && c.eq_ignore_ascii_case("c") => {
+                        if self.object_editor_align_selected(crate::page_edit::AlignKind::CenterH) {
+                            return;
+                        }
+                    }
+                    Key::Character(c) if has_multi && c.eq_ignore_ascii_case("r") => {
+                        if self.object_editor_align_selected(crate::page_edit::AlignKind::Right) {
+                            return;
+                        }
+                    }
+                    Key::Character(c) if has_multi && c.eq_ignore_ascii_case("t") => {
+                        if self.object_editor_align_selected(crate::page_edit::AlignKind::Top) {
+                            return;
+                        }
+                    }
+                    Key::Character(c) if has_multi && c.eq_ignore_ascii_case("m") => {
+                        if self.object_editor_align_selected(crate::page_edit::AlignKind::MiddleV) {
+                            return;
+                        }
+                    }
+                    Key::Character(c) if has_multi && c.eq_ignore_ascii_case("b") => {
+                        if self.object_editor_align_selected(crate::page_edit::AlignKind::Bottom) {
+                            return;
+                        }
+                    }
+                    Key::Named(NamedKey::Escape) => {
+                        if has_sel {
+                            if let Some(ed) = self.object_editor.as_mut() {
+                                ed.selected = None;
+                                ed.selected_extra.clear();
+                                ed.drag = None;
+                            }
+                            self.status_notice = Some(
+                                "Deselected object. Click another object or press Esc again to exit Edit Page Objects."
+                                    .to_string(),
+                            );
+                            self.update_title_bar();
+                            self.request_redraw();
+                        } else {
+                            self.exit_object_edit_mode();
+                        }
+                        return;
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
 

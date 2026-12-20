@@ -839,11 +839,41 @@ impl<'a> PdfViewerApp<'a> {
                 "Update",
                 false,
             ),
-            InputMode::EditPageObjectText { text_input, .. } => (
-                "Edit Text Object",
-                "Type replacement text (uses a full embedded font to avoid missing glyphs)",
-                text_input.clone(),
-                "Replace",
+            InputMode::EditPageObjectText {
+                text_input,
+                font_idx,
+                font_size_pt,
+                color_idx,
+                ..
+            } => {
+                let sub = format!(
+                    "Font: {} (Tab)  •  Size: {:.0}pt (↑/↓)  •  Color: {} (F2)",
+                    super::object_editor::object_text_font_label(*font_idx),
+                    font_size_pt,
+                    super::object_editor::object_text_color_label(*color_idx),
+                );
+                return self.draw_prompt_card_inner(
+                    buffer,
+                    buf_w,
+                    buf_h,
+                    cx,
+                    cy,
+                    cw,
+                    ch,
+                    &hits,
+                    sf,
+                    "Edit Text Object & Style",
+                    &sub,
+                    text_input,
+                    "Replace",
+                    false,
+                );
+            }
+            InputMode::AddLinkPrompt { target_input, .. } => (
+                "Add Clickable Link",
+                "Enter a web URL (https://...) OR a page number (e.g. 5) to jump to",
+                target_input.clone(),
+                "Add Link",
                 false,
             ),
             InputMode::EditFormField { field_name, value_input, .. } => {
@@ -1058,7 +1088,7 @@ impl<'a> PdfViewerApp<'a> {
             ("F11 / F5", "Fullscreen / Presentation Mode"),
             ("V / Aa", "Eye-Care Modes (V); Aa: Word/EPUB Margins, Spacing & Fonts"),
             ("Ctrl+F", "Persistent Find Bar across PDF/Word/EPUB/MD/LaTeX"),
-            ("Edit Objects", "Drag/Handles/Rotate, Arrows (+Shift), Del, Dbl-Click/E Text"),
+            ("Edit Objects", "Drag/Resize/Rotate, Ctrl+C/V/D, ] Front, Shift+Click+L/C/R/T/M/B, E Style"),
             ("R/D/F/W/U", "Comic (.cbz): RTL (R), 2-Pg (D), Fit (F/W), Smart Upscale (U)"),
         ];
         let right_items: &[(&str, &str)] = &[

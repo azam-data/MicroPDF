@@ -81,10 +81,29 @@ impl<'a> PdfViewerApp<'a> {
                 label.to_ascii_uppercase(),
                 text_input
             )),
-            InputMode::EditPageObjectText { page_idx, text_input, .. } => Some(format!(
-                "REPLACE TEXT OBJECT (Page {}): {}_  (Enter apply with full font, Esc cancel)",
+            InputMode::EditPageObjectText {
+                page_idx,
+                text_input,
+                font_idx,
+                font_size_pt,
+                color_idx,
+                ..
+            } => Some(format!(
+                "EDIT TEXT (Page {} | {} {:.0}pt {}): {}_  (Tab font, Up/Down size, F2 color, Enter apply)",
                 page_idx + 1,
+                super::object_editor::object_text_font_label(*font_idx),
+                font_size_pt,
+                super::object_editor::object_text_color_label(*color_idx),
                 text_input
+            )),
+            InputMode::AddLinkPrompt {
+                page_idx,
+                target_input,
+                ..
+            } => Some(format!(
+                "ADD LINK (Page {}): Enter URL (https://...) or page # (e.g. 5): {}_  (Enter apply, Esc cancel)",
+                page_idx + 1,
+                target_input
             )),
             InputMode::EditFormField {
                 field_name,

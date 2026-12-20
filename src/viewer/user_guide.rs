@@ -304,16 +304,16 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 4,
-                text: "Fine-tune position with the Arrow keys (1 pt per press, or Shift+Arrow for 10 pt), press Delete/Backspace to remove the selected object, or double-click a text object (or press E / Enter) to replace its text using a full embedded font so no characters turn into blank boxes. Press Esc to deselect or exit.",
+                text: "Fine-tune position with the Arrow keys (1 pt per press, or Shift+Arrow for 10 pt), press Delete/Backspace to remove, press Ctrl+C / Ctrl+V / Ctrl+D to Copy, Paste (even onto another page), or Duplicate, press ] to Bring to Front, or double-click a text object (or press E / Enter) to edit its text and style (Tab=Font, Up/Down=Size, F2=Color). Hold Shift+Click to select multiple objects, then drag/nudge together or press L / C / R / T / M / B to align them. Press Esc to deselect or exit.",
             },
-            GuideBlock::Heading("Inserting Images Directly onto a Page"),
+            GuideBlock::Heading("Inserting Images & Clickable Links onto a Page"),
             GuideBlock::Step {
                 number: 1,
-                text: "Click Edit -> Insert Image onto Page... and choose any PNG, JPEG, WebP, or BMP image from your computer.",
+                text: "Click Edit -> Insert Image onto Page... and choose any PNG, JPEG, WebP, or BMP image from your computer, then drag a rectangle on the page to place it (JPEG files are embedded directly without recompression bloat).",
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Drag a rectangle on the PDF page where you want the image to appear (or click once to place it at default size). JPEG files are embedded directly without recompression bloat.",
+                text: "Click Edit -> Add Link (URL or Page Jump)..., drag a rectangle over any text or button area, and type either a web address (like https://example.com) or a page number (like 5) and press Enter.",
             },
             GuideBlock::Tip(
                 "Every annotation edit, whiteout, form entry, and page-object move/resize/rotate/delete supports Ctrl+Z (Undo) and Ctrl+Y (Redo). Want to lock a filled form so nobody can alter your answers? Use Tools -> Flatten & Unlock PDF after saving a copy.",
