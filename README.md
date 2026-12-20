@@ -6,7 +6,7 @@
 
 ---
 
-## Screenshots (`v1.9.5` — Distinct UI Skin)
+## Screenshots (`v1.9.6` — Distinct UI Skin)
 
 | EPUB Book Reader (Light · 2-Page Spread & Book Drawer) | EPUB `Aa` Typography & Reading Popover |
 | :---: | :---: |
@@ -22,7 +22,7 @@
 
 ---
 
-## Download & Portable Install (`v1.9.5`)
+## Download & Portable Install (`v1.9.6`)
 
 Grab the latest portable release from **[GitHub Releases](https://github.com/azam-data/MicroPDF/releases/latest)**:
 
@@ -50,7 +50,7 @@ Grab the latest portable release from **[GitHub Releases](https://github.com/aza
 
 ---
 
-## What's New in v1.9.5
+## What's New in v1.9.6
 
 - **High-Fidelity PDF Optimizer & Batch Folder Workflow (`Ctrl+Shift+O`, `Tools -> Optimize / Compress PDF...`, `Batch Optimize Folder...`):** Shrink scanned and mixed PDFs without sacrificing text crispness using **Smart MRC** layer separation, **CCITT Group 4** lossless monochrome compression, **Grain/Despeckle**, **font hinting stripping**, live page preview, and a resumable batch folder runner with optional CSV savings report.
 - **Direct Page-Object Editing, Image Insertion & Link Editor (`Edit -> Edit Page Objects`, `Insert Image onto Page...`, `Add Link...`):** Select text blocks, images, or vector paths with 60 FPS selection boxes, 8 resize handles (`Shift` aspect lock), rotation (`Shift` 15° snap), Arrow nudge (`1 pt` / `10 pt`), `Delete`, zero-RAM command-pattern Undo/Redo, **Rich Text Style editing** (`E`/double-click with `Tab` font, `↑`/`↓` size, `F2` color), **Copy/Paste/Duplicate (`Ctrl+C`/`V`/`D`)** across pages, **Bring to Front (`]`)**, **`Shift+Click` Multi-Select + Alignment (`L`/`C`/`R`/`T`/`M`/`B`)**, lossless JPEG/PNG/WebP/BMP insertion, and clickable URL / Page-Jump link creation.
