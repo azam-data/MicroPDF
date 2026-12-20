@@ -927,6 +927,50 @@ impl<'a> PdfViewerApp<'a> {
                 "Apply",
                 false,
             ),
+            InputMode::EditMetadataPrompt { input } => (
+                "Edit Document Metadata",
+                "Format: Title | Author | Subject | Keywords (leave a slot empty to clear it)",
+                input.clone(),
+                "Save",
+                false,
+            ),
+            InputMode::EncryptPdfPrompt {
+                password_input,
+                allow_print,
+                allow_copy,
+                allow_modify,
+            } => {
+                let masked: String = "*".repeat(password_input.chars().count());
+                let sub = format!(
+                    "AES-128 Open Password  •  F2 Print:{}  F3 Copy:{}  F4 Edit:{}",
+                    if *allow_print { "ON" } else { "OFF" },
+                    if *allow_copy { "ON" } else { "OFF" },
+                    if *allow_modify { "ON" } else { "OFF" },
+                );
+                return self.draw_prompt_card_inner(
+                    buffer, buf_w, buf_h, cx, cy, cw, ch, &hits, sf,
+                    "Protect / Encrypt PDF (AES-128)",
+                    &sub,
+                    &masked,
+                    "Encrypt & Save",
+                    false,
+                );
+            }
+            InputMode::SignPdfPassphrasePrompt {
+                p12_path,
+                passphrase_input,
+            } => {
+                let fname = p12_path.file_name().and_then(|s| s.to_str()).unwrap_or("certificate.p12");
+                let masked: String = "*".repeat(passphrase_input.chars().count());
+                return self.draw_prompt_card_inner(
+                    buffer, buf_w, buf_h, cx, cy, cw, ch, &hits, sf,
+                    &format!("Sign PDF ({fname})"),
+                    "Enter PKCS#12 certificate passphrase (PKCS#7 detached SHA-256 signature)",
+                    &masked,
+                    "Sign & Save",
+                    false,
+                );
+            }
             InputMode::ConfirmExternalUrl { url } => ("Open External Link?", "This will open in your default browser:", url.clone(), "Open", true),
             InputMode::PasswordPrompt { path, password_input, attempts_left, .. } => {
                 let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("document.pdf");

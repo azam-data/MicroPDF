@@ -599,7 +599,16 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Click 'Strip Personal Metadata & XMP' to erase hidden personal details in one click without changing a single word on your pages, then press S to save.",
+                text: "Click 'Strip Personal Metadata & XMP' to erase hidden personal details in one click without changing a single word on your pages, then press S to save. Or click File -> Edit Metadata (Title | Author | Subject | Keywords)... to update those fields directly.",
+            },
+            GuideBlock::Heading("Password-Protecting & Digitally Signing PDFs"),
+            GuideBlock::Step {
+                number: 1,
+                text: "To lock a PDF with AES-128 encryption, click File -> Protect / Encrypt PDF (AES-128 Password)..., type an open password, optionally toggle permissions with F2 (Print), F3 (Copy), and F4 (Edit), and press Enter to save a protected copy.",
+            },
+            GuideBlock::Step {
+                number: 2,
+                text: "To cryptographically sign a PDF with a PKCS#12 certificate, click File -> Sign PDF with Certificate (.pfx / .p12)..., pick your certificate file, enter its passphrase, and save. Check existing signatures anytime via File -> Verify Digital Signatures, or toggle File -> Save Mode: Incremental (Fast / Preserves Signatures).",
             },
             GuideBlock::Heading("Shrinking Huge PDFs Without Hurting Text Quality (Optimize)"),
             GuideBlock::Step {

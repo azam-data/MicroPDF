@@ -4722,6 +4722,130 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
             }
+            InputMode::EditMetadataPrompt { input } => {
+                let parts: Vec<&str> = input.split('|').collect();
+                let title = parts.first().copied().unwrap_or("").trim();
+                let author = parts.get(1).copied().unwrap_or("").trim();
+                let subject = parts.get(2).copied().unwrap_or("").trim();
+                let keywords = parts.get(3).copied().unwrap_or("").trim();
+                self.push_undo_snapshot();
+                let res = self
+                    .doc
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("No open PDF"))
+                    .and_then(|d| Ok(d.save_to_bytes()?))
+                    .and_then(|bytes| {
+                        crate::pdf_security::update_document_metadata_bytes(
+                            &bytes, title, author, subject, keywords,
+                        )
+                    })
+                    .and_then(|updated| self.engine.load_pdf_from_bytes_safe(updated));
+                match res {
+                    Ok(new_doc) => {
+                        self.doc = Some(new_doc);
+                        self.history.has_unsaved_edits = true;
+                        self.status_notice = Some(
+                            "Updated PDF metadata (/Title, /Author, /Subject, /Keywords) — Ctrl+Z to undo, S to save"
+                                .to_string(),
+                        );
+                    }
+                    Err(e) => {
+                        let _ = self.history.undo_stack.pop_back();
+                        self.status_notice = Some(format!("Metadata update failed: {e}"));
+                    }
+                }
+            }
+            InputMode::EncryptPdfPrompt {
+                password_input,
+                allow_print,
+                allow_copy,
+                allow_modify,
+            } => {
+                if password_input.is_empty() {
+                    self.status_notice = Some("Encryption cancelled: password cannot be empty".to_string());
+                } else if let Some(doc) = self.doc.as_ref() {
+                    let default_name = format!(
+                        "{}_protected.pdf",
+                        self.file_path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("document")
+                    );
+                    if let Some(out_path) = rfd::FileDialog::new()
+                        .set_file_name(&default_name)
+                        .add_filter("PDF Document", &["pdf"])
+                        .save_file()
+                    {
+                        let opts = crate::pdf_security::PdfEncryptionOptions {
+                            user_password: password_input.clone(),
+                            owner_password: password_input,
+                            allow_print,
+                            allow_copy,
+                            allow_modify,
+                        };
+                        let res = doc
+                            .save_to_bytes()
+                            .map_err(|e| anyhow::anyhow!("{e}"))
+                            .and_then(|bytes| crate::pdf_security::encrypt_pdf_bytes_aes128(&bytes, &opts))
+                            .and_then(|enc| PdfEngine::write_atomic(&out_path, &enc));
+                        match res {
+                            Ok(()) => {
+                                self.status_notice = Some(format!(
+                                    "Saved AES-128 password-protected PDF to '{}'",
+                                    out_path.display()
+                                ));
+                            }
+                            Err(e) => {
+                                self.status_notice = Some(format!("PDF encryption failed: {e}"));
+                            }
+                        }
+                    }
+                }
+            }
+            InputMode::SignPdfPassphrasePrompt {
+                p12_path,
+                passphrase_input,
+            } => {
+                if let Some(doc) = self.doc.as_ref() {
+                    let default_name = format!(
+                        "{}_signed.pdf",
+                        self.file_path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("document")
+                    );
+                    if let Some(out_path) = rfd::FileDialog::new()
+                        .set_file_name(&default_name)
+                        .add_filter("PDF Document", &["pdf"])
+                        .save_file()
+                    {
+                        let res = doc
+                            .save_to_bytes()
+                            .map_err(|e| anyhow::anyhow!("{e}"))
+                            .and_then(|bytes| {
+                                crate::pdf_security::sign_pdf_with_pkcs12(
+                                    &bytes,
+                                    &p12_path,
+                                    &passphrase_input,
+                                    "MicroPDF Signer",
+                                    "Digitally signed with MicroPDF",
+                                )
+                            })
+                            .and_then(|signed| PdfEngine::write_atomic(&out_path, &signed));
+                        match res {
+                            Ok(()) => {
+                                self.status_notice = Some(format!(
+                                    "Digitally signed PDF saved to '{}'",
+                                    out_path.display()
+                                ));
+                            }
+                            Err(e) => {
+                                self.status_notice = Some(format!("Digital signing failed: {e}"));
+                            }
+                        }
+                    }
+                }
+            }
         }
         self.update_title_bar();
         self.request_redraw();
@@ -5397,6 +5521,9 @@ impl<'a> PdfViewerApp<'a> {
                                     | InputMode::WhiteoutTypeOver { text_input, .. }
                                     | InputMode::AddLinkPrompt { target_input: text_input, .. }
                                     | InputMode::AddFormFieldPrompt { name_input: text_input, .. }
+                                    | InputMode::EditMetadataPrompt { input: text_input }
+                                    | InputMode::EncryptPdfPrompt { password_input: text_input, .. }
+                                    | InputMode::SignPdfPassphrasePrompt { passphrase_input: text_input, .. }
                                     | InputMode::EditFormField { value_input: text_input, .. }
                                     | InputMode::AddBookmark { title_input: text_input }
                                     | InputMode::EditBookmark { title_input: text_input, .. } => {
@@ -5444,6 +5571,9 @@ impl<'a> PdfViewerApp<'a> {
                             | InputMode::WhiteoutTypeOver { text_input, .. }
                                     | InputMode::AddLinkPrompt { target_input: text_input, .. }
                                     | InputMode::AddFormFieldPrompt { name_input: text_input, .. }
+                                    | InputMode::EditMetadataPrompt { input: text_input }
+                                    | InputMode::EncryptPdfPrompt { password_input: text_input, .. }
+                                    | InputMode::SignPdfPassphrasePrompt { passphrase_input: text_input, .. }
                             | InputMode::EditFormField { value_input: text_input, .. }
                             | InputMode::AddBookmark { title_input: text_input }
                             | InputMode::EditBookmark { title_input: text_input, .. } => text_input.clear(),
@@ -5517,6 +5647,9 @@ impl<'a> PdfViewerApp<'a> {
                             | InputMode::WhiteoutTypeOver { text_input, .. }
                                     | InputMode::AddLinkPrompt { target_input: text_input, .. }
                                     | InputMode::AddFormFieldPrompt { name_input: text_input, .. }
+                                    | InputMode::EditMetadataPrompt { input: text_input }
+                                    | InputMode::EncryptPdfPrompt { password_input: text_input, .. }
+                                    | InputMode::SignPdfPassphrasePrompt { passphrase_input: text_input, .. }
                         | InputMode::EditFormField { value_input: text_input, .. }
                         | InputMode::AddBookmark { title_input: text_input }
                         | InputMode::EditBookmark { title_input: text_input, .. } => text_input.clear(),
@@ -5559,6 +5692,9 @@ impl<'a> PdfViewerApp<'a> {
                             | InputMode::WhiteoutTypeOver { text_input, .. }
                                     | InputMode::AddLinkPrompt { target_input: text_input, .. }
                                     | InputMode::AddFormFieldPrompt { name_input: text_input, .. }
+                                    | InputMode::EditMetadataPrompt { input: text_input }
+                                    | InputMode::EncryptPdfPrompt { password_input: text_input, .. }
+                                    | InputMode::SignPdfPassphrasePrompt { passphrase_input: text_input, .. }
                         | InputMode::EditFormField { value_input: text_input, .. } => {
                             text_input.pop();
                         }
@@ -5663,15 +5799,30 @@ impl<'a> PdfViewerApp<'a> {
                         *color_idx = (*color_idx + 1) % super::object_editor::OBJECT_TEXT_COLORS.len();
                         self.update_title_bar();
                         self.request_redraw();
+                    } else if let InputMode::EncryptPdfPrompt { allow_print, .. } = &mut self.input_mode {
+                        *allow_print = !*allow_print;
+                        self.update_title_bar();
+                        self.request_redraw();
                     }
                 }
                 Key::Named(NamedKey::F3) => {
-                    if matches!(self.input_mode, InputMode::SearchText { .. }) {
+                    if let InputMode::EncryptPdfPrompt { allow_copy, .. } = &mut self.input_mode {
+                        *allow_copy = !*allow_copy;
+                        self.update_title_bar();
+                        self.request_redraw();
+                    } else if matches!(self.input_mode, InputMode::SearchText { .. }) {
                         if self.shift_pressed {
                             self.jump_to_prev_search_match();
                         } else {
                             self.jump_to_next_search_match();
                         }
+                    }
+                }
+                Key::Named(NamedKey::F4) => {
+                    if let InputMode::EncryptPdfPrompt { allow_modify, .. } = &mut self.input_mode {
+                        *allow_modify = !*allow_modify;
+                        self.update_title_bar();
+                        self.request_redraw();
                     }
                 }
                 Key::Named(NamedKey::Enter) => {
@@ -5779,6 +5930,9 @@ impl<'a> PdfViewerApp<'a> {
                             | InputMode::WhiteoutTypeOver { text_input, .. }
                                     | InputMode::AddLinkPrompt { target_input: text_input, .. }
                                     | InputMode::AddFormFieldPrompt { name_input: text_input, .. }
+                                    | InputMode::EditMetadataPrompt { input: text_input }
+                                    | InputMode::EncryptPdfPrompt { password_input: text_input, .. }
+                                    | InputMode::SignPdfPassphrasePrompt { passphrase_input: text_input, .. }
                             | InputMode::EditFormField { value_input: text_input, .. }
                             | InputMode::AddBookmark {
                                 title_input: text_input,
