@@ -127,15 +127,10 @@ jobs:
             if ($tsv -notmatch "MicroPDF" -or $tsv -notmatch "2026") {
               throw "PNG OCR smoke test did not recognize expected text! TSV: $tsv"
             }
-            Push-Location "$PWD\ocr_tmp"
-            try {
-              & "$PWD\..\ocr_dir\jbig2.exe" -p -b smoke_jb2 "$PWD\smoke.pbm"
-              if ($LASTEXITCODE -ne 0) { throw "Standalone jbig2.exe -p smoke test failed ($LASTEXITCODE)" }
-              if (-not (Test-Path "smoke_jb2.0000") -or (Get-Item "smoke_jb2.0000").Length -lt 16) {
-                throw "jbig2.exe did not produce expected smoke_jb2.0000 output"
-              }
-            } finally {
-              Pop-Location
+            $jb2Proc = Start-Process -FilePath "$PWD\ocr_dir\jbig2.exe" -ArgumentList @("-p", "$PWD\ocr_tmp\smoke.pbm") -NoNewWindow -Wait -PassThru -RedirectStandardOutput "$PWD\ocr_tmp\smoke.jb2"
+            if ($jb2Proc.ExitCode -ne 0) { throw "Standalone jbig2.exe -p smoke test failed ($($jb2Proc.ExitCode))" }
+            if (-not (Test-Path "$PWD\ocr_tmp\smoke.jb2") -or (Get-Item "$PWD\ocr_tmp\smoke.jb2").Length -lt 16) {
+              throw "jbig2.exe -p did not produce expected JBIG2 stream on stdout"
             }
           } finally {
             $env:PATH = $savedPath
@@ -308,7 +303,8 @@ jobs:
           ./ocr_dir/tesseract --tessdata-dir ./ocr_dir/tessdata --list-langs | grep -q "^eng$"
           ./ocr_dir/tesseract --tessdata-dir ./ocr_dir/tessdata --list-langs | grep -q "^ben$"
           python3 -c 'open("jbig2_tmp/smoke.pbm","wb").write(b"P4\n64 64\n" + bytes(0xFF if i%7==0 else 0 for i in range(8*64)))'
-          (cd jbig2_tmp && ../ocr_dir/jbig2 -p -b smoke_jb2 smoke.pbm && test -s smoke_jb2.0000)
+          ./ocr_dir/jbig2 -p jbig2_tmp/smoke.pbm > jbig2_tmp/smoke.jb2
+          test "$(wc -c < jbig2_tmp/smoke.jb2)" -ge 16
 
       - name: Package portable ZIP and generate SHA256SUMS
         run: |
