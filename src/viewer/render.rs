@@ -2273,7 +2273,9 @@ impl<'a> PdfViewerApp<'a> {
                         buffer, width, height, win[0].0, win[0].1, win[1].0, win[1].1, thick, col,
                     );
                 }
-            } else if self.mouse_mode != MouseMode::Measure {
+            } else if self.mouse_mode != MouseMode::Measure
+                && self.mouse_mode != MouseMode::EditObject
+            {
                 if let Some((sx1, sy1)) = self.drag_start {
                     let (sx2, sy2) = self.cursor_pos;
                     if self.mouse_mode == MouseMode::ArrowShape {
@@ -2331,6 +2333,7 @@ impl<'a> PdfViewerApp<'a> {
                                     MouseMode::Redact => ((220, 38, 38, 105), 0x00DC2626),
                                     MouseMode::Crop => ((5, 150, 105, 85), 0x00059669),
                                     MouseMode::StampImage => ((124, 58, 237, 85), 0x007C3AED),
+                                    MouseMode::InsertImage => ((14, 165, 233, 72), 0x000EA5E9),
                                     MouseMode::OcrSnip => ((14, 165, 233, 64), 0x000EA5E9),
                                     _ => ((ar as u32, ag as u32, ab as u32, 40), ann_col),
                                 };
@@ -2367,6 +2370,11 @@ impl<'a> PdfViewerApp<'a> {
                 self.draw_measure_overlay(
                     buffer, width, height, sidebar_w, top_bars_h, status_bar_h, scale_factor,
                 );
+            }
+
+            // Tier 2 Direct Page-Object Editor 60 FPS selection box, resize handles & rotation stem
+            if self.mouse_mode == MouseMode::EditObject {
+                self.draw_object_editor_overlay(buffer, width, height, scale_factor);
             }
 
             // Multi-line Sticky Note reader popover with Edit & Delete controls

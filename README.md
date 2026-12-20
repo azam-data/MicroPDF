@@ -58,6 +58,7 @@ Grab the latest portable release from **[GitHub Releases](https://github.com/aza
   - **Extract Tables & Document:** Feeds Tesseract word boxes at 300 DPI directly into MicroPDF's deterministic table & layout engine to export clean **Markdown (`.md`)** (open in a tab or save), **Word (`.docx`)**, **Excel (`.xlsx`)**, or **Clipboard** text.
   - **Snip & OCR Region:** Drag a cyan selection box over any single table or paragraph for instant cropped OCR, with one-click `eng`, `ben`, and `eng+ben` presets and live cancel support.
 - **Merged Table Header Recognition & Rendering:** Upgraded MicroPDF's column and Stream table extractors to detect full-width table banners, offset sub-headers, and side-by-side group headers (`CellMerge`), preserving merged headers without truncation across **Text View (`T`)**, **Markdown (`.md`)**, **Word (`.docx` `<w:gridSpan>`)**, **Excel (`.xlsx` `<mergeCell>`)**, and **LaTeX (`\multicolumn`)**.
+- **Direct Page-Object Editing & Image Insertion (`Edit -> Edit Page Objects`, `Edit -> Insert Image onto Page...`):** Select any text block, image, or vector path directly on a PDF page with 60 FPS live selection boxes, 8 resize handles (`Shift` aspect lock), rotation handle (`Shift` 15° snap), Arrow-key nudging (`1 pt` / `10 pt`), `Delete` removal, zero-RAM command-pattern Undo/Redo for transforms, double-click / `E` text replacement with a full embedded font (preventing subsetted-font missing-glyph boxes), and lossless JPEG/PNG/WebP/BMP image insertion.
 
 ## What's New in v1.9.3
 

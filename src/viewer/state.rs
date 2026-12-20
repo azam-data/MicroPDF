@@ -174,6 +174,8 @@ impl MenuCategory {
                 "Measure Distance & Area (Ruler)",
                 "Mouse Mode: Black-Box Redact",
                 "Mouse Mode: Crop Page Area",
+                "Edit Page Objects (Move / Resize / Delete)",
+                "Insert Image onto Page...",
             ],
             MenuCategory::Page => &[
                 "Jump to Page... (G)",
@@ -244,6 +246,8 @@ pub enum MouseMode {
     Crop,
     StampImage,
     OcrSnip,
+    EditObject,
+    InsertImage,
 }
 
 impl MouseMode {
@@ -264,6 +268,8 @@ impl MouseMode {
             MouseMode::Crop => "CROP",
             MouseMode::StampImage => "STAMP",
             MouseMode::OcrSnip => "OCR SNIP",
+            MouseMode::EditObject => "EDIT OBJ",
+            MouseMode::InsertImage => "ADD IMG",
         }
     }
 
@@ -880,11 +886,24 @@ pub(super) struct PageCharBox {
     pub(super) rect: Option<PdfRect>,
 }
 
+/// Lightweight command-pattern Undo/Redo diff for Tier 2 page-object transforms (Move/Resize/Rotate).
+/// Costs 0 bytes of PDF snapshot RAM even on 200 MB PDFs.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ObjectTransformUndo {
+    pub(super) page_idx: u16,
+    pub(super) obj_idx: usize,
+    /// Matrix applied when popping this entry (`M⁻¹` on Undo, `M` on Redo).
+    pub(super) apply_mat: crate::page_edit::AffineMatrix,
+    /// Opposite matrix stored on the counter-entry pushed to the other stack.
+    pub(super) counter_mat: crate::page_edit::AffineMatrix,
+}
+
 /// Metadata-aware Undo / Redo snapshot.
-/// When `pdf_bytes` is `None`, the edit only mutated metadata (e.g. bookmarks), costing 0 bytes of PDF RAM.
+/// When `pdf_bytes` is `None`, the edit only mutated metadata or an O(1) object transform, costing 0 bytes of PDF RAM.
 #[derive(Clone, Debug)]
 pub(super) struct UndoSnapshot {
     pub(super) pdf_bytes: Option<Vec<u8>>,
+    pub(super) obj_transform: Option<ObjectTransformUndo>,
     pub(super) bookmarks: Vec<Bookmark>,
     pub(super) bw_pages: HashSet<u16>,
     pub(super) roman_end: usize,
@@ -1707,6 +1726,11 @@ pub(super) enum InputMode {
         label: &'static str,
         text_input: String,
     },
+    EditPageObjectText {
+        page_idx: u16,
+        obj_idx: usize,
+        text_input: String,
+    },
     EditFormField {
         page_idx: u16,
         annot_idx: usize,
@@ -1890,6 +1914,40 @@ pub(super) struct BatchOptimizeModal {
     pub(super) write_csv: bool,
     pub(super) runner: Option<crate::optimize::BatchOptimizeRunner>,
     pub(super) last_summary: Option<String>,
+}
+
+/// Interactive handle grabbed on a selected PDF page object in `MouseMode::EditObject`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum ObjHandle {
+    Move,
+    NW,
+    N,
+    NE,
+    E,
+    SE,
+    S,
+    SW,
+    W,
+    Rotate,
+}
+
+/// In-flight 60 FPS live preview drag operation on a selected page object.
+#[derive(Clone, Debug)]
+pub(super) struct ObjectDragOp {
+    pub(super) handle: ObjHandle,
+    pub(super) start_pdf: (f32, f32),
+    pub(super) cur_pdf: (f32, f32),
+    pub(super) orig_bounds: (f32, f32, f32, f32),
+}
+
+/// Zero-idle-RAM per-page object editor state (`Option<...>` on `PdfViewerApp`).
+pub(super) struct ObjectEditorState {
+    pub(super) page_idx: u16,
+    pub(super) entries: Vec<crate::page_edit::PageObjectEntry>,
+    pub(super) selected: Option<usize>,
+    pub(super) hovered: Option<usize>,
+    pub(super) drag: Option<ObjectDragOp>,
+    pub(super) last_click: Option<(usize, Instant)>,
 }
 
 /// Honest status returned by document-open helpers so callers distinguish immediate opens
@@ -2408,6 +2466,10 @@ pub struct PdfViewerApp<'a> {
     pub(super) optimize_job: Option<ActiveOptimizeJob>,
     /// Active Batch Optimize Folder modal & incremental runner (0 bytes when closed).
     pub(super) batch_optimize: Option<BatchOptimizeModal>,
+    /// Active Tier 2 Direct Page-Object Editor state (0 bytes when not in EditObject mode).
+    pub(super) object_editor: Option<ObjectEditorState>,
+    /// Pending image path chosen for `Edit -> Insert Image onto Page...` (0 bytes when idle).
+    pub(super) pending_insert_image_path: Option<PathBuf>,
     /// Thumbnail Grid View state & bounded thumbnail cache (A1-b).
     pub(super) grid: GridState,
     /// Left Bookmark Sidebar (`B` to toggle).
@@ -2877,6 +2939,8 @@ impl<'a> PdfViewerApp<'a> {
             deskew_bar: None,
             optimize_job: None,
             batch_optimize: None,
+            object_editor: None,
+            pending_insert_image_path: None,
             grid: GridState::default(),
             show_bookmarks: false,
             last_wheel_turn: None,
@@ -4517,6 +4581,7 @@ impl<'a> PdfViewerApp<'a> {
         };
         Some(UndoSnapshot {
             pdf_bytes,
+            obj_transform: None,
             bookmarks: self.outline.bookmarks.clone(),
             bw_pages: self.history.bw_pages.clone(),
             roman_end: self.outline.roman_end,
@@ -4524,6 +4589,32 @@ impl<'a> PdfViewerApp<'a> {
             redacted: self.history.redacted,
             generation: self.history.undo_generation,
         })
+    }
+
+    /// Captures a 0-byte-PDF command-pattern transform diff for Tier 2 Move/Resize/Rotate
+    /// so object transforms undo/redo instantly without cloning document bytes.
+    pub(super) fn push_object_transform_undo(
+        &mut self,
+        page_idx: u16,
+        obj_idx: usize,
+        forward_mat: crate::page_edit::AffineMatrix,
+        inv_mat: crate::page_edit::AffineMatrix,
+    ) {
+        if let Some(mut snap) = self.capture_snapshot(false) {
+            snap.obj_transform = Some(ObjectTransformUndo {
+                page_idx,
+                obj_idx,
+                apply_mat: inv_mat,
+                counter_mat: forward_mat,
+            });
+            self.history.redo_stack.clear();
+            self.history.redo_stack.shrink_to_fit();
+            self.history.undo_stack.push_back(snap);
+            Self::trim_snapshot_stack(&mut self.history.undo_stack);
+            self.history.undo_generation = self.history.undo_generation.wrapping_add(1);
+            self.history.has_unsaved_edits =
+                self.history.undo_generation != self.history.saved_undo_generation;
+        }
     }
 
     /// Captures the current document's serialized PDF bytes AND metadata (`bookmarks`, `bw_pages`,
@@ -4554,8 +4645,23 @@ impl<'a> PdfViewerApp<'a> {
 
     fn apply_snapshot(&mut self, snap: UndoSnapshot, push_target_is_redo: bool) -> Result<(), String> {
         let needs_pdf_reload = snap.pdf_bytes.is_some();
-        let current_snap = self.capture_snapshot(needs_pdf_reload);
-        if let Some(bytes) = snap.pdf_bytes {
+        let mut current_snap = self.capture_snapshot(needs_pdf_reload);
+        if let Some(tr) = snap.obj_transform {
+            if let Some(doc) = self.doc.as_mut() {
+                crate::page_edit::transform_page_object(doc, tr.page_idx, tr.obj_idx, tr.apply_mat)
+                    .map_err(|e| e.to_string())?;
+                self.invalidate_page_caches();
+                self.grid.thumbnail_cache.clear();
+                if let Some(ref mut cur) = current_snap {
+                    cur.obj_transform = Some(ObjectTransformUndo {
+                        page_idx: tr.page_idx,
+                        obj_idx: tr.obj_idx,
+                        apply_mat: tr.counter_mat,
+                        counter_mat: tr.apply_mat,
+                    });
+                }
+            }
+        } else if let Some(bytes) = snap.pdf_bytes {
             let restored_doc = self
                 .engine
                 .load_pdf_from_bytes_safe(bytes)
@@ -4567,6 +4673,9 @@ impl<'a> PdfViewerApp<'a> {
             self.doc = Some(restored_doc);
             self.invalidate_page_caches();
             self.grid.thumbnail_cache.clear();
+        }
+        if self.mouse_mode == MouseMode::EditObject {
+            self.refresh_object_editor_index();
         }
         self.outline.bookmarks = snap.bookmarks;
         self.outline.selected_bookmark = self

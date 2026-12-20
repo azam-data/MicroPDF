@@ -280,8 +280,34 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
                 number: 3,
                 text: "Click any Text Field to open a clean editor box, type your answer, and press Enter (or click Apply). Press S to save your filled form!",
             },
+            GuideBlock::Heading("Moving, Resizing, Rotating & Editing Page Objects"),
+            GuideBlock::Step {
+                number: 1,
+                text: "Click Edit -> Edit Page Objects (Move / Resize / Delete) to turn on Direct Object Editing for the current page.",
+            },
+            GuideBlock::Step {
+                number: 2,
+                text: "Move your mouse over any text block, picture, or drawn shape on the page — a soft outline highlights the object under your pointer. Click to select it.",
+            },
+            GuideBlock::Step {
+                number: 3,
+                text: "Drag inside the blue selection box to move the object, drag any of the 8 corner/edge handles to resize it (hold Shift on corners to keep proportions), or drag the round top handle to rotate it (hold Shift to snap every 15°).",
+            },
+            GuideBlock::Step {
+                number: 4,
+                text: "Fine-tune position with the Arrow keys (1 pt per press, or Shift+Arrow for 10 pt), press Delete/Backspace to remove the selected object, or double-click a text object (or press E / Enter) to replace its text using a full embedded font so no characters turn into blank boxes. Press Esc to deselect or exit.",
+            },
+            GuideBlock::Heading("Inserting Images Directly onto a Page"),
+            GuideBlock::Step {
+                number: 1,
+                text: "Click Edit -> Insert Image onto Page... and choose any PNG, JPEG, WebP, or BMP image from your computer.",
+            },
+            GuideBlock::Step {
+                number: 2,
+                text: "Drag a rectangle on the PDF page where you want the image to appear (or click once to place it at default size). JPEG files are embedded directly without recompression bloat.",
+            },
             GuideBlock::Tip(
-                "Every annotation edit and form entry supports Ctrl+Z (Undo) and Ctrl+Y (Redo). Want to lock a filled form so nobody can alter your answers? Use Tools -> Flatten & Unlock PDF after saving a copy.",
+                "Every annotation edit, form entry, and page-object move/resize/rotate/delete supports Ctrl+Z (Undo) and Ctrl+Y (Redo). Want to lock a filled form so nobody can alter your answers? Use Tools -> Flatten & Unlock PDF after saving a copy.",
             ),
         ],
     },

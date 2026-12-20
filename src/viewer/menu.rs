@@ -489,6 +489,8 @@ impl<'a> PdfViewerApp<'a> {
             (MenuCategory::Edit, 14) => self.mouse_mode == MouseMode::Measure,
             (MenuCategory::Edit, 15) => self.mouse_mode == MouseMode::Redact,
             (MenuCategory::Edit, 16) => self.mouse_mode == MouseMode::Crop,
+            (MenuCategory::Edit, 17) => self.mouse_mode == MouseMode::EditObject,
+            (MenuCategory::Edit, 18) => self.mouse_mode == MouseMode::InsertImage,
             (MenuCategory::Help, 3) => self.ui_skin == super::theme::UiSkin::Distinct,
             (MenuCategory::Help, 4) => self.should_show_quran_landing(),
             (MenuCategory::Help, 6) => self.show_bottom_bar_in_home_and_quran,
@@ -1059,6 +1061,12 @@ impl<'a> PdfViewerApp<'a> {
                 self.status_notice = Some(
                     "Mouse Mode: Crop Page Area (Drag green box to crop page)".to_string(),
                 );
+            }
+            (MenuCategory::Edit, 17) => {
+                self.enter_object_edit_mode();
+            }
+            (MenuCategory::Edit, 18) => {
+                self.start_insert_image_mode();
             }
 
             // Page menu
