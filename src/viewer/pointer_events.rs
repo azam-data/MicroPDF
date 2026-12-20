@@ -4078,6 +4078,23 @@ impl<'a> PdfViewerApp<'a> {
                                 | MouseMode::Measure
                                 | MouseMode::EditObject
                                 | MouseMode::InsertImage => {}
+                                MouseMode::AddLink => {
+                                    let rect_pt = (
+                                        pdf_rect.left().value,
+                                        pdf_rect.bottom().value,
+                                        pdf_rect.right().value,
+                                        pdf_rect.top().value,
+                                    );
+                                    self.input_mode = InputMode::AddLinkPrompt {
+                                        page_idx,
+                                        pdf_rect: rect_pt,
+                                        target_input: String::new(),
+                                    };
+                                    self.status_notice = Some(format!(
+                                        "Add Link on Page {}: type https://... or a page number (e.g. 5) and press Enter",
+                                        page_idx + 1
+                                    ));
+                                }
                                 MouseMode::Whiteout => {
                                     // Sample median border pixel color from cached page bitmap (fallback white)
                                     let mut bg_rgb = (255u8, 255u8, 255u8);

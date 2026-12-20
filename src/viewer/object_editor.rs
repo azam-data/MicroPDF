@@ -12,13 +12,62 @@ use super::render::fill_rect_clipped;
 use super::state::*;
 use super::ui_draw::*;
 use crate::page_edit::{
-    compose_centered_transform, delete_page_object, hit_test_page_objects, index_page_objects,
-    insert_image_object, transform_page_object, AffineMatrix, PageObjKind,
+    align_page_objects, bring_object_to_front, compose_centered_transform, copy_page_object,
+    delete_page_object, delete_page_objects_batch, hit_test_page_objects, index_page_objects,
+    insert_image_object, inspect_text_object, paste_page_object, transform_page_object,
+    transform_page_objects_batch, AffineMatrix, AlignKind, PageObjKind,
 };
 use pdfium_render::prelude::*;
 use std::time::{Duration, Instant};
 
 const DOUBLE_CLICK_MS: u64 = 450;
+
+pub(super) const OBJECT_TEXT_FONTS: &[(&str, &str)] = &[
+    ("Helvetica", "Helvetica (Built-in)"),
+    ("Times Roman", "Times-Roman (Built-in)"),
+    ("Courier", "Courier (Built-in)"),
+];
+
+pub(super) const OBJECT_TEXT_COLORS: &[(&str, (u8, u8, u8))] = &[
+    ("Black", (17, 24, 39)),
+    ("Blue", (29, 78, 216)),
+    ("Red", (220, 38, 38)),
+    ("Green", (22, 163, 74)),
+    ("Orange", (234, 88, 12)),
+    ("Purple", (124, 58, 237)),
+    ("Slate", (71, 85, 105)),
+    ("White", (255, 255, 255)),
+];
+
+pub(super) fn object_text_font_label(idx: usize) -> &'static str {
+    OBJECT_TEXT_FONTS[idx % OBJECT_TEXT_FONTS.len()].0
+}
+
+pub(super) fn object_text_font_pdf_name(idx: usize) -> &'static str {
+    OBJECT_TEXT_FONTS[idx % OBJECT_TEXT_FONTS.len()].1
+}
+
+pub(super) fn object_text_color_label(idx: usize) -> &'static str {
+    OBJECT_TEXT_COLORS[idx % OBJECT_TEXT_COLORS.len()].0
+}
+
+pub(super) fn object_text_color_rgb(idx: usize) -> (u8, u8, u8) {
+    OBJECT_TEXT_COLORS[idx % OBJECT_TEXT_COLORS.len()].1
+}
+
+pub(super) fn closest_object_text_color_idx(rgb: (u8, u8, u8)) -> usize {
+    OBJECT_TEXT_COLORS
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, (_, (r, g, b)))| {
+            let dr = rgb.0 as i32 - *r as i32;
+            let dg = rgb.1 as i32 - *g as i32;
+            let db = rgb.2 as i32 - *b as i32;
+            dr * dr + dg * dg + db * db
+        })
+        .map(|(i, _)| i)
+        .unwrap_or(0)
+}
 
 /// Computes `(delta_matrix, preview_bounds, angle_deg)` for an active drag operation.
 pub(super) fn compute_drag_transform(
@@ -153,6 +202,7 @@ impl<'a> PdfViewerApp<'a> {
             page_idx,
             entries,
             selected,
+            selected_extra: Vec::new(),
             hovered: None,
             drag: None,
             last_click: None,
@@ -359,54 +409,106 @@ impl<'a> PdfViewerApp<'a> {
 
         // 2. Otherwise hit-test page objects in reverse z-order
         let mut open_text_edit: Option<(u16, usize, String)> = None;
+        let shift_held = self.shift_pressed;
         if let Some(ref mut oe) = self.object_editor {
             let hit = hit_test_page_objects(&oe.entries, px.value, py.value, 3.0);
             let now = Instant::now();
             if let Some(pos) = hit {
-                let is_double = oe
-                    .last_click
-                    .is_some_and(|(prev_pos, t)| prev_pos == pos && now.duration_since(t) <= Duration::from_millis(DOUBLE_CLICK_MS));
-                oe.last_click = Some((pos, now));
-                oe.selected = Some(pos);
-                let entry = &oe.entries[pos];
-                if is_double && entry.kind == PageObjKind::Text {
-                    open_text_edit = Some((
-                        oe.page_idx,
-                        entry.index,
-                        entry.text_content.clone().unwrap_or_default(),
+                if shift_held && oe.selected.is_some() {
+                    if oe.selected == Some(pos) {
+                        oe.selected = oe.selected_extra.pop();
+                    } else if let Some(ei) = oe.selected_extra.iter().position(|&p| p == pos) {
+                        oe.selected_extra.remove(ei);
+                    } else {
+                        oe.selected_extra.push(pos);
+                    }
+                    let total = usize::from(oe.selected.is_some()) + oe.selected_extra.len();
+                    self.status_notice = Some(format!(
+                        "{total} object(s) selected — Drag/Arrows to move together, L/C/R/T/M/B to align, Del to remove"
                     ));
                 } else {
-                    oe.drag = Some(ObjectDragOp {
-                        handle: ObjHandle::Move,
-                        start_pdf: (px.value, py.value),
-                        cur_pdf: (px.value, py.value),
-                        orig_bounds: entry.bounds,
+                    let is_double = oe.last_click.is_some_and(|(prev_pos, t)| {
+                        prev_pos == pos && now.duration_since(t) <= Duration::from_millis(DOUBLE_CLICK_MS)
                     });
-                    self.status_notice = Some(format!(
-                        "Selected {} ({}) — Drag to move, handles to resize/rotate, Del to delete",
-                        entry.kind.short_label(),
-                        entry.label
-                    ));
+                    oe.last_click = Some((pos, now));
+                    if oe.selected != Some(pos) && !oe.selected_extra.contains(&pos) {
+                        oe.selected_extra.clear();
+                    }
+                    oe.selected = Some(pos);
+                    let entry = &oe.entries[pos];
+                    if is_double && entry.kind == PageObjKind::Text {
+                        open_text_edit = Some((
+                            oe.page_idx,
+                            entry.index,
+                            entry.text_content.clone().unwrap_or_default(),
+                        ));
+                    } else {
+                        oe.drag = Some(ObjectDragOp {
+                            handle: ObjHandle::Move,
+                            start_pdf: (px.value, py.value),
+                            cur_pdf: (px.value, py.value),
+                            orig_bounds: entry.bounds,
+                        });
+                        self.status_notice = Some(format!(
+                            "Selected {} ({}) — Drag/Resize/Rotate, Ctrl+C/V/D Copy/Paste/Dup, ] Front, E Style/Text, Shift+Click Multi",
+                            entry.kind.short_label(),
+                            entry.label
+                        ));
+                    }
                 }
             } else {
                 oe.selected = None;
+                oe.selected_extra.clear();
                 oe.last_click = None;
             }
         }
 
         if let Some((p_idx, obj_idx, initial_text)) = open_text_edit {
-            self.input_mode = InputMode::EditPageObjectText {
-                page_idx: p_idx,
-                obj_idx,
-                text_input: initial_text,
-            };
-            self.status_notice = Some(
-                "Edit Text Object: type replacement text and press Enter (Esc to cancel)".to_string(),
-            );
+            self.open_styled_text_object_prompt(p_idx, obj_idx, initial_text);
         }
         self.update_title_bar();
         self.request_redraw();
         true
+    }
+
+    fn open_styled_text_object_prompt(&mut self, page_idx: u16, obj_idx: usize, fallback_text: String) {
+        let (text_input, font_size_pt, color_idx) = self
+            .doc
+            .as_ref()
+            .and_then(|doc| inspect_text_object(doc, page_idx, obj_idx).ok())
+            .map(|st| {
+                let txt = if st.text.is_empty() { fallback_text.clone() } else { st.text };
+                (txt, st.font_size_pt.round().clamp(6.0, 144.0), closest_object_text_color_idx(st.color_rgb))
+            })
+            .unwrap_or((fallback_text, 12.0, 0));
+        self.input_mode = InputMode::EditPageObjectText {
+            page_idx,
+            obj_idx,
+            text_input,
+            font_idx: 0,
+            font_size_pt,
+            color_idx,
+        };
+        self.status_notice = Some(
+            "Edit Text & Style: Tab=Font, ↑/↓=Size, F2=Color, Enter=Apply, Esc=Cancel".to_string(),
+        );
+    }
+
+    fn all_selected_obj_indices(oe: &ObjectEditorState) -> Vec<usize> {
+        let mut out = Vec::new();
+        if let Some(pos) = oe.selected {
+            if let Some(e) = oe.entries.get(pos) {
+                out.push(e.index);
+            }
+        }
+        for &pos in &oe.selected_extra {
+            if let Some(e) = oe.entries.get(pos) {
+                if !out.contains(&e.index) {
+                    out.push(e.index);
+                }
+            }
+        }
+        out
     }
 
     /// Mouse-up handler for `MouseMode::EditObject`: commits the transform once to PDFium.
@@ -423,36 +525,59 @@ impl<'a> PdfViewerApp<'a> {
             if moved_dist < 0.5 {
                 return None;
             }
-            Some((oe.page_idx, entry.index, drag))
+            let all_ids = Self::all_selected_obj_indices(oe);
+            Some((oe.page_idx, entry.index, all_ids, drag))
         });
 
-        let Some((page_idx, obj_idx, drag)) = commit_info else {
+        let Some((page_idx, obj_idx, all_ids, drag)) = commit_info else {
             self.request_redraw();
             return true;
         };
 
         let (mat, _, angle_deg) = compute_drag_transform(&drag, self.shift_pressed);
-        let res = self
-            .doc
-            .as_mut()
-            .ok_or_else(|| anyhow::anyhow!("No open PDF"))
-            .and_then(|doc| transform_page_object(doc, page_idx, obj_idx, mat));
-
-        match res {
-            Ok(inv) => {
-                self.push_object_transform_undo(page_idx, obj_idx, mat, inv);
-                self.invalidate_page_caches();
-                self.grid.thumbnail_cache.clear();
-                self.refresh_object_editor_index();
-                let verb = match drag.handle {
-                    ObjHandle::Move => "Moved object".to_string(),
-                    ObjHandle::Rotate => format!("Rotated object {:.0}°", angle_deg),
-                    _ => "Resized object".to_string(),
-                };
-                self.status_notice = Some(format!("{verb} (Ctrl+Z to undo)"));
+        if all_ids.len() > 1 && drag.handle == ObjHandle::Move {
+            self.push_undo_snapshot();
+            if let Some(doc) = self.doc.as_mut() {
+                match transform_page_objects_batch(doc, page_idx, &all_ids, mat) {
+                    Ok(()) => {
+                        self.invalidate_page_caches();
+                        self.grid.thumbnail_cache.clear();
+                        self.refresh_object_editor_index();
+                        self.status_notice = Some(format!(
+                            "Moved {} objects on Page {} (Ctrl+Z to undo)",
+                            all_ids.len(),
+                            page_idx + 1
+                        ));
+                    }
+                    Err(e) => {
+                        let _ = self.history.undo_stack.pop_back();
+                        self.status_notice = Some(format!("Batch move failed: {e}"));
+                    }
+                }
             }
-            Err(e) => {
-                self.status_notice = Some(format!("Object transform failed: {e}"));
+        } else {
+            let res = self
+                .doc
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("No open PDF"))
+                .and_then(|doc| transform_page_object(doc, page_idx, obj_idx, mat));
+
+            match res {
+                Ok(inv) => {
+                    self.push_object_transform_undo(page_idx, obj_idx, mat, inv);
+                    self.invalidate_page_caches();
+                    self.grid.thumbnail_cache.clear();
+                    self.refresh_object_editor_index();
+                    let verb = match drag.handle {
+                        ObjHandle::Move => "Moved object".to_string(),
+                        ObjHandle::Rotate => format!("Rotated object {:.0}°", angle_deg),
+                        _ => "Resized object".to_string(),
+                    };
+                    self.status_notice = Some(format!("{verb} (Ctrl+Z to undo)"));
+                }
+                Err(e) => {
+                    self.status_notice = Some(format!("Object transform failed: {e}"));
+                }
             }
         }
         self.update_title_bar();
@@ -460,20 +585,33 @@ impl<'a> PdfViewerApp<'a> {
         true
     }
 
-    /// Nudges the selected object by `(dx_pt, dy_pt)` using zero-RAM command-pattern Undo.
+    /// Nudges the selected object(s) by `(dx_pt, dy_pt)`.
     pub(super) fn object_editor_nudge_selected(&mut self, dx_pt: f32, dy_pt: f32) -> bool {
         if self.mouse_mode != MouseMode::EditObject {
             return false;
         }
         let target = self.object_editor.as_ref().and_then(|oe| {
             let entry = oe.entries.get(oe.selected?)?;
-            Some((oe.page_idx, entry.index, entry.bounds))
+            Some((oe.page_idx, entry.index, Self::all_selected_obj_indices(oe), entry.bounds))
         });
-        let Some((page_idx, obj_idx, (l, b, r, t))) = target else {
+        let Some((page_idx, obj_idx, all_ids, (l, b, r, t))) = target else {
             return false;
         };
         let mat = compose_centered_transform((l + r) * 0.5, (b + t) * 0.5, dx_pt, dy_pt, 1.0, 1.0, 0.0);
-        if let Some(doc) = self.doc.as_mut() {
+        if all_ids.len() > 1 {
+            self.push_undo_snapshot();
+            if let Some(doc) = self.doc.as_mut() {
+                if transform_page_objects_batch(doc, page_idx, &all_ids, mat).is_ok() {
+                    self.invalidate_page_caches();
+                    self.grid.thumbnail_cache.clear();
+                    self.refresh_object_editor_index();
+                    self.update_title_bar();
+                    self.request_redraw();
+                } else {
+                    let _ = self.history.undo_stack.pop_back();
+                }
+            }
+        } else if let Some(doc) = self.doc.as_mut() {
             if let Ok(inv) = transform_page_object(doc, page_idx, obj_idx, mat) {
                 self.push_object_transform_undo(page_idx, obj_idx, mat, inv);
                 self.invalidate_page_caches();
@@ -486,35 +624,50 @@ impl<'a> PdfViewerApp<'a> {
         true
     }
 
-    /// Safely deletes the currently selected page object (`Delete` / `Backspace`).
+    /// Safely deletes the currently selected page object(s) (`Delete` / `Backspace`).
     pub(super) fn object_editor_delete_selected(&mut self) -> bool {
         if self.mouse_mode != MouseMode::EditObject {
             return false;
         }
         let target = self.object_editor.as_ref().and_then(|oe| {
             let entry = oe.entries.get(oe.selected?)?;
-            Some((oe.page_idx, entry.index, entry.kind.short_label()))
+            Some((
+                oe.page_idx,
+                entry.index,
+                Self::all_selected_obj_indices(oe),
+                entry.kind.short_label(),
+            ))
         });
-        let Some((page_idx, obj_idx, kind_lbl)) = target else {
+        let Some((page_idx, obj_idx, all_ids, kind_lbl)) = target else {
             return false;
         };
         self.push_undo_snapshot();
-        let res = self
-            .doc
-            .as_mut()
-            .ok_or_else(|| anyhow::anyhow!("No open PDF"))
-            .and_then(|doc| delete_page_object(doc, page_idx, obj_idx));
+        let res = if all_ids.len() > 1 {
+            self.doc
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("No open PDF"))
+                .and_then(|doc| delete_page_objects_batch(doc, page_idx, &all_ids))
+                .map(|n| format!("Deleted {n} objects (Ctrl+Z to undo)"))
+        } else {
+            self.doc
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("No open PDF"))
+                .and_then(|doc| delete_page_object(doc, page_idx, obj_idx))
+                .map(|()| format!("Deleted {kind_lbl} object (Ctrl+Z to undo)"))
+        };
         match res {
-            Ok(()) => {
+            Ok(msg) => {
                 self.invalidate_page_caches();
                 self.grid.thumbnail_cache.clear();
                 self.refresh_object_editor_index();
                 if let Some(ref mut oe) = self.object_editor {
                     oe.selected = None;
+                    oe.selected_extra.clear();
                 }
-                self.status_notice = Some(format!("Deleted {kind_lbl} object (Ctrl+Z to undo)"));
+                self.status_notice = Some(msg);
             }
             Err(e) => {
+                let _ = self.history.undo_stack.pop_back();
                 self.status_notice = Some(format!("Delete object failed: {e}"));
             }
         }
@@ -523,7 +676,7 @@ impl<'a> PdfViewerApp<'a> {
         true
     }
 
-    /// Opens the inline text replacement prompt for the currently selected Text object (`E` / `Enter`).
+    /// Opens the inline text & style editor for the currently selected Text object (`E` / `Enter`).
     pub(super) fn object_editor_edit_selected_text(&mut self) -> bool {
         if self.mouse_mode != MouseMode::EditObject {
             return false;
@@ -542,14 +695,165 @@ impl<'a> PdfViewerApp<'a> {
         let Some((page_idx, obj_idx, initial)) = target else {
             return false;
         };
-        self.input_mode = InputMode::EditPageObjectText {
-            page_idx,
-            obj_idx,
-            text_input: initial,
+        self.open_styled_text_object_prompt(page_idx, obj_idx, initial);
+        self.update_title_bar();
+        self.request_redraw();
+        true
+    }
+
+    /// Copies the primary selected object into `self.object_clipboard` (`Ctrl+C`).
+    pub(super) fn object_editor_copy_selected(&mut self) -> bool {
+        if self.mouse_mode != MouseMode::EditObject {
+            return false;
+        }
+        let target = self.object_editor.as_ref().and_then(|oe| {
+            let entry = oe.entries.get(oe.selected?)?;
+            Some((oe.page_idx, entry.index, entry.kind.short_label()))
+        });
+        let Some((page_idx, obj_idx, kind_lbl)) = target else {
+            return false;
         };
-        self.status_notice = Some(
-            "Edit Text Object: type replacement text and press Enter (Esc to cancel)".to_string(),
-        );
+        if let Some(doc) = self.doc.as_ref() {
+            match copy_page_object(doc, page_idx, obj_idx) {
+                Ok(copied) => {
+                    self.object_clipboard = Some(copied);
+                    self.status_notice = Some(format!(
+                        "Copied {kind_lbl} object — press Ctrl+V to paste on any page"
+                    ));
+                }
+                Err(e) => {
+                    self.status_notice = Some(format!("Copy object failed: {e}"));
+                }
+            }
+        }
+        self.update_title_bar();
+        self.request_redraw();
+        true
+    }
+
+    /// Pastes `self.object_clipboard` onto the current page (`Ctrl+V`).
+    pub(super) fn object_editor_paste(&mut self) -> bool {
+        if self.mouse_mode != MouseMode::EditObject {
+            return false;
+        }
+        let Some(copied) = self.object_clipboard.clone() else {
+            self.status_notice = Some("Object clipboard is empty (press Ctrl+C on a selected object first)".to_string());
+            self.request_redraw();
+            return true;
+        };
+        let page_idx = self.view.current_page_index;
+        self.push_undo_snapshot();
+        let res = self
+            .doc
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("No open PDF"))
+            .and_then(|doc| paste_page_object(doc, page_idx, &copied, 12.0, -12.0));
+        match res {
+            Ok(new_idx) => {
+                self.invalidate_page_caches();
+                self.grid.thumbnail_cache.clear();
+                self.refresh_object_editor_index();
+                if let Some(ref mut oe) = self.object_editor {
+                    oe.selected = oe.entries.iter().position(|e| e.index == new_idx);
+                    oe.selected_extra.clear();
+                }
+                self.status_notice = Some(format!(
+                    "Pasted object onto Page {} (Ctrl+Z to undo)",
+                    page_idx + 1
+                ));
+            }
+            Err(e) => {
+                let _ = self.history.undo_stack.pop_back();
+                self.status_notice = Some(format!("Paste object failed: {e}"));
+            }
+        }
+        self.update_title_bar();
+        self.request_redraw();
+        true
+    }
+
+    /// Duplicates the selected object in place (`Ctrl+D`).
+    pub(super) fn object_editor_duplicate_selected(&mut self) -> bool {
+        if !self.object_editor_copy_selected() {
+            return false;
+        }
+        self.object_editor_paste()
+    }
+
+    /// Brings the selected object to the topmost z-order (`]`).
+    pub(super) fn object_editor_bring_to_front(&mut self) -> bool {
+        if self.mouse_mode != MouseMode::EditObject {
+            return false;
+        }
+        let target = self.object_editor.as_ref().and_then(|oe| {
+            let entry = oe.entries.get(oe.selected?)?;
+            Some((oe.page_idx, entry.index))
+        });
+        let Some((page_idx, obj_idx)) = target else {
+            return false;
+        };
+        self.push_undo_snapshot();
+        let res = self
+            .doc
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("No open PDF"))
+            .and_then(|doc| bring_object_to_front(doc, page_idx, obj_idx));
+        match res {
+            Ok(new_idx) => {
+                self.invalidate_page_caches();
+                self.grid.thumbnail_cache.clear();
+                self.refresh_object_editor_index();
+                if let Some(ref mut oe) = self.object_editor {
+                    oe.selected = oe.entries.iter().position(|e| e.index == new_idx);
+                    oe.selected_extra.clear();
+                }
+                self.status_notice = Some("Brought object to front (Ctrl+Z to undo)".to_string());
+            }
+            Err(e) => {
+                let _ = self.history.undo_stack.pop_back();
+                self.status_notice = Some(format!("Bring to front failed: {e}"));
+            }
+        }
+        self.update_title_bar();
+        self.request_redraw();
+        true
+    }
+
+    /// Aligns 2+ selected objects along `align` (`L`, `C`, `R`, `T`, `M`, `B`).
+    pub(super) fn object_editor_align_selected(&mut self, align: AlignKind) -> bool {
+        if self.mouse_mode != MouseMode::EditObject {
+            return false;
+        }
+        let target = self.object_editor.as_ref().and_then(|oe| {
+            let ids = Self::all_selected_obj_indices(oe);
+            if ids.len() < 2 {
+                return None;
+            }
+            Some((oe.page_idx, ids))
+        });
+        let Some((page_idx, ids)) = target else {
+            return false;
+        };
+        self.push_undo_snapshot();
+        let res = self
+            .doc
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("No open PDF"))
+            .and_then(|doc| align_page_objects(doc, page_idx, &ids, align));
+        match res {
+            Ok(moved) => {
+                self.invalidate_page_caches();
+                self.grid.thumbnail_cache.clear();
+                self.refresh_object_editor_index();
+                self.status_notice = Some(format!(
+                    "Aligned {moved} object(s) ({align:?}) — Ctrl+Z to undo"
+                ));
+            }
+            Err(e) => {
+                let _ = self.history.undo_stack.pop_back();
+                self.status_notice = Some(format!("Align objects failed: {e}"));
+            }
+        }
         self.update_title_bar();
         self.request_redraw();
         true
@@ -573,6 +877,17 @@ impl<'a> PdfViewerApp<'a> {
         let theme = self.ui_theme();
         let s = sf as f32;
         let lbl_sz = (10.0 * s).clamp(9.0, 20.0);
+
+        // 0. Secondary multi-selected object outlines
+        for &extra_pos in &oe.selected_extra {
+            if let Some(entry) = oe.entries.get(extra_pos) {
+                let (l, b, r, t) = entry.bounds;
+                let rect = PdfRect::new_from_values(b, l, t, r);
+                if let Some((sx, sy, sw, sh)) = self.pdf_rect_to_screen_rect(oe.page_idx, rect) {
+                    stroke_rounded_rect(buffer, buf_w, buf_h, sx, sy, sw, sh, 2.0, theme.accent);
+                }
+            }
+        }
 
         // 1. Subtle hover outline (when hovering an unselected object)
         if let Some(hov_pos) = oe.hovered {

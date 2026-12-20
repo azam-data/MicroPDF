@@ -179,6 +179,7 @@ impl MenuCategory {
                 "Annotate: Circle / Ellipse",
                 "Annotate: Straight Line",
                 "Whiteout & Type Over (Visual Cover-Up)",
+                "Add Link (URL or Page Jump)...",
             ],
             MenuCategory::Page => &[
                 "Jump to Page... (G)",
@@ -254,6 +255,7 @@ pub enum MouseMode {
     OcrSnip,
     EditObject,
     InsertImage,
+    AddLink,
 }
 
 impl MouseMode {
@@ -279,6 +281,7 @@ impl MouseMode {
             MouseMode::OcrSnip => "OCR SNIP",
             MouseMode::EditObject => "EDIT OBJ",
             MouseMode::InsertImage => "ADD IMG",
+            MouseMode::AddLink => "ADD LINK",
         }
     }
 
@@ -1741,6 +1744,14 @@ pub(super) enum InputMode {
         page_idx: u16,
         obj_idx: usize,
         text_input: String,
+        font_idx: usize,
+        font_size_pt: f32,
+        color_idx: usize,
+    },
+    AddLinkPrompt {
+        page_idx: u16,
+        pdf_rect: (f32, f32, f32, f32),
+        target_input: String,
     },
     EditFormField {
         page_idx: u16,
@@ -1963,6 +1974,7 @@ pub(super) struct ObjectEditorState {
     pub(super) page_idx: u16,
     pub(super) entries: Vec<crate::page_edit::PageObjectEntry>,
     pub(super) selected: Option<usize>,
+    pub(super) selected_extra: Vec<usize>,
     pub(super) hovered: Option<usize>,
     pub(super) drag: Option<ObjectDragOp>,
     pub(super) last_click: Option<(usize, Instant)>,
@@ -2488,6 +2500,8 @@ pub struct PdfViewerApp<'a> {
     pub(super) object_editor: Option<ObjectEditorState>,
     /// Pending image path chosen for `Edit -> Insert Image onto Page...` (0 bytes when idle).
     pub(super) pending_insert_image_path: Option<PathBuf>,
+    /// In-memory copied page object for Ctrl+C / Ctrl+V / Ctrl+D in `EditObject` mode.
+    pub(super) object_clipboard: Option<crate::page_edit::CopiedPageObject>,
     /// Thumbnail Grid View state & bounded thumbnail cache (A1-b).
     pub(super) grid: GridState,
     /// Left Bookmark Sidebar (`B` to toggle).
@@ -2959,6 +2973,7 @@ impl<'a> PdfViewerApp<'a> {
             batch_optimize: None,
             object_editor: None,
             pending_insert_image_path: None,
+            object_clipboard: None,
             grid: GridState::default(),
             show_bookmarks: false,
             last_wheel_turn: None,

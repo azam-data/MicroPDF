@@ -494,6 +494,7 @@ impl<'a> PdfViewerApp<'a> {
             (MenuCategory::Edit, 19) => self.mouse_mode == MouseMode::CircleShape,
             (MenuCategory::Edit, 20) => self.mouse_mode == MouseMode::LineShape,
             (MenuCategory::Edit, 21) => self.mouse_mode == MouseMode::Whiteout,
+            (MenuCategory::Edit, 22) => self.mouse_mode == MouseMode::AddLink,
             (MenuCategory::Help, 3) => self.ui_skin == super::theme::UiSkin::Distinct,
             (MenuCategory::Help, 4) => self.should_show_quran_landing(),
             (MenuCategory::Help, 6) => self.show_bottom_bar_in_home_and_quran,
@@ -1089,6 +1090,13 @@ impl<'a> PdfViewerApp<'a> {
                 self.mouse_mode = MouseMode::Whiteout;
                 self.status_notice = Some(
                     "WHITEOUT & TYPE OVER (Visual cover-up — not Redaction): Drag over area to cover & type replacement (Esc exits)"
+                        .to_string(),
+                );
+            }
+            (MenuCategory::Edit, 22) => {
+                self.mouse_mode = MouseMode::AddLink;
+                self.status_notice = Some(
+                    "Add Link: Drag a box over any text/area to attach a URL or Page Jump (Esc exits)"
                         .to_string(),
                 );
             }

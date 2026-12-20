@@ -298,6 +298,7 @@ pub fn insert_text_object(
 /// Safely replaces an existing text object's string by capturing its position, scaled font size,
 /// and fill color, removing the old object (avoiding subsetted-font missing-glyph boxes), and
 /// inserting a fresh text object with a full font at the same baseline.
+#[allow(dead_code)]
 pub fn replace_text_object(
     doc: &mut PdfDocument,
     page_idx: u16,
@@ -407,6 +408,541 @@ pub fn insert_image_object(
     Ok(new_idx)
 }
 
+/// Captured visual style of an existing `PdfPageTextObject`.
+#[derive(Clone, Debug)]
+pub struct TextObjectStyle {
+    pub text: String,
+    pub font_size_pt: f32,
+    pub color_rgb: (u8, u8, u8),
+    pub left: f32,
+    pub bottom: f32,
+}
+
+/// Reads the text string, scaled font size, fill color, and baseline origin of `obj_idx`.
+pub fn inspect_text_object(
+    doc: &PdfDocument,
+    page_idx: u16,
+    obj_idx: usize,
+) -> Result<TextObjectStyle> {
+    let page = doc
+        .pages()
+        .get(page_idx)
+        .context("Page index out of bounds for text inspection")?;
+    let obj = page
+        .objects()
+        .get(obj_idx)
+        .context("Object index out of bounds for text inspection")?;
+    let bounds = obj.bounds().context("Could not read text object bounds")?;
+    let text = obj
+        .as_text_object()
+        .map(|t| t.text())
+        .unwrap_or_default();
+    let font_size_pt = obj
+        .as_text_object()
+        .map(|t| t.scaled_font_size().value)
+        .filter(|v| v.is_finite() && *v >= 4.0)
+        .unwrap_or_else(|| (bounds.height().value * 0.85).clamp(6.0, 144.0));
+    let color_rgb = obj
+        .fill_color()
+        .map(|c| (c.red(), c.green(), c.blue()))
+        .unwrap_or((0, 0, 0));
+    Ok(TextObjectStyle {
+        text,
+        font_size_pt,
+        color_rgb,
+        left: bounds.left().value,
+        bottom: bounds.bottom().value,
+    })
+}
+
+/// Replaces an existing text object with a fresh full-font text object, allowing explicit
+/// font family, font size, and RGB color overrides.
+#[allow(clippy::too_many_arguments)]
+pub fn replace_text_object_styled(
+    doc: &mut PdfDocument,
+    page_idx: u16,
+    obj_idx: usize,
+    new_text: &str,
+    font_name: &str,
+    font_size_pt: Option<f32>,
+    color_rgb: Option<(u8, u8, u8)>,
+) -> Result<usize> {
+    let cur = inspect_text_object(doc, page_idx, obj_idx)?;
+    let fsz = font_size_pt.unwrap_or(cur.font_size_pt).clamp(4.0, 240.0);
+    let col = color_rgb.unwrap_or(cur.color_rgb);
+    delete_page_object(doc, page_idx, obj_idx)?;
+    insert_text_object(doc, page_idx, new_text, cur.left, cur.bottom, fsz, col, font_name)
+}
+
+/// Lightweight in-memory clipboard payload for Copy / Paste / Duplicate page objects.
+#[derive(Clone, Debug)]
+pub enum CopiedPageObject {
+    Text {
+        text: String,
+        font_name: String,
+        font_size_pt: f32,
+        color_rgb: (u8, u8, u8),
+        left: f32,
+        bottom: f32,
+    },
+    Image {
+        png_bytes: Vec<u8>,
+        bounds: (f32, f32, f32, f32),
+    },
+    PathRect {
+        bounds: (f32, f32, f32, f32),
+        stroke_rgba: Option<(u8, u8, u8, u8)>,
+        stroke_width: f32,
+        fill_rgba: Option<(u8, u8, u8, u8)>,
+    },
+}
+
+/// Captures a copyable snapshot of `obj_idx` on `page_idx` (Text, Image, or Path).
+pub fn copy_page_object(
+    doc: &PdfDocument,
+    page_idx: u16,
+    obj_idx: usize,
+) -> Result<CopiedPageObject> {
+    let page = doc
+        .pages()
+        .get(page_idx)
+        .context("Page index out of bounds for object copy")?;
+    let obj = page
+        .objects()
+        .get(obj_idx)
+        .context("Object index out of bounds for object copy")?;
+    let b = obj.bounds().context("Could not read object bounds")?;
+    let bounds = (
+        b.left().value,
+        b.bottom().value,
+        b.right().value,
+        b.top().value,
+    );
+    match obj.object_type() {
+        PdfPageObjectType::Text => {
+            let text = obj.as_text_object().map(|t| t.text()).unwrap_or_default();
+            let font_size_pt = obj
+                .as_text_object()
+                .map(|t| t.scaled_font_size().value)
+                .filter(|v| v.is_finite() && *v >= 4.0)
+                .unwrap_or_else(|| (b.height().value * 0.85).clamp(6.0, 144.0));
+            let color_rgb = obj
+                .fill_color()
+                .map(|c| (c.red(), c.green(), c.blue()))
+                .unwrap_or((0, 0, 0));
+            Ok(CopiedPageObject::Text {
+                text,
+                font_name: "Helvetica (Built-in)".to_string(),
+                font_size_pt,
+                color_rgb,
+                left: bounds.0,
+                bottom: bounds.1,
+            })
+        }
+        PdfPageObjectType::Image => {
+            let img_obj = obj
+                .as_image_object()
+                .context("Expected image page object")?;
+            let dyn_img = img_obj
+                .get_raw_image()
+                .or_else(|_| img_obj.get_processed_image(doc))
+                .context("Failed to extract image pixels for copy")?;
+            let mut png_bytes = Vec::new();
+            dyn_img
+                .write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+                .context("Failed to encode copied image to PNG")?;
+            Ok(CopiedPageObject::Image { png_bytes, bounds })
+        }
+        _ => {
+            let stroke_rgba = obj
+                .stroke_color()
+                .ok()
+                .map(|c| (c.red(), c.green(), c.blue(), c.alpha()));
+            let fill_rgba = obj
+                .fill_color()
+                .ok()
+                .map(|c| (c.red(), c.green(), c.blue(), c.alpha()));
+            let stroke_width = obj
+                .stroke_width()
+                .ok()
+                .map(|w| w.value)
+                .filter(|v| v.is_finite() && *v > 0.1)
+                .unwrap_or(1.5);
+            Ok(CopiedPageObject::PathRect {
+                bounds,
+                stroke_rgba,
+                stroke_width,
+                fill_rgba,
+            })
+        }
+    }
+}
+
+/// Pastes `copied` onto `page_idx` shifted by `(offset_x, offset_y)` in PDF points.
+/// Returns the new object index.
+pub fn paste_page_object(
+    doc: &mut PdfDocument,
+    page_idx: u16,
+    copied: &CopiedPageObject,
+    offset_x: f32,
+    offset_y: f32,
+) -> Result<usize> {
+    match copied {
+        CopiedPageObject::Text {
+            text,
+            font_name,
+            font_size_pt,
+            color_rgb,
+            left,
+            bottom,
+        } => insert_text_object(
+            doc,
+            page_idx,
+            text,
+            *left + offset_x,
+            *bottom + offset_y,
+            *font_size_pt,
+            *color_rgb,
+            font_name,
+        ),
+        CopiedPageObject::Image { png_bytes, bounds } => {
+            let dyn_img = image::load_from_memory(png_bytes)
+                .context("Failed to decode clipboard image")?;
+            let (l, b, r, t) = *bounds;
+            let draw_w = (r - l).abs().max(8.0);
+            let draw_h = (t - b).abs().max(8.0);
+            let mut img_obj = PdfPageImageObject::new_with_size(
+                doc,
+                &dyn_img,
+                PdfPoints::new(draw_w),
+                PdfPoints::new(draw_h),
+            )
+            .context("Failed to create pasted PdfPageImageObject")?;
+            img_obj
+                .translate(PdfPoints::new(l + offset_x), PdfPoints::new(b + offset_y))
+                .context("Failed to position pasted image")?;
+            let mut page = doc
+                .pages_mut()
+                .get(page_idx)
+                .context("Page index out of bounds for image paste")?;
+            let prev = page.content_regeneration_strategy();
+            page.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
+            page.objects_mut()
+                .add_image_object(img_obj)
+                .context("Failed to add pasted image to page")?;
+            let new_idx = page.objects().len().saturating_sub(1);
+            let regen = page.regenerate_content();
+            page.set_content_regeneration_strategy(prev);
+            regen.context("Failed to regenerate content after image paste")?;
+            Ok(new_idx)
+        }
+        CopiedPageObject::PathRect {
+            bounds,
+            stroke_rgba,
+            stroke_width,
+            fill_rgba,
+        } => {
+            let (l, b, r, t) = *bounds;
+            let rect = PdfRect::new_from_values(
+                b + offset_y,
+                l + offset_x,
+                t + offset_y,
+                r + offset_x,
+            );
+            let stroke = stroke_rgba.map(|(r, g, b, a)| PdfColor::new(r, g, b, a));
+            let fill = fill_rgba.map(|(r, g, b, a)| PdfColor::new(r, g, b, a));
+            let path = PdfPagePathObject::new_rect(
+                doc,
+                rect,
+                stroke,
+                Some(PdfPoints::new(*stroke_width)),
+                fill,
+            )
+            .context("Failed to create pasted path rect")?;
+            let mut page = doc
+                .pages_mut()
+                .get(page_idx)
+                .context("Page index out of bounds for path paste")?;
+            let prev = page.content_regeneration_strategy();
+            page.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
+            page.objects_mut()
+                .add_path_object(path)
+                .context("Failed to add pasted path to page")?;
+            let new_idx = page.objects().len().saturating_sub(1);
+            let regen = page.regenerate_content();
+            page.set_content_regeneration_strategy(prev);
+            regen.context("Failed to regenerate content after path paste")?;
+            Ok(new_idx)
+        }
+    }
+}
+
+/// Applies `mat` to multiple objects on `page_idx` with a single `regenerate_content()` pass.
+pub fn transform_page_objects_batch(
+    doc: &mut PdfDocument,
+    page_idx: u16,
+    obj_indices: &[usize],
+    mat: AffineMatrix,
+) -> Result<()> {
+    if obj_indices.is_empty() {
+        return Ok(());
+    }
+    let mut page = doc
+        .pages_mut()
+        .get(page_idx)
+        .context("Page index out of bounds for batch transform")?;
+    let prev = page.content_regeneration_strategy();
+    page.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
+    let mut apply_err: Option<anyhow::Error> = None;
+    for &idx in obj_indices {
+        match page.objects_mut().get(idx) {
+            Ok(mut obj) => {
+                if let Err(e) = obj.transform(mat[0], mat[1], mat[2], mat[3], mat[4], mat[5]) {
+                    apply_err = Some(anyhow::anyhow!("Transform failed on object #{idx}: {e}"));
+                    break;
+                }
+            }
+            Err(e) => {
+                apply_err = Some(anyhow::anyhow!("Object #{idx} out of bounds: {e}"));
+                break;
+            }
+        }
+    }
+    let regen = page.regenerate_content();
+    page.set_content_regeneration_strategy(prev);
+    if let Some(e) = apply_err {
+        return Err(e);
+    }
+    regen.context("Failed to regenerate content after batch transform")?;
+    Ok(())
+}
+
+/// Deletes multiple objects on `page_idx` (sorted descending so indices stay valid).
+pub fn delete_page_objects_batch(
+    doc: &mut PdfDocument,
+    page_idx: u16,
+    obj_indices: &[usize],
+) -> Result<usize> {
+    if obj_indices.is_empty() {
+        return Ok(0);
+    }
+    let mut sorted: Vec<usize> = obj_indices.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    sorted.reverse();
+
+    let mut page = doc
+        .pages_mut()
+        .get(page_idx)
+        .context("Page index out of bounds for batch delete")?;
+    let prev = page.content_regeneration_strategy();
+    page.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
+    let mut deleted = 0usize;
+    for idx in sorted {
+        if let Ok(removed) = page.objects_mut().remove_object_at_index(idx) {
+            std::mem::forget(removed);
+            deleted += 1;
+        }
+    }
+    let regen = page.regenerate_content();
+    page.set_content_regeneration_strategy(prev);
+    regen.context("Failed to regenerate content after batch delete")?;
+    Ok(deleted)
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum AlignKind {
+    Left,
+    CenterH,
+    Right,
+    Top,
+    MiddleV,
+    Bottom,
+}
+
+/// Aligns `obj_indices` relative to their combined bounding box on `page_idx`.
+pub fn align_page_objects(
+    doc: &mut PdfDocument,
+    page_idx: u16,
+    obj_indices: &[usize],
+    align: AlignKind,
+) -> Result<usize> {
+    if obj_indices.len() < 2 {
+        return Ok(0);
+    }
+    let mut boxes: Vec<(usize, f32, f32, f32, f32)> = Vec::with_capacity(obj_indices.len());
+    {
+        let page = doc
+            .pages()
+            .get(page_idx)
+            .context("Page index out of bounds for alignment")?;
+        for &idx in obj_indices {
+            if let Ok(obj) = page.objects().get(idx) {
+                if let Ok(b) = obj.bounds() {
+                    boxes.push((
+                        idx,
+                        b.left().value,
+                        b.bottom().value,
+                        b.right().value,
+                        b.top().value,
+                    ));
+                }
+            }
+        }
+    }
+    if boxes.len() < 2 {
+        return Ok(0);
+    }
+    let min_l = boxes.iter().map(|b| b.1).fold(f32::INFINITY, f32::min);
+    let min_b = boxes.iter().map(|b| b.2).fold(f32::INFINITY, f32::min);
+    let max_r = boxes.iter().map(|b| b.3).fold(f32::NEG_INFINITY, f32::max);
+    let max_t = boxes.iter().map(|b| b.4).fold(f32::NEG_INFINITY, f32::max);
+    let mid_x = (min_l + max_r) * 0.5;
+    let mid_y = (min_b + max_t) * 0.5;
+
+    let mut page = doc
+        .pages_mut()
+        .get(page_idx)
+        .context("Page index out of bounds for alignment")?;
+    let prev = page.content_regeneration_strategy();
+    page.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
+    let mut moved = 0usize;
+    for &(idx, l, b, r, t) in &boxes {
+        let (dx, dy) = match align {
+            AlignKind::Left => (min_l - l, 0.0),
+            AlignKind::CenterH => (mid_x - (l + r) * 0.5, 0.0),
+            AlignKind::Right => (max_r - r, 0.0),
+            AlignKind::Top => (0.0, max_t - t),
+            AlignKind::MiddleV => (0.0, mid_y - (b + t) * 0.5),
+            AlignKind::Bottom => (0.0, min_b - b),
+        };
+        if dx.abs() > 0.05 || dy.abs() > 0.05 {
+            if let Ok(mut obj) = page.objects_mut().get(idx) {
+                let _ = obj.translate(PdfPoints::new(dx), PdfPoints::new(dy));
+                moved += 1;
+            }
+        }
+    }
+    let regen = page.regenerate_content();
+    page.set_content_regeneration_strategy(prev);
+    regen.context("Failed to regenerate content after alignment")?;
+    Ok(moved)
+}
+
+/// Brings `obj_idx` to the topmost z-order on `page_idx` by re-inserting a fresh copy at the end
+/// of the page's object list and removing the original. Returns the new top index.
+pub fn bring_object_to_front(
+    doc: &mut PdfDocument,
+    page_idx: u16,
+    obj_idx: usize,
+) -> Result<usize> {
+    let copied = copy_page_object(doc, page_idx, obj_idx)?;
+    delete_page_object(doc, page_idx, obj_idx)?;
+    paste_page_object(doc, page_idx, &copied, 0.0, 0.0)
+}
+
+/// Target for an interactive PDF `/Link` annotation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkTarget {
+    /// External URL hyperlink (`/A << /S /URI /URI (...) >>`).
+    Uri(String),
+    /// Internal 0-based destination page (`/Dest [page_ref /Fit]`).
+    Page(u16),
+}
+
+/// Adds a standard clickable PDF `/Link` annotation onto `page_idx` inside `pdf_bytes`.
+pub fn add_link_annotation_bytes(
+    pdf_bytes: &[u8],
+    page_idx: u16,
+    pdf_rect: (f32, f32, f32, f32),
+    target: &LinkTarget,
+) -> Result<Vec<u8>> {
+    use lopdf::{Dictionary, Object, StringFormat};
+
+    let mut ldoc = lopdf::Document::load_mem(pdf_bytes)
+        .context("Failed to parse PDF for adding link annotation")?;
+    let pages = ldoc.get_pages();
+    let page_num = (page_idx as u32) + 1;
+    let page_id = *pages
+        .get(&page_num)
+        .with_context(|| format!("Page {} not found for link annotation", page_num))?;
+
+    let (l, b, r, t) = pdf_rect;
+    let rect = vec![
+        Object::Real(l.min(r)),
+        Object::Real(b.min(t)),
+        Object::Real(l.max(r)),
+        Object::Real(b.max(t)),
+    ];
+
+    let mut annot = Dictionary::new();
+    annot.set("Type", Object::Name(b"Annot".to_vec()));
+    annot.set("Subtype", Object::Name(b"Link".to_vec()));
+    annot.set("Rect", Object::Array(rect));
+    annot.set(
+        "Border",
+        Object::Array(vec![Object::Integer(0), Object::Integer(0), Object::Integer(0)]),
+    );
+    annot.set("F", Object::Integer(4)); // PRINT flag
+
+    match target {
+        LinkTarget::Uri(url) => {
+            let trimmed = url.trim();
+            if trimmed.is_empty() {
+                anyhow::bail!("Link URL cannot be empty");
+            }
+            let mut action = Dictionary::new();
+            action.set("Type", Object::Name(b"Action".to_vec()));
+            action.set("S", Object::Name(b"URI".to_vec()));
+            action.set(
+                "URI",
+                Object::String(trimmed.as_bytes().to_vec(), StringFormat::Literal),
+            );
+            annot.set("A", Object::Dictionary(action));
+        }
+        LinkTarget::Page(dest_page_idx) => {
+            let dest_num = (*dest_page_idx as u32) + 1;
+            let dest_id = *pages.get(&dest_num).with_context(|| {
+                format!("Destination page {} out of bounds (1..={})", dest_num, pages.len())
+            })?;
+            annot.set(
+                "Dest",
+                Object::Array(vec![
+                    Object::Reference(dest_id),
+                    Object::Name(b"Fit".to_vec()),
+                ]),
+            );
+        }
+    }
+
+    let annot_id = ldoc.add_object(Object::Dictionary(annot));
+
+    // Append annot_id to the page's /Annots array (handling both direct and indirect arrays)
+    let annots_ref = ldoc
+        .get_object(page_id)
+        .ok()
+        .and_then(|o| o.as_dict().ok())
+        .and_then(|d| d.get(b"Annots").ok())
+        .and_then(|a| a.as_reference().ok());
+
+    if let Some(arr_id) = annots_ref {
+        if let Ok(Object::Array(arr)) = ldoc.get_object_mut(arr_id) {
+            arr.push(Object::Reference(annot_id));
+        }
+    } else if let Ok(Object::Dictionary(pdict)) = ldoc.get_object_mut(page_id) {
+        if let Ok(Object::Array(arr)) = pdict.get_mut(b"Annots") {
+            arr.push(Object::Reference(annot_id));
+        } else {
+            pdict.set("Annots", Object::Array(vec![Object::Reference(annot_id)]));
+        }
+    }
+
+    let mut out = Vec::with_capacity(pdf_bytes.len() + 512);
+    ldoc.save_to(&mut out)
+        .context("Failed to serialize PDF with new link annotation")?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -501,5 +1037,86 @@ mod tests {
         assert_eq!(final_entries.len(), 2);
         assert_eq!(final_entries[img_idx].kind, PageObjKind::Image);
         Ok(())
+    }
+
+    #[test]
+    fn test_milestone_c_styled_text_copy_paste_align_zorder_and_links() {
+        let Ok(engine) = PdfEngine::new() else {
+            return;
+        };
+        let Ok(pdfium) = engine.pdfium() else {
+            return;
+        };
+        let mut doc = pdfium.create_new_pdf().unwrap();
+        doc.pages_mut()
+            .create_page_at_end(PdfPagePaperSize::a4())
+            .unwrap();
+        doc.pages_mut()
+            .create_page_at_end(PdfPagePaperSize::a4())
+            .unwrap();
+
+        let i0 = insert_text_object(&mut doc, 0, "Alpha", 100.0, 600.0, 14.0, (10, 20, 30), "Helvetica (Built-in)").unwrap();
+        let i1 = insert_text_object(&mut doc, 0, "Beta", 220.0, 540.0, 14.0, (0, 0, 0), "Helvetica (Built-in)").unwrap();
+        assert_eq!(i0, 0);
+        assert_eq!(i1, 1);
+
+        let styled_idx = replace_text_object_styled(
+            &mut doc,
+            0,
+            0,
+            "Alpha Styled",
+            "Times-Roman (Built-in)",
+            Some(22.0),
+            Some((200, 30, 40)),
+        )
+        .unwrap();
+        let inspected = inspect_text_object(&doc, 0, styled_idx).unwrap();
+        assert_eq!(inspected.text, "Alpha Styled");
+        assert!((inspected.font_size_pt - 22.0).abs() < 1.5);
+        assert_eq!(inspected.color_rgb, (200, 30, 40));
+
+        let copied = copy_page_object(&doc, 0, styled_idx).unwrap();
+        let pasted_p2 = paste_page_object(&mut doc, 1, &copied, 12.0, -12.0).unwrap();
+        assert_eq!(pasted_p2, 0);
+        let p2_text = doc.pages().get(1).unwrap().text().unwrap().all();
+        assert!(p2_text.contains("Alpha Styled"));
+
+        let moved = align_page_objects(&mut doc, 0, &[0, 1], AlignKind::Left).unwrap();
+        assert!(moved >= 1);
+        let entries = index_page_objects(&doc, 0).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(
+            (entries[0].bounds.0 - entries[1].bounds.0).abs() < 1.0,
+            "Expected aligned left edges, got {} vs {}",
+            entries[0].bounds.0,
+            entries[1].bounds.0
+        );
+
+        let new_top = bring_object_to_front(&mut doc, 0, 0).unwrap();
+        assert_eq!(new_top, 1);
+
+        let bytes = doc.save_to_bytes().unwrap();
+        let with_uri = add_link_annotation_bytes(
+            &bytes,
+            0,
+            (80.0, 500.0, 200.0, 525.0),
+            &LinkTarget::Uri("https://example.com".to_string()),
+        )
+        .unwrap();
+        let with_both = add_link_annotation_bytes(
+            &with_uri,
+            0,
+            (80.0, 460.0, 200.0, 485.0),
+            &LinkTarget::Page(1),
+        )
+        .unwrap();
+        let mut reloaded = engine.load_pdf_from_bytes_safe(with_both).unwrap();
+        let p0 = reloaded.pages().get(0).unwrap();
+        assert_eq!(p0.links().len(), 2, "Expected 2 clickable links on page 0");
+        drop(p0);
+
+        let del = delete_page_objects_batch(&mut reloaded, 0, &[0, 1]).unwrap();
+        assert_eq!(del, 2);
+        assert_eq!(index_page_objects(&reloaded, 0).unwrap().len(), 0);
     }
 }

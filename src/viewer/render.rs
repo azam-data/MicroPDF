@@ -2378,6 +2378,7 @@ impl<'a> PdfViewerApp<'a> {
                                     MouseMode::Crop => ((5, 150, 105, 85), 0x00059669),
                                     MouseMode::StampImage => ((124, 58, 237, 85), 0x007C3AED),
                                     MouseMode::InsertImage => ((14, 165, 233, 72), 0x000EA5E9),
+                                    MouseMode::AddLink => ((79, 70, 229, 64), 0x004F46E5),
                                     MouseMode::OcrSnip => ((14, 165, 233, 64), 0x000EA5E9),
                                     _ => ((ar as u32, ag as u32, ab as u32, 40), ann_col),
                                 };
