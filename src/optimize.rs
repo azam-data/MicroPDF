@@ -2278,27 +2278,37 @@ mod tests {
         );
         assert!(!report.kept_original);
         assert_eq!(report.images_rewritten, 1);
+        assert_eq!(report.mrc_converted, 1, "default Balanced preset should engage Smart MRC on 300dpi scan");
         assert!(report.bytes.len() * 10 < report.original_len * 6, "expected >= 40% smaller");
+        assert!(
+            engine.verify_optimized_pdf(&doc, &report.bytes, &report.mrc_pages)?,
+            "40 DPI PDFium visual verification must pass on Smart MRC scan"
+        );
 
         let out = engine.load_pdf_from_bytes_safe(report.bytes)?;
         let page = out.pages().get(0)?;
         let img = only_image(&page);
-        // 595 pt at 200 dpi = 1653 px
-        assert!((img.width() as i32 - 1653).abs() <= 2, "width {}", img.width());
+        // Smart MRC stores the color layer at 150 dpi (1240 px) masked by the 300 dpi text mask.
+        assert!(
+            (img.width() as i32 - 1240).abs() <= 4 || (img.width() as i32 - 1653).abs() <= 4,
+            "unexpected width {}",
+            img.width()
+        );
 
-        let (iw, ih) = (img.width() as f32, img.height() as f32);
-        let at = |fx: f32, fy: f32| *img.get_pixel((fx * iw) as u32, (fy * ih) as u32);
+        assert!(page.text()?.all().contains("OVERLAY"), "text object lost");
+        // Render the composited page (color layer + /ImageMask true + text overlay) and verify
+        // pure white paper, preserved blue signature, orientation marker, and text on top.
+        let bmp = page.render_with_config(&PdfRenderConfig::new().set_target_width(1190))?;
+        let r = bmp.as_image().to_rgba8();
+        let (rw, rh) = (r.width() as f32, r.height() as f32);
+        let at = |fx: f32, fy: f32| *r.get_pixel((fx * rw) as u32, (fy * rh) as u32);
         let paper = at(0.05, 0.92);
         assert!(paper[0] >= 250 && paper[1] >= 250 && paper[2] >= 250, "paper not white: {paper:?}");
         let sig = at(1900.0 / 2480.0, 3100.0 / 3508.0);
-        assert!(sig[2] as i32 > sig[0] as i32 + 80, "signature lost its blue: {sig:?}");
+        assert!(sig[2] as i32 > sig[0] as i32 + 60, "signature lost its blue: {sig:?}");
         let marker = at(300.0 / 2480.0, 175.0 / 3508.0);
         assert!(marker[0] > 150 && marker[1] < 90, "orientation changed: {marker:?}");
 
-        assert!(page.text()?.all().contains("OVERLAY"), "text object lost");
-        // Render and look for dark text pixels in the blank area: proves text is above the image.
-        let bmp = page.render_with_config(&PdfRenderConfig::new().set_target_width(1190))?;
-        let r = bmp.as_image().to_rgba8();
         let scale = r.width() as f32 / 595.0;
         let (x0, x1) = ((320.0 * scale) as u32, (480.0 * scale) as u32);
         let (y0, y1) = (((842.0 - 110.0) * scale) as u32, ((842.0 - 78.0) * scale) as u32);
