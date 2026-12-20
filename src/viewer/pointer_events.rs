@@ -985,7 +985,7 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
             }
-            if new_hover.is_none() && self.input_mode != InputMode::Normal {
+            if new_hover.is_none() && (self.input_mode != InputMode::Normal || self.batch_optimize.is_some()) {
                 if let Some(h) = self.hit_test_active_input_overlay(position.x, position.y, win_w, top_bars_h, sf) {
                     if h != super::overlays::OverlayHit::InsideModal {
                         new_hover = Some(UiHit::Overlay(h));
@@ -2219,8 +2219,8 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
 
-        // 0a2. Active input overlay card / Floating Search pill clicks
-        if self.input_mode != InputMode::Normal {
+        // 0a2. Active input overlay card / Batch Optimize modal / Floating Search pill clicks
+        if self.input_mode != InputMode::Normal || self.batch_optimize.is_some() {
             if state == ElementState::Pressed && button == MouseButton::Left {
                 if let Some(oh) = self.hit_test_active_input_overlay(
                     self.cursor_pos.0,

@@ -2567,8 +2567,8 @@ impl<'a> PdfViewerApp<'a> {
             self.draw_tab_context_menu(buffer, width, height, scale_factor);
         }
 
-        // Floating Search Bar / Optimize / Prompt Card
-        if self.input_mode != InputMode::Normal {
+        // Floating Search Bar / Optimize / Batch Optimize / Prompt Card
+        if self.input_mode != InputMode::Normal || self.batch_optimize.is_some() {
             self.draw_active_input_overlay(buffer, width, height, top_bars_h, scale_factor);
         }
 

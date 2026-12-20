@@ -78,8 +78,16 @@ jobs:
           path: ocr_cache/tesseract.exe
           key: static-tesseract-win-x64-v1-${{ hashFiles('scripts/build_static_tesseract_win.ps1') }}
 
-      - name: Setup MSVC developer environment for static Tesseract
-        if: (github.event_name == 'pull_request' || inputs.include_ocr || inputs.run_tests) && steps.cache-static-tess.outputs.cache-hit != 'true'
+      - name: Cache static jbig2 (Windows x64)
+        if: github.event_name == 'pull_request' || inputs.include_ocr || inputs.run_tests
+        id: cache-static-jbig2
+        uses: actions/cache@v4
+        with:
+          path: ocr_cache/jbig2.exe
+          key: static-jbig2-win-x64-v1-${{ hashFiles('scripts/build_static_jbig2_win.ps1') }}
+
+      - name: Setup MSVC developer environment for static tools
+        if: (github.event_name == 'pull_request' || inputs.include_ocr || inputs.run_tests) && (steps.cache-static-tess.outputs.cache-hit != 'true' || steps.cache-static-jbig2.outputs.cache-hit != 'true')
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
@@ -89,16 +97,26 @@ jobs:
         shell: pwsh
         run: ./scripts/build_static_tesseract_win.ps1 -OutExe ocr_cache/tesseract.exe
 
-      - name: Prepare portable Tesseract OCR (Windows x64)
+      - name: Build static jbig2 (Windows x64)
+        if: (github.event_name == 'pull_request' || inputs.include_ocr || inputs.run_tests) && steps.cache-static-jbig2.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./scripts/build_static_jbig2_win.ps1 -OutExe ocr_cache/jbig2.exe
+
+      - name: Prepare portable Tesseract OCR & jbig2 (Windows x64)
         if: github.event_name == 'pull_request' || inputs.include_ocr || inputs.run_tests
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path ocr_dir/tessdata, ocr_tmp | Out-Null
           Copy-Item "ocr_cache/tesseract.exe" -Destination "ocr_dir/tesseract.exe" -Force
+          Copy-Item "ocr_cache/jbig2.exe" -Destination "ocr_dir/jbig2.exe" -Force
           $exeMb = [math]::Round((Get-Item "ocr_dir/tesseract.exe").Length / 1MB, 2)
-          Write-Host "Single-file static tesseract.exe: ${exeMb} MB (0 external DLLs)"
+          $jb2Mb = [math]::Round((Get-Item "ocr_dir/jbig2.exe").Length / 1MB, 2)
+          Write-Host "Single-file static tesseract.exe: ${exeMb} MB, jbig2.exe: ${jb2Mb} MB (0 external DLLs)"
           if ($exeMb -gt 12) {
             throw "Static tesseract.exe is unexpectedly large: ${exeMb} MB"
+          }
+          if ($jb2Mb -gt 6) {
+            throw "Static jbig2.exe is unexpectedly large: ${jb2Mb} MB"
           }
 
           # Download pinned tessdata_fast v4.1.0 English + Bangla models with SHA-256 verification
@@ -113,7 +131,7 @@ jobs:
             if ($actual -ne $m.Sha) { throw "$($m.Name) SHA-256 mismatch: expected $($m.Sha) got $actual" }
           }
 
-          # Render a synthetic PNG and verify 100% standalone PNG -> TSV OCR with isolated System32-only PATH
+          # Render a synthetic PNG and a synthetic P4 PBM for standalone OCR + JBIG2 smoke tests
           Add-Type -AssemblyName System.Drawing
           $bmp = New-Object System.Drawing.Bitmap(480, 120)
           $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -122,6 +140,11 @@ jobs:
           $g.DrawString("MicroPDF 2026", $font, [System.Drawing.Brushes]::Black, 30, 35)
           $bmp.Save("$PWD\ocr_tmp\smoke.png", [System.Drawing.Imaging.ImageFormat]::Png)
           $g.Dispose(); $font.Dispose(); $bmp.Dispose()
+
+          $pbmHeader = [System.Text.Encoding]::ASCII.GetBytes("P4`n64 64`n")
+          $pbmBody = New-Object byte[] (8 * 64)
+          for ($i = 0; $i -lt $pbmBody.Length; $i++) { $pbmBody[$i] = if (($i % 7) -eq 0) { 0xFF } else { 0x00 } }
+          [System.IO.File]::WriteAllBytes("$PWD\ocr_tmp\smoke.pbm", $pbmHeader + $pbmBody)
 
           $savedPath = $env:PATH
           $env:PATH = "C:\Windows\System32"
@@ -140,7 +163,17 @@ jobs:
             if ($tsv -notmatch "MicroPDF" -or $tsv -notmatch "2026") {
               throw "PNG OCR smoke test did not recognize expected text! TSV: $tsv"
             }
-            Write-Host "Standalone PNG -> TSV OCR smoke test PASSED!"
+            Push-Location "$PWD\ocr_tmp"
+            try {
+              & "$PWD\..\ocr_dir\jbig2.exe" -p -b smoke_jb2 "$PWD\smoke.pbm"
+              if ($LASTEXITCODE -ne 0) { throw "Standalone jbig2.exe -p smoke test failed ($LASTEXITCODE)" }
+              if (-not (Test-Path "smoke_jb2.0000") -or (Get-Item "smoke_jb2.0000").Length -lt 16) {
+                throw "jbig2.exe did not produce expected smoke_jb2.0000 output"
+              }
+            } finally {
+              Pop-Location
+            }
+            Write-Host "Standalone PNG -> TSV OCR and PBM -> JBIG2 smoke tests PASSED!"
           } finally {
             $env:PATH = $savedPath
           }
@@ -218,14 +251,26 @@ jobs:
           test -n "$DYLIB"
           cp "$DYLIB" pdfium_dir/libpdfium.dylib
 
-      - name: Prepare portable Tesseract OCR (macOS arm64)
+      - name: Prepare portable Tesseract OCR & jbig2 (macOS arm64)
         if: github.event_name == 'pull_request' || inputs.include_ocr || inputs.run_tests
         run: |
           brew list tesseract >/dev/null 2>&1 || brew install tesseract
-          mkdir -p ocr_dir/lib ocr_dir/tessdata
+          mkdir -p ocr_dir/lib ocr_dir/tessdata jbig2_tmp
           TESS_BIN="$(brew --prefix tesseract)/bin/tesseract"
           cp "$TESS_BIN" ocr_dir/tesseract
           chmod 755 ocr_dir/tesseract
+
+          # Build pinned jbig2enc (Apache-2.0) against Homebrew leptonica (relinked into ocr_dir/lib/ below)
+          curl -fsSL "https://github.com/agl/jbig2enc/archive/4553595aa094cad7d55c4efc9657ea31db23c742.tar.gz" -o jbig2_tmp/jbig2enc.tar.gz
+          echo "c758d0c41aaaad266f53f3cbef2560b0df8886293add1dcb0eba80c2ff6ca873  jbig2_tmp/jbig2enc.tar.gz" | shasum -a 256 -c -
+          tar -xzf jbig2_tmp/jbig2enc.tar.gz -C jbig2_tmp
+          JB2_SRC="jbig2_tmp/jbig2enc-4553595aa094cad7d55c4efc9657ea31db23c742/src"
+          LEPT_PREFIX="$(brew --prefix leptonica)"
+          clang++ -O2 -std=c++11 -DVERSION=\"0.29\" -I"$LEPT_PREFIX/include" -I"$JB2_SRC" \
+            "$JB2_SRC/jbig2.cc" "$JB2_SRC/jbig2arith.cc" "$JB2_SRC/jbig2comparator.cc" \
+            "$JB2_SRC/jbig2enc.cc" "$JB2_SRC/jbig2sym.cc" \
+            -L"$LEPT_PREFIX/lib" -lleptonica -o ocr_dir/jbig2
+          chmod 755 ocr_dir/jbig2
 
           # Recursively copy & relink all non-system Homebrew dylibs into ocr_dir/lib/
           python3 - << 'PY'
@@ -235,6 +280,7 @@ jobs:
           ocr_dir = os.path.abspath("ocr_dir")
           lib_dir = os.path.join(ocr_dir, "lib")
           tess_bin = os.path.join(ocr_dir, "tesseract")
+          jb2_bin = os.path.join(ocr_dir, "jbig2")
 
           def otool_deps(path):
               out = subprocess.check_output(["otool", "-L", path], text=True)
@@ -267,7 +313,10 @@ jobs:
               return None
 
           visited = {}
-          queue = [(tess_bin, os.path.realpath(subprocess.check_output(["brew", "--prefix", "tesseract"], text=True).strip() + "/bin/tesseract"), True)]
+          queue = [
+              (tess_bin, os.path.realpath(subprocess.check_output(["brew", "--prefix", "tesseract"], text=True).strip() + "/bin/tesseract"), True),
+              (jb2_bin, jb2_bin, True),
+          ]
 
           while queue:
               dst_path, orig_path, is_exe = queue.pop(0)
@@ -293,11 +342,12 @@ jobs:
           for name in sorted(visited):
               subprocess.check_call(["codesign", "--force", "--sign", "-", os.path.join(lib_dir, name)])
           subprocess.check_call(["codesign", "--force", "--sign", "-", tess_bin])
+          subprocess.check_call(["codesign", "--force", "--sign", "-", jb2_bin])
           print(f"Bundled {len(visited)} portable dylibs into ocr_dir/lib/")
           PY
 
           # Verify zero remaining /opt/homebrew or /usr/local links
-          if otool -L ocr_dir/tesseract ocr_dir/lib/*.dylib | grep -E "/opt/homebrew|/usr/local"; then
+          if otool -L ocr_dir/tesseract ocr_dir/jbig2 ocr_dir/lib/*.dylib | grep -E "/opt/homebrew|/usr/local"; then
             echo "ERROR: Non-portable Homebrew dylib reference remained!"
             exit 1
           fi
@@ -308,10 +358,12 @@ jobs:
           echo "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2  ocr_dir/tessdata/eng.traineddata" | shasum -a 256 -c -
           echo "31163084c279aaebd376216f0c3d5c17ad4b5fee8db49dae79c20000b5de5964  ocr_dir/tessdata/ben.traineddata" | shasum -a 256 -c -
 
-          # Smoke test portable binary
+          # Smoke test portable binaries
           ./ocr_dir/tesseract --version
           ./ocr_dir/tesseract --tessdata-dir ./ocr_dir/tessdata --list-langs | grep -q "^eng$"
           ./ocr_dir/tesseract --tessdata-dir ./ocr_dir/tessdata --list-langs | grep -q "^ben$"
+          python3 -c 'open("jbig2_tmp/smoke.pbm","wb").write(b"P4\n64 64\n" + bytes(0xFF if i%7==0 else 0 for i in range(8*64)))'
+          (cd jbig2_tmp && ../ocr_dir/jbig2 -p -b smoke_jb2 smoke.pbm && test -s smoke_jb2.0000)
 
       - name: Run unit tests
         if: github.event_name == 'pull_request' || inputs.run_tests

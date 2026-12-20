@@ -162,7 +162,7 @@ Printing a 20-page 600-dpi scan adds ~25 MB at peak (one decoded scan image plus
 ### Export, Conversion, Printing & Optimize
 - **Offline Export Menu (`Export`):** Convert to **Word (`.docx`)**, **Excel (`.xlsx`)** (Hybrid Lattice + Stream engine via `rust_xlsxwriter`), **EPUB (`.epub`)**, **Markdown (`.md`)**, **LaTeX (`.tex`)**, or **PNG/JPEG Images** (150/200/300 DPI), plus **Create PDF from Images (`File -> Create PDF from Images...`)**.
 - **Live Print Preview (`Ctrl/Cmd+P`):** 10 Paper Sizes, `With Annots` / `No Annots`, Auto-Trim + `100%–200%` Print Zoom, automatic Duplex, guided **Manual 2-Sided** for any 1-sided printer, and foldable **Booklet** printing.
-- **Local PDF Optimizer (`Ctrl+Shift+O` / `Tools -> Optimize...`):** Writes `<name>_optimized.pdf` without touching the original. Supports Smaller (150 dpi), Balanced (200 dpi), Print (300 dpi), grayscale/1-bit B&W, ink-preserving scan whitening, and live page preview (no Ghostscript or OCR required).
+- **High-Fidelity PDF Optimizer (`Ctrl+Shift+O` / `Tools -> Optimize...`) & Batch Folder Optimizer (`Tools -> Batch Optimize Folder...`):** Shrinks PDFs dramatically without sacrificing text crispness — writes `<name>_optimized.pdf` (or mirrors a whole folder tree with an `optimize_report.csv` summary) without touching originals. Features **Smart MRC Scan Mode** (sharp 300 DPI 1-bit CCITT Group 4 / lossless JBIG2 text masks + automatic color layer for blue signatures, red stamps, and logos), **Grain Despeckle**, **Gradient Energy Detection (GED)** adaptive JPEG quality, pure-Rust **TrueType font hinting stripping**, automatic **signed-PDF protection**, **40 DPI visual quality verification**, and live page preview.
 
 ---
 

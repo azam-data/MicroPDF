@@ -6,6 +6,8 @@ MicroPDF depends on the following components. Each keeps its own license.
 |---|---|---|
 | PDFium (`pdfium.dll` / `libpdfium`) | BSD-3-Clause (some parts Apache-2.0) | Shipped next to the executable. When you redistribute a build, include PDFium's `LICENSE` file from the pdfium-binaries archive you used. |
 | Tesseract OCR & `tessdata_fast` (`ocr/`) | Apache-2.0 | Bundled portable OCR binary and English (`eng`) + Bangla (`ben`) LSTM language models in `ocr/` (static PNG-only Windows build with `zlib` + `libpng` + `leptonica` / Homebrew macOS arm64 build; zero idle RAM when unused). |
+| `jbig2enc` (`ocr/jbig2.exe` / `ocr/jbig2`) | Apache-2.0 | Bundled optional lossless JBIG2 encoder (`jbig2 -p`) for ultra-compact 300 DPI scanned text masks in Smart MRC Optimize mode; MicroPDF falls back cleanly to its built-in pure-Rust CCITT Group 4 encoder if absent. |
+| Leptonica | BSD-2-Clause | Image processing library statically linked into portable `tesseract` and `jbig2` binaries. |
 | pdfium-render | MIT OR Apache-2.0 | Rust bindings to PDFium |
 | lopdf | MIT | PDF object editing |
 | winit | Apache-2.0 | Windowing |
