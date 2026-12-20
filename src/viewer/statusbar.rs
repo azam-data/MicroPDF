@@ -142,6 +142,35 @@ impl<'a> PdfViewerApp<'a> {
                 "WHITEOUT & TYPE OVER (Visual cover-up — not Redaction): {}_  (Enter apply, blank for plain whiteout, Esc cancel)",
                 text_input
             )),
+            InputMode::EditMetadataPrompt { input } => Some(format!(
+                "EDIT METADATA (Title | Author | Subject | Keywords): {}_  (Enter save, Esc cancel)",
+                input
+            )),
+            InputMode::EncryptPdfPrompt {
+                password_input,
+                allow_print,
+                allow_copy,
+                allow_modify,
+            } => {
+                let masked: String = "*".repeat(password_input.chars().count());
+                Some(format!(
+                    "PROTECT PDF (AES-128) [F2 Print:{} F3 Copy:{} F4 Edit:{}]: {}_  (Enter Save As, Esc cancel)",
+                    if *allow_print { "ON" } else { "OFF" },
+                    if *allow_copy { "ON" } else { "OFF" },
+                    if *allow_modify { "ON" } else { "OFF" },
+                    masked
+                ))
+            }
+            InputMode::SignPdfPassphrasePrompt {
+                p12_path,
+                passphrase_input,
+            } => {
+                let fname = p12_path.file_name().and_then(|s| s.to_str()).unwrap_or("cert.p12");
+                let masked: String = "*".repeat(passphrase_input.chars().count());
+                Some(format!(
+                    "SIGN PDF with '{fname}' — Certificate Passphrase: {masked}_  (Enter Sign & Save As, Esc cancel)"
+                ))
+            }
             InputMode::ConfirmExternalUrl { url } => Some(format!(
                 "OPEN EXTERNAL URL IN BROWSER? {}  (Press Enter to confirm, Esc to cancel)",
                 url

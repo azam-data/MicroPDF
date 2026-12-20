@@ -432,6 +432,7 @@ impl<'a> PdfViewerApp<'a> {
         }
         match (cat, idx) {
             (MenuCategory::File, 11) => self.encrypt_config,
+            (MenuCategory::File, 16) => self.save_incremental,
             (MenuCategory::View, 0) => {
                 if self.is_comic_tab() {
                     self.comic.prefs.fit_mode == ComicFitMode::FitPage
@@ -809,6 +810,97 @@ impl<'a> PdfViewerApp<'a> {
                 });
                 self.update_title_bar();
                 self.request_redraw();
+            }
+            (MenuCategory::File, 12) => {
+                if let Some(doc) = self.doc.as_ref() {
+                    let meta = doc.metadata();
+                    let get = |t: pdfium_render::prelude::PdfDocumentMetadataTagType| {
+                        meta.get(t).map(|v| v.value().trim().to_string()).unwrap_or_default()
+                    };
+                    let prefill = format!(
+                        "{} | {} | {} | {}",
+                        get(pdfium_render::prelude::PdfDocumentMetadataTagType::Title),
+                        get(pdfium_render::prelude::PdfDocumentMetadataTagType::Author),
+                        get(pdfium_render::prelude::PdfDocumentMetadataTagType::Subject),
+                        get(pdfium_render::prelude::PdfDocumentMetadataTagType::Keywords),
+                    );
+                    self.input_mode = InputMode::EditMetadataPrompt { input: prefill };
+                    self.status_notice = Some(
+                        "Edit Metadata (Title | Author | Subject | Keywords) and press Enter".to_string(),
+                    );
+                }
+            }
+            (MenuCategory::File, 13) => {
+                if self.doc.is_some() {
+                    self.input_mode = InputMode::EncryptPdfPrompt {
+                        password_input: String::new(),
+                        allow_print: true,
+                        allow_copy: false,
+                        allow_modify: false,
+                    };
+                    self.status_notice = Some(
+                        "Protect PDF (AES-128): type open password, F2/F3/F4 toggle Print/Copy/Edit, Enter saves copy"
+                            .to_string(),
+                    );
+                }
+            }
+            (MenuCategory::File, 14) => {
+                if self.doc.is_some() {
+                    if let Some(p12_path) = rfd::FileDialog::new()
+                        .set_title("Choose PKCS#12 Signing Certificate (.pfx / .p12)")
+                        .add_filter("PKCS#12 Certificate", &["p12", "pfx"])
+                        .pick_file()
+                    {
+                        self.input_mode = InputMode::SignPdfPassphrasePrompt {
+                            p12_path,
+                            passphrase_input: String::new(),
+                        };
+                        self.status_notice = Some(
+                            "Sign PDF: enter certificate passphrase and press Enter to sign & save".to_string(),
+                        );
+                    }
+                }
+            }
+            (MenuCategory::File, 15) => {
+                if let Some(doc) = self.doc.as_ref() {
+                    if let Ok(bytes) = doc.save_to_bytes() {
+                        let sigs = crate::pdf_security::inspect_pdf_signatures(&bytes);
+                        if sigs.is_empty() {
+                            self.status_notice = Some(
+                                "Digital Signatures: No cryptographic signatures found in this PDF".to_string(),
+                            );
+                        } else {
+                            let summary: Vec<String> = sigs
+                                .iter()
+                                .map(|s| {
+                                    let status = if s.byte_range_ok && s.covers_whole_file {
+                                        "Valid ByteRange (Whole Document)"
+                                    } else if s.byte_range_ok {
+                                        "ByteRange OK (Modified After Signing)"
+                                    } else {
+                                        "Invalid / Incomplete"
+                                    };
+                                    let rsn = if s.reason.is_empty() { String::new() } else { format!(" — {}", s.reason) };
+                                    let dt = if s.date.is_empty() { String::new() } else { format!(" · {}", s.date) };
+                                    format!("{} [{} | {}{}{}]", s.signer_name, status, s.sub_filter, rsn, dt)
+                                })
+                                .collect();
+                            self.status_notice = Some(format!(
+                                "Digital Signatures ({}): {}",
+                                sigs.len(),
+                                summary.join("; ")
+                            ));
+                        }
+                    }
+                }
+            }
+            (MenuCategory::File, 16) => {
+                self.save_incremental = !self.save_incremental;
+                self.status_notice = Some(if self.save_incremental {
+                    "Save Mode: Incremental (fast saves & preserves existing signatures)".to_string()
+                } else {
+                    "Save Mode: Full Rewrite (compact file size, purges deleted history)".to_string()
+                });
             }
             (MenuCategory::File, idx) if idx >= MenuCategory::File.items().len() => {
                 let recent_idx = idx - MenuCategory::File.items().len();

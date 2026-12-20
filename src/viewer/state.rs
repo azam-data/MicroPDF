@@ -129,6 +129,11 @@ impl MenuCategory {
                 "Close Other Tabs",
                 "Close All Tabs",
                 "Obfuscate Portable Config (micropdf.ini)",
+                "Edit Metadata (Title | Author | Subject | Keywords)...",
+                "Protect / Encrypt PDF (AES-128 Password)...",
+                "Sign PDF with Certificate (.pfx / .p12)...",
+                "Verify Digital Signatures",
+                "Save Mode: Incremental (Fast / Preserves Signatures)",
             ],
             MenuCategory::View => &[
                 "Fit Full Page (1)",
@@ -1787,6 +1792,19 @@ pub(super) enum InputMode {
         bg_rgb: (u8, u8, u8),
         text_input: String,
     },
+    EditMetadataPrompt {
+        input: String,
+    },
+    EncryptPdfPrompt {
+        password_input: String,
+        allow_print: bool,
+        allow_copy: bool,
+        allow_modify: bool,
+    },
+    SignPdfPassphrasePrompt {
+        p12_path: PathBuf,
+        passphrase_input: String,
+    },
     ConfirmExternalUrl {
         url: String,
     },
@@ -2523,6 +2541,8 @@ pub struct PdfViewerApp<'a> {
     pub(super) pending_insert_image_path: Option<PathBuf>,
     /// In-memory copied page object for Ctrl+C / Ctrl+V / Ctrl+D in `EditObject` mode.
     pub(super) object_clipboard: Option<crate::page_edit::CopiedPageObject>,
+    /// When true, prefers incremental saves (fast & preserves digital signatures).
+    pub(super) save_incremental: bool,
     /// Thumbnail Grid View state & bounded thumbnail cache (A1-b).
     pub(super) grid: GridState,
     /// Left Bookmark Sidebar (`B` to toggle).
@@ -2996,6 +3016,7 @@ impl<'a> PdfViewerApp<'a> {
             object_editor: None,
             pending_insert_image_path: None,
             object_clipboard: None,
+            save_incremental: false,
             grid: GridState::default(),
             show_bookmarks: false,
             last_wheel_turn: None,
