@@ -309,7 +309,9 @@ impl<'a> PdfViewerApp<'a> {
         let s = sf as f32;
         match &self.input_mode {
             InputMode::Normal => {}
-            InputMode::RestoreSessionPrompt { .. } if !self.has_any_document() => {
+            InputMode::RestoreSessionPrompt { .. }
+                if self.active_screen() == super::screen::ActiveScreen::ClassicLanding =>
+            {
                 // Rendered inline inside the Welcome card
             }
             InputMode::SearchText { query_input } => {
@@ -1592,7 +1594,11 @@ impl<'a> PdfViewerApp<'a> {
         }
         match &self.input_mode {
             InputMode::Normal => None,
-            InputMode::RestoreSessionPrompt { .. } if !self.has_any_document() => None,
+            InputMode::RestoreSessionPrompt { .. }
+                if self.active_screen() == super::screen::ActiveScreen::ClassicLanding =>
+            {
+                None
+            }
             InputMode::SearchText { .. } => {
                 let ((px, py, pw, ph), hits) = self.layout_floating_search(buf_w, top_bars_h, sf);
                 if ix < px || ix >= px + pw as i32 || iy < py || iy >= py + ph as i32 {
@@ -1770,6 +1776,10 @@ impl<'a> PdfViewerApp<'a> {
     pub(super) fn handle_overlay_click(&mut self, hit: OverlayHit) {
         match hit {
             OverlayHit::WelcomeOpen => {
+                if matches!(self.input_mode, InputMode::RestoreSessionPrompt { .. }) {
+                    self.input_mode = InputMode::Normal;
+                    self.pending_restore_tabs.clear();
+                }
                 self.pending_dialog = Some(PendingDialog::Open);
                 self.request_redraw();
             }
@@ -1778,6 +1788,10 @@ impl<'a> PdfViewerApp<'a> {
                 self.request_redraw();
             }
             OverlayHit::WelcomeRecent(idx) => {
+                if matches!(self.input_mode, InputMode::RestoreSessionPrompt { .. }) {
+                    self.input_mode = InputMode::Normal;
+                    self.pending_restore_tabs.clear();
+                }
                 if let Some(path) = self.recent_files.get(idx).cloned() {
                     let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("document.pdf").to_string();
                     if let Err(e) = self.load_document(path) {

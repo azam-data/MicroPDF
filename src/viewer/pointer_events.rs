@@ -2227,7 +2227,12 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         // 0a2. Active input overlay card / Batch Optimize modal / Floating Search pill clicks
-        if self.input_mode != InputMode::Normal || self.batch_optimize.is_some() {
+        let is_inline_welcome_restore =
+            matches!(self.input_mode, InputMode::RestoreSessionPrompt { .. })
+                && self.active_screen() == super::screen::ActiveScreen::ClassicLanding;
+        if (self.input_mode != InputMode::Normal && !is_inline_welcome_restore)
+            || self.batch_optimize.is_some()
+        {
             if state == ElementState::Pressed && button == MouseButton::Left {
                 if let Some(oh) = self.hit_test_active_input_overlay(
                     self.cursor_pos.0,
@@ -2250,9 +2255,19 @@ impl<'a> PdfViewerApp<'a> {
                         self.search.bar_focused = false;
                         self.request_redraw();
                     }
-                } else {
+                } else if self
+                    .hit_test_window_control(
+                        self.cursor_pos.0,
+                        self.cursor_pos.1,
+                        win_w,
+                        menu_bar_h,
+                        scale_factor,
+                    )
+                    .is_none()
+                {
                     // Blocking prompt card (Jump, ConfirmExternalUrl, Optimize, etc.):
-                    // never leak clicks outside the card to menus, tabs, or canvas.
+                    // never leak clicks outside the card to menus, tabs, or canvas,
+                    // while still allowing Minimize / Maximize / Close titlebar buttons.
                     return true;
                 }
             }
