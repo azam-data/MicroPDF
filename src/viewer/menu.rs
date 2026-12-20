@@ -354,7 +354,7 @@ impl<'a> PdfViewerApp<'a> {
                 0 | 4 | 5 | 10..=12 | 14 => has_any,
                 1 | 3 => is_pdf || is_comic,
                 7 | 8 => is_pdf || is_md_doc,
-                2 | 6 | 9 | 13 => is_pdf,
+                2 | 6 | 9 | 13 | 24 => is_pdf,
                 17 => !is_comic,
                 _ => true,
             },
@@ -1057,6 +1057,9 @@ impl<'a> PdfViewerApp<'a> {
             }
             (MenuCategory::View, 23) => {
                 self.toggle_ui_theme_mode();
+            }
+            (MenuCategory::View, 24) => {
+                self.open_pdf_layers_modal();
             }
 
             // Edit menu

@@ -4846,6 +4846,7 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
             }
+            InputMode::PdfLayersModal { .. } => {}
         }
         self.update_title_bar();
         self.request_redraw();
@@ -5542,6 +5543,7 @@ impl<'a> PdfViewerApp<'a> {
                                     }
                                     InputMode::ConfirmExternalUrl { .. }
                         | InputMode::SelectFormChoice { .. }
+                        | InputMode::PdfLayersModal { .. }
                                     | InputMode::RestoreSessionPrompt { .. }
                                     | InputMode::OptimizePrompt { .. }
                                     | InputMode::Normal => {}
@@ -5581,6 +5583,7 @@ impl<'a> PdfViewerApp<'a> {
                             InputMode::PrintPrompt { range_input, .. } => range_input.clear(),
                             InputMode::ConfirmExternalUrl { .. }
                         | InputMode::SelectFormChoice { .. }
+                        | InputMode::PdfLayersModal { .. }
                             | InputMode::RestoreSessionPrompt { .. }
                             | InputMode::OptimizePrompt { .. }
                             | InputMode::Normal => {}
@@ -5657,6 +5660,7 @@ impl<'a> PdfViewerApp<'a> {
                         InputMode::PrintPrompt { range_input, .. } => range_input.clear(),
                         InputMode::ConfirmExternalUrl { .. }
                         | InputMode::SelectFormChoice { .. }
+                        | InputMode::PdfLayersModal { .. }
                         | InputMode::RestoreSessionPrompt { .. }
                         | InputMode::OptimizePrompt { .. }
                         | InputMode::Normal => {}
@@ -5710,6 +5714,7 @@ impl<'a> PdfViewerApp<'a> {
                         }
                         InputMode::ConfirmExternalUrl { .. }
                         | InputMode::SelectFormChoice { .. }
+                        | InputMode::PdfLayersModal { .. }
                         | InputMode::RestoreSessionPrompt { .. }
                         | InputMode::OptimizePrompt { .. }
                         | InputMode::Normal => {}
@@ -5770,6 +5775,20 @@ impl<'a> PdfViewerApp<'a> {
                         }
                         self.update_title_bar();
                         self.request_redraw();
+                    } else if let InputMode::PdfLayersModal {
+                        layers,
+                        selected_idx,
+                        scroll_offset,
+                    } = &mut self.input_mode
+                    {
+                        if !layers.is_empty() {
+                            *selected_idx = selected_idx.saturating_sub(1);
+                            if *selected_idx < *scroll_offset {
+                                *scroll_offset = *selected_idx;
+                            }
+                        }
+                        self.update_title_bar();
+                        self.request_redraw();
                     }
                 }
                 Key::Named(NamedKey::ArrowDown) => {
@@ -5789,6 +5808,20 @@ impl<'a> PdfViewerApp<'a> {
                     {
                         if !options.is_empty() {
                             *selected_idx = (*selected_idx + 1) % options.len();
+                        }
+                        self.update_title_bar();
+                        self.request_redraw();
+                    } else if let InputMode::PdfLayersModal {
+                        layers,
+                        selected_idx,
+                        scroll_offset,
+                    } = &mut self.input_mode
+                    {
+                        if !layers.is_empty() {
+                            *selected_idx = (*selected_idx + 1).min(layers.len() - 1);
+                            if *selected_idx >= *scroll_offset + Self::PDF_LAYERS_MAX_VISIBLE_ROWS {
+                                *scroll_offset = *selected_idx + 1 - Self::PDF_LAYERS_MAX_VISIBLE_ROWS;
+                            }
                         }
                         self.update_title_bar();
                         self.request_redraw();
@@ -5826,6 +5859,10 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
                 Key::Named(NamedKey::Enter) => {
+                    if let InputMode::PdfLayersModal { selected_idx, .. } = self.input_mode {
+                        self.toggle_pdf_layer_at(selected_idx);
+                        return;
+                    }
                     if let InputMode::SearchText { ref query_input } = self.input_mode {
                         let trimmed = query_input.trim();
                         if !trimmed.is_empty()
@@ -5861,6 +5898,26 @@ impl<'a> PdfViewerApp<'a> {
                     }
 
                     if !typed.is_empty() {
+                        if let InputMode::PdfLayersModal { selected_idx, .. } = self.input_mode {
+                            for c in typed.chars() {
+                                match c {
+                                    ' ' => {
+                                        self.toggle_pdf_layer_at(selected_idx);
+                                        return;
+                                    }
+                                    'a' | 'A' => {
+                                        self.set_all_pdf_layers_visible(true);
+                                        return;
+                                    }
+                                    'h' | 'H' => {
+                                        self.set_all_pdf_layers_visible(false);
+                                        return;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            return;
+                        }
                         let mut auto_submit_clear = false;
                         let mut opt_preview_action: Option<Option<(
                             crate::optimize::OptimizePreset,
@@ -6080,6 +6137,7 @@ impl<'a> PdfViewerApp<'a> {
                             }
                             InputMode::ConfirmExternalUrl { .. }
                             | InputMode::SelectFormChoice { .. }
+                            | InputMode::PdfLayersModal { .. }
                             | InputMode::Normal => {}
                         }
                         if let Some(action) = opt_preview_action {

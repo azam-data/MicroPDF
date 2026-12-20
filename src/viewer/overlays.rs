@@ -36,6 +36,11 @@ pub(super) enum OverlayHit {
     BatchStart,
     BatchClose,
     PageTurnPreset(u16),
+    LayerToggle(usize),
+    LayersShowAll,
+    LayersHideAll,
+    LayersScrollUp,
+    LayersScrollDown,
     PromptSubmit,
     PromptCancel,
     InsideModal,
@@ -456,8 +461,492 @@ impl<'a> PdfViewerApp<'a> {
                     *previewing,
                 );
             }
+            InputMode::PdfLayersModal {
+                layers,
+                selected_idx,
+                scroll_offset,
+            } => {
+                self.draw_pdf_layers_card(
+                    buffer,
+                    buf_w,
+                    buf_h,
+                    top_bars_h,
+                    sf,
+                    layers,
+                    *selected_idx,
+                    *scroll_offset,
+                );
+            }
             _ => {
                 self.draw_generic_prompt_card(buffer, buf_w, buf_h, top_bars_h, sf);
+            }
+        }
+    }
+
+    /// Opens the interactive PDF Layers (Optional Content Groups / OCG) dialog if the
+    /// active PDF defines layers, or shows a friendly status notice otherwise.
+    pub(super) fn open_pdf_layers_modal(&mut self) {
+        let Some(doc) = self.doc.as_ref() else {
+            self.status_notice = Some("Open a PDF first to inspect PDF Layers".to_string());
+            return;
+        };
+        let bytes = match doc.save_to_bytes() {
+            Ok(b) => b,
+            Err(e) => {
+                self.status_notice = Some(format!("Could not read PDF layers: {e}"));
+                return;
+            }
+        };
+        let layers = crate::pdf_layers::list_pdf_layers(&bytes);
+        if layers.is_empty() {
+            self.status_notice = Some(
+                "This PDF does not contain Optional Content Groups (Layers)".to_string(),
+            );
+            return;
+        }
+        self.input_mode = InputMode::PdfLayersModal {
+            layers,
+            selected_idx: 0,
+            scroll_offset: 0,
+        };
+        self.update_title_bar();
+        self.request_redraw();
+    }
+
+    /// Toggles a single PDF layer live, reloads PDFium preserving page/zoom/scroll, and supports Ctrl+Z undo.
+    pub(super) fn toggle_pdf_layer_at(&mut self, idx: usize) {
+        let (obj_id, layer_name, new_visible) = match &self.input_mode {
+            InputMode::PdfLayersModal { layers, .. } => {
+                let Some(layer) = layers.get(idx) else {
+                    return;
+                };
+                (layer.obj_id, layer.name.clone(), !layer.visible)
+            }
+            _ => return,
+        };
+        self.push_undo_snapshot();
+        let res = self
+            .doc
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("No open PDF"))
+            .and_then(|d| Ok(d.save_to_bytes()?))
+            .and_then(|bytes| {
+                crate::pdf_layers::set_pdf_layer_visibility_bytes(&bytes, obj_id, new_visible)
+            })
+            .and_then(|updated| self.engine.load_pdf_from_bytes_safe(updated));
+        match res {
+            Ok(new_doc) => {
+                self.doc = Some(new_doc);
+                self.history.has_unsaved_edits = true;
+                self.invalidate_page_caches();
+                self.grid.thumbnail_cache.clear();
+                if let InputMode::PdfLayersModal {
+                    layers,
+                    selected_idx,
+                    ..
+                } = &mut self.input_mode
+                {
+                    if let Some(l) = layers.get_mut(idx) {
+                        l.visible = new_visible;
+                    }
+                    *selected_idx = idx;
+                }
+                self.status_notice = Some(format!(
+                    "Layer '{}' {} (Ctrl+Z to undo, S to save)",
+                    layer_name,
+                    if new_visible { "SHOWN" } else { "HIDDEN" }
+                ));
+            }
+            Err(e) => {
+                let _ = self.history.undo_stack.pop_back();
+                self.status_notice = Some(format!("Layer toggle failed: {e}"));
+            }
+        }
+        self.update_title_bar();
+        self.request_redraw();
+    }
+
+    /// Shows or hides all PDF layers at once, reloading PDFium live with full Ctrl+Z undo.
+    pub(super) fn set_all_pdf_layers_visible(&mut self, visible: bool) {
+        if !matches!(self.input_mode, InputMode::PdfLayersModal { .. }) {
+            return;
+        }
+        self.push_undo_snapshot();
+        let res = self
+            .doc
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("No open PDF"))
+            .and_then(|d| Ok(d.save_to_bytes()?))
+            .and_then(|bytes| {
+                crate::pdf_layers::set_all_pdf_layers_visibility_bytes(&bytes, visible)
+            })
+            .and_then(|updated| self.engine.load_pdf_from_bytes_safe(updated));
+        match res {
+            Ok(new_doc) => {
+                self.doc = Some(new_doc);
+                self.history.has_unsaved_edits = true;
+                self.invalidate_page_caches();
+                self.grid.thumbnail_cache.clear();
+                if let InputMode::PdfLayersModal { layers, .. } = &mut self.input_mode {
+                    for l in layers.iter_mut() {
+                        l.visible = visible;
+                    }
+                }
+                self.status_notice = Some(format!(
+                    "All PDF layers {} (Ctrl+Z to undo, S to save)",
+                    if visible { "SHOWN" } else { "HIDDEN" }
+                ));
+            }
+            Err(e) => {
+                let _ = self.history.undo_stack.pop_back();
+                self.status_notice = Some(format!("Update all layers failed: {e}"));
+            }
+        }
+        self.update_title_bar();
+        self.request_redraw();
+    }
+
+    pub(super) const PDF_LAYERS_MAX_VISIBLE_ROWS: usize = 8;
+
+    fn layout_pdf_layers_card(
+        &self,
+        buf_w: u32,
+        top_bars_h: u32,
+        sf: f64,
+        layer_count: usize,
+        scroll_offset: usize,
+    ) -> ((i32, i32, u32, u32), Vec<BoxHit>) {
+        let s = sf as f32;
+        let visible_rows = layer_count.clamp(1, Self::PDF_LAYERS_MAX_VISIBLE_ROWS);
+        let row_h = (30.0 * s).round() as u32;
+        let row_gap = (4.0 * s).round() as i32;
+        let list_h = (visible_rows as u32) * row_h + ((visible_rows.saturating_sub(1)) as i32 * row_gap) as u32;
+        let has_scroll = layer_count > Self::PDF_LAYERS_MAX_VISIBLE_ROWS;
+        let scroll_bar_h = if has_scroll { (26.0 * s).round() as u32 } else { 0 };
+
+        let cw = ((460.0 * s).round() as u32).min(buf_w.saturating_sub(24));
+        let ch = (112.0 * s).round() as u32 + list_h + scroll_bar_h;
+        let cx = (buf_w.saturating_sub(cw) / 2) as i32;
+        let cy = top_bars_h as i32 + (18.0 * s).round() as i32;
+        let pad = (16.0 * s).round() as i32;
+
+        let mut hits = Vec::with_capacity(visible_rows + 5);
+        let list_x = cx + pad;
+        let list_w = cw.saturating_sub((pad * 2) as u32);
+        let mut ry = cy + (56.0 * s).round() as i32;
+        let end_idx = (scroll_offset + Self::PDF_LAYERS_MAX_VISIBLE_ROWS).min(layer_count);
+        for idx in scroll_offset..end_idx {
+            hits.push(BoxHit {
+                x: list_x,
+                y: ry,
+                w: list_w,
+                h: row_h,
+                hit: OverlayHit::LayerToggle(idx),
+            });
+            ry += row_h as i32 + row_gap;
+        }
+
+        if has_scroll {
+            let sy = ry + (2.0 * s).round() as i32;
+            let sbtn_w = (76.0 * s).round() as u32;
+            let sbtn_h = (22.0 * s).round() as u32;
+            hits.push(BoxHit {
+                x: list_x,
+                y: sy,
+                w: sbtn_w,
+                h: sbtn_h,
+                hit: OverlayHit::LayersScrollUp,
+            });
+            hits.push(BoxHit {
+                x: list_x + sbtn_w as i32 + (6.0 * s).round() as i32,
+                y: sy,
+                w: sbtn_w,
+                h: sbtn_h,
+                hit: OverlayHit::LayersScrollDown,
+            });
+        }
+
+        let btn_h = (28.0 * s).round() as u32;
+        let by = cy + ch as i32 - (40.0 * s).round() as i32;
+        let show_w = (96.0 * s).round() as u32;
+        let hide_w = (92.0 * s).round() as u32;
+        let done_w = (88.0 * s).round() as u32;
+        hits.push(BoxHit {
+            x: cx + pad,
+            y: by,
+            w: show_w,
+            h: btn_h,
+            hit: OverlayHit::LayersShowAll,
+        });
+        hits.push(BoxHit {
+            x: cx + pad + show_w as i32 + (6.0 * s).round() as i32,
+            y: by,
+            w: hide_w,
+            h: btn_h,
+            hit: OverlayHit::LayersHideAll,
+        });
+        hits.push(BoxHit {
+            x: cx + cw as i32 - pad - done_w as i32,
+            y: by,
+            w: done_w,
+            h: btn_h,
+            hit: OverlayHit::PromptCancel,
+        });
+
+        ((cx, cy, cw, ch), hits)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_pdf_layers_card(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        top_bars_h: u32,
+        sf: f64,
+        layers: &[crate::pdf_layers::PdfLayerInfo],
+        selected_idx: usize,
+        scroll_offset: usize,
+    ) {
+        let theme = self.ui_theme();
+        let s = sf as f32;
+        let ((cx, cy, cw, ch), hits) =
+            self.layout_pdf_layers_card(buf_w, top_bars_h, sf, layers.len(), scroll_offset);
+        let rad = (10.0 * s).clamp(6.0, 16.0);
+        draw_soft_shadow(
+            buffer,
+            buf_w,
+            buf_h,
+            cx,
+            cy,
+            cw,
+            ch,
+            rad,
+            (10.0 * s).round() as i32,
+            (4.0 * s).round() as i32,
+            theme.shadow_rgb,
+            theme.shadow_max_alpha,
+        );
+        fill_rounded_rect(buffer, buf_w, buf_h, cx, cy, cw, ch, rad, theme.surface_bg);
+        stroke_rounded_rect(buffer, buf_w, buf_h, cx, cy, cw, ch, rad, theme.border_subtle);
+
+        let pad = (16.0 * s).round() as i32;
+        let title_sz = (13.5 * s).clamp(11.0, 28.0);
+        let hint_sz = (11.0 * s).clamp(9.5, 22.0);
+        let body_sz = (12.0 * s).clamp(10.0, 24.0);
+
+        let shown = layers.iter().filter(|l| l.visible).count();
+        draw_text_clipped(
+            buffer,
+            buf_w,
+            buf_h,
+            cx + pad,
+            cy + (12.0 * s).round() as i32,
+            cx + cw as i32 - pad,
+            "PDF Layers (Optional Content)",
+            title_sz,
+            theme.text_primary,
+            true,
+        );
+        let sub = format!(
+            "{shown} of {} visible  •  Click or Space/Enter to toggle",
+            layers.len()
+        );
+        draw_text_clipped(
+            buffer,
+            buf_w,
+            buf_h,
+            cx + pad,
+            cy + (32.0 * s).round() as i32,
+            cx + cw as i32 - pad,
+            &sub,
+            hint_sz,
+            theme.text_muted,
+            false,
+        );
+
+        let cb_sz = (16.0 * s).round() as u32;
+        for hb in &hits {
+            match hb.hit {
+                OverlayHit::LayerToggle(idx) => {
+                    let Some(layer) = layers.get(idx) else {
+                        continue;
+                    };
+                    let is_sel = idx == selected_idx;
+                    let hov = self.hovered_widget == Some(UiHit::Overlay(hb.hit));
+                    let row_bg = if is_sel {
+                        theme.accent_soft_bg
+                    } else if hov {
+                        theme.hover_bg
+                    } else {
+                        theme.surface_elevated
+                    };
+                    let row_bd = if is_sel { theme.accent } else { theme.border_subtle };
+                    fill_rounded_rect(
+                        buffer,
+                        buf_w,
+                        buf_h,
+                        hb.x,
+                        hb.y,
+                        hb.w,
+                        hb.h,
+                        (6.0 * s).max(4.0),
+                        row_bg,
+                    );
+                    stroke_rounded_rect(
+                        buffer,
+                        buf_w,
+                        buf_h,
+                        hb.x,
+                        hb.y,
+                        hb.w,
+                        hb.h,
+                        (6.0 * s).max(4.0),
+                        row_bd,
+                    );
+
+                    // Checkbox square
+                    let cbx = hb.x + (9.0 * s).round() as i32;
+                    let cby = hb.y + ((hb.h.saturating_sub(cb_sz)) / 2) as i32;
+                    let cb_bg = if layer.visible {
+                        theme.accent
+                    } else {
+                        theme.surface_bg
+                    };
+                    let cb_bd = if layer.visible {
+                        theme.accent
+                    } else {
+                        theme.text_muted
+                    };
+                    fill_rounded_rect(buffer, buf_w, buf_h, cbx, cby, cb_sz, cb_sz, (3.5 * s).max(2.0), cb_bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, cbx, cby, cb_sz, cb_sz, (3.5 * s).max(2.0), cb_bd);
+                    if layer.visible {
+                        let chk_sz = (11.0 * s).clamp(9.0, 20.0);
+                        let tw = measure_text("✓", chk_sz, true);
+                        draw_text_vcenter(
+                            buffer,
+                            buf_w,
+                            buf_h,
+                            cbx + ((cb_sz as f32 - tw) * 0.5).round() as i32,
+                            cby,
+                            cb_sz,
+                            cbx + cb_sz as i32,
+                            "✓",
+                            chk_sz,
+                            theme.text_on_accent,
+                            true,
+                        );
+                    }
+
+                    // Layer name
+                    let text_x = cbx + cb_sz as i32 + (10.0 * s).round() as i32;
+                    let state_lbl = if layer.visible { "ON" } else { "OFF" };
+                    let state_w = measure_text(state_lbl, hint_sz, true).ceil() as i32 + (12.0 * s).round() as i32;
+                    let max_name_w = (hb.x + hb.w as i32 - state_w - text_x).max(40) as f32;
+                    let clipped = truncate_ellipsis(&layer.name, max_name_w, body_sz, is_sel);
+                    let fg = if layer.visible {
+                        theme.text_primary
+                    } else {
+                        theme.text_muted
+                    };
+                    draw_text_vcenter(
+                        buffer,
+                        buf_w,
+                        buf_h,
+                        text_x,
+                        hb.y,
+                        hb.h,
+                        hb.x + hb.w as i32 - state_w,
+                        &clipped,
+                        body_sz,
+                        fg,
+                        is_sel,
+                    );
+                    draw_text_vcenter(
+                        buffer,
+                        buf_w,
+                        buf_h,
+                        hb.x + hb.w as i32 - state_w + (4.0 * s).round() as i32,
+                        hb.y,
+                        hb.h,
+                        hb.x + hb.w as i32 - (6.0 * s).round() as i32,
+                        state_lbl,
+                        hint_sz,
+                        if layer.visible { theme.accent } else { theme.text_muted },
+                        true,
+                    );
+                }
+                OverlayHit::LayersScrollUp | OverlayHit::LayersScrollDown => {
+                    let lbl = if hb.hit == OverlayHit::LayersScrollUp {
+                        "▲ Up"
+                    } else {
+                        "▼ Down"
+                    };
+                    let hov = self.hovered_widget == Some(UiHit::Overlay(hb.hit));
+                    let bg = if hov { theme.hover_bg } else { theme.surface_elevated };
+                    fill_rounded_rect(buffer, buf_w, buf_h, hb.x, hb.y, hb.w, hb.h, (5.0 * s).max(3.0), bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, hb.x, hb.y, hb.w, hb.h, (5.0 * s).max(3.0), theme.border_subtle);
+                    let tw = measure_text(lbl, hint_sz, false);
+                    draw_text_vcenter(
+                        buffer,
+                        buf_w,
+                        buf_h,
+                        hb.x + ((hb.w as f32 - tw) * 0.5).round() as i32,
+                        hb.y,
+                        hb.h,
+                        hb.x + hb.w as i32,
+                        lbl,
+                        hint_sz,
+                        theme.text_secondary,
+                        false,
+                    );
+                }
+                OverlayHit::LayersShowAll | OverlayHit::LayersHideAll => {
+                    let lbl = if hb.hit == OverlayHit::LayersShowAll {
+                        "Show All (A)"
+                    } else {
+                        "Hide All (H)"
+                    };
+                    let hov = self.hovered_widget == Some(UiHit::Overlay(hb.hit));
+                    let bg = if hov { theme.hover_bg } else { theme.surface_elevated };
+                    fill_rounded_rect(buffer, buf_w, buf_h, hb.x, hb.y, hb.w, hb.h, (6.0 * s).max(4.0), bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, hb.x, hb.y, hb.w, hb.h, (6.0 * s).max(4.0), theme.border_subtle);
+                    let tw = measure_text(lbl, hint_sz, false);
+                    draw_text_vcenter(
+                        buffer,
+                        buf_w,
+                        buf_h,
+                        hb.x + ((hb.w as f32 - tw) * 0.5).round() as i32,
+                        hb.y,
+                        hb.h,
+                        hb.x + hb.w as i32,
+                        lbl,
+                        hint_sz,
+                        theme.text_primary,
+                        false,
+                    );
+                }
+                OverlayHit::PromptCancel => {
+                    let hov = self.hovered_widget == Some(UiHit::Overlay(hb.hit));
+                    let bg = if hov { theme.accent_hover } else { theme.accent };
+                    fill_rounded_rect(buffer, buf_w, buf_h, hb.x, hb.y, hb.w, hb.h, (6.0 * s).max(4.0), bg);
+                    let lbl = "Done (Esc)";
+                    let tw = measure_text(lbl, hint_sz, true);
+                    draw_text_vcenter(
+                        buffer,
+                        buf_w,
+                        buf_h,
+                        hb.x + ((hb.w as f32 - tw) * 0.5).round() as i32,
+                        hb.y,
+                        hb.h,
+                        hb.x + hb.w as i32,
+                        lbl,
+                        hint_sz,
+                        theme.text_on_accent,
+                        true,
+                    );
+                }
+                _ => {}
             }
         }
     }
@@ -971,6 +1460,7 @@ impl<'a> PdfViewerApp<'a> {
                     false,
                 );
             }
+            InputMode::PdfLayersModal { .. } => return,
             InputMode::ConfirmExternalUrl { url } => ("Open External Link?", "This will open in your default browser:", url.clone(), "Open", true),
             InputMode::PasswordPrompt { path, password_input, attempts_left, .. } => {
                 let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("document.pdf");
@@ -1117,6 +1607,18 @@ impl<'a> PdfViewerApp<'a> {
                 }
                 hits.into_iter().find(|h| h.contains(ix, iy)).map(|h| h.hit).or(Some(OverlayHit::InsideModal))
             }
+            InputMode::PdfLayersModal {
+                layers,
+                scroll_offset,
+                ..
+            } => {
+                let ((cx, cy, cw, ch), hits) =
+                    self.layout_pdf_layers_card(buf_w, top_bars_h, sf, layers.len(), *scroll_offset);
+                if ix < cx || ix >= cx + cw as i32 || iy < cy || iy >= cy + ch as i32 {
+                    return None;
+                }
+                hits.into_iter().find(|h| h.contains(ix, iy)).map(|h| h.hit).or(Some(OverlayHit::InsideModal))
+            }
             _ => {
                 let ((cx, cy, cw, ch), hits) = self.layout_generic_prompt_card(buf_w, top_bars_h, sf);
                 if ix < cx || ix >= cx + cw as i32 || iy < cy || iy >= cy + ch as i32 {
@@ -1167,6 +1669,7 @@ impl<'a> PdfViewerApp<'a> {
             ("V / Aa", "Eye-Care Modes (V); Aa: Word/EPUB Margins, Spacing & Fonts"),
             ("Ctrl+F", "Persistent Find Bar across PDF/Word/EPUB/MD/LaTeX"),
             ("Edit Objects", "Drag/Resize/Rotate, Ctrl+C/V/D, ] Front, Shift+Click+L/C/R/T/M/B, E Style"),
+            ("PDF Layers", "View -> PDF Layers: ↑/↓, Space/Enter toggle, A Show All, H Hide All"),
             ("R/D/F/W/U", "Comic (.cbz): RTL (R), 2-Pg (D), Fit (F/W), Smart Upscale (U)"),
         ];
         let right_items: &[(&str, &str)] = &[
@@ -1622,17 +2125,52 @@ impl<'a> PdfViewerApp<'a> {
                 self.input_mode = InputMode::Normal;
                 return;
             }
+            OverlayHit::LayerToggle(idx) => {
+                self.toggle_pdf_layer_at(idx);
+                return;
+            }
+            OverlayHit::LayersShowAll => {
+                self.set_all_pdf_layers_visible(true);
+                return;
+            }
+            OverlayHit::LayersHideAll => {
+                self.set_all_pdf_layers_visible(false);
+                return;
+            }
+            OverlayHit::LayersScrollUp => {
+                if let InputMode::PdfLayersModal { scroll_offset, .. } = &mut self.input_mode {
+                    *scroll_offset = scroll_offset.saturating_sub(1);
+                }
+            }
+            OverlayHit::LayersScrollDown => {
+                if let InputMode::PdfLayersModal {
+                    layers,
+                    scroll_offset,
+                    ..
+                } = &mut self.input_mode
+                {
+                    let max_off = layers.len().saturating_sub(Self::PDF_LAYERS_MAX_VISIBLE_ROWS);
+                    if *scroll_offset < max_off {
+                        *scroll_offset += 1;
+                    }
+                }
+            }
             OverlayHit::PromptSubmit => {
                 self.handle_prompt_submission();
                 return;
             }
             OverlayHit::PromptCancel => {
+                let was_layers = matches!(self.input_mode, InputMode::PdfLayersModal { .. });
                 if let InputMode::OptimizePrompt { previewing: true, .. } = self.input_mode {
                     self.invalidate_page_caches();
                 }
                 self.input_mode = InputMode::Normal;
                 self.pending_restore_tabs.clear();
-                self.status_notice = Some("Cancelled".to_string());
+                self.status_notice = Some(if was_layers {
+                    "Closed PDF Layers".to_string()
+                } else {
+                    "Cancelled".to_string()
+                });
             }
             OverlayHit::InsideModal => {}
         }
