@@ -3539,7 +3539,7 @@ impl<'a> PdfViewerApp<'a> {
                                         self.push_undo_snapshot();
                                         if let Some(doc) = self.doc.as_mut() {
                                             match PdfEngine::add_freehand_ink(
-                                                doc, page_idx, &pdf_pts, color, 2.0,
+                                                doc, page_idx, &pdf_pts, color, self.annotation_stroke_width,
                                             ) {
                                                 Ok(()) => {
                                                     self.history.has_unsaved_edits = true;
@@ -3666,7 +3666,7 @@ impl<'a> PdfViewerApp<'a> {
                                         self.push_undo_snapshot();
                                         if let Some(doc) = self.doc.as_mut() {
                                             match PdfEngine::add_arrow_shape(
-                                                doc, p1, x1.value, y1.value, x2.value, y2.value, color, 2.0,
+                                                doc, p1, x1.value, y1.value, x2.value, y2.value, color, self.annotation_stroke_width,
                                             ) {
                                                 Ok(()) => {
                                                     self.history.has_unsaved_edits = true;
@@ -3719,7 +3719,7 @@ impl<'a> PdfViewerApp<'a> {
                                         self.push_undo_snapshot();
                                         if let Some(doc) = self.doc.as_mut() {
                                             match PdfEngine::add_line_shape(
-                                                doc, p1, x1.value, y1.value, x2.value, y2.value, color, 2.0,
+                                                doc, p1, x1.value, y1.value, x2.value, y2.value, color, self.annotation_stroke_width,
                                             ) {
                                                 Ok(()) => {
                                                     self.history.has_unsaved_edits = true;
@@ -3846,6 +3846,16 @@ impl<'a> PdfViewerApp<'a> {
                                                     annot_idx: field.annot_index,
                                                     field_name: field.name,
                                                     value_input: field.value,
+                                                };
+                                                self.status_notice = None;
+                                            }
+                                            crate::engine::FormFieldKind::Choice => {
+                                                self.input_mode = InputMode::SelectFormChoice {
+                                                    page_idx,
+                                                    annot_idx: field.annot_index,
+                                                    field_name: field.name,
+                                                    options: field.options,
+                                                    selected_idx: field.selected_option,
                                                 };
                                                 self.status_notice = None;
                                             }
@@ -4047,10 +4057,11 @@ impl<'a> PdfViewerApp<'a> {
                                 }
                                 MouseMode::CircleShape => {
                                     let color = self.annotation_color;
+                                    let sw = self.annotation_stroke_width;
                                     self.push_undo_snapshot();
                                     if let Some(doc) = self.doc.as_mut() {
                                         match PdfEngine::add_circle_shape(
-                                            doc, page_idx, pdf_rect, color, 2.0,
+                                            doc, page_idx, pdf_rect, color, sw,
                                         ) {
                                             Ok(()) => {
                                                 self.history.has_unsaved_edits = true;
@@ -4094,6 +4105,28 @@ impl<'a> PdfViewerApp<'a> {
                                         "Add Link on Page {}: type https://... or a page number (e.g. 5) and press Enter",
                                         page_idx + 1
                                     ));
+                                }
+                                MouseMode::AddFormText | MouseMode::AddFormCheckbox => {
+                                    let kind = if self.mouse_mode == MouseMode::AddFormText {
+                                        crate::engine::NewFormFieldKind::Text
+                                    } else {
+                                        crate::engine::NewFormFieldKind::Checkbox
+                                    };
+                                    let rect_pt = (
+                                        pdf_rect.left().value,
+                                        pdf_rect.bottom().value,
+                                        pdf_rect.right().value,
+                                        pdf_rect.top().value,
+                                    );
+                                    self.input_mode = InputMode::AddFormFieldPrompt {
+                                        page_idx,
+                                        pdf_rect: rect_pt,
+                                        kind,
+                                        name_input: String::new(),
+                                    };
+                                    self.status_notice = Some(
+                                        "Form Builder: type a field name (or leave blank) and press Enter".to_string(),
+                                    );
                                 }
                                 MouseMode::Whiteout => {
                                     // Sample median border pixel color from cached page bitmap (fallback white)

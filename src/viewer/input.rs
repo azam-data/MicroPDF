@@ -4641,6 +4641,87 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
             }
+            InputMode::SelectFormChoice {
+                page_idx,
+                annot_idx,
+                field_name,
+                options,
+                selected_idx,
+            } => {
+                if let Some(label) = options.get(selected_idx).cloned() {
+                    self.push_undo_snapshot();
+                    let res = self
+                        .doc
+                        .as_ref()
+                        .ok_or_else(|| anyhow::anyhow!("No open PDF"))
+                        .and_then(|d| Ok(d.save_to_bytes()?))
+                        .and_then(|bytes| {
+                            PdfEngine::set_form_choice_option_bytes(
+                                &bytes,
+                                page_idx,
+                                annot_idx,
+                                &label,
+                                selected_idx,
+                            )
+                        })
+                        .and_then(|updated| self.engine.load_pdf_from_bytes_safe(updated));
+                    match res {
+                        Ok(new_doc) => {
+                            self.doc = Some(new_doc);
+                            self.history.has_unsaved_edits = true;
+                            self.invalidate_page_caches();
+                            self.grid.thumbnail_cache.remove(&page_idx);
+                            self.status_notice = Some(format!(
+                                "Selected '{}' for '{}' on Page {} (Ctrl+Z to undo, S to save)",
+                                label,
+                                field_name,
+                                page_idx + 1
+                            ));
+                        }
+                        Err(e) => {
+                            let _ = self.history.undo_stack.pop_back();
+                            self.status_notice = Some(format!("Dropdown update failed: {e}"));
+                        }
+                    }
+                }
+            }
+            InputMode::AddFormFieldPrompt {
+                page_idx,
+                pdf_rect,
+                kind,
+                name_input,
+            } => {
+                self.push_undo_snapshot();
+                let res = self
+                    .doc
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("No open PDF"))
+                    .and_then(|d| Ok(d.save_to_bytes()?))
+                    .and_then(|bytes| {
+                        PdfEngine::add_form_field_bytes(&bytes, page_idx, pdf_rect, kind, &name_input)
+                    })
+                    .and_then(|updated| self.engine.load_pdf_from_bytes_safe(updated));
+                match res {
+                    Ok(new_doc) => {
+                        self.doc = Some(new_doc);
+                        self.history.has_unsaved_edits = true;
+                        self.invalidate_page_caches();
+                        self.grid.thumbnail_cache.remove(&page_idx);
+                        let lbl = match kind {
+                            crate::engine::NewFormFieldKind::Text => "Text Field",
+                            crate::engine::NewFormFieldKind::Checkbox => "Checkbox",
+                        };
+                        self.status_notice = Some(format!(
+                            "Created fillable {lbl} on Page {} — press Esc to fill it (Ctrl+Z to undo)",
+                            page_idx + 1
+                        ));
+                    }
+                    Err(e) => {
+                        let _ = self.history.undo_stack.pop_back();
+                        self.status_notice = Some(format!("Form Builder error: {e}"));
+                    }
+                }
+            }
         }
         self.update_title_bar();
         self.request_redraw();
@@ -5315,6 +5396,7 @@ impl<'a> PdfViewerApp<'a> {
                                     | InputMode::EditPageObjectText { text_input, .. }
                                     | InputMode::WhiteoutTypeOver { text_input, .. }
                                     | InputMode::AddLinkPrompt { target_input: text_input, .. }
+                                    | InputMode::AddFormFieldPrompt { name_input: text_input, .. }
                                     | InputMode::EditFormField { value_input: text_input, .. }
                                     | InputMode::AddBookmark { title_input: text_input }
                                     | InputMode::EditBookmark { title_input: text_input, .. } => {
@@ -5332,6 +5414,7 @@ impl<'a> PdfViewerApp<'a> {
                                         }
                                     }
                                     InputMode::ConfirmExternalUrl { .. }
+                        | InputMode::SelectFormChoice { .. }
                                     | InputMode::RestoreSessionPrompt { .. }
                                     | InputMode::OptimizePrompt { .. }
                                     | InputMode::Normal => {}
@@ -5360,12 +5443,14 @@ impl<'a> PdfViewerApp<'a> {
                             | InputMode::EditPageObjectText { text_input, .. }
                             | InputMode::WhiteoutTypeOver { text_input, .. }
                                     | InputMode::AddLinkPrompt { target_input: text_input, .. }
+                                    | InputMode::AddFormFieldPrompt { name_input: text_input, .. }
                             | InputMode::EditFormField { value_input: text_input, .. }
                             | InputMode::AddBookmark { title_input: text_input }
                             | InputMode::EditBookmark { title_input: text_input, .. } => text_input.clear(),
                             InputMode::PasswordPrompt { password_input, .. } => password_input.clear(),
                             InputMode::PrintPrompt { range_input, .. } => range_input.clear(),
                             InputMode::ConfirmExternalUrl { .. }
+                        | InputMode::SelectFormChoice { .. }
                             | InputMode::RestoreSessionPrompt { .. }
                             | InputMode::OptimizePrompt { .. }
                             | InputMode::Normal => {}
@@ -5431,12 +5516,14 @@ impl<'a> PdfViewerApp<'a> {
                             | InputMode::EditPageObjectText { text_input, .. }
                             | InputMode::WhiteoutTypeOver { text_input, .. }
                                     | InputMode::AddLinkPrompt { target_input: text_input, .. }
+                                    | InputMode::AddFormFieldPrompt { name_input: text_input, .. }
                         | InputMode::EditFormField { value_input: text_input, .. }
                         | InputMode::AddBookmark { title_input: text_input }
                         | InputMode::EditBookmark { title_input: text_input, .. } => text_input.clear(),
                         InputMode::PasswordPrompt { password_input, .. } => password_input.clear(),
                         InputMode::PrintPrompt { range_input, .. } => range_input.clear(),
                         InputMode::ConfirmExternalUrl { .. }
+                        | InputMode::SelectFormChoice { .. }
                         | InputMode::RestoreSessionPrompt { .. }
                         | InputMode::OptimizePrompt { .. }
                         | InputMode::Normal => {}
@@ -5471,6 +5558,7 @@ impl<'a> PdfViewerApp<'a> {
                             | InputMode::EditPageObjectText { text_input, .. }
                             | InputMode::WhiteoutTypeOver { text_input, .. }
                                     | InputMode::AddLinkPrompt { target_input: text_input, .. }
+                                    | InputMode::AddFormFieldPrompt { name_input: text_input, .. }
                         | InputMode::EditFormField { value_input: text_input, .. } => {
                             text_input.pop();
                         }
@@ -5485,6 +5573,7 @@ impl<'a> PdfViewerApp<'a> {
                             range_input.pop();
                         }
                         InputMode::ConfirmExternalUrl { .. }
+                        | InputMode::SelectFormChoice { .. }
                         | InputMode::RestoreSessionPrompt { .. }
                         | InputMode::OptimizePrompt { .. }
                         | InputMode::Normal => {}
@@ -5508,6 +5597,17 @@ impl<'a> PdfViewerApp<'a> {
                         *font_idx = (*font_idx + 1) % super::object_editor::OBJECT_TEXT_FONTS.len();
                         self.update_title_bar();
                         self.request_redraw();
+                    } else if let InputMode::SelectFormChoice {
+                        options,
+                        selected_idx,
+                        ..
+                    } = &mut self.input_mode
+                    {
+                        if !options.is_empty() {
+                            *selected_idx = (*selected_idx + 1) % options.len();
+                        }
+                        self.update_title_bar();
+                        self.request_redraw();
                     }
                 }
                 Key::Named(NamedKey::ArrowUp) => {
@@ -5519,6 +5619,21 @@ impl<'a> PdfViewerApp<'a> {
                         *font_size_pt = (*font_size_pt + 1.0).min(144.0);
                         self.update_title_bar();
                         self.request_redraw();
+                    } else if let InputMode::SelectFormChoice {
+                        options,
+                        selected_idx,
+                        ..
+                    } = &mut self.input_mode
+                    {
+                        if !options.is_empty() {
+                            *selected_idx = if *selected_idx == 0 {
+                                options.len() - 1
+                            } else {
+                                *selected_idx - 1
+                            };
+                        }
+                        self.update_title_bar();
+                        self.request_redraw();
                     }
                 }
                 Key::Named(NamedKey::ArrowDown) => {
@@ -5528,6 +5643,17 @@ impl<'a> PdfViewerApp<'a> {
                         self.request_redraw();
                     } else if let InputMode::EditPageObjectText { font_size_pt, .. } = &mut self.input_mode {
                         *font_size_pt = (*font_size_pt - 1.0).max(6.0);
+                        self.update_title_bar();
+                        self.request_redraw();
+                    } else if let InputMode::SelectFormChoice {
+                        options,
+                        selected_idx,
+                        ..
+                    } = &mut self.input_mode
+                    {
+                        if !options.is_empty() {
+                            *selected_idx = (*selected_idx + 1) % options.len();
+                        }
                         self.update_title_bar();
                         self.request_redraw();
                     }
@@ -5652,6 +5778,7 @@ impl<'a> PdfViewerApp<'a> {
                             | InputMode::EditPageObjectText { text_input, .. }
                             | InputMode::WhiteoutTypeOver { text_input, .. }
                                     | InputMode::AddLinkPrompt { target_input: text_input, .. }
+                                    | InputMode::AddFormFieldPrompt { name_input: text_input, .. }
                             | InputMode::EditFormField { value_input: text_input, .. }
                             | InputMode::AddBookmark {
                                 title_input: text_input,
@@ -5797,7 +5924,9 @@ impl<'a> PdfViewerApp<'a> {
                                     }
                                 }
                             }
-                            InputMode::ConfirmExternalUrl { .. } | InputMode::Normal => {}
+                            InputMode::ConfirmExternalUrl { .. }
+                            | InputMode::SelectFormChoice { .. }
+                            | InputMode::Normal => {}
                         }
                         if let Some(action) = opt_preview_action {
                             match action {

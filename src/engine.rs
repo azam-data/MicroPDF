@@ -463,6 +463,7 @@ pub enum FormFieldKind {
     Text,
     Checkbox,
     Radio,
+    Choice,
 }
 
 /// Fillable PDF form field found under a page coordinate.
@@ -473,6 +474,23 @@ pub struct FoundFormFieldInfo {
     pub name: String,
     pub value: String,
     pub bounds: PdfRect,
+    pub options: Vec<String>,
+    pub selected_option: usize,
+}
+
+/// Kind of new interactive AcroForm field created by Form Builder.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum NewFormFieldKind {
+    Text,
+    Checkbox,
+}
+
+/// One annotation entry in a document-wide review summary.
+#[derive(Clone, Debug)]
+pub struct DocumentAnnotationSummaryItem {
+    pub page_idx: u16,
+    pub label: String,
+    pub contents: String,
 }
 
 /// Page sizing mode when converting PNG/JPEG images into a new PDF.
@@ -6223,6 +6241,8 @@ impl PdfEngine {
                     name: if raw_name.is_empty() { "Text Field".to_string() } else { raw_name },
                     value: tf.value().unwrap_or_default(),
                     bounds,
+                    options: Vec::new(),
+                    selected_option: 0,
                 });
             }
             if field.as_checkbox_field().is_some() {
@@ -6232,6 +6252,8 @@ impl PdfEngine {
                     name: if raw_name.is_empty() { "Checkbox".to_string() } else { raw_name },
                     value: String::new(),
                     bounds,
+                    options: Vec::new(),
+                    selected_option: 0,
                 });
             }
             if field.as_radio_button_field().is_some() {
@@ -6241,7 +6263,51 @@ impl PdfEngine {
                     name: if raw_name.is_empty() { "Radio Button".to_string() } else { raw_name },
                     value: String::new(),
                     bounds,
+                    options: Vec::new(),
+                    selected_option: 0,
                 });
+            }
+            if let Some(cb) = field.as_combo_box_field() {
+                let mut opts = Vec::new();
+                let mut sel = 0usize;
+                for (oi, opt) in cb.options().iter().enumerate() {
+                    if opt.is_set() {
+                        sel = oi;
+                    }
+                    opts.push(opt.label().cloned().unwrap_or_default());
+                }
+                if !opts.is_empty() {
+                    return Some(FoundFormFieldInfo {
+                        annot_index: idx,
+                        kind: FormFieldKind::Choice,
+                        name: if raw_name.is_empty() { "Dropdown".to_string() } else { raw_name },
+                        value: opts.get(sel).cloned().unwrap_or_default(),
+                        bounds,
+                        options: opts,
+                        selected_option: sel,
+                    });
+                }
+            }
+            if let Some(lb) = field.as_list_box_field() {
+                let mut opts = Vec::new();
+                let mut sel = 0usize;
+                for (oi, opt) in lb.options().iter().enumerate() {
+                    if opt.is_set() {
+                        sel = oi;
+                    }
+                    opts.push(opt.label().cloned().unwrap_or_default());
+                }
+                if !opts.is_empty() {
+                    return Some(FoundFormFieldInfo {
+                        annot_index: idx,
+                        kind: FormFieldKind::Choice,
+                        name: if raw_name.is_empty() { "List Box".to_string() } else { raw_name },
+                        value: opts.get(sel).cloned().unwrap_or_default(),
+                        bounds,
+                        options: opts,
+                        selected_option: sel,
+                    });
+                }
             }
         }
         None
@@ -6301,6 +6367,317 @@ impl PdfEngine {
             .context("Form field is not a text input")?;
         tf.set_value(new_value)?;
         Ok(())
+    }
+
+    /// Updates the selected choice of a PDF ComboBox or ListBox widget via `lopdf` (`/V` and `/I`)
+    /// so the chosen value persists across all PDF viewers.
+    pub fn set_form_choice_option_bytes(
+        pdf_bytes: &[u8],
+        page_idx: u16,
+        annot_idx: usize,
+        option_label: &str,
+        option_idx: usize,
+    ) -> Result<Vec<u8>> {
+        use lopdf::{Object, StringFormat};
+
+        let mut ldoc = lopdf::Document::load_mem(pdf_bytes)
+            .context("Failed to parse PDF for choice field update")?;
+        let pages = ldoc.get_pages();
+        let page_id = *pages
+            .get(&((page_idx as u32) + 1))
+            .context("Page index out of bounds for choice field update")?;
+
+        let annot_id = {
+            let pdict = ldoc.get_object(page_id)?.as_dict()?;
+            let annots_obj = pdict.get(b"Annots")?;
+            let arr = match annots_obj {
+                Object::Array(a) => a,
+                Object::Reference(r) => ldoc.get_object(*r)?.as_array()?,
+                _ => anyhow::bail!("Page /Annots is not an array"),
+            };
+            arr.get(annot_idx)
+                .and_then(|o| o.as_reference().ok())
+                .context("Choice widget annotation reference not found")?
+        };
+
+        let parent_id = ldoc
+            .get_object(annot_id)
+            .ok()
+            .and_then(|o| o.as_dict().ok())
+            .and_then(|d| d.get(b"Parent").ok())
+            .and_then(|p| p.as_reference().ok());
+
+        for target_id in [Some(annot_id), parent_id].into_iter().flatten() {
+            if let Ok(Object::Dictionary(dict)) = ldoc.get_object_mut(target_id) {
+                dict.set(
+                    "V",
+                    Object::String(option_label.as_bytes().to_vec(), StringFormat::Literal),
+                );
+                dict.set("I", Object::Array(vec![Object::Integer(option_idx as i64)]));
+                dict.remove(b"AP");
+            }
+        }
+        // Ensure NeedAppearances is set so PDFium regenerates the visible dropdown text
+        let root_id = ldoc.trailer.get(b"Root").ok().and_then(|o| o.as_reference().ok());
+        if let Some(rid) = root_id {
+            let af_ref = ldoc
+                .get_object(rid)
+                .ok()
+                .and_then(|o| o.as_dict().ok())
+                .and_then(|d| d.get(b"AcroForm").ok())
+                .and_then(|a| a.as_reference().ok());
+            if let Some(af_id) = af_ref {
+                if let Ok(Object::Dictionary(af)) = ldoc.get_object_mut(af_id) {
+                    af.set("NeedAppearances", Object::Boolean(true));
+                }
+            } else if let Ok(Object::Dictionary(root)) = ldoc.get_object_mut(rid) {
+                if let Ok(Object::Dictionary(af)) = root.get_mut(b"AcroForm") {
+                    af.set("NeedAppearances", Object::Boolean(true));
+                }
+            }
+        }
+
+        let mut out = Vec::with_capacity(pdf_bytes.len() + 256);
+        ldoc.save_to(&mut out)?;
+        Ok(out)
+    }
+
+    /// Creates a new interactive AcroForm `/Widget` (Text Field or Checkbox) on `page_idx`
+    /// inside `pdf_bytes` and registers it in Catalog `/AcroForm /Fields`.
+    pub fn add_form_field_bytes(
+        pdf_bytes: &[u8],
+        page_idx: u16,
+        pdf_rect: (f32, f32, f32, f32),
+        kind: NewFormFieldKind,
+        field_name: &str,
+    ) -> Result<Vec<u8>> {
+        use lopdf::{Dictionary, Object, StringFormat};
+
+        let mut ldoc = lopdf::Document::load_mem(pdf_bytes)
+            .context("Failed to parse PDF for Form Builder")?;
+        let pages = ldoc.get_pages();
+        let page_id = *pages
+            .get(&((page_idx as u32) + 1))
+            .context("Page index out of bounds for Form Builder")?;
+
+        let (l, b, r, t) = pdf_rect;
+        let rect = vec![
+            Object::Real(l.min(r)),
+            Object::Real(b.min(t)),
+            Object::Real(l.max(r)),
+            Object::Real(b.max(t)),
+        ];
+        let clean_name = if field_name.trim().is_empty() {
+            format!("Field_{}", ldoc.objects.len() + 1)
+        } else {
+            field_name.trim().to_string()
+        };
+
+        let mut mk = Dictionary::new();
+        mk.set(
+            "BC",
+            Object::Array(vec![Object::Real(0.22), Object::Real(0.38), Object::Real(0.68)]),
+        );
+        mk.set(
+            "BG",
+            Object::Array(vec![Object::Real(0.96), Object::Real(0.98), Object::Real(1.0)]),
+        );
+
+        let mut widget = Dictionary::new();
+        widget.set("Type", Object::Name(b"Annot".to_vec()));
+        widget.set("Subtype", Object::Name(b"Widget".to_vec()));
+        widget.set("Rect", Object::Array(rect));
+        widget.set("P", Object::Reference(page_id));
+        widget.set("F", Object::Integer(4)); // PRINT
+        widget.set(
+            "T",
+            Object::String(clean_name.as_bytes().to_vec(), StringFormat::Literal),
+        );
+
+        match kind {
+            NewFormFieldKind::Text => {
+                widget.set("FT", Object::Name(b"Tx".to_vec()));
+                widget.set("V", Object::String(Vec::new(), StringFormat::Literal));
+                widget.set(
+                    "DA",
+                    Object::String(b"/Helv 11 Tf 0 g".to_vec(), StringFormat::Literal),
+                );
+                widget.set("MK", Object::Dictionary(mk));
+            }
+            NewFormFieldKind::Checkbox => {
+                mk.set("CA", Object::String(b"4".to_vec(), StringFormat::Literal));
+                widget.set("FT", Object::Name(b"Btn".to_vec()));
+                widget.set("V", Object::Name(b"Off".to_vec()));
+                widget.set("AS", Object::Name(b"Off".to_vec()));
+                widget.set("MK", Object::Dictionary(mk));
+            }
+        }
+
+        let widget_id = ldoc.add_object(Object::Dictionary(widget));
+
+        // 1. Add widget to page /Annots
+        let annots_ref = ldoc
+            .get_object(page_id)
+            .ok()
+            .and_then(|o| o.as_dict().ok())
+            .and_then(|d| d.get(b"Annots").ok())
+            .and_then(|a| a.as_reference().ok());
+        if let Some(arr_id) = annots_ref {
+            if let Ok(Object::Array(arr)) = ldoc.get_object_mut(arr_id) {
+                arr.push(Object::Reference(widget_id));
+            }
+        } else if let Ok(Object::Dictionary(pdict)) = ldoc.get_object_mut(page_id) {
+            if let Ok(Object::Array(arr)) = pdict.get_mut(b"Annots") {
+                arr.push(Object::Reference(widget_id));
+            } else {
+                pdict.set("Annots", Object::Array(vec![Object::Reference(widget_id)]));
+            }
+        }
+
+        // 2. Register in Catalog /AcroForm /Fields (creating /AcroForm + /Helv /DR if absent)
+        let root_id = ldoc
+            .trailer
+            .get(b"Root")
+            .ok()
+            .and_then(|o| o.as_reference().ok())
+            .context("PDF Catalog /Root not found")?;
+        let af_ref = ldoc
+            .get_object(root_id)
+            .ok()
+            .and_then(|o| o.as_dict().ok())
+            .and_then(|d| d.get(b"AcroForm").ok())
+            .and_then(|a| a.as_reference().ok());
+        let has_inline_af = ldoc
+            .get_object(root_id)
+            .ok()
+            .and_then(|o| o.as_dict().ok())
+            .and_then(|d| d.get(b"AcroForm").ok())
+            .is_some_and(|o| matches!(o, Object::Dictionary(_)));
+
+        if let Some(af_id) = af_ref {
+            if let Ok(Object::Dictionary(af)) = ldoc.get_object_mut(af_id) {
+                af.set("NeedAppearances", Object::Boolean(true));
+                if let Ok(Object::Array(fields)) = af.get_mut(b"Fields") {
+                    fields.push(Object::Reference(widget_id));
+                } else {
+                    af.set("Fields", Object::Array(vec![Object::Reference(widget_id)]));
+                }
+            }
+        } else if has_inline_af {
+            if let Ok(Object::Dictionary(root)) = ldoc.get_object_mut(root_id) {
+                if let Ok(Object::Dictionary(af)) = root.get_mut(b"AcroForm") {
+                    af.set("NeedAppearances", Object::Boolean(true));
+                    if let Ok(Object::Array(fields)) = af.get_mut(b"Fields") {
+                        fields.push(Object::Reference(widget_id));
+                    } else {
+                        af.set("Fields", Object::Array(vec![Object::Reference(widget_id)]));
+                    }
+                }
+            }
+        } else {
+            let mut helv = Dictionary::new();
+            helv.set("Type", Object::Name(b"Font".to_vec()));
+            helv.set("Subtype", Object::Name(b"Type1".to_vec()));
+            helv.set("BaseFont", Object::Name(b"Helvetica".to_vec()));
+            let helv_id = ldoc.add_object(Object::Dictionary(helv));
+
+            let mut font_dict = Dictionary::new();
+            font_dict.set("Helv", Object::Reference(helv_id));
+            let mut dr = Dictionary::new();
+            dr.set("Font", Object::Dictionary(font_dict));
+
+            let mut af = Dictionary::new();
+            af.set("Fields", Object::Array(vec![Object::Reference(widget_id)]));
+            af.set("NeedAppearances", Object::Boolean(true));
+            af.set("DR", Object::Dictionary(dr));
+            af.set(
+                "DA",
+                Object::String(b"/Helv 11 Tf 0 g".to_vec(), StringFormat::Literal),
+            );
+            let af_id = ldoc.add_object(Object::Dictionary(af));
+            if let Ok(Object::Dictionary(root)) = ldoc.get_object_mut(root_id) {
+                root.set("AcroForm", Object::Reference(af_id));
+            }
+        }
+
+        let mut out = Vec::with_capacity(pdf_bytes.len() + 1024);
+        ldoc.save_to(&mut out)?;
+        Ok(out)
+    }
+
+    /// Scans all pages in `doc` and returns a review list of every user annotation
+    /// (highlights, sticky notes, text boxes, ink strokes, shapes).
+    pub fn list_all_annotations(doc: &PdfDocument) -> Vec<DocumentAnnotationSummaryItem> {
+        let mut out = Vec::new();
+        for p_idx in 0..doc.pages().len() {
+            let Ok(page) = doc.pages().get(p_idx) else {
+                continue;
+            };
+            for annot in page.annotations().iter() {
+                if annot.is_hidden() {
+                    continue;
+                }
+                let atype = annot.annotation_type();
+                if matches!(atype, PdfPageAnnotationType::Link | PdfPageAnnotationType::Widget) {
+                    continue;
+                }
+                let label = match atype {
+                    PdfPageAnnotationType::Text => "Sticky Note",
+                    PdfPageAnnotationType::FreeText => "Text Box",
+                    PdfPageAnnotationType::Highlight => "Highlight",
+                    PdfPageAnnotationType::Underline => "Underline",
+                    PdfPageAnnotationType::Strikeout => "Strikethrough",
+                    PdfPageAnnotationType::Ink => "Ink Pen",
+                    PdfPageAnnotationType::Square => "Rectangle",
+                    PdfPageAnnotationType::Circle => "Circle",
+                    PdfPageAnnotationType::Stamp => match annot.creator().unwrap_or_default().as_str() {
+                        "MicroPDF:StickyNote" => "Sticky Note",
+                        "MicroPDF:FreeText" => "Text Box",
+                        "MicroPDF:Highlight" => "Highlight",
+                        "MicroPDF:Underline" => "Underline",
+                        "MicroPDF:Strikeout" => "Strikethrough",
+                        "MicroPDF:Ink" => "Ink Pen",
+                        "MicroPDF:Rect" => "Rectangle",
+                        "MicroPDF:Arrow" => "Arrow",
+                        "MicroPDF:Circle" => "Circle",
+                        "MicroPDF:Line" => "Line",
+                        _ => "Stamp",
+                    },
+                    _ => "Annotation",
+                };
+                out.push(DocumentAnnotationSummaryItem {
+                    page_idx: p_idx,
+                    label: label.to_string(),
+                    contents: annot.contents().unwrap_or_default().trim().to_string(),
+                });
+            }
+        }
+        out
+    }
+
+    /// Formats all annotations in `doc` into a clean, page-grouped Markdown review summary.
+    pub fn export_annotations_markdown(doc: &PdfDocument, doc_title: &str) -> String {
+        let items = Self::list_all_annotations(doc);
+        let mut md = format!("# Annotations Summary — {doc_title}\n\n");
+        if items.is_empty() {
+            md.push_str("_No annotations or comments found in this document._\n");
+            return md;
+        }
+        md.push_str(&format!("Total annotations: **{}**\n", items.len()));
+        let mut last_page: Option<u16> = None;
+        for item in &items {
+            if last_page != Some(item.page_idx) {
+                md.push_str(&format!("\n## Page {}\n\n", item.page_idx + 1));
+                last_page = Some(item.page_idx);
+            }
+            if item.contents.is_empty() {
+                md.push_str(&format!("- **{}**\n", item.label));
+            } else {
+                let single_line = item.contents.replace('\n', " ");
+                md.push_str(&format!("- **{}**: {}\n", item.label, single_line));
+            }
+        }
+        md
     }
 
     // =========================================================================
@@ -7377,6 +7754,69 @@ mod tests {
             "Expected Whiteout & Type Over text in reloaded PDF, got: {extracted:?}"
         );
     }
+
+    #[test]
+    fn test_milestone_d_form_builder_choice_and_annotations_summary() {
+        let Ok(engine) = PdfEngine::new() else {
+            return;
+        };
+        let Ok(pdfium) = engine.pdfium() else {
+            return;
+        };
+        let mut doc = pdfium.create_new_pdf().unwrap();
+        doc.pages_mut()
+            .create_page_at_end(PdfPagePaperSize::a4())
+            .unwrap();
+
+        // 1. Add a Sticky Note and a Circle annotation, then test list_all_annotations + Markdown summary
+        PdfEngine::add_sticky_note(&mut doc, 0, 100.0, 700.0, "Check clause 4.2", AnnotationColor::Yellow).unwrap();
+        PdfEngine::add_circle_shape(
+            &mut doc,
+            0,
+            PdfRect::new_from_values(600.0, 100.0, 660.0, 200.0),
+            AnnotationColor::Blue,
+            3.5,
+        )
+        .unwrap();
+        let summary_items = PdfEngine::list_all_annotations(&doc);
+        assert_eq!(summary_items.len(), 2);
+        let md = PdfEngine::export_annotations_markdown(&doc, "Contract.pdf");
+        assert!(md.contains("Check clause 4.2"));
+        assert!(md.contains("## Page 1"));
+        assert!(md.contains("Circle"));
+
+        // 2. Use Form Builder to add interactive Text Field + Checkbox
+        let raw = doc.save_to_bytes().unwrap();
+        let with_tf = PdfEngine::add_form_field_bytes(
+            &raw,
+            0,
+            (80.0, 500.0, 260.0, 526.0),
+            NewFormFieldKind::Text,
+            "FullName",
+        )
+        .unwrap();
+        let with_cb = PdfEngine::add_form_field_bytes(
+            &with_tf,
+            0,
+            (80.0, 460.0, 98.0, 478.0),
+            NewFormFieldKind::Checkbox,
+            "AgreeTerms",
+        )
+        .unwrap();
+
+        let reloaded = engine.load_pdf_from_bytes_safe(with_cb).unwrap();
+        let p0 = reloaded.pages().get(0).unwrap();
+        let found_tf = PdfEngine::find_form_field_at_point(&p0, 150.0, 512.0)
+            .expect("Form Builder Text field must be interactive in PDFium");
+        assert_eq!(found_tf.kind, FormFieldKind::Text);
+        assert_eq!(found_tf.name, "FullName");
+
+        let found_cb = PdfEngine::find_form_field_at_point(&p0, 89.0, 469.0)
+            .expect("Form Builder Checkbox must be interactive in PDFium");
+        assert_eq!(found_cb.kind, FormFieldKind::Checkbox);
+        assert_eq!(found_cb.name, "AgreeTerms");
+    }
 }
+
 
 
