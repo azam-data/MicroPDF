@@ -21,6 +21,7 @@ mod markdown_view;
 mod measure;
 mod menu;
 mod ocr_modal;
+mod object_editor;
 mod overlays;
 mod pointer_events;
 mod print_preview;
@@ -948,6 +949,7 @@ mod tests {
             skip_pages: 0,
             redacted: false,
             generation: 0,
+            obj_transform: None,
         });
         app.window_focused = true;
         app.poll_auto_reload_if_due();

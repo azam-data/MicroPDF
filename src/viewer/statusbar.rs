@@ -81,6 +81,11 @@ impl<'a> PdfViewerApp<'a> {
                 label.to_ascii_uppercase(),
                 text_input
             )),
+            InputMode::EditPageObjectText { page_idx, text_input, .. } => Some(format!(
+                "REPLACE TEXT OBJECT (Page {}): {}_  (Enter apply with full font, Esc cancel)",
+                page_idx + 1,
+                text_input
+            )),
             InputMode::EditFormField {
                 field_name,
                 value_input,

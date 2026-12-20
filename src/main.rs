@@ -20,6 +20,7 @@ mod optimize;
 mod optimize_ccitt;
 mod optimize_fonts;
 mod optimize_mrc;
+mod page_edit;
 mod prayer_times;
 mod print;
 mod quran_data;

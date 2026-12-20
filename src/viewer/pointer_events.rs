@@ -1236,6 +1236,13 @@ impl<'a> PdfViewerApp<'a> {
             return;
         }
 
+        if self.mouse_mode == MouseMode::EditObject && self.view.view_mode.is_page_view() {
+            if self.handle_object_editor_move(position.x, position.y) {
+                self.request_redraw();
+            }
+            return;
+        }
+
         if self.drag_start.is_some() || self.grid.drag_page.is_some() {
             if let Some((sx1, sy1)) = self.drag_start {
                 if self.is_distinct_epub_mode() {
@@ -3382,6 +3389,17 @@ impl<'a> PdfViewerApp<'a> {
                         }
                         return;
                     }
+                    if self.mouse_mode == MouseMode::EditObject {
+                        if self.handle_object_editor_mouse_down(
+                            self.cursor_pos.0,
+                            self.cursor_pos.1,
+                            scale_factor,
+                        ) {
+                            self.update_title_bar();
+                            self.request_redraw();
+                        }
+                        return;
+                    }
                     // Check if grabbing an existing Sticky Note or Text Box to drag-reposition it
                     if matches!(
                         self.mouse_mode,
@@ -3426,6 +3444,13 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
                 ElementState::Released => {
+                    if self.mouse_mode == MouseMode::EditObject {
+                        if self.handle_object_editor_mouse_up() {
+                            self.update_title_bar();
+                            self.request_redraw();
+                        }
+                        return;
+                    }
                     if let Some(drag) = self.dragging_annotation.take() {
                         let (sx2, sy2) = self.cursor_pos;
                         let moved = (sx2 - drag.start_screen_x).abs() >= 5.0
@@ -3573,6 +3598,14 @@ impl<'a> PdfViewerApp<'a> {
                                 };
                                 self.status_notice = None;
                             }
+                            self.update_title_bar();
+                            self.request_redraw();
+                            return;
+                        }
+
+                        // Tier 2 Insert Image onto Page commit
+                        if self.mouse_mode == MouseMode::InsertImage {
+                            self.commit_insert_image((sx1, sy1), (sx2, sy2));
                             self.update_title_bar();
                             self.request_redraw();
                             return;
@@ -3963,7 +3996,9 @@ impl<'a> PdfViewerApp<'a> {
                                 | MouseMode::InkPen
                                 | MouseMode::FreeText
                                 | MouseMode::ArrowShape
-                                | MouseMode::Measure => {}
+                                | MouseMode::Measure
+                                | MouseMode::EditObject
+                                | MouseMode::InsertImage => {}
                                 MouseMode::Redact => {
                                     self.push_undo_snapshot();
                                     if let Some(doc) = self.doc.as_mut() {

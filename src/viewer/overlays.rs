@@ -839,6 +839,13 @@ impl<'a> PdfViewerApp<'a> {
                 "Update",
                 false,
             ),
+            InputMode::EditPageObjectText { text_input, .. } => (
+                "Edit Text Object",
+                "Type replacement text (uses a full embedded font to avoid missing glyphs)",
+                text_input.clone(),
+                "Replace",
+                false,
+            ),
             InputMode::EditFormField { field_name, value_input, .. } => {
                 return self.draw_prompt_card_inner(
                     buffer, buf_w, buf_h, cx, cy, cw, ch, &hits, sf,
@@ -1044,6 +1051,7 @@ impl<'a> PdfViewerApp<'a> {
             ("F11 / F5", "Fullscreen / Presentation Mode"),
             ("V / Aa", "Eye-Care Modes (V); Aa: Word/EPUB Margins, Spacing & Fonts"),
             ("Ctrl+F", "Persistent Find Bar across PDF/Word/EPUB/MD/LaTeX"),
+            ("Edit Objects", "Drag/Handles/Rotate, Arrows (+Shift), Del, Dbl-Click/E Text"),
             ("R/D/F/W/U", "Comic (.cbz): RTL (R), 2-Pg (D), Fit (F/W), Smart Upscale (U)"),
         ];
         let right_items: &[(&str, &str)] = &[
