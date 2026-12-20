@@ -180,6 +180,9 @@ impl MenuCategory {
                 "Annotate: Straight Line",
                 "Whiteout & Type Over (Visual Cover-Up)",
                 "Add Link (URL or Page Jump)...",
+                "Cycle Stroke Width (1 / 2 / 3.5 / 5 pt)",
+                "Form Builder: Add Text Field",
+                "Form Builder: Add Checkbox",
             ],
             MenuCategory::Page => &[
                 "Jump to Page... (G)",
@@ -205,6 +208,7 @@ impl MenuCategory {
                 "Batch Optimize Folder...",
                 "OCR — Recognize Text...",
                 "Snip & OCR Region...",
+                "Export Annotations Summary (.md)...",
             ],
             MenuCategory::Export => &[
                 "Export as Word (.docx)...",
@@ -256,6 +260,8 @@ pub enum MouseMode {
     EditObject,
     InsertImage,
     AddLink,
+    AddFormText,
+    AddFormCheckbox,
 }
 
 impl MouseMode {
@@ -282,6 +288,8 @@ impl MouseMode {
             MouseMode::EditObject => "EDIT OBJ",
             MouseMode::InsertImage => "ADD IMG",
             MouseMode::AddLink => "ADD LINK",
+            MouseMode::AddFormText => "FORM TXT",
+            MouseMode::AddFormCheckbox => "FORM CHK",
         }
     }
 
@@ -1759,6 +1767,19 @@ pub(super) enum InputMode {
         field_name: String,
         value_input: String,
     },
+    SelectFormChoice {
+        page_idx: u16,
+        annot_idx: usize,
+        field_name: String,
+        options: Vec<String>,
+        selected_idx: usize,
+    },
+    AddFormFieldPrompt {
+        page_idx: u16,
+        pdf_rect: (f32, f32, f32, f32),
+        kind: crate::engine::NewFormFieldKind,
+        name_input: String,
+    },
     /// Pragmatic "Whiteout + Type Over" prompt (visual cover-up, NOT cryptographic redaction).
     WhiteoutTypeOver {
         page_idx: u16,
@@ -2539,6 +2560,7 @@ pub struct PdfViewerApp<'a> {
     pub(super) last_hf_profile: HeaderFooterProfile,
     /// Active annotation color swatch (Highlight, Underline, Strikethrough, Note, Pen, TextBox, Shapes).
     pub(super) annotation_color: AnnotationColor,
+    pub(super) annotation_stroke_width: f32,
     /// Live freehand pen stroke points in window physical pixels while dragging `MouseMode::InkPen`.
     pub(super) ink_stroke_screen_pts: Vec<(f32, f32)>,
     /// Floating multi-line sticky-note reader popover with Edit & Delete controls.
@@ -2996,6 +3018,7 @@ impl<'a> PdfViewerApp<'a> {
             hf_profiles: Vec::new(),
             last_hf_profile: HeaderFooterProfile::default(),
             annotation_color: AnnotationColor::Yellow,
+            annotation_stroke_width: 2.0,
             ink_stroke_screen_pts: Vec::new(),
             active_note_popover: None,
             annot_context_menu: None,

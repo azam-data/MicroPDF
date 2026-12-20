@@ -2379,6 +2379,7 @@ impl<'a> PdfViewerApp<'a> {
                                     MouseMode::StampImage => ((124, 58, 237, 85), 0x007C3AED),
                                     MouseMode::InsertImage => ((14, 165, 233, 72), 0x000EA5E9),
                                     MouseMode::AddLink => ((79, 70, 229, 64), 0x004F46E5),
+                                    MouseMode::AddFormText | MouseMode::AddFormCheckbox => ((37, 99, 235, 58), 0x002563EB),
                                     MouseMode::OcrSnip => ((14, 165, 233, 64), 0x000EA5E9),
                                     _ => ((ar as u32, ag as u32, ab as u32, 40), ann_col),
                                 };

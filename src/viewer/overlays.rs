@@ -886,6 +886,40 @@ impl<'a> PdfViewerApp<'a> {
                     false,
                 );
             }
+            InputMode::SelectFormChoice {
+                field_name,
+                options,
+                selected_idx,
+                ..
+            } => {
+                let cur = options.get(*selected_idx).map(String::as_str).unwrap_or("");
+                let sub = format!(
+                    "Option {} of {}  •  Use ↑/↓ or Tab to switch, Enter to apply",
+                    selected_idx + 1,
+                    options.len().max(1)
+                );
+                return self.draw_prompt_card_inner(
+                    buffer, buf_w, buf_h, cx, cy, cw, ch, &hits, sf,
+                    &format!("Select Dropdown: {field_name}"),
+                    &sub,
+                    cur,
+                    "Select",
+                    true,
+                );
+            }
+            InputMode::AddFormFieldPrompt { kind, name_input, .. } => {
+                let title = match kind {
+                    crate::engine::NewFormFieldKind::Text => "Create Fillable Text Field",
+                    crate::engine::NewFormFieldKind::Checkbox => "Create Fillable Checkbox",
+                };
+                (
+                    title,
+                    "Enter field name (or leave blank to auto-name) and press Enter",
+                    name_input.clone(),
+                    "Create",
+                    false,
+                )
+            }
             InputMode::WhiteoutTypeOver { text_input, .. } => (
                 "Whiteout & Type Over (Visual Cover-Up)",
                 "Type replacement text (or leave blank for plain whiteout). Not cryptographic redaction.",

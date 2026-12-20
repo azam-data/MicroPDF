@@ -276,18 +276,18 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
                 number: 3,
                 text: "You can also drag Sticky Notes and Text Boxes in Select mode to reposition them neatly.",
             },
-            GuideBlock::Heading("Filling Interactive PDF Forms (Text, Checkboxes, Radio Buttons)"),
+            GuideBlock::Heading("Filling & Building Interactive PDF Forms (Text, Checkboxes, Radio Buttons, Dropdowns)"),
             GuideBlock::Step {
                 number: 1,
                 text: "Stay in Select mode (default). Move your mouse over a fillable form box — a soft blue frame appears to show it is interactive.",
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Click any Checkbox to check/uncheck it immediately. Click any Radio Button to select that option.",
+                text: "Click any Checkbox to check/uncheck it, click any Radio Button to select it, click any Dropdown / List Box to pick an option with ↑/↓ or Tab + Enter, or click any Text Field to type your answer and press Enter.",
             },
             GuideBlock::Step {
                 number: 3,
-                text: "Click any Text Field to open a clean editor box, type your answer, and press Enter (or click Apply). Press S to save your filled form!",
+                text: "Want to add new fillable fields to a plain PDF? Click Edit -> Form Builder: Add Text Field or Edit -> Form Builder: Add Checkbox, drag where the box should go, give it a name, and press Enter. Use Edit -> Cycle Stroke Width (1 / 2 / 3.5 / 5 pt) to adjust pen/shape thickness, or Tools -> Export Annotations Summary (.md)... to export all highlights and notes as a Markdown review report.",
             },
             GuideBlock::Heading("Moving, Resizing, Rotating & Editing Page Objects"),
             GuideBlock::Step {

@@ -113,6 +113,31 @@ impl<'a> PdfViewerApp<'a> {
                 "FILL FORM FIELD '{}': {}_  (Enter to save, Esc to cancel)",
                 field_name, value_input
             )),
+            InputMode::SelectFormChoice {
+                field_name,
+                options,
+                selected_idx,
+                ..
+            } => {
+                let cur = options.get(*selected_idx).map(String::as_str).unwrap_or("");
+                Some(format!(
+                    "SELECT '{}': [{}] ({}/{})  (↑/↓ or Tab cycle, Enter apply, Esc cancel)",
+                    field_name,
+                    cur,
+                    selected_idx + 1,
+                    options.len().max(1)
+                ))
+            }
+            InputMode::AddFormFieldPrompt { kind, name_input, .. } => {
+                let lbl = match kind {
+                    crate::engine::NewFormFieldKind::Text => "TEXT FIELD",
+                    crate::engine::NewFormFieldKind::Checkbox => "CHECKBOX",
+                };
+                Some(format!(
+                    "NEW FORM {lbl} NAME (blank = auto): {}_  (Enter create, Esc cancel)",
+                    name_input
+                ))
+            }
             InputMode::WhiteoutTypeOver { text_input, .. } => Some(format!(
                 "WHITEOUT & TYPE OVER (Visual cover-up — not Redaction): {}_  (Enter apply, blank for plain whiteout, Esc cancel)",
                 text_input

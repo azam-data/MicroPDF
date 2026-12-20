@@ -495,6 +495,8 @@ impl<'a> PdfViewerApp<'a> {
             (MenuCategory::Edit, 20) => self.mouse_mode == MouseMode::LineShape,
             (MenuCategory::Edit, 21) => self.mouse_mode == MouseMode::Whiteout,
             (MenuCategory::Edit, 22) => self.mouse_mode == MouseMode::AddLink,
+            (MenuCategory::Edit, 24) => self.mouse_mode == MouseMode::AddFormText,
+            (MenuCategory::Edit, 25) => self.mouse_mode == MouseMode::AddFormCheckbox,
             (MenuCategory::Help, 3) => self.ui_skin == super::theme::UiSkin::Distinct,
             (MenuCategory::Help, 4) => self.should_show_quran_landing(),
             (MenuCategory::Help, 6) => self.show_bottom_bar_in_home_and_quran,
@@ -1100,6 +1102,34 @@ impl<'a> PdfViewerApp<'a> {
                         .to_string(),
                 );
             }
+            (MenuCategory::Edit, 23) => {
+                let next = if self.annotation_stroke_width < 1.5 {
+                    2.0
+                } else if self.annotation_stroke_width < 2.8 {
+                    3.5
+                } else if self.annotation_stroke_width < 4.2 {
+                    5.0
+                } else {
+                    1.0
+                };
+                self.annotation_stroke_width = next;
+                self.status_notice = Some(format!(
+                    "Annotation stroke width: {:.1} pt (applies to Pen, Rectangle, Circle, Arrow, Line)",
+                    next
+                ));
+            }
+            (MenuCategory::Edit, 24) => {
+                self.mouse_mode = MouseMode::AddFormText;
+                self.status_notice = Some(
+                    "Form Builder: Drag a box to place a fillable Text Field (Esc exits)".to_string(),
+                );
+            }
+            (MenuCategory::Edit, 25) => {
+                self.mouse_mode = MouseMode::AddFormCheckbox;
+                self.status_notice = Some(
+                    "Form Builder: Drag a box to place a fillable Checkbox (Esc exits)".to_string(),
+                );
+            }
 
             // Page menu
             (MenuCategory::Page, 0) => {
@@ -1187,6 +1217,40 @@ impl<'a> PdfViewerApp<'a> {
             (MenuCategory::Tools, 11) => {
                 self.start_ocr_snip_mode();
                 return;
+            }
+            (MenuCategory::Tools, 12) => {
+                if let Some(doc) = self.doc.as_ref() {
+                    let title = self
+                        .file_path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Document.pdf");
+                    let md = crate::engine::PdfEngine::export_annotations_markdown(doc, title);
+                    let default_name = format!(
+                        "{}_annotations.md",
+                        self.file_path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("document")
+                    );
+                    if let Some(out_path) = rfd::FileDialog::new()
+                        .set_file_name(&default_name)
+                        .add_filter("Markdown", &["md"])
+                        .save_file()
+                    {
+                        match crate::engine::PdfEngine::write_atomic(&out_path, md.as_bytes()) {
+                            Ok(()) => {
+                                self.status_notice = Some(format!(
+                                    "Exported Annotations Summary to '{}'",
+                                    out_path.display()
+                                ));
+                            }
+                            Err(e) => {
+                                self.status_notice = Some(format!("Export summary error: {e}"));
+                            }
+                        }
+                    }
+                }
             }
 
             // Export menu
