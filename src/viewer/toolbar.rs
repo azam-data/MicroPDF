@@ -939,6 +939,9 @@ impl<'a> PdfViewerApp<'a> {
         match action {
             ToolbarAction::ToggleSidebar => {
                 self.show_bookmarks = !self.show_bookmarks;
+                if !self.show_bookmarks {
+                    self.release_left_sidebar_panel_caches();
+                }
                 self.invalidate_page_caches();
             }
             ToolbarAction::ToggleGrid => {
@@ -1058,12 +1061,8 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             ToolbarAction::FindText => {
-                if self.doc.is_some() || self.is_markdown_tab() {
-                    self.input_mode = InputMode::SearchText {
-                        query_input: self.search.query.clone(),
-                    };
-                    self.search.bar_focused = true;
-                }
+                self.open_find_ui();
+                return;
             }
             ToolbarAction::MdModePreview => {
                 self.md_editor_mode = super::text_editor::MdEditorMode::Preview;

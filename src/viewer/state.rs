@@ -58,6 +58,8 @@ pub(super) const DOCUBENCH_ROW1_HEIGHT_LOGICAL: u32 = 30;
 pub(super) const DOCUBENCH_ROW2_HEIGHT_LOGICAL: u32 = 32;
 pub(super) const DOCUBENCH_HUB_STATUS_HEIGHT_LOGICAL: u32 = 22;
 pub(super) const DOCUBENCH_DOC_STATUS_HEIGHT_LOGICAL: u32 = 28;
+pub(super) const DOCUBENCH_LEFT_RAIL_WIDTH_LOGICAL: u32 = 34;
+pub(super) const DOCUBENCH_LEFT_SIDEBAR_WIDTH_LOGICAL: u32 = 248;
 pub(super) const PAGE_MARGIN_PX: u32 = 24;
 pub(super) const SPREAD_GAP_PX: u32 = 12;
 pub(super) const THUMB_W: u32 = 140;
@@ -1218,6 +1220,8 @@ pub(super) enum UiHit {
     PreferencesModal(super::docubench_chrome::PreferencesHit),
     Row2(super::docubench_row2::Row2Action),
     Row2PopoverItem(super::docubench_row2::Row2PopoverItem),
+    LeftRail(super::left_rail::LeftSidebarPanel),
+    LeftSidebar(super::left_rail::LeftSidebarHit),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
@@ -2767,6 +2771,11 @@ pub struct PdfViewerApp<'a> {
     pub(super) prefs_startup_dropdown_open: bool,
     pub(super) pdf_mode: PdfWorkspaceMode,
     pub(super) active_row2_popover: Option<super::docubench_row2::Row2Popover>,
+    pub(super) left_sidebar_panel: super::left_rail::LeftSidebarPanel,
+    pub(super) left_thumbs_scroll: f32,
+    pub(super) left_layers_cache: Option<super::left_rail::LeftLayersPanelState>,
+    pub(super) left_annots_cache: Option<super::left_rail::LeftAnnotsPanelState>,
+    pub(super) left_search_scroll: usize,
     pub(super) vault: VaultState,
     pub(super) today: TodayScreenState,
     pub(super) quran: QuranScreenState,
@@ -3219,6 +3228,11 @@ impl<'a> PdfViewerApp<'a> {
             prefs_startup_dropdown_open: false,
             pdf_mode: PdfWorkspaceMode::Read,
             active_row2_popover: None,
+            left_sidebar_panel: super::left_rail::LeftSidebarPanel::Thumbnails,
+            left_thumbs_scroll: 0.0,
+            left_layers_cache: None,
+            left_annots_cache: None,
+            left_search_scroll: 0,
             vault: VaultState::default(),
             today: TodayScreenState::default(),
             quran: QuranScreenState::default(),
@@ -3239,6 +3253,7 @@ impl<'a> PdfViewerApp<'a> {
             window: None,
         };
         app.record_status_notice_if_new();
+        #[cfg(not(test))]
         app.load_session_from_ini(initial_path.is_none());
         app.init_vault_on_startup(initial_path.is_none());
         if let Some(path) = initial_path {
@@ -3795,6 +3810,9 @@ impl<'a> PdfViewerApp<'a> {
     /// IMPORTANT: Never calls `sync_active_tab_to_slot()` (which moves `self.doc` out into the slot),
     /// so saving preferences mid-session (e.g. toggling theme or UI scale) leaves the active PDF intact!
     pub(super) fn save_session_to_ini(&mut self) {
+        if cfg!(test) && self.custom_session_ini_path.is_none() {
+            return;
+        }
         // Record active and inactive tab reading positions into the 50-entry LRU table
         let encode_pos = |p: &std::path::Path, pg: u16, sy: f32| -> u16 {
             if DocKind::from_path(p).is_reflowable() {
@@ -5066,9 +5084,35 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    pub(super) fn docubench_nav_rail_width_px(&self, scale_factor: f64) -> u32 {
+        if !self.ui_skin.is_docubench()
+            || self.is_fullscreen
+            || self.is_presentation
+            || self.active_screen() != super::screen::ActiveScreen::Document
+        {
+            return 0;
+        }
+        ((DOCUBENCH_LEFT_RAIL_WIDTH_LOGICAL as f64) * scale_factor).round() as u32
+    }
+
+    pub(super) fn left_rail_width_px(&self, scale_factor: f64) -> u32 {
+        if self.ui_skin.is_docubench() {
+            self.docubench_nav_rail_width_px(scale_factor)
+        } else {
+            self.format_rail_width_px(scale_factor)
+        }
+    }
+
     pub(super) fn sidebar_panel_width_px(&self, scale_factor: f64) -> u32 {
         if self.is_fullscreen || self.is_presentation || !self.show_bookmarks {
             return 0;
+        }
+        if self.ui_skin.is_docubench() {
+            return if self.active_screen() == super::screen::ActiveScreen::Document {
+                ((DOCUBENCH_LEFT_SIDEBAR_WIDTH_LOGICAL as f64) * scale_factor).round() as u32
+            } else {
+                0
+            };
         }
         let base_w = if self.is_distinct_epub_mode() {
             320.0
@@ -5084,7 +5128,32 @@ impl<'a> PdfViewerApp<'a> {
         if self.is_fullscreen || self.is_presentation {
             return 0;
         }
-        self.format_rail_width_px(scale_factor) + self.sidebar_panel_width_px(scale_factor)
+        self.left_rail_width_px(scale_factor) + self.sidebar_panel_width_px(scale_factor)
+    }
+
+    pub(super) fn uses_docubench_search_sidebar(&self) -> bool {
+        self.ui_skin.is_docubench()
+            && self.active_screen() == super::screen::ActiveScreen::Document
+            && !self.is_comic_tab()
+    }
+
+    pub(super) fn open_find_ui(&mut self) {
+        if self.doc.is_none() && !self.is_markdown_tab() {
+            return;
+        }
+        self.input_mode = InputMode::SearchText {
+            query_input: self.search.query.clone(),
+        };
+        self.search.bar_focused = true;
+        self.status_notice = None;
+        if self.uses_docubench_search_sidebar() {
+            self.left_sidebar_panel = super::left_rail::LeftSidebarPanel::Search;
+            self.show_bookmarks = true;
+            self.left_search_scroll = 0;
+            self.invalidate_page_caches();
+        }
+        self.update_title_bar();
+        self.request_redraw();
     }
 
     pub(super) fn menu_bar_height_px(&self, scale_factor: f64) -> u32 {

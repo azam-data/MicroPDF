@@ -21,7 +21,7 @@ impl<'a> PdfViewerApp<'a> {
         top_bars_h: u32,
         scale_factor: f64,
     ) {
-        let rail_w = self.format_rail_width_px(scale_factor);
+        let rail_w = self.left_rail_width_px(scale_factor);
         let panel_x = rail_w as i32;
         let panel_w = sidebar_w.saturating_sub(rail_w);
         if panel_w < 48 {
@@ -232,7 +232,7 @@ impl<'a> PdfViewerApp<'a> {
         top_bars_h: u32,
         scale_factor: f64,
     ) -> Option<SidebarHit> {
-        let rail_w = self.format_rail_width_px(scale_factor);
+        let rail_w = self.left_rail_width_px(scale_factor);
         let panel_w = sidebar_w.saturating_sub(rail_w);
         let ix = (mx - rail_w as f64).round() as i32;
         let iy = my.round() as i32;

@@ -1441,6 +1441,8 @@ pub enum UiIcon {
     Export,
     Layers,
     Trash,
+    Bookmark,
+    Annotation,
 }
 
 const STAR_ICON_PTS: [(f32, f32); 10] = [
@@ -2026,6 +2028,26 @@ pub fn draw_icon(
             line(buffer, 0.70, 0.84, 0.74, 0.28);
             line(buffer, 0.43, 0.42, 0.43, 0.72);
             line(buffer, 0.57, 0.42, 0.57, 0.72);
+        }
+        UiIcon::Bookmark => {
+            // Classic ribbon bookmark outline
+            line(buffer, 0.24, 0.14, 0.76, 0.14);
+            line(buffer, 0.76, 0.14, 0.76, 0.86);
+            line(buffer, 0.76, 0.86, 0.50, 0.68);
+            line(buffer, 0.50, 0.68, 0.24, 0.86);
+            line(buffer, 0.24, 0.86, 0.24, 0.14);
+        }
+        UiIcon::Annotation => {
+            // Speech-bubble / comment box outline with two subtle inner text lines
+            line(buffer, 0.14, 0.18, 0.86, 0.18);
+            line(buffer, 0.86, 0.18, 0.86, 0.66);
+            line(buffer, 0.86, 0.66, 0.44, 0.66);
+            line(buffer, 0.44, 0.66, 0.24, 0.84);
+            line(buffer, 0.24, 0.84, 0.24, 0.66);
+            line(buffer, 0.24, 0.66, 0.14, 0.66);
+            line(buffer, 0.14, 0.66, 0.14, 0.18);
+            line(buffer, 0.30, 0.35, 0.70, 0.35);
+            line(buffer, 0.30, 0.50, 0.58, 0.50);
         }
     }
 }

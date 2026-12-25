@@ -1071,10 +1071,8 @@ impl<'a> PdfViewerApp<'a> {
             (MenuCategory::Edit, 1) => self.perform_redo(),
             (MenuCategory::Edit, 2) => self.copy_selected_text_to_clipboard(),
             (MenuCategory::Edit, 3) => {
-                self.input_mode = InputMode::SearchText {
-                    query_input: self.search.query.clone(),
-                };
-                self.search.bar_focused = true;
+                self.open_find_ui();
+                return;
             }
             (MenuCategory::Edit, 4) => {
                 self.mouse_mode = MouseMode::Select;
@@ -1318,38 +1316,7 @@ impl<'a> PdfViewerApp<'a> {
                 return;
             }
             (MenuCategory::Tools, 12) => {
-                if let Some(doc) = self.doc.as_ref() {
-                    let title = self
-                        .file_path
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("Document.pdf");
-                    let md = crate::engine::PdfEngine::export_annotations_markdown(doc, title);
-                    let default_name = format!(
-                        "{}_annotations.md",
-                        self.file_path
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("document")
-                    );
-                    if let Some(out_path) = rfd::FileDialog::new()
-                        .set_file_name(&default_name)
-                        .add_filter("Markdown", &["md"])
-                        .save_file()
-                    {
-                        match crate::engine::PdfEngine::write_atomic(&out_path, md.as_bytes()) {
-                            Ok(()) => {
-                                self.status_notice = Some(format!(
-                                    "Exported Annotations Summary to '{}'",
-                                    out_path.display()
-                                ));
-                            }
-                            Err(e) => {
-                                self.status_notice = Some(format!("Export summary error: {e}"));
-                            }
-                        }
-                    }
-                }
+                self.export_annotations_summary_dialog();
             }
 
             // Export menu

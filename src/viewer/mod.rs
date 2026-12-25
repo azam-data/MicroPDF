@@ -18,6 +18,7 @@ mod grid;
 mod home_page;
 mod image_tools_modal;
 mod input;
+mod left_rail;
 mod markdown_export_modal;
 mod markdown_view;
 mod measure;
@@ -5482,6 +5483,165 @@ By probing image headers during layout and decoding visible figures into a bound
         let tex_lay = app.compute_docubench_row2_layout(w, 30, 32, 1.0);
         assert_no_overlap(&tex_lay.buttons, "LaTeX");
         assert!(tex_lay.buttons.iter().any(|b| b.action == Row2Action::DocExportPrint));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn test_docubench_phase3_left_rail_and_five_panels() -> Result<()> {
+        use super::left_rail::{AnnotFilterChip, LeftSidebarHit, LeftSidebarPanel};
+        use super::screen::ActiveScreen;
+        use super::state::InputMode;
+        use super::theme::{DocKind, UiSkin, UiThemeMode};
+        use crate::engine::{AnnotationColor, PdfEngine};
+
+        let engine = PdfEngine::new()?;
+        let mut app = PdfViewerApp::new(&engine, None)?;
+        let tmp_dir = std::env::temp_dir().join(format!("micropdf_phase3_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir)?;
+        app.custom_session_ini_path = Some(tmp_dir.join("micropdf.ini"));
+
+        let (w, h) = (1366u32, 768u32);
+        let mut fb = vec![0u32; (w * h) as usize];
+        app.ui_skin = UiSkin::Docubench;
+
+        // 1. Rail is 0px on Start Hub, Today, and Quran
+        assert_eq!(app.active_screen(), ActiveScreen::ClassicLanding);
+        assert_eq!(app.docubench_nav_rail_width_px(1.0), 0);
+        assert_eq!(app.sidebar_width_px(1.0), 0);
+        app.vault.unlocked = true;
+        app.showing_today_tab = true;
+        assert_eq!(app.docubench_nav_rail_width_px(1.0), 0);
+        app.showing_today_tab = false;
+        app.showing_quran_tab = true;
+        assert_eq!(app.docubench_nav_rail_width_px(1.0), 0);
+        app.showing_quran_tab = false;
+
+        // 2. Per-format rail panel counts
+        assert_eq!(LeftSidebarPanel::rail_panels_for_doc_kind(DocKind::Pdf).len(), 5);
+        assert_eq!(LeftSidebarPanel::rail_panels_for_doc_kind(DocKind::Epub).len(), 3);
+        assert_eq!(LeftSidebarPanel::rail_panels_for_doc_kind(DocKind::Markdown).len(), 1);
+        assert_eq!(LeftSidebarPanel::rail_panels_for_doc_kind(DocKind::LaTeX).len(), 1);
+        assert_eq!(LeftSidebarPanel::rail_panels_for_doc_kind(DocKind::Word).len(), 1);
+        assert_eq!(LeftSidebarPanel::rail_panels_for_doc_kind(DocKind::Comic).len(), 1);
+
+        // 3. Open 3-page PDF, add a sticky note on page 1 (0-based 0)
+        let pdf_path = tmp_dir.join("phase3.pdf");
+        engine.create_sample_pdf(&pdf_path, 3)?;
+        app.open_document_in_new_tab(pdf_path)?;
+        assert_eq!(app.active_screen(), ActiveScreen::Document);
+        assert_eq!(app.format_rail_width_px(1.0), 0);
+        assert_eq!(app.docubench_nav_rail_width_px(1.0), 34);
+        app.show_bookmarks = false;
+        assert_eq!(app.sidebar_width_px(1.0), 34);
+
+        app.ui_skin = UiSkin::Distinct;
+        assert_eq!(app.format_rail_width_px(1.0), 38);
+        app.ui_skin = UiSkin::Docubench;
+
+        if let Some(ref mut doc) = app.doc {
+            let _ = PdfEngine::add_sticky_note(doc, 0, 100.0, 600.0, "Phase 3 note", AnnotationColor::Yellow);
+        }
+
+        // 4. Thumbnails toggle opens (282px), renders lazily, jumps page, and clears cache on collapse
+        app.toggle_or_switch_left_rail_panel(LeftSidebarPanel::Thumbnails);
+        assert!(app.show_bookmarks);
+        assert_eq!(app.sidebar_width_px(1.0), 282);
+        app.update_left_sidebar_thumbnails(h, 62, 28, 1.0);
+        assert!(!app.grid.thumbnail_cache.is_empty());
+        app.execute_left_sidebar_hit(LeftSidebarHit::ThumbPage(2));
+        assert_eq!(app.view.current_page_index, 2);
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        app.toggle_or_switch_left_rail_panel(LeftSidebarPanel::Thumbnails);
+        assert!(!app.show_bookmarks);
+        assert_eq!(app.sidebar_width_px(1.0), 34);
+        assert!(app.grid.thumbnail_cache.is_empty(), "Collapsing Thumbnails must clear thumbnail_cache");
+
+        // 5. Bookmarks panel renders cleanly
+        app.toggle_or_switch_left_rail_panel(LeftSidebarPanel::Bookmarks);
+        assert!(app.show_bookmarks);
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        // 6. Layers panel opens via open_pdf_layers_modal in Docubench (vs legacy modal in Classic)
+        app.open_pdf_layers_modal();
+        assert_eq!(app.effective_left_panel(), LeftSidebarPanel::Layers);
+        assert!(app.left_layers_cache.is_some());
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        // 7. Annotations panel loads annotations, filters, jumps, and drops cache on collapse
+        app.toggle_or_switch_left_rail_panel(LeftSidebarPanel::Annotations);
+        assert!(app.left_layers_cache.is_none());
+        assert!(app.left_annots_cache.is_some());
+        app.execute_left_sidebar_hit(LeftSidebarHit::AnnotFilter(AnnotFilterChip::Notes));
+        assert_eq!(app.left_annots_cache.as_ref().unwrap().filter, AnnotFilterChip::Notes);
+        app.execute_left_sidebar_hit(LeftSidebarHit::AnnotJump(0));
+        assert_eq!(app.view.current_page_index, 0);
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.toggle_or_switch_left_rail_panel(LeftSidebarPanel::Annotations);
+        assert!(app.left_annots_cache.is_none());
+
+        // 8. Ctrl+F opens Left Search Sidebar, suppresses floating overlay, extracts non-empty snippet
+        app.open_find_ui();
+        assert!(app.show_bookmarks);
+        assert_eq!(app.effective_left_panel(), LeftSidebarPanel::Search);
+        assert!(matches!(app.input_mode, InputMode::SearchText { .. }));
+        assert!(app.search.bar_focused);
+        assert!(app.hit_test_active_input_overlay(600.0, 90.0, w, 62, 1.0).is_none());
+
+        app.execute_text_search("Sample");
+        while app.search.incremental.is_some() {
+            app.step_incremental_search(std::time::Duration::from_millis(50));
+        }
+        assert!(!app.search.matches.is_empty(), "Sample PDF should match 'Sample'");
+        assert!(
+            !app.search.matches[0].snippet.is_empty(),
+            "SearchMatch.snippet must be populated"
+        );
+        app.execute_left_sidebar_hit(LeftSidebarHit::SearchCaseToggle);
+        assert!(app.search.case_sensitive);
+        app.execute_left_sidebar_hit(LeftSidebarHit::SearchWholeWordToggle);
+        assert!(app.search.whole_word);
+        if app.search.matches.len() > 1 {
+            app.execute_left_sidebar_hit(LeftSidebarHit::SearchMatchRow(1));
+            assert_eq!(app.search.current_match, 1);
+        }
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        // Classic still keeps PdfLayersModal behavior (not redirecting to Left Rail)
+        app.ui_skin = UiSkin::Classic;
+        app.input_mode = InputMode::Normal;
+        app.open_pdf_layers_modal();
+        assert!(app.left_layers_cache.is_none());
+        assert_eq!(app.left_sidebar_panel, LeftSidebarPanel::Search);
+        app.ui_skin = UiSkin::Docubench;
+
+        // 9. Markdown Outline renders cleanly
+        let md_path = tmp_dir.join("outline.md");
+        std::fs::write(&md_path, "# One\n\nText\n\n## Two\n\nMore")?;
+        app.open_document_in_new_tab(md_path)?;
+        app.open_left_sidebar_panel(LeftSidebarPanel::Outline);
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
         Ok(())

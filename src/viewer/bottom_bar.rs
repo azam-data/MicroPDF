@@ -759,6 +759,9 @@ impl<'a> PdfViewerApp<'a> {
         match action {
             BottomBarAction::ToggleSidebar => {
                 self.show_bookmarks = !self.show_bookmarks;
+                if !self.show_bookmarks {
+                    self.release_left_sidebar_panel_caches();
+                }
                 self.invalidate_page_caches();
             }
             BottomBarAction::ToggleGrid => {

@@ -974,7 +974,7 @@ impl<'a> PdfViewerApp<'a> {
         scale_factor: f64,
     ) {
         self.ensure_epub_cover_thumb();
-        let rail_w = self.format_rail_width_px(scale_factor);
+        let rail_w = self.left_rail_width_px(scale_factor);
         let panel_x = rail_w as i32;
         let panel_w = sidebar_w.saturating_sub(rail_w);
         if panel_w < 48 {
@@ -1402,7 +1402,7 @@ impl<'a> PdfViewerApp<'a> {
         top_bars_h: u32,
         scale_factor: f64,
     ) -> Option<BookSidebarHit> {
-        let rail_w = self.format_rail_width_px(scale_factor);
+        let rail_w = self.left_rail_width_px(scale_factor);
         let panel_w = sidebar_w.saturating_sub(rail_w);
         let ix = (mx - rail_w as f64).round() as i32;
         let iy = my.round() as i32;
@@ -3019,11 +3019,7 @@ impl<'a> PdfViewerApp<'a> {
             }
             EpubBottomHit::FindInDoc => {
                 self.show_aa_popover = false;
-                self.input_mode = InputMode::SearchText {
-                    query_input: self.search.query.clone(),
-                };
-                self.search.bar_focused = true;
-                self.status_notice = None;
+                self.open_find_ui();
             }
             EpubBottomHit::ToggleAa => {
                 self.show_aa_popover = !self.show_aa_popover;
@@ -3069,7 +3065,7 @@ impl<'a> PdfViewerApp<'a> {
         top_bars_h: u32,
         scale_factor: f64,
     ) {
-        let rail_w = self.format_rail_width_px(scale_factor);
+        let rail_w = self.left_rail_width_px(scale_factor);
         let panel_x = rail_w as i32;
         let panel_w = sidebar_w.saturating_sub(rail_w);
         let theme = self.ui_theme();
@@ -3247,7 +3243,7 @@ impl<'a> PdfViewerApp<'a> {
         top_bars_h: u32,
         scale_factor: f64,
     ) -> Option<SidebarHit> {
-        let rail_w = self.format_rail_width_px(scale_factor);
+        let rail_w = self.left_rail_width_px(scale_factor);
         let ix = mx.round() as i32;
         let iy = my.round() as i32;
         if ix < rail_w as i32 || ix >= sidebar_w as i32 {
@@ -3297,7 +3293,7 @@ impl<'a> PdfViewerApp<'a> {
         top_bars_h: u32,
         scale_factor: f64,
     ) {
-        let rail_w = self.format_rail_width_px(scale_factor);
+        let rail_w = self.left_rail_width_px(scale_factor);
         let panel_x = rail_w as i32;
         let panel_w = sidebar_w.saturating_sub(rail_w);
         let theme = self.ui_theme();
@@ -3545,7 +3541,7 @@ impl<'a> PdfViewerApp<'a> {
         top_bars_h: u32,
         scale_factor: f64,
     ) -> Option<SidebarHit> {
-        let rail_w = self.format_rail_width_px(scale_factor);
+        let rail_w = self.left_rail_width_px(scale_factor);
         let ix = mx.round() as i32;
         let iy = my.round() as i32;
         if ix < rail_w as i32 || ix >= sidebar_w as i32 {

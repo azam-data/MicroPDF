@@ -1484,6 +1484,9 @@ impl<'a> PdfViewerApp<'a> {
         self.show_reading_mode_popover = false;
         self.show_scroll_mode_popover = false;
         self.active_row2_popover = None;
+        self.release_left_sidebar_panel_caches();
+        self.left_thumbs_scroll = 0.0;
+        self.left_search_scroll = 0;
         self.show_notifications = false;
         self.show_tab_list_popover = false;
         self.tab_context_menu = None;

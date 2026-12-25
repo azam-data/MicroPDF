@@ -347,6 +347,7 @@ pub struct Bookmark {
 pub struct SearchMatch {
     pub page_index: u16,
     pub rects: Vec<PdfRect>,
+    pub snippet: String,
 }
 
 /// Decoded RGBA image buffer for stamping signatures or images onto a PDF page (`P` key).
@@ -4795,6 +4796,7 @@ impl PdfEngine {
         }
 
         let mut page_chars: Vec<(char, Option<PdfRect>)> = Vec::new();
+        let mut orig_chars: Vec<char> = Vec::new();
         for ch in text_page.chars().iter() {
             let Some(uc) = ch.unicode_char() else {
                 continue;
@@ -4803,6 +4805,7 @@ impl PdfEngine {
                 // Collapse `\r\n` and consecutive line breaks into a single space
                 if page_chars.last().map(|(c, _)| *c) != Some(' ') {
                     page_chars.push((' ', None));
+                    orig_chars.push(' ');
                 }
                 continue;
             }
@@ -4826,9 +4829,11 @@ impl PdfEngine {
                 });
             if case_sensitive {
                 page_chars.push((uc, rect_opt));
+                orig_chars.push(uc);
             } else {
                 for lc in uc.to_lowercase() {
                     page_chars.push((lc, rect_opt));
+                    orig_chars.push(uc);
                 }
             }
         }
@@ -4865,9 +4870,32 @@ impl PdfEngine {
             }
 
             if !line_rects.is_empty() {
+                let snip_start = start.saturating_sub(22);
+                let snip_end = (end + 32).min(orig_chars.len());
+                let raw_snip: String = orig_chars[snip_start..snip_end].iter().collect();
+                let mut collapsed = String::with_capacity(raw_snip.len() + 2);
+                if snip_start > 0 {
+                    collapsed.push('…');
+                }
+                let mut prev_ws = false;
+                for c in raw_snip.trim().chars() {
+                    if c.is_whitespace() {
+                        if !prev_ws {
+                            collapsed.push(' ');
+                            prev_ws = true;
+                        }
+                    } else {
+                        collapsed.push(c);
+                        prev_ws = false;
+                    }
+                }
+                if snip_end < orig_chars.len() {
+                    collapsed.push('…');
+                }
                 matches.push(SearchMatch {
                     page_index: page_idx,
                     rects: line_rects,
+                    snippet: collapsed,
                 });
             }
         }
