@@ -1911,7 +1911,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn md_studio_bar_height_px(&self, sf: f64) -> u32 {
-        if self.ui_skin.uses_distinct_style()
+        if self.ui_skin == super::theme::UiSkin::Distinct
             && self.is_markdown_tab()
             && !Self::is_epub_path(&self.file_path)
             && !Self::is_word_path(&self.file_path)

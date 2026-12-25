@@ -270,6 +270,7 @@ impl<'a> PdfViewerApp<'a> {
         }
         if false
             || self.open_menu.is_some()
+            || self.active_row2_popover.is_some()
             || self.tab_context_menu.is_some()
             || self.grid.context_menu.is_some()
             || self.show_reading_mode_popover
@@ -902,6 +903,18 @@ impl<'a> PdfViewerApp<'a> {
                     new_hover = Some(UiHit::UiScalePopover(h));
                 }
             }
+        } else if self.active_row2_popover.is_some() {
+            if let Some(Some(item)) = self.hit_test_docubench_row2_popover(
+                position.x,
+                position.y,
+                win_w,
+                win_h,
+                menu_bar_h,
+                tab_bar_h,
+                sf,
+            ) {
+                new_hover = Some(UiHit::Row2PopoverItem(item));
+            }
         } else if self.open_menu.is_some() {
             if let Some(hovered_cat) = self.hit_test_menu_bar_header(position.x, position.y, menu_bar_h, sf) {
                 if self.open_menu != Some(hovered_cat) {
@@ -962,7 +975,7 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             if new_hover.is_none() && self.show_scroll_mode_popover {
-                if let Some(Some(mode)) = self.hit_test_scroll_mode_popover(
+                if let Some(Some(choice)) = self.hit_test_scroll_mode_popover(
                     position.x,
                     position.y,
                     win_w,
@@ -970,7 +983,10 @@ impl<'a> PdfViewerApp<'a> {
                     status_bar_h,
                     sf,
                 ) {
-                    new_hover = Some(UiHit::ScrollModeOption(mode));
+                    new_hover = Some(match choice {
+                        super::bottom_bar::PageFlowChoice::Scroll(mode) => UiHit::ScrollModeOption(mode),
+                        super::bottom_bar::PageFlowChoice::TwoPageSpread => UiHit::ScrollModeSpreadOption,
+                    });
                 }
             }
             if new_hover.is_none() && self.show_notifications {
@@ -1061,9 +1077,8 @@ impl<'a> PdfViewerApp<'a> {
                 }
             } else if new_hover.is_none() && (position.y as i32) < top_bars_h as i32 {
                 if self.ui_skin.is_docubench() {
-                    let start_x = (6.0 * sf as f32).round() as i32;
-                    if let Some(act) = self.hit_test_inline_toolbar_at(position.x, position.y, start_x, menu_bar_h as i32, win_w, tab_bar_h, false, false, sf) {
-                        new_hover = Some(UiHit::Toolbar(act));
+                    if let Some(act) = self.hit_test_docubench_row2(position.x, position.y, win_w, menu_bar_h, tab_bar_h, sf) {
+                        new_hover = Some(UiHit::Row2(act));
                     }
                 } else if let Some(th) = self.hit_test_tab_bar(position.x, position.y, win_w, menu_bar_h, tab_bar_h, sf) {
                     new_hover = Some(match th {
@@ -1991,6 +2006,48 @@ impl<'a> PdfViewerApp<'a> {
             }
             return true;
         }
+        // 0a-row2pop. Docubench Row 2 anchored popover menus
+        if self.active_row2_popover.is_some() {
+            if state == ElementState::Pressed && button == MouseButton::Left {
+                if let Some(opt_item) = self.hit_test_docubench_row2_popover(
+                    self.cursor_pos.0,
+                    self.cursor_pos.1,
+                    win_w,
+                    win_h,
+                    menu_bar_h,
+                    tab_bar_h,
+                    scale_factor,
+                ) {
+                    if let Some(item) = opt_item {
+                        self.execute_row2_popover_item(item, scale_factor);
+                    }
+                    return true;
+                }
+                let prev_pop = self.active_row2_popover;
+                self.active_row2_popover = None;
+                self.request_redraw();
+                // Allow clicking directly on a Row 2 button to toggle/switch popovers cleanly
+                if (self.cursor_pos.1 as i32) >= menu_bar_h as i32
+                    && (self.cursor_pos.1 as i32) < top_bars_h as i32
+                    && self.ui_skin.is_docubench()
+                {
+                    if let Some(act) = self.hit_test_docubench_row2(
+                        self.cursor_pos.0,
+                        self.cursor_pos.1,
+                        win_w,
+                        menu_bar_h,
+                        tab_bar_h,
+                        scale_factor,
+                    ) {
+                        if prev_pop.map(super::docubench_row2::popover_trigger_action) != Some(act) {
+                            self.execute_docubench_row2_action(act, scale_factor);
+                        }
+                    }
+                }
+                return true;
+            }
+            return true;
+        }
         // 0a. If a Top Menu dropdown is open, check if the user clicked an item or header
         if self.open_menu.is_some() {
             if state == ElementState::Pressed && button == MouseButton::Left {
@@ -2215,9 +2272,8 @@ impl<'a> PdfViewerApp<'a> {
                 status_bar_h,
                 scale_factor,
             ) {
-                if let Some(mode) = opt_mode {
-                    self.show_scroll_mode_popover = false;
-                    self.set_scroll_mode(mode);
+                if let Some(choice) = opt_mode {
+                    self.apply_page_flow_choice(choice);
                 }
                 return true;
             }
@@ -2558,23 +2614,19 @@ impl<'a> PdfViewerApp<'a> {
             return true;
         }
 
-        // 0c. Multi-Tab Bar (Classic/Distinct) or Transitional Row 2 (Docubench) (`menu_bar_h .. top_bars_h`)
+        // 0c. Multi-Tab Bar (Classic/Distinct) or Contextual Row 2 (Docubench) (`menu_bar_h .. top_bars_h`)
         if (self.cursor_pos.1 as i32) < top_bars_h as i32 {
             if self.ui_skin.is_docubench() {
                 if state == ElementState::Pressed && button == MouseButton::Left {
-                    let start_x = (6.0 * scale_factor as f32).round() as i32;
-                    if let Some(action) = self.hit_test_inline_toolbar_at(
+                    if let Some(action) = self.hit_test_docubench_row2(
                         self.cursor_pos.0,
                         self.cursor_pos.1,
-                        start_x,
-                        menu_bar_h as i32,
                         win_w,
+                        menu_bar_h,
                         tab_bar_h,
-                        false,
-                        false,
                         scale_factor,
                     ) {
-                        self.execute_toolbar_action(action);
+                        self.execute_docubench_row2_action(action, scale_factor);
                     }
                 }
                 return true;

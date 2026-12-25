@@ -10,6 +10,7 @@ mod deskew;
 mod doc_props_modal;
 mod doc_tools_modal;
 mod docubench_chrome;
+mod docubench_row2;
 mod excel_export_modal;
 mod favorites_modal;
 mod font_dropdown;
@@ -5308,6 +5309,179 @@ By probing image headers during layout and decoding visible figures into a bound
         app.execute_menu_item(super::state::MenuCategory::View, 19);
         assert!(app.show_preferences_modal);
         assert!(!app.show_customize_toolbar);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn test_docubench_phase2_row2_modes_and_bottom_bar() -> Result<()> {
+        use super::bottom_bar::{BottomBarAction, PageFlowChoice};
+        use super::docubench_row2::{popover_trigger_action, Row2Action, Row2Popover, Row2PopoverItem};
+        use super::state::{PdfWorkspaceMode, ScrollMode, ViewMode};
+        use super::text_editor::MdEditorMode;
+        use super::theme::{UiSkin, UiThemeMode};
+        use crate::engine::{AnnotationColor, PdfEngine};
+
+        let engine = PdfEngine::new()?;
+        let mut app = PdfViewerApp::new(&engine, None)?;
+        let tmp_dir = std::env::temp_dir().join(format!("micropdf_phase2_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir)?;
+        app.custom_session_ini_path = Some(tmp_dir.join("micropdf.ini"));
+
+        let (w, h) = (1366u32, 768u32);
+        let mut fb = vec![0u32; (w * h) as usize];
+        app.ui_skin = UiSkin::Docubench;
+
+        // 1. Open 2-page PDF
+        let pdf_path = tmp_dir.join("phase2.pdf");
+        engine.create_sample_pdf(&pdf_path, 2)?;
+        app.open_document_in_new_tab(pdf_path)?;
+        assert_eq!(app.active_screen(), super::screen::ActiveScreen::Document);
+
+        let assert_no_overlap = |btns: &[super::docubench_row2::Row2Btn], label: &str| {
+            let mut sorted: Vec<_> = btns.iter().collect();
+            sorted.sort_by_key(|b| b.x);
+            for b in &sorted {
+                assert!(b.x >= 0 && b.x + b.w as i32 <= w as i32, "{label}: button out of bounds: x={} w={}", b.x, b.w);
+            }
+            for pair in sorted.windows(2) {
+                assert!(
+                    pair[0].x + pair[0].w as i32 <= pair[1].x,
+                    "{label}: buttons overlap: ({}+{}) > {}",
+                    pair[0].x,
+                    pair[0].w,
+                    pair[1].x
+                );
+            }
+        };
+
+        // 2. All 5 PDF modes keep Save, Undo, Redo, Print, Export pinned with zero overlap
+        for mode in PdfWorkspaceMode::ALL {
+            app.pdf_mode = mode;
+            let lay = app.compute_docubench_row2_layout(w, 30, 32, 1.0);
+            assert_no_overlap(&lay.buttons, mode.label());
+            for req in [
+                Row2Action::PdfSave,
+                Row2Action::PdfUndo,
+                Row2Action::PdfRedo,
+                Row2Action::PdfPrint,
+                Row2Action::PdfExportMenu,
+            ] {
+                assert!(
+                    lay.buttons.iter().any(|b| b.action == req),
+                    "PDF mode {} missing right utility {:?}",
+                    mode.label(),
+                    req
+                );
+            }
+        }
+
+        // 3. Popovers: Color, StrokeWidth(2) -> 3.5pt, Shape, HeaderFooterModal, trigger mapping
+        app.pdf_mode = PdfWorkspaceMode::Annotate;
+        app.execute_docubench_row2_action(Row2Action::ColorMenu, 1.0);
+        assert_eq!(app.active_row2_popover, Some(Row2Popover::Color));
+        app.execute_row2_popover_item(Row2PopoverItem::Color(AnnotationColor::Red), 1.0);
+        assert_eq!(app.annotation_color, AnnotationColor::Red);
+        assert!(app.active_row2_popover.is_none());
+
+        app.execute_row2_popover_item(Row2PopoverItem::StrokeWidth(2), 1.0);
+        assert!((app.annotation_stroke_width - 3.5).abs() < 0.01);
+
+        app.execute_row2_popover_item(Row2PopoverItem::Shape(MouseMode::CircleShape), 1.0);
+        assert_eq!(app.mouse_mode, MouseMode::CircleShape);
+
+        app.execute_row2_popover_item(Row2PopoverItem::HeaderFooterModal, 1.0);
+        assert!(app.header_footer_modal.is_some());
+        app.header_footer_modal = None;
+
+        assert_eq!(popover_trigger_action(Row2Popover::Shapes), Row2Action::ShapesMenu);
+
+        // 4. Bottom Bar overhaul: no standalone TwoPage, TextView kept, fit_group_box, 5-mode Page Flow
+        let bot = app.compute_bottom_bar_layout(w, h, 28, 1.0);
+        assert!(!bot.widgets.iter().any(|bw| bw.action == BottomBarAction::TwoPage));
+        assert!(bot.widgets.iter().any(|bw| bw.action == BottomBarAction::TextView));
+        assert!(bot.fit_group_box.is_some());
+        assert_eq!(app.page_flow_choices().len(), 5);
+
+        app.ui_skin = UiSkin::Classic;
+        assert_eq!(app.page_flow_choices().len(), 4);
+        app.ui_skin = UiSkin::Distinct;
+        assert_eq!(app.page_flow_choices().len(), 4);
+        app.ui_skin = UiSkin::Docubench;
+
+        app.apply_page_flow_choice(PageFlowChoice::TwoPageSpread);
+        assert_eq!(app.effective_layout_mode(), ViewMode::TwoPageSpread);
+        let bot_sp = app.compute_bottom_bar_layout(w, h, 28, 1.0);
+        let flow_lbl = bot_sp
+            .widgets
+            .iter()
+            .find(|bw| bw.action == BottomBarAction::Continuous)
+            .and_then(|bw| bw.label.as_deref());
+        assert_eq!(flow_lbl, Some("Spread"));
+
+        app.apply_page_flow_choice(PageFlowChoice::Scroll(ScrollMode::SinglePage));
+        assert_eq!(app.effective_layout_mode(), ViewMode::FitPage);
+
+        // Offscreen render PDF Annotate + Color popover & 5-mode Page Flow popover in Light/Dark
+        app.pdf_mode = PdfWorkspaceMode::Annotate;
+        app.active_row2_popover = Some(Row2Popover::Color);
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.active_row2_popover = None;
+
+        app.show_scroll_mode_popover = true;
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.show_scroll_mode_popover = false;
+
+        // Start Hub slim 22px bottom bar
+        app.showing_landing_tab = true;
+        assert_eq!(app.status_bar_height_px(1.0), 22);
+        assert_eq!(
+            app.hit_test_bottom_bar(40.0, 760.0, w, h, 22, 1.0),
+            Some(BottomBarAction::NotificationBoard)
+        );
+        assert_eq!(app.hit_test_bottom_bar(683.0, 760.0, w, h, 22, 1.0), None);
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.showing_landing_tab = false;
+
+        // 5. Markdown & LaTeX Row 2 + duplicate studio bar removal + Preview -> Split auto-switch
+        let md_path = tmp_dir.join("note.md");
+        std::fs::write(&md_path, "# Title\n\nBody")?;
+        app.open_document_in_new_tab(md_path)?;
+        let md_lay = app.compute_docubench_row2_layout(w, 30, 32, 1.0);
+        assert_no_overlap(&md_lay.buttons, "Markdown");
+        assert!(md_lay.buttons.iter().any(|b| b.action == Row2Action::DocExportPrint));
+
+        app.md_editor_mode = MdEditorMode::Preview;
+        app.md_editor = None;
+        app.execute_docubench_row2_action(Row2Action::MdBold, 1.0);
+        assert_eq!(app.md_editor_mode, MdEditorMode::Split);
+        assert!(app.md_editor.is_some());
+        assert_eq!(app.md_studio_bar_height_px(1.0), 0);
+        app.ui_skin = UiSkin::Distinct;
+        assert!(app.md_studio_bar_height_px(1.0) > 0);
+        app.ui_skin = UiSkin::Docubench;
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        let tex_path = tmp_dir.join("paper.tex");
+        std::fs::write(&tex_path, "\\section{Intro}\n$x^2$")?;
+        app.open_document_in_new_tab(tex_path)?;
+        let tex_lay = app.compute_docubench_row2_layout(w, 30, 32, 1.0);
+        assert_no_overlap(&tex_lay.buttons, "LaTeX");
+        assert!(tex_lay.buttons.iter().any(|b| b.action == Row2Action::DocExportPrint));
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
         Ok(())
