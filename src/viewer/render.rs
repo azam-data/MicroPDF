@@ -2055,11 +2055,13 @@ impl<'a> PdfViewerApp<'a> {
             self.ensure_watermark_preview_rendered(width, height, scale_factor);
         }
 
-        if self.is_showing_landing_page() && self.should_show_quran_landing() {
+        if self.active_screen() == super::screen::ActiveScreen::QuranLanding {
             self.ensure_quran_loaded();
             self.sync_quran_scroll_to_selected(width, height, top_bars_h, status_bar_h, scale_factor);
         }
-        if !self.showing_today_tab && !self.showing_landing_tab && self.active_doc_kind() == super::theme::DocKind::Epub {
+        if self.active_screen() == super::screen::ActiveScreen::Document
+            && self.active_doc_kind() == super::theme::DocKind::Epub
+        {
             self.record_epub_page_visit();
         }
 
@@ -2548,11 +2550,16 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
 
-        // Multi-Document Tab Bar
-        self.draw_tab_bar(buffer, width, height, menu_bar_h, tab_bar_h, scale_factor);
+        if self.ui_skin.is_docubench() {
+            self.draw_docubench_row2_transitional(buffer, width, height, menu_bar_h, tab_bar_h, scale_factor);
+            self.draw_docubench_row1(buffer, width, height, menu_bar_h, scale_factor);
+        } else {
+            // Multi-Document Tab Bar
+            self.draw_tab_bar(buffer, width, height, menu_bar_h, tab_bar_h, scale_factor);
 
-        // Unified Top Menu + Inline Customizable Toolbar Bar
-        self.draw_menu_bar(buffer, width, height, menu_bar_h, scale_factor);
+            // Unified Top Menu + Inline Customizable Toolbar Bar
+            self.draw_menu_bar(buffer, width, height, menu_bar_h, scale_factor);
+        }
 
         // Centered Bottom Page View & Status Bar
         self.draw_status_bar(buffer, width, height, status_bar_h, scale_factor);
@@ -2626,16 +2633,25 @@ impl<'a> PdfViewerApp<'a> {
             self.draw_active_input_overlay(buffer, width, height, top_bars_h, scale_factor);
         }
 
-        // Open Menu Dropdown
+        // Open Menu Dropdown / Docubench App Menu / UI Scale Popover
         if chrome_visible {
             if let Some(cat) = self.open_menu {
                 self.draw_open_menu_dropdown(buffer, width, height, menu_bar_h, cat, scale_factor);
             }
+            if self.app_menu_open {
+                self.draw_docubench_app_menu(buffer, width, height, menu_bar_h, scale_factor);
+            }
+            if self.show_ui_scale_popover {
+                self.draw_ui_scale_popover(buffer, width, height, menu_bar_h, scale_factor);
+            }
         }
 
-        // Customize Toolbar Modal
+        // Customize Toolbar Modal / Preferences Modal
         if self.show_customize_toolbar {
             self.draw_customize_toolbar_modal(buffer, width, height, scale_factor);
+        }
+        if self.show_preferences_modal {
+            self.draw_preferences_modal(buffer, width, height, scale_factor);
         }
 
         // Built-in Step-by-Step User Guide Modal (`Help -> User Guide (How to Use)`)

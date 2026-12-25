@@ -21,8 +21,10 @@ impl<'a> PdfViewerApp<'a> {
     pub(super) fn active_screen(&self) -> ActiveScreen {
         if self.showing_today_tab && self.vault.unlocked {
             ActiveScreen::Today
+        } else if self.showing_quran_tab && (!self.ui_skin.is_docubench() || self.vault.unlocked) {
+            ActiveScreen::QuranLanding
         } else if self.is_showing_landing_page() {
-            if self.should_show_quran_landing() {
+            if !self.ui_skin.is_docubench() && self.should_show_quran_landing() {
                 ActiveScreen::QuranLanding
             } else {
                 ActiveScreen::ClassicLanding
@@ -331,14 +333,16 @@ impl<'a> PdfViewerApp<'a> {
         if self.handle_command_palette_key(event) {
             return true;
         }
-        // Global `Ctrl/Cmd+Shift+P` opens Command Palette from any screen when no modal blocks it
+        // Global `Ctrl/Cmd+Shift+P` or `Ctrl/Cmd+K` opens Command Palette from any screen when no modal blocks it
         if event.state == ElementState::Pressed
             && !self.has_blocking_modal()
             && (self.cmd_or_ctrl_pressed || self.ctrl_pressed)
+            && !self.alt_pressed
             && matches!(
                 &event.logical_key,
                 winit::keyboard::Key::Character(s)
-                    if s.eq_ignore_ascii_case("p") && (self.shift_pressed || s.as_str() == "P")
+                    if (s.eq_ignore_ascii_case("p") && (self.shift_pressed || s.as_str() == "P"))
+                        || (s.eq_ignore_ascii_case("k") && !self.shift_pressed && s.as_str() != "K")
             )
         {
             self.open_command_palette();

@@ -17,7 +17,7 @@ use crate::markdown::TocEntry;
 
 use super::render::fill_rect_clipped;
 use super::state::*;
-use super::theme::{DocKind, UiSkin, UiThemeMode};
+use super::theme::{DocKind, UiThemeMode};
 use super::ui_draw::*;
 
 pub(super) const EPUB_HIGHLIGHT_COLORS: [(u32, &str); 4] = [
@@ -705,7 +705,7 @@ fn advance_toc_ids(entries: &[TocEntry], next_id: &mut usize) {
 
 impl<'a> PdfViewerApp<'a> {
     pub(super) fn is_distinct_epub_mode(&self) -> bool {
-        self.ui_skin == UiSkin::Distinct && self.active_doc_kind() == DocKind::Epub
+        self.ui_skin.uses_distinct_style() && self.active_doc_kind() == DocKind::Epub
     }
 
     pub(super) fn portable_books_ini_path(&self) -> PathBuf {
@@ -3049,7 +3049,7 @@ impl<'a> PdfViewerApp<'a> {
     // -----------------------------------------------------------------------
 
     pub(super) fn is_distinct_outline_mode(&self) -> bool {
-        self.ui_skin == UiSkin::Distinct
+        self.ui_skin.uses_distinct_style()
             && matches!(self.active_doc_kind(), DocKind::Markdown | DocKind::LaTeX)
     }
 
@@ -3276,7 +3276,7 @@ impl<'a> PdfViewerApp<'a> {
     // -----------------------------------------------------------------------
 
     pub(super) fn is_distinct_word_mode(&self) -> bool {
-        self.ui_skin == UiSkin::Distinct && self.active_doc_kind() == DocKind::Word
+        self.ui_skin.uses_distinct_style() && self.active_doc_kind() == DocKind::Word
     }
 
     fn distinct_word_metrics(s: f32) -> (u32, u32, u32, u32, i32) {

@@ -9,6 +9,7 @@ mod compare_mode;
 mod deskew;
 mod doc_props_modal;
 mod doc_tools_modal;
+mod docubench_chrome;
 mod excel_export_modal;
 mod favorites_modal;
 mod font_dropdown;
@@ -1005,6 +1006,7 @@ mod tests {
         engine.create_sample_pdf(&tmp, 5)?;
 
         let mut app = PdfViewerApp::new(&engine, Some(tmp.clone()))?;
+        app.ui_skin = super::theme::UiSkin::Distinct;
         app.show_bookmarks = true;
         app.set_view_mode(ViewMode::ContinuousScroll);
         app.view.zoom_level = 1.75;
@@ -2633,28 +2635,38 @@ mod tests {
         use super::theme::{DocKind, UiSkin};
         use std::path::Path;
 
-        // UiSkin defaults, toggle, labels, and INI round-trip
-        assert_eq!(UiSkin::default(), UiSkin::Distinct);
+        // UiSkin defaults, 3-way toggle, labels, and INI round-trip
+        assert_eq!(UiSkin::default(), UiSkin::Docubench);
         assert_eq!(UiSkin::Classic.label(), "Classic");
         assert_eq!(UiSkin::Distinct.label(), "Distinct");
-        assert_eq!(UiSkin::Classic.toggle(), UiSkin::Distinct);
+        assert_eq!(UiSkin::Docubench.label(), "Docubench");
+        assert_eq!(UiSkin::Docubench.toggle(), UiSkin::Distinct);
         assert_eq!(UiSkin::Distinct.toggle(), UiSkin::Classic);
+        assert_eq!(UiSkin::Classic.toggle(), UiSkin::Docubench);
+        assert_eq!(UiSkin::from_ini_str("docubench"), UiSkin::Docubench);
+        assert_eq!(UiSkin::from_ini_str("DOCUBENCH"), UiSkin::Docubench);
         assert_eq!(UiSkin::from_ini_str("distinct"), UiSkin::Distinct);
         assert_eq!(UiSkin::from_ini_str("DISTINCT"), UiSkin::Distinct);
         assert_eq!(UiSkin::from_ini_str("classic"), UiSkin::Classic);
         assert_eq!(UiSkin::from_ini_str("CLASSIC"), UiSkin::Classic);
-        assert_eq!(UiSkin::from_ini_str("unknown"), UiSkin::Distinct);
+        assert_eq!(UiSkin::from_ini_str("unknown"), UiSkin::Docubench);
+        assert!(UiSkin::Docubench.is_docubench());
+        assert!(UiSkin::Docubench.uses_distinct_style());
+        assert!(UiSkin::Distinct.uses_distinct_style());
+        assert!(!UiSkin::Classic.uses_distinct_style());
 
         let legacy_ini = "ui_theme=dark\nactive_tab=0\n";
         let parsed_legacy = PdfViewerApp::parse_session_ini(legacy_ini);
-        assert_eq!(parsed_legacy.ui_skin, UiSkin::Distinct);
+        assert_eq!(parsed_legacy.ui_skin, UiSkin::Docubench);
 
-        let mut cfg = SessionConfig::default();
-        cfg.ui_skin = UiSkin::Classic;
-        let ini = PdfViewerApp::serialize_session_ini(&cfg);
-        assert!(ini.contains("ui_skin=classic"));
-        let roundtripped = PdfViewerApp::parse_session_ini(&ini);
-        assert_eq!(roundtripped.ui_skin, UiSkin::Classic);
+        for skin in UiSkin::ALL {
+            let mut cfg = SessionConfig::default();
+            cfg.ui_skin = skin;
+            let ini = PdfViewerApp::serialize_session_ini(&cfg);
+            assert!(ini.contains(&format!("ui_skin={}", skin.to_ini_str())));
+            let roundtripped = PdfViewerApp::parse_session_ini(&ini);
+            assert_eq!(roundtripped.ui_skin, skin);
+        }
 
         // DocKind detection
         assert_eq!(DocKind::from_path(Path::new("report.pdf")), DocKind::Pdf);
@@ -4253,8 +4265,9 @@ By probing image headers during layout and decoding visible figures into a bound
         let _ = ComicArchive::open(&cbz_path).expect("valid cbz");
 
         let mut app = PdfViewerApp::new(&engine, None).expect("init empty app");
-        assert_eq!(app.ui_skin, UiSkin::Distinct, "Distinct skin must be the app default");
+        assert_eq!(app.ui_skin, UiSkin::Docubench, "Docubench skin must be the app default");
         assert_eq!(app.format_rail_width_px(1.0), 0, "Rail hidden when no tabs are open");
+        app.ui_skin = UiSkin::Distinct;
 
         app.open_document_in_new_tab(pdf_path).expect("open pdf");
         app.open_document_in_new_tab(md_path).expect("open md");
@@ -5063,6 +5076,7 @@ By probing image headers during layout and decoding visible figures into a bound
     fn test_unified_title_menu_toolbar_bar() -> Result<()> {
         let engine = PdfEngine::new_without_pdfium("test");
         let mut app = PdfViewerApp::new(&engine, None)?;
+        app.ui_skin = super::theme::UiSkin::Distinct;
         let (w, h) = (1280u32, 800u32);
         let mb_h = app.menu_bar_height_px(1.0);
         assert_eq!(mb_h, super::state::MENU_BAR_HEIGHT_LOGICAL);
@@ -5125,6 +5139,177 @@ By probing image headers during layout and decoding visible figures into a bound
         app.is_fullscreen = true;
         assert!(!app.uses_custom_titlebar_controls());
         assert_eq!(app.window_controls_width_px(1.0), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn test_docubench_phase1_shell_chrome_and_toggles() -> Result<()> {
+        use super::docubench_chrome::{
+            AppMenuHit, DocubenchAppCategory, DocubenchRow1Hit, PreferencesHit, UiScalePopoverHit,
+        };
+        use super::screen::ActiveScreen;
+        use super::state::{HomeHit, QuranHit, SessionConfig, StartupView};
+        use super::theme::{UiSkin, UiThemeMode};
+
+        let engine = PdfEngine::new()?;
+        let mut app = PdfViewerApp::new(&engine, None)?;
+        let tmp_dir = std::env::temp_dir().join(format!("micropdf_docubench_p1_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir)?;
+        app.custom_session_ini_path = Some(tmp_dir.join("micropdf.ini"));
+
+        // 1. Default skin is Docubench; startup_view round-trips for all 3 modes & all 3 skins
+        assert_eq!(app.ui_skin, UiSkin::Docubench);
+        assert_eq!(app.startup_view, StartupView::StartHub);
+        for sv in StartupView::ALL {
+            for skin in UiSkin::ALL {
+                let mut cfg = SessionConfig::default();
+                cfg.ui_skin = skin;
+                cfg.startup_view = sv;
+                let ini = PdfViewerApp::serialize_session_ini(&cfg);
+                assert!(ini.contains(&format!("ui_skin={}", skin.to_ini_str())));
+                assert!(ini.contains(&format!("startup_view={}", sv.to_ini_str())));
+                let parsed = PdfViewerApp::parse_session_ini(&ini);
+                assert_eq!(parsed.ui_skin, skin);
+                assert_eq!(parsed.startup_view, sv);
+            }
+        }
+
+        // 2. Chrome dimensions across Start Hub (30/0/0/22)
+        let (w, h) = (1366u32, 768u32);
+        assert_eq!(app.active_screen(), ActiveScreen::ClassicLanding);
+        assert_eq!(app.menu_bar_height_px(1.0), 30);
+        assert_eq!(app.tab_bar_height_px(1.0), 0);
+        assert_eq!(app.format_rail_width_px(1.0), 0);
+        assert_eq!(app.status_bar_height_px(1.0), 22);
+
+        // 3. Strict stealth Vault: Today & Quran hidden on Row 1 when locked
+        assert!(
+            app.hit_test_docubench_row1(60.0, 15.0, w, 30, 1.0)
+                != Some(DocubenchRow1Hit::TodayTab)
+        );
+        assert!(
+            app.hit_test_docubench_row1(126.0, 15.0, w, 30, 1.0)
+                != Some(DocubenchRow1Hit::QuranTab)
+        );
+
+        // Unlock -> Today & Quran both appear; Today dims = 30/0/0/0 (22 when toggled)
+        app.vault.unlocked = true;
+        app.vault.stealth_hidden = false;
+        app.showing_today_tab = true;
+        assert_eq!(app.active_screen(), ActiveScreen::Today);
+        assert_eq!(app.menu_bar_height_px(1.0), 30);
+        assert_eq!(app.tab_bar_height_px(1.0), 0);
+        assert_eq!(app.status_bar_height_px(1.0), 0);
+        app.show_bottom_bar_in_home_and_quran = true;
+        assert_eq!(app.status_bar_height_px(1.0), 22);
+        app.show_bottom_bar_in_home_and_quran = false;
+
+        // 4. Today -> Quran via Prayer & Sun toggle pill; Quran removes left sidebar & shows `← Today`
+        let lay_today = app.layout_today_page(w, h, 30, 0, 1.0);
+        assert!(
+            lay_today.hits.iter().any(|hb| hb.hit == HomeHit::OpenQuranTab),
+            "Today Prayer & Sun header must include OpenQuranTab pill"
+        );
+        app.handle_today_click(HomeHit::OpenQuranTab);
+        assert_eq!(app.active_screen(), ActiveScreen::QuranLanding);
+        assert!(!app.quran.surahs.is_empty(), "Opening Quran must load surahs");
+        assert_eq!(app.menu_bar_height_px(1.0), 30);
+        assert_eq!(app.tab_bar_height_px(1.0), 0);
+        assert_eq!(app.status_bar_height_px(1.0), 0);
+
+        let mut fb = vec![0u32; (w * h) as usize];
+        // Verify full-width Quran renders cleanly, left sidebar is gone, and `← Today` sits at top-left
+        assert_eq!(
+            app.hit_test_quran_landing(30.0, 54.0, w, h, 30, 0, 1.0),
+            Some(super::state::UiHit::Quran(QuranHit::BackToToday)),
+            "Docubench Quran must reclaim left edge and place BackToToday at top-left"
+        );
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        // Quran -> Today via BackToToday drops surahs
+        app.handle_quran_click(QuranHit::BackToToday);
+        assert_eq!(app.active_screen(), ActiveScreen::Today);
+        assert!(app.quran.surahs.is_empty(), "Leaving Quran must drop surah cache");
+
+        // Lock vault -> hides both Today and Quran and returns to Start Hub
+        app.lock_vault_now();
+        assert_eq!(app.active_screen(), ActiveScreen::ClassicLanding);
+        assert!(!app.showing_today_tab && !app.showing_quran_tab);
+
+        // 5. Document screen dims = 30/32/0/28
+        let pdf_path = tmp_dir.join("sample.pdf");
+        engine.create_sample_pdf(&pdf_path, 2)?;
+        app.open_document_in_new_tab(pdf_path)?;
+        assert_eq!(app.active_screen(), ActiveScreen::Document);
+        assert_eq!(app.menu_bar_height_px(1.0), 30);
+        assert_eq!(app.tab_bar_height_px(1.0), 32);
+        assert_eq!(app.format_rail_width_px(1.0), 0);
+        assert_eq!(app.status_bar_height_px(1.0), 28);
+
+        // 6. Cascading App Menu covers all 9 categories & opens Preferences modal
+        app.app_menu_open = true;
+        for cat in DocubenchAppCategory::ALL {
+            app.app_menu_category = cat;
+            app.ui_theme_mode = UiThemeMode::Light;
+            app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        }
+        app.execute_app_menu_hit(AppMenuHit::OpenPreferences);
+        assert!(!app.app_menu_open);
+        assert!(app.show_preferences_modal);
+        app.prefs_skin_dropdown_open = true;
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.execute_preferences_hit(PreferencesHit::SkinOption(UiSkin::Classic));
+        assert_eq!(app.ui_skin, UiSkin::Classic);
+        app.execute_preferences_hit(PreferencesHit::Close);
+        assert!(!app.show_preferences_modal);
+
+        // 7. UI 100% popover switches skin back to Docubench
+        app.show_ui_scale_popover = true;
+        app.ui_scale_skin_dropdown_open = true;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.execute_ui_scale_popover_hit(UiScalePopoverHit::SkinOption(UiSkin::Docubench));
+        assert_eq!(app.ui_skin, UiSkin::Docubench);
+        app.show_ui_scale_popover = false;
+
+        // 7b. Ctrl+K opens Command Palette
+        assert!(app.command_palette.is_none());
+        app.ctrl_pressed = true;
+        app.cmd_or_ctrl_pressed = true;
+        app.shift_pressed = false;
+        app.alt_pressed = false;
+        app.handle_key_input(winit::keyboard::Key::Character("k".into()), None);
+        assert!(app.command_palette.is_some(), "Ctrl+K must open Command Palette");
+        app.command_palette = None;
+        app.ctrl_pressed = false;
+        app.cmd_or_ctrl_pressed = false;
+
+        // Render Start Hub & Today in Light/Dark without panicking
+        app.showing_landing_tab = true;
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        app.vault.unlocked = true;
+        app.showing_landing_tab = false;
+        app.showing_today_tab = true;
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        // 8. View -> 19 opens Preferences (not Customize Toolbar) in Docubench
+        app.showing_today_tab = false;
+        app.execute_menu_item(super::state::MenuCategory::View, 19);
+        assert!(app.show_preferences_modal);
+        assert!(!app.show_customize_toolbar);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
         Ok(())
     }
 }

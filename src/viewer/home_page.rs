@@ -38,17 +38,17 @@ fn put_pixel_alpha(buffer: &mut [u32], buf_w: u32, buf_h: u32, px: i32, py: i32,
 }
 
 #[derive(Clone, Debug)]
-struct HomeHitBox {
+pub(super) struct HomeHitBox {
     x: i32,
     y: i32,
     w: u32,
     h: u32,
-    hit: HomeHit,
+    pub(super) hit: HomeHit,
 }
 
 #[derive(Clone, Debug)]
-struct TodayLayout {
-    hits: Vec<HomeHitBox>,
+pub(super) struct TodayLayout {
+    pub(super) hits: Vec<HomeHitBox>,
     content_total_h: u32,
     greeting_rect: (i32, i32, u32, u32),
     prayer_rect: (i32, i32, u32, u32),
@@ -2029,7 +2029,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
-    fn layout_today_page(
+    pub(super) fn layout_today_page(
         &self,
         buf_w: u32,
         buf_h: u32,
@@ -2076,13 +2076,41 @@ impl<'a> PdfViewerApp<'a> {
 
         // Prayer settings gear button
         let gear_sz = (22.0 * s).round() as u32;
+        let gear_x = x_prayer + w_prayer as i32 - (12.0 * s).round() as i32 - gear_sz as i32;
         hits.push(HomeHitBox {
-            x: x_prayer + w_prayer as i32 - (12.0 * s).round() as i32 - gear_sz as i32,
+            x: gear_x,
             y: y0 + (8.0 * s).round() as i32,
             w: gear_sz,
             h: gear_sz,
             hit: HomeHit::PrayerSettings,
         });
+        // Small `Quran` toggle pill beside the `Prayer & Sun` card header
+        let hdr_title = format!(
+            "PRAYER & SUN ({})",
+            self.vault.data.prayer.mazhab.short_label().to_ascii_uppercase()
+        );
+        let title_w = measure_text(&hdr_title, (11.5 * s).max(10.0), true).ceil() as i32;
+        let q_w = (50.0 * s).round() as u32;
+        let q_h = (19.0 * s).round() as u32;
+        let q_x = x_prayer + (12.0 * s).round() as i32 + (14.0 * s).round() as i32 + title_w + (8.0 * s).round() as i32;
+        let max_q_right = gear_x - (112.0 * s).round() as i32;
+        if q_x + q_w as i32 <= max_q_right {
+            hits.push(HomeHitBox {
+                x: q_x,
+                y: y0 + (9.0 * s).round() as i32,
+                w: q_w,
+                h: q_h,
+                hit: HomeHit::OpenQuranTab,
+            });
+        } else if max_q_right - q_w as i32 > x_prayer + (120.0 * s).round() as i32 {
+            hits.push(HomeHitBox {
+                x: max_q_right - q_w as i32,
+                y: y0 + (9.0 * s).round() as i32,
+                w: q_w,
+                h: q_h,
+                hit: HomeHit::OpenQuranTab,
+            });
+        }
 
         // Hydration controls: clickable water glass + compact [+][-][Reset] pill row
         let h_pad = (12.0 * s).round() as i32;
@@ -3398,7 +3426,17 @@ impl<'a> PdfViewerApp<'a> {
 
                 draw_circle_dot(buffer, buf_w, buf_h, px + pad + 4, py + (18.0 * s).round() as i32, 3.8 * s, 0x0005_9669);
                 let hdr_title = format!("PRAYER & SUN ({})", self.vault.data.prayer.mazhab.short_label().to_ascii_uppercase());
-                draw_text_vcenter(buffer, buf_w, buf_h, px + pad + 14, py + (7.0 * s).round() as i32, (22.0 * s).round() as u32, px + pw as i32 - (150.0 * s).round() as i32, &hdr_title, (11.5 * s).max(10.0), pal.fg, true);
+                let q_hit = lay.hits.iter().find(|h| h.hit == HomeHit::OpenQuranTab);
+                let title_max_x = q_hit.map(|qb| qb.x - 4).unwrap_or(px + pw as i32 - (150.0 * s).round() as i32);
+                draw_text_vcenter(buffer, buf_w, buf_h, px + pad + 14, py + (7.0 * s).round() as i32, (22.0 * s).round() as u32, title_max_x, &hdr_title, (11.5 * s).max(10.0), pal.fg, true);
+                if let Some(qb) = q_hit {
+                    let hov = self.hovered_widget == Some(UiHit::Home(HomeHit::OpenQuranTab));
+                    fill_rounded_rect(buffer, buf_w, buf_h, qb.x, qb.y, qb.w, qb.h, 9.5 * s, pal.accent_soft);
+                    if hov {
+                        stroke_rounded_rect(buffer, buf_w, buf_h, qb.x, qb.y, qb.w, qb.h, 9.5 * s, pal.accent);
+                    }
+                    draw_centered_label(buffer, buf_w, buf_h, qb.x, qb.y, qb.w, qb.h, "Quran", (10.5 * s).max(9.5), pal.accent, true);
+                }
 
                 let gear_x = px + pw as i32 - pad - (22.0 * s).round() as i32;
                 if let Some(gb) = lay.hits.iter().find(|h| h.hit == HomeHit::PrayerSettings) {
@@ -4181,6 +4219,13 @@ impl<'a> PdfViewerApp<'a> {
                     method: self.vault.data.prayer.method,
                     dst_mode: self.vault.data.prayer.dst_mode,
                 });
+            }
+            HomeHit::OpenQuranTab => {
+                self.showing_today_tab = false;
+                self.showing_quran_tab = true;
+                self.showing_landing_tab = false;
+                self.ensure_quran_loaded();
+                self.update_title_bar();
             }
             HomeHit::WaterDelta(delta) => {
                 let cur = *self.vault.data.water_cups.get(&today).unwrap_or(&0) as i32;

@@ -202,7 +202,7 @@ impl<'a> PdfViewerApp<'a> {
 
         let layout_mode = self.effective_layout_mode();
         let on_page_view = self.view.view_mode.is_page_view();
-        let distinct_studio = self.ui_skin == super::theme::UiSkin::Distinct
+        let distinct_studio = self.ui_skin.uses_distinct_style()
             && matches!(
                 self.active_doc_kind(),
                 super::theme::DocKind::Markdown

@@ -7,7 +7,6 @@ use crate::comic::ComicPageBitmap;
 
 use super::render::fill_rect_clipped;
 use super::state::*;
-use super::theme::UiSkin;
 use super::ui_draw::{
     UiIcon, draw_icon, draw_text_clipped, draw_text_vcenter, fill_circle_aa, fill_rounded_rect,
     measure_text, stroke_rounded_rect, truncate_ellipsis,
@@ -1231,7 +1230,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn is_distinct_comic_mode(&self) -> bool {
-        self.ui_skin == UiSkin::Distinct && self.is_comic_tab()
+        self.ui_skin.uses_distinct_style() && self.is_comic_tab()
     }
 
     pub(super) fn comic_page_badge_text_for(

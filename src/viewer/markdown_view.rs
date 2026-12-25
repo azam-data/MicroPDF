@@ -1911,7 +1911,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn md_studio_bar_height_px(&self, sf: f64) -> u32 {
-        if self.ui_skin == super::theme::UiSkin::Distinct
+        if self.ui_skin.uses_distinct_style()
             && self.is_markdown_tab()
             && !Self::is_epub_path(&self.file_path)
             && !Self::is_word_path(&self.file_path)
@@ -1927,7 +1927,7 @@ impl<'a> PdfViewerApp<'a> {
         match self.md_editor_mode {
             MdEditorMode::Edit => canvas_w,
             MdEditorMode::Split => {
-                if self.ui_skin == super::theme::UiSkin::Distinct {
+                if self.ui_skin.uses_distinct_style() {
                     let ratio = Self::clamp_md_split_ratio(self.md_split_ratio);
                     let raw = (canvas_w as f32 * ratio).round() as u32;
                     let min_p = 140.min(canvas_w / 3);
@@ -1971,7 +1971,7 @@ impl<'a> PdfViewerApp<'a> {
             || Self::is_epub_path(&self.file_path)
             || Self::is_word_path(&self.file_path)
             || self.md_editor_mode != MdEditorMode::Split
-            || self.ui_skin != super::theme::UiSkin::Distinct
+            || !self.ui_skin.uses_distinct_style()
         {
             return None;
         }
@@ -2576,7 +2576,7 @@ impl<'a> PdfViewerApp<'a> {
                 let div_active = self.md_split_drag || self.hovered_widget == Some(UiHit::MdSplitDivider);
                 let div_col = if div_active { theme.accent } else { theme.divider };
                 fill_rect_clipped(buffer, buf_w, buf_h, div_x, div_top, 1, div_h, div_col);
-                if self.ui_skin == super::theme::UiSkin::Distinct && div_h >= 40 {
+                if self.ui_skin.uses_distinct_style() && div_h >= 40 {
                     let grip_h = (28.0 * s).round() as u32;
                     let grip_w = (4.0 * s).round().max(3.0) as u32;
                     let grip_y = div_top + ((div_h.saturating_sub(grip_h)) / 2) as i32;

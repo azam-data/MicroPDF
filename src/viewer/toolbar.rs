@@ -283,13 +283,27 @@ impl<'a> PdfViewerApp<'a> {
         bar_h: u32,
         sf: f64,
     ) -> (Vec<ToolbarWidgetRect>, Vec<ToolbarSepX>) {
-        if !self.show_toolbar || bar_h == 0 || buf_w < 200 {
+        self.compute_inline_toolbar_layout_at(start_x, 0, buf_w, bar_h, true, true, sf)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn compute_inline_toolbar_layout_at(
+        &self,
+        start_x: i32,
+        top_y: i32,
+        buf_w: u32,
+        bar_h: u32,
+        reserve_window_controls: bool,
+        include_right_chrome: bool,
+        sf: f64,
+    ) -> (Vec<ToolbarWidgetRect>, Vec<ToolbarSepX>) {
+        if (!self.show_toolbar && include_right_chrome) || bar_h == 0 || buf_w < 200 {
             return (Vec::new(), Vec::new());
         }
 
         let s = sf as f32;
         let btn_h = (22.0 * s).round().clamp(16.0, ((bar_h as f32) - 4.0).max(16.0)) as u32;
-        let btn_y = ((bar_h.saturating_sub(btn_h)) / 2) as i32;
+        let btn_y = top_y + ((bar_h.saturating_sub(btn_h)) / 2) as i32;
         let sq_w = (23.0 * s).round().max(18.0) as u32;
         let gap = (2.0 * s).round().max(1.0) as i32;
         let sep_pad = (5.0 * s).round().max(3.0) as i32;
@@ -298,80 +312,88 @@ impl<'a> PdfViewerApp<'a> {
 
         let mut widgets = Vec::with_capacity(24);
         let mut seps = Vec::with_capacity(6);
-        let mut right_edge = (buf_w as i32) - right_margin - self.window_controls_width_px(sf);
+        let mut right_edge = (buf_w as i32)
+            - right_margin
+            - if reserve_window_controls {
+                self.window_controls_width_px(sf)
+            } else {
+                0
+            };
 
-        // Right-aligned Theme Toggle
-        if self.toolbar_config.is_enabled(ToolbarItem::ThemeToggle) {
-            let x = right_edge - (sq_w as i32);
-            if x > start_x + 20 {
-                let ic = match self.ui_theme_mode {
-                    super::theme::UiThemeMode::Light => UiIcon::Moon,
-                    super::theme::UiThemeMode::Dark => UiIcon::Sun,
-                };
-                widgets.push(ToolbarWidgetRect {
-                    x,
-                    y: btn_y,
-                    w: sq_w,
-                    h: btn_h,
-                    action: ToolbarAction::ToggleTheme,
-                    icon: Some(ic),
-                    label: None,
-                    swatch_rgb: None,
-                    active: false,
-                    accent_dot: false,
-                });
-                right_edge = x - gap * 2;
+        if include_right_chrome {
+            // Right-aligned Theme Toggle
+            if self.toolbar_config.is_enabled(ToolbarItem::ThemeToggle) {
+                let x = right_edge - (sq_w as i32);
+                if x > start_x + 20 {
+                    let ic = match self.ui_theme_mode {
+                        super::theme::UiThemeMode::Light => UiIcon::Moon,
+                        super::theme::UiThemeMode::Dark => UiIcon::Sun,
+                    };
+                    widgets.push(ToolbarWidgetRect {
+                        x,
+                        y: btn_y,
+                        w: sq_w,
+                        h: btn_h,
+                        action: ToolbarAction::ToggleTheme,
+                        icon: Some(ic),
+                        label: None,
+                        swatch_rgb: None,
+                        active: false,
+                        accent_dot: false,
+                    });
+                    right_edge = x - gap * 2;
+                }
             }
-        }
 
-        // Right-aligned UI Scale (Zoom Interface: A- / 100% / A+)
-        if self.toolbar_config.is_enabled(ToolbarItem::UiScale) {
-            let ui_txt = format!("UI {}%", (self.ui_scale * 100.0).round() as i32);
-            let lbl_w = (measure_text(&ui_txt, font_sz, false).ceil() as u32 + (8.0 * s).round() as u32)
-                .max((46.0 * s).round() as u32);
-            let mini_w = (20.0 * s).round().max(16.0) as u32;
-            let total_ui_w = (mini_w * 2 + lbl_w) as i32 + gap * 2;
-            if right_edge - total_ui_w > start_x + 40 {
-                let x_plus = right_edge - mini_w as i32;
-                let x_mid = x_plus - gap - lbl_w as i32;
-                let x_minus = x_mid - gap - mini_w as i32;
-                widgets.push(ToolbarWidgetRect {
-                    x: x_minus,
-                    y: btn_y,
-                    w: mini_w,
-                    h: btn_h,
-                    action: ToolbarAction::UiScaleDown,
-                    icon: Some(UiIcon::ZoomOut),
-                    label: None,
-                    swatch_rgb: None,
-                    active: false,
-                    accent_dot: false,
-                });
-                widgets.push(ToolbarWidgetRect {
-                    x: x_mid,
-                    y: btn_y,
-                    w: lbl_w,
-                    h: btn_h,
-                    action: ToolbarAction::UiScaleReset,
-                    icon: None,
-                    label: Some(ui_txt),
-                    swatch_rgb: None,
-                    active: (self.ui_scale - 1.0).abs() > 0.01,
-                    accent_dot: false,
-                });
-                widgets.push(ToolbarWidgetRect {
-                    x: x_plus,
-                    y: btn_y,
-                    w: mini_w,
-                    h: btn_h,
-                    action: ToolbarAction::UiScaleUp,
-                    icon: Some(UiIcon::ZoomIn),
-                    label: None,
-                    swatch_rgb: None,
-                    active: false,
-                    accent_dot: false,
-                });
-                right_edge = x_minus - gap * 2;
+            // Right-aligned UI Scale (Zoom Interface: A- / 100% / A+)
+            if self.toolbar_config.is_enabled(ToolbarItem::UiScale) {
+                let ui_txt = format!("UI {}%", (self.ui_scale * 100.0).round() as i32);
+                let lbl_w = (measure_text(&ui_txt, font_sz, false).ceil() as u32 + (8.0 * s).round() as u32)
+                    .max((46.0 * s).round() as u32);
+                let mini_w = (20.0 * s).round().max(16.0) as u32;
+                let total_ui_w = (mini_w * 2 + lbl_w) as i32 + gap * 2;
+                if right_edge - total_ui_w > start_x + 40 {
+                    let x_plus = right_edge - mini_w as i32;
+                    let x_mid = x_plus - gap - lbl_w as i32;
+                    let x_minus = x_mid - gap - mini_w as i32;
+                    widgets.push(ToolbarWidgetRect {
+                        x: x_minus,
+                        y: btn_y,
+                        w: mini_w,
+                        h: btn_h,
+                        action: ToolbarAction::UiScaleDown,
+                        icon: Some(UiIcon::ZoomOut),
+                        label: None,
+                        swatch_rgb: None,
+                        active: false,
+                        accent_dot: false,
+                    });
+                    widgets.push(ToolbarWidgetRect {
+                        x: x_mid,
+                        y: btn_y,
+                        w: lbl_w,
+                        h: btn_h,
+                        action: ToolbarAction::UiScaleReset,
+                        icon: None,
+                        label: Some(ui_txt),
+                        swatch_rgb: None,
+                        active: (self.ui_scale - 1.0).abs() > 0.01,
+                        accent_dot: false,
+                    });
+                    widgets.push(ToolbarWidgetRect {
+                        x: x_plus,
+                        y: btn_y,
+                        w: mini_w,
+                        h: btn_h,
+                        action: ToolbarAction::UiScaleUp,
+                        icon: Some(UiIcon::ZoomIn),
+                        label: None,
+                        swatch_rgb: None,
+                        active: false,
+                        accent_dot: false,
+                    });
+                    right_edge = x_minus - gap * 2;
+                }
             }
         }
 
@@ -383,8 +405,10 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         // Initial separator between `Help` menu and toolbar
-        seps.push(ToolbarSepX(cur_x));
-        cur_x += sep_pad;
+        if include_right_chrome {
+            seps.push(ToolbarSepX(cur_x));
+            cur_x += sep_pad;
+        }
 
         let push_sep = |cur_x: &mut i32, seps: &mut Vec<ToolbarSepX>, count_before: usize| {
             if count_before > 0 && *cur_x + sep_pad * 2 < max_left_x {
@@ -422,7 +446,7 @@ impl<'a> PdfViewerApp<'a> {
         let distinct_epub = self.is_distinct_epub_mode();
         let distinct_comic = self.is_distinct_comic_mode();
         let is_comic = self.is_comic_tab();
-        let distinct_reflowable = self.ui_skin == super::theme::UiSkin::Distinct && self.is_markdown_tab();
+        let distinct_reflowable = self.ui_skin.uses_distinct_style() && self.is_markdown_tab();
 
         // Group 1: Panels & File actions (Sidebar, Grid, Open, Save, SaveAs, Print)
         let mut g1 = 0usize;
@@ -710,7 +734,31 @@ impl<'a> PdfViewerApp<'a> {
         bar_h: u32,
         sf: f64,
     ) {
-        let (widgets, seps) = self.compute_inline_toolbar_layout(start_x, buf_w, bar_h, sf);
+        self.draw_inline_toolbar_at(buffer, buf_w, buf_h, start_x, 0, bar_h, true, true, sf);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_inline_toolbar_at(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        start_x: i32,
+        top_y: i32,
+        bar_h: u32,
+        reserve_window_controls: bool,
+        include_right_chrome: bool,
+        sf: f64,
+    ) {
+        let (widgets, seps) = self.compute_inline_toolbar_layout_at(
+            start_x,
+            top_y,
+            buf_w,
+            bar_h,
+            reserve_window_controls,
+            include_right_chrome,
+            sf,
+        );
         if widgets.is_empty() && seps.is_empty() {
             return;
         }
@@ -721,7 +769,7 @@ impl<'a> PdfViewerApp<'a> {
         let btn_rad = (4.5 * s).clamp(3.0, 8.0);
 
         let sep_h = (16.0 * s).round().max(10.0) as u32;
-        let sep_y = ((bar_h.saturating_sub(sep_h)) / 2) as i32;
+        let sep_y = top_y + ((bar_h.saturating_sub(sep_h)) / 2) as i32;
         for sep in &seps {
             fill_rect_clipped(buffer, buf_w, buf_h, sep.0, sep_y, 1, sep_h, theme.divider);
         }
@@ -818,12 +866,39 @@ impl<'a> PdfViewerApp<'a> {
         bar_h: u32,
         sf: f64,
     ) -> Option<ToolbarAction> {
-        if !self.show_toolbar || my < 0.0 || my >= bar_h as f64 {
+        self.hit_test_inline_toolbar_at(mx, my, start_x, 0, buf_w, bar_h, true, true, sf)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn hit_test_inline_toolbar_at(
+        &self,
+        mx: f64,
+        my: f64,
+        start_x: i32,
+        top_y: i32,
+        buf_w: u32,
+        bar_h: u32,
+        reserve_window_controls: bool,
+        include_right_chrome: bool,
+        sf: f64,
+    ) -> Option<ToolbarAction> {
+        if (!self.show_toolbar && include_right_chrome)
+            || my < top_y as f64
+            || my >= (top_y + bar_h as i32) as f64
+        {
             return None;
         }
         let ix = mx.round() as i32;
         let iy = my.round() as i32;
-        let (widgets, _) = self.compute_inline_toolbar_layout(start_x, buf_w, bar_h, sf);
+        let (widgets, _) = self.compute_inline_toolbar_layout_at(
+            start_x,
+            top_y,
+            buf_w,
+            bar_h,
+            reserve_window_controls,
+            include_right_chrome,
+            sf,
+        );
         for w in widgets {
             if ix >= w.x && ix < w.x + w.w as i32 && iy >= w.y && iy < w.y + w.h as i32 {
                 if self.toolbar_action_enabled(w.action) {
