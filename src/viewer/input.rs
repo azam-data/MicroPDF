@@ -6252,13 +6252,7 @@ impl<'a> PdfViewerApp<'a> {
                         self.copy_selected_text_to_clipboard();
                     } else if s.eq_ignore_ascii_case("f") {
                         if self.active_screen() == super::screen::ActiveScreen::Document {
-                            self.input_mode = InputMode::SearchText {
-                                query_input: self.search.query.clone(),
-                            };
-                            self.search.bar_focused = true;
-                            self.status_notice = None;
-                            self.update_title_bar();
-                            self.request_redraw();
+                            self.open_find_ui();
                         }
                     } else if s.eq_ignore_ascii_case("g") {
                         if self.active_screen() == super::screen::ActiveScreen::Document {

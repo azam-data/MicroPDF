@@ -2040,6 +2040,7 @@ impl<'a> PdfViewerApp<'a> {
             if self.view.view_mode.is_page_view() {
                 self.render_page_view_or_notice(width, height, sidebar_w, top_bars_h, status_bar_h);
                 self.ensure_deskew_preview_pixels();
+                self.update_left_sidebar_thumbnails(height, top_bars_h, status_bar_h, scale_factor);
             } else if self.view.view_mode == ViewMode::ThumbnailGrid {
                 self.update_visible_thumbnails(width, height, sidebar_w, top_bars_h, status_bar_h);
             }
@@ -2489,7 +2490,18 @@ impl<'a> PdfViewerApp<'a> {
 
         // Leftmost Format Drawer Rail (`All` + open document format drawers)
         let format_rail_bot = height.saturating_sub(status_bar_h);
-        if self.format_rail_width_px(scale_factor) > 0 && format_rail_bot > top_bars_h {
+        if self.ui_skin.is_docubench() {
+            if self.docubench_nav_rail_width_px(scale_factor) > 0 && format_rail_bot > top_bars_h {
+                self.draw_docubench_left_rail(
+                    buffer,
+                    width,
+                    height,
+                    top_bars_h,
+                    format_rail_bot,
+                    scale_factor,
+                );
+            }
+        } else if self.format_rail_width_px(scale_factor) > 0 && format_rail_bot > top_bars_h {
             self.draw_format_drawer_rail(
                 buffer,
                 width,
@@ -2500,9 +2512,18 @@ impl<'a> PdfViewerApp<'a> {
             );
         }
 
-        // Left Bookmark / Distinct Book / Outline Sidebar
+        // Left Bookmark / Distinct Book / Outline / Docubench 5-Panel Sidebar
         if self.show_bookmarks && sidebar_w > 0 {
-            if self.is_distinct_epub_mode() {
+            if self.ui_skin.is_docubench() {
+                self.draw_docubench_left_sidebar(
+                    buffer,
+                    width,
+                    height.saturating_sub(status_bar_h),
+                    sidebar_w,
+                    top_bars_h,
+                    scale_factor,
+                );
+            } else if self.is_distinct_epub_mode() {
                 self.draw_distinct_epub_sidebar(
                     buffer,
                     width,
@@ -3038,6 +3059,13 @@ impl<'a> PdfViewerApp<'a> {
                     return;
                 };
                 (self.format_drawer_tooltip(opt_kind), rect, false, true)
+            }
+            Some(UiHit::LeftRail(panel)) => {
+                let top_bars_h = self.top_bars_height_px(sf).min(buf_h.saturating_sub(48));
+                let Some(rect) = self.left_rail_button_rect(panel, top_bars_h, sf) else {
+                    return;
+                };
+                (panel.tooltip().to_string(), rect, false, true)
             }
             _ => return,
         };

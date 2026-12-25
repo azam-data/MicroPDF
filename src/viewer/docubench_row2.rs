@@ -1329,13 +1329,7 @@ impl<'a> PdfViewerApp<'a> {
                 self.request_redraw();
             }
             Row2Action::Search | Row2Action::EpubSearch | Row2Action::WordSearch => {
-                if self.doc.is_some() || self.is_markdown_tab() {
-                    self.input_mode = InputMode::SearchText {
-                        query_input: self.search.query.clone(),
-                    };
-                    self.search.bar_focused = true;
-                    self.request_redraw();
-                }
+                self.open_find_ui();
             }
             Row2Action::Bookmark => {
                 if self.doc.is_some() {
@@ -1534,9 +1528,11 @@ impl<'a> PdfViewerApp<'a> {
             Row2Action::EpubToc => {
                 if self.show_bookmarks && self.book_sidebar_tab == BookSidebarTab::Contents {
                     self.show_bookmarks = false;
+                    self.release_left_sidebar_panel_caches();
                 } else {
                     self.show_bookmarks = true;
                     self.book_sidebar_tab = BookSidebarTab::Contents;
+                    self.left_sidebar_panel = super::left_rail::LeftSidebarPanel::EpubContents;
                 }
                 self.invalidate_page_caches();
                 self.request_redraw();
@@ -1548,9 +1544,11 @@ impl<'a> PdfViewerApp<'a> {
             Row2Action::EpubBookmarks => {
                 if self.show_bookmarks && self.book_sidebar_tab == BookSidebarTab::Bookmarks {
                     self.show_bookmarks = false;
+                    self.release_left_sidebar_panel_caches();
                 } else {
                     self.show_bookmarks = true;
                     self.book_sidebar_tab = BookSidebarTab::Bookmarks;
+                    self.left_sidebar_panel = super::left_rail::LeftSidebarPanel::EpubBookmarks;
                 }
                 self.invalidate_page_caches();
                 self.request_redraw();
@@ -1610,10 +1608,11 @@ impl<'a> PdfViewerApp<'a> {
                     },
                 );
             }
-            Row2Action::WordOutline | Row2Action::ComicThumbnails => {
-                self.show_bookmarks = !self.show_bookmarks;
-                self.invalidate_page_caches();
-                self.request_redraw();
+            Row2Action::WordOutline => {
+                self.toggle_or_switch_left_rail_panel(super::left_rail::LeftSidebarPanel::Outline);
+            }
+            Row2Action::ComicThumbnails => {
+                self.toggle_or_switch_left_rail_panel(super::left_rail::LeftSidebarPanel::Thumbnails);
             }
             Row2Action::ComicRtl => {
                 self.comic.prefs.rtl_manga = !self.comic.prefs.rtl_manga;

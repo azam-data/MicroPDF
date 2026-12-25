@@ -74,7 +74,7 @@ impl<'a> PdfViewerApp<'a> {
         let s = sf as f32;
         let has_restore = matches!(self.input_mode, InputMode::RestoreSessionPrompt { .. });
         let recent_count = self.recent_files.len().min(5);
-        let rail_w = self.format_rail_width_px(sf);
+        let rail_w = self.left_rail_width_px(sf);
         let cw = ((460.0 * s).round() as u32).min(buf_w.saturating_sub(rail_w + 32));
         let mut ch = (210.0 * s).round() as u32;
         if has_restore {
@@ -314,6 +314,13 @@ impl<'a> PdfViewerApp<'a> {
             {
                 // Rendered inline inside the Welcome card
             }
+            InputMode::SearchText { .. }
+                if self.uses_docubench_search_sidebar()
+                    && self.show_bookmarks
+                    && self.left_sidebar_panel == super::left_rail::LeftSidebarPanel::Search =>
+            {
+                // Rendered inside the Docubench Left Search Sidebar
+            }
             InputMode::SearchText { query_input } => {
                 let ((px, py, pw, ph), hits) = self.layout_floating_search(buf_w, top_bars_h, sf);
                 let focused = self.search.bar_focused;
@@ -488,6 +495,10 @@ impl<'a> PdfViewerApp<'a> {
     /// Opens the interactive PDF Layers (Optional Content Groups / OCG) dialog if the
     /// active PDF defines layers, or shows a friendly status notice otherwise.
     pub(super) fn open_pdf_layers_modal(&mut self) {
+        if self.ui_skin.is_docubench() {
+            self.open_left_sidebar_panel(super::left_rail::LeftSidebarPanel::Layers);
+            return;
+        }
         let Some(doc) = self.doc.as_ref() else {
             self.status_notice = Some("Open a PDF first to inspect PDF Layers".to_string());
             return;
@@ -1596,6 +1607,13 @@ impl<'a> PdfViewerApp<'a> {
             InputMode::Normal => None,
             InputMode::RestoreSessionPrompt { .. }
                 if self.active_screen() == super::screen::ActiveScreen::ClassicLanding =>
+            {
+                None
+            }
+            InputMode::SearchText { .. }
+                if self.uses_docubench_search_sidebar()
+                    && self.show_bookmarks
+                    && self.left_sidebar_panel == super::left_rail::LeftSidebarPanel::Search =>
             {
                 None
             }
