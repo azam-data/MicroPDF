@@ -53,6 +53,11 @@ pub(super) const MENU_BAR_HEIGHT_LOGICAL: u32 = 32;
 pub(super) const TAB_BAR_HEIGHT_LOGICAL: u32 = 28;
 /// Centered bottom page-view & status bar.
 pub(super) const STATUS_BAR_HEIGHT_LOGICAL: u32 = 30;
+/// Docubench 5-zone shell heights (logical px @ 100% UI scale).
+pub(super) const DOCUBENCH_ROW1_HEIGHT_LOGICAL: u32 = 30;
+pub(super) const DOCUBENCH_ROW2_HEIGHT_LOGICAL: u32 = 32;
+pub(super) const DOCUBENCH_HUB_STATUS_HEIGHT_LOGICAL: u32 = 22;
+pub(super) const DOCUBENCH_DOC_STATUS_HEIGHT_LOGICAL: u32 = 28;
 pub(super) const PAGE_MARGIN_PX: u32 = 24;
 pub(super) const SPREAD_GAP_PX: u32 = 12;
 pub(super) const THUMB_W: u32 = 140;
@@ -812,6 +817,7 @@ pub(super) struct SessionConfig {
     pub(super) encrypt_config: bool,
     pub(super) favorites: crate::favorites::FavoritesTree,
     pub(super) landing_page_mode: LandingPageMode,
+    pub(super) startup_view: StartupView,
     pub(super) show_bottom_bar_in_home_and_quran: bool,
     pub(super) vault_setup_dismissed: bool,
     pub(super) vault_stealth_on_wrong_pw: bool,
@@ -826,7 +832,7 @@ impl Default for SessionConfig {
             recent_files: Vec::new(),
             last_positions: Vec::new(),
             ui_theme: UiThemeMode::Light,
-            ui_skin: UiSkin::Distinct,
+            ui_skin: UiSkin::Docubench,
             ui_scale: 1.0,
             scroll_mode: ScrollMode::SinglePage,
             page_turn_anim_ms: 450,
@@ -844,6 +850,7 @@ impl Default for SessionConfig {
             encrypt_config: true,
             favorites: crate::favorites::FavoritesTree::default(),
             landing_page_mode: LandingPageMode::Classic,
+            startup_view: StartupView::StartHub,
             show_bottom_bar_in_home_and_quran: false,
             vault_setup_dismissed: false,
             vault_stealth_on_wrong_pw: false,
@@ -1040,6 +1047,8 @@ pub(super) struct DocumentTab<'a> {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum TabBarHit {
     TodayTab,
+    #[allow(dead_code)]
+    QuranTab,
     ScrollLeft,
     ScrollRight,
     SwitchTab(usize),
@@ -1202,6 +1211,49 @@ pub(super) enum UiHit {
     Home(HomeHit),
     Quran(QuranHit),
     VaultModal(VaultModalHit),
+    DocubenchRow1(super::docubench_chrome::DocubenchRow1Hit),
+    AppMenu(super::docubench_chrome::AppMenuHit),
+    UiScalePopover(super::docubench_chrome::UiScalePopoverHit),
+    PreferencesModal(super::docubench_chrome::PreferencesHit),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub(super) enum StartupView {
+    #[default]
+    StartHub,
+    Today,
+    Quran,
+}
+
+impl StartupView {
+    pub(super) const ALL: [Self; 3] = [Self::StartHub, Self::Today, Self::Quran];
+
+    pub(super) fn to_ini_str(self) -> &'static str {
+        match self {
+            Self::StartHub => "hub",
+            Self::Today => "today",
+            Self::Quran => "quran",
+        }
+    }
+
+    pub(super) fn from_ini_str(s: &str) -> Self {
+        let t = s.trim();
+        if t.eq_ignore_ascii_case("today") {
+            Self::Today
+        } else if t.eq_ignore_ascii_case("quran") {
+            Self::Quran
+        } else {
+            Self::StartHub
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::StartHub => "Start Hub",
+            Self::Today => "Today (Vault)",
+            Self::Quran => "Quran (Vault)",
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -1373,6 +1425,7 @@ impl TodoFilterMode {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum HomeHit {
     PrayerSettings,
+    OpenQuranTab,
     WaterDelta(i8),
     WaterReset,
     TodoAdd,
@@ -1460,6 +1513,7 @@ pub(super) enum QuranHit {
     NextAyah,
     ToggleBookmarkSelected,
     ReturnToday,
+    BackToToday,
     ToggleArabic,
     ToggleTrans,
     ToggleTafsir,
@@ -2664,10 +2718,20 @@ pub struct PdfViewerApp<'a> {
     pub(super) spare_pixel_buf: Vec<u32>,
     // --- Pinned Today Tab, Encrypted Vault & Dual Landing Page (A1 sub-states) ---
     pub(super) landing_page_mode: LandingPageMode,
+    pub(super) startup_view: StartupView,
     pub(super) show_bottom_bar_in_home_and_quran: bool,
     pub(super) last_titlebar_click: Option<std::time::Instant>,
     pub(super) showing_today_tab: bool,
+    pub(super) showing_quran_tab: bool,
     pub(super) showing_landing_tab: bool,
+    pub(super) vault_unlock_target_quran: bool,
+    pub(super) app_menu_open: bool,
+    pub(super) app_menu_category: super::docubench_chrome::DocubenchAppCategory,
+    pub(super) show_ui_scale_popover: bool,
+    pub(super) ui_scale_skin_dropdown_open: bool,
+    pub(super) show_preferences_modal: bool,
+    pub(super) prefs_skin_dropdown_open: bool,
+    pub(super) prefs_startup_dropdown_open: bool,
     pub(super) vault: VaultState,
     pub(super) today: TodayScreenState,
     pub(super) quran: QuranScreenState,
@@ -2709,6 +2773,23 @@ impl<'a> PdfViewerApp<'a> {
             self.ui_theme_mode.label(),
             self.reading_filter.label()
         ));
+    }
+
+    pub(super) fn set_ui_skin(&mut self, skin: UiSkin) {
+        self.ui_skin = skin;
+        self.open_menu = None;
+        self.app_menu_open = false;
+        self.show_ui_scale_popover = false;
+        self.ui_scale_skin_dropdown_open = false;
+        if !skin.is_docubench() {
+            self.showing_quran_tab = false;
+        }
+        self.sync_epub_tab_resources();
+        self.invalidate_page_caches();
+        self.save_session_to_ini();
+        self.status_notice = Some(format!("UI Skin: {}", skin.label()));
+        self.update_title_bar();
+        self.request_redraw();
     }
 
     pub(super) fn active_doc_kind(&self) -> DocKind {
@@ -3039,7 +3120,7 @@ impl<'a> PdfViewerApp<'a> {
             show_about_overlay: false,
             show_customize_toolbar: false,
             ui_theme_mode: UiThemeMode::Light,
-            ui_skin: UiSkin::Distinct,
+            ui_skin: UiSkin::Docubench,
             ui_scale: 1.0,
             show_toolbar: true,
             toolbar_config: ToolbarConfig::default(),
@@ -3086,10 +3167,20 @@ impl<'a> PdfViewerApp<'a> {
             show_notifications: false,
             spare_pixel_buf: Vec::new(),
             landing_page_mode: LandingPageMode::Classic,
+            startup_view: StartupView::StartHub,
             show_bottom_bar_in_home_and_quran: false,
             last_titlebar_click: None,
             showing_today_tab: false,
+            showing_quran_tab: false,
             showing_landing_tab: false,
+            vault_unlock_target_quran: false,
+            app_menu_open: false,
+            app_menu_category: super::docubench_chrome::DocubenchAppCategory::File,
+            show_ui_scale_popover: false,
+            ui_scale_skin_dropdown_open: false,
+            show_preferences_modal: false,
+            prefs_skin_dropdown_open: false,
+            prefs_startup_dropdown_open: false,
             vault: VaultState::default(),
             today: TodayScreenState::default(),
             quran: QuranScreenState::default(),
@@ -3149,6 +3240,7 @@ impl<'a> PdfViewerApp<'a> {
             || self.today.mark_finished_modal.is_some()
             || self.today.todo_modal.is_some()
             || self.show_customize_toolbar
+            || self.show_preferences_modal
             || self.show_help_overlay
             || self.show_bookmark_format_overlay
             || self.show_about_overlay
@@ -3158,6 +3250,8 @@ impl<'a> PdfViewerApp<'a> {
     /// True while any dropdown menu or floating popover is open above the document canvas.
     pub(super) fn has_open_popover(&self) -> bool {
         self.open_menu.is_some()
+            || self.app_menu_open
+            || self.show_ui_scale_popover
             || self.show_tab_list_popover
             || self.tab_context_menu.is_some()
             || self.grid.context_menu.is_some()
@@ -3172,6 +3266,9 @@ impl<'a> PdfViewerApp<'a> {
     /// Dismisses all transient menus, context menus, and floating popovers.
     pub(super) fn close_all_popovers(&mut self) {
         self.open_menu = None;
+        self.app_menu_open = false;
+        self.show_ui_scale_popover = false;
+        self.ui_scale_skin_dropdown_open = false;
         self.show_tab_list_popover = false;
         self.tab_context_menu = None;
         self.grid.context_menu = None;
@@ -3275,6 +3372,7 @@ impl<'a> PdfViewerApp<'a> {
         out.push_str(&format!("show_toolbar={}\n", if cfg.show_toolbar { 1 } else { 0 }));
         out.push_str(&format!("encrypt_config={}\n", if cfg.encrypt_config { 1 } else { 0 }));
         out.push_str(&format!("landing_page={}\n", cfg.landing_page_mode.to_ini_str()));
+        out.push_str(&format!("startup_view={}\n", cfg.startup_view.to_ini_str()));
         out.push_str(&format!(
             "bottom_bar_in_home_quran={}\n",
             if cfg.show_bottom_bar_in_home_and_quran { 1 } else { 0 }
@@ -3400,6 +3498,8 @@ impl<'a> PdfViewerApp<'a> {
                 cfg.encrypt_config = v == "1" || v.eq_ignore_ascii_case("true");
             } else if let Some(val) = line.strip_prefix("landing_page=") {
                 cfg.landing_page_mode = LandingPageMode::from_ini_str(val);
+            } else if let Some(val) = line.strip_prefix("startup_view=") {
+                cfg.startup_view = StartupView::from_ini_str(val);
             } else if let Some(val) = line.strip_prefix("bottom_bar_in_home_quran=") {
                 cfg.show_bottom_bar_in_home_and_quran = matches!(val.trim(), "1" | "true" | "yes" | "on");
             } else if let Some(val) = line.strip_prefix("quran_slots=") {
@@ -3753,6 +3853,7 @@ impl<'a> PdfViewerApp<'a> {
             encrypt_config: self.encrypt_config,
             favorites: self.favorites.clone(),
             landing_page_mode: self.landing_page_mode,
+            startup_view: self.startup_view,
             show_bottom_bar_in_home_and_quran: self.show_bottom_bar_in_home_and_quran,
             vault_setup_dismissed: self.vault.setup_dismissed,
             vault_stealth_on_wrong_pw: self.vault.stealth_on_wrong_pw,
@@ -3896,6 +3997,7 @@ impl<'a> PdfViewerApp<'a> {
         self.show_toolbar = cfg.show_toolbar;
         self.encrypt_config = was_encrypted || cfg.encrypt_config;
         self.landing_page_mode = cfg.landing_page_mode;
+        self.startup_view = cfg.startup_view;
         self.show_bottom_bar_in_home_and_quran = cfg.show_bottom_bar_in_home_and_quran;
         self.quran.pane_slots = cfg.quran_pane_slots;
         self.vault.setup_dismissed = cfg.vault_setup_dismissed;
@@ -4458,7 +4560,9 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn is_showing_landing_page(&self) -> bool {
-        !self.showing_today_tab && (self.showing_landing_tab || !self.has_any_document())
+        !self.showing_today_tab
+            && !self.showing_quran_tab
+            && (self.showing_landing_tab || !self.has_any_document())
     }
 
     /// Checks if the active tab's file changed on disk (`mtime > self.history.last_file_mtime`).
@@ -4876,10 +4980,12 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn format_rail_width_px(&self, scale_factor: f64) -> u32 {
-        if self.is_fullscreen
+        if self.ui_skin.is_docubench()
+            || self.is_fullscreen
             || self.is_presentation
             || self.tabs.is_empty()
             || self.showing_today_tab
+            || self.showing_quran_tab
             || (self.is_showing_landing_page() && self.should_show_quran_landing())
         {
             return 0;
@@ -4945,7 +5051,12 @@ impl<'a> PdfViewerApp<'a> {
         if self.is_fullscreen || self.is_presentation {
             return 0;
         }
-        ((MENU_BAR_HEIGHT_LOGICAL as f64) * scale_factor).round() as u32
+        let logical = if self.ui_skin.is_docubench() {
+            DOCUBENCH_ROW1_HEIGHT_LOGICAL
+        } else {
+            MENU_BAR_HEIGHT_LOGICAL
+        };
+        ((logical as f64) * scale_factor).round() as u32
     }
 
     pub(super) fn uses_custom_titlebar_controls(&self) -> bool {
@@ -4997,7 +5108,15 @@ impl<'a> PdfViewerApp<'a> {
         if self.is_fullscreen || self.is_presentation {
             return 0;
         }
-        ((TAB_BAR_HEIGHT_LOGICAL as f64) * scale_factor).round() as u32
+        if self.ui_skin.is_docubench() {
+            if self.active_screen() == super::screen::ActiveScreen::Document {
+                ((DOCUBENCH_ROW2_HEIGHT_LOGICAL as f64) * scale_factor).round() as u32
+            } else {
+                0
+            }
+        } else {
+            ((TAB_BAR_HEIGHT_LOGICAL as f64) * scale_factor).round() as u32
+        }
     }
 
     pub(super) fn top_bars_height_px(&self, scale_factor: f64) -> u32 {
@@ -5008,14 +5127,26 @@ impl<'a> PdfViewerApp<'a> {
         if (self.is_fullscreen || self.is_presentation) && self.input_mode == InputMode::Normal {
             return 0;
         }
+        let screen = self.active_screen();
         if !self.show_bottom_bar_in_home_and_quran
             && self.input_mode == InputMode::Normal
-            && (self.showing_today_tab
-                || (self.is_showing_landing_page() && self.should_show_quran_landing()))
+            && matches!(
+                screen,
+                super::screen::ActiveScreen::Today | super::screen::ActiveScreen::QuranLanding
+            )
         {
             return 0;
         }
-        ((STATUS_BAR_HEIGHT_LOGICAL as f64) * scale_factor).round() as u32
+        let logical = if self.ui_skin.is_docubench() {
+            if screen == super::screen::ActiveScreen::Document {
+                DOCUBENCH_DOC_STATUS_HEIGHT_LOGICAL
+            } else {
+                DOCUBENCH_HUB_STATUS_HEIGHT_LOGICAL
+            }
+        } else {
+            STATUS_BAR_HEIGHT_LOGICAL
+        };
+        ((logical as f64) * scale_factor).round() as u32
     }
 
     /// Toggles `F11` fullscreen mode with top/bottom/sidebar bars hidden.

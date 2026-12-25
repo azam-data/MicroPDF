@@ -145,7 +145,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
-    fn draw_window_controls(
+    pub(super) fn draw_window_controls(
         &self,
         buffer: &mut [u32],
         buf_w: u32,
@@ -420,13 +420,13 @@ impl<'a> PdfViewerApp<'a> {
             }
         } else if cat == MenuCategory::Help {
             if let Some(slot) = list.get_mut(3) {
-                *slot = format!("UI Skin: Classic / Distinct ({})", self.ui_skin.label());
+                *slot = format!("UI Skin: Docubench / Distinct / Classic ({})", self.ui_skin.label());
             }
         }
         list
     }
 
-    fn menu_item_checked(&self, cat: MenuCategory, idx: usize) -> bool {
+    pub(super) fn menu_item_checked(&self, cat: MenuCategory, idx: usize) -> bool {
         if !self.menu_item_enabled(cat, idx) {
             return false;
         }
@@ -498,7 +498,7 @@ impl<'a> PdfViewerApp<'a> {
             (MenuCategory::Edit, 22) => self.mouse_mode == MouseMode::AddLink,
             (MenuCategory::Edit, 24) => self.mouse_mode == MouseMode::AddFormText,
             (MenuCategory::Edit, 25) => self.mouse_mode == MouseMode::AddFormCheckbox,
-            (MenuCategory::Help, 3) => self.ui_skin == super::theme::UiSkin::Distinct,
+            (MenuCategory::Help, 3) => self.ui_skin.uses_distinct_style(),
             (MenuCategory::Help, 4) => self.should_show_quran_landing(),
             (MenuCategory::Help, 6) => self.show_bottom_bar_in_home_and_quran,
             _ => false,
@@ -1041,7 +1041,11 @@ impl<'a> PdfViewerApp<'a> {
                 });
             }
             (MenuCategory::View, 19) => {
-                self.show_customize_toolbar = true;
+                if self.ui_skin.is_docubench() {
+                    self.show_preferences_modal = true;
+                } else {
+                    self.show_customize_toolbar = true;
+                }
             }
             (MenuCategory::View, 20) => {
                 self.adjust_ui_scale(0.10);

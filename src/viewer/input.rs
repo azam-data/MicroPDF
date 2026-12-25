@@ -5400,9 +5400,16 @@ impl<'a> PdfViewerApp<'a> {
             }
             return;
         }
-        if self.show_customize_toolbar || self.show_about_overlay || self.show_bookmark_format_overlay {
+        if self.show_customize_toolbar
+            || self.show_preferences_modal
+            || self.show_about_overlay
+            || self.show_bookmark_format_overlay
+        {
             if matches!(logical_key, Key::Named(NamedKey::Escape)) {
                 self.show_customize_toolbar = false;
+                self.show_preferences_modal = false;
+                self.prefs_skin_dropdown_open = false;
+                self.prefs_startup_dropdown_open = false;
                 self.show_about_overlay = false;
                 self.show_bookmark_format_overlay = false;
                 self.request_redraw();
@@ -6299,17 +6306,21 @@ impl<'a> PdfViewerApp<'a> {
                             };
                             self.rotate_page_clockwise(target_page);
                         }
-                    } else if s.eq_ignore_ascii_case("k") && (self.shift_pressed || s == "K") {
-                        if self.active_screen() == super::screen::ActiveScreen::Document
-                            && self.doc.is_some()
-                            && !self.is_comic_tab()
-                        {
-                            let target_page = if self.view.view_mode == ViewMode::ThumbnailGrid {
-                                self.grid.hovered_thumb.unwrap_or(self.view.current_page_index)
-                            } else {
-                                self.view.current_page_index
-                            };
-                            self.convert_page_to_bw_in_place(target_page);
+                    } else if s.eq_ignore_ascii_case("k") {
+                        if self.shift_pressed || s == "K" {
+                            if self.active_screen() == super::screen::ActiveScreen::Document
+                                && self.doc.is_some()
+                                && !self.is_comic_tab()
+                            {
+                                let target_page = if self.view.view_mode == ViewMode::ThumbnailGrid {
+                                    self.grid.hovered_thumb.unwrap_or(self.view.current_page_index)
+                                } else {
+                                    self.view.current_page_index
+                                };
+                                self.convert_page_to_bw_in_place(target_page);
+                            }
+                        } else if !self.alt_pressed {
+                            self.open_command_palette();
                         }
                     } else if s.eq_ignore_ascii_case("i") && (self.shift_pressed || s == "I") {
                         if self.active_screen() == super::screen::ActiveScreen::Document
@@ -6556,7 +6567,14 @@ impl<'a> PdfViewerApp<'a> {
                 self.toggle_fullscreen();
             }
             Key::Named(NamedKey::Escape) => {
-                if self.open_menu.is_some() {
+                if self.app_menu_open {
+                    self.app_menu_open = false;
+                    self.request_redraw();
+                } else if self.show_ui_scale_popover {
+                    self.show_ui_scale_popover = false;
+                    self.ui_scale_skin_dropdown_open = false;
+                    self.request_redraw();
+                } else if self.open_menu.is_some() {
                     self.open_menu = None;
                     self.request_redraw();
                 } else if self.tab_context_menu.is_some() {
