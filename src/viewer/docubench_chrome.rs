@@ -754,30 +754,6 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     // -------------------------------------------------------------------------
-    // Transitional Row 2 (32px, Document screens only — upgraded in Phase 2)
-    // -------------------------------------------------------------------------
-
-    pub(super) fn draw_docubench_row2_transitional(
-        &self,
-        buffer: &mut [u32],
-        buf_w: u32,
-        buf_h: u32,
-        row1_h: u32,
-        row2_h: u32,
-        sf: f64,
-    ) {
-        if row2_h == 0 {
-            return;
-        }
-        let theme = self.ui_theme();
-        let top_y = row1_h as i32;
-        fill_rect_clipped(buffer, buf_w, buf_h, 0, top_y, buf_w, row2_h, theme.topbar_bg);
-        fill_rect_clipped(buffer, buf_w, buf_h, 0, top_y + row2_h.saturating_sub(1) as i32, buf_w, 1, theme.divider);
-        let start_x = (6.0 * sf as f32).round() as i32;
-        self.draw_inline_toolbar_at(buffer, buf_w, buf_h, start_x, top_y, row2_h, false, false, sf);
-    }
-
-    // -------------------------------------------------------------------------
     // Cascading `≡` App Menu Popover (9 Categories + Vault Stealth)
     // -------------------------------------------------------------------------
 

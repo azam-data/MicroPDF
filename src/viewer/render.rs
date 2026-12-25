@@ -2551,7 +2551,7 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         if self.ui_skin.is_docubench() {
-            self.draw_docubench_row2_transitional(buffer, width, height, menu_bar_h, tab_bar_h, scale_factor);
+            self.draw_docubench_row2(buffer, width, height, menu_bar_h, tab_bar_h, scale_factor);
             self.draw_docubench_row1(buffer, width, height, menu_bar_h, scale_factor);
         } else {
             // Multi-Document Tab Bar
@@ -2643,6 +2643,9 @@ impl<'a> PdfViewerApp<'a> {
             }
             if self.show_ui_scale_popover {
                 self.draw_ui_scale_popover(buffer, width, height, menu_bar_h, scale_factor);
+            }
+            if self.active_row2_popover.is_some() {
+                self.draw_docubench_row2_popover(buffer, width, height, menu_bar_h, tab_bar_h, scale_factor);
             }
         }
 
@@ -2993,6 +2996,17 @@ impl<'a> PdfViewerApp<'a> {
                     return;
                 };
                 (act.tooltip().to_string(), rect, true, false)
+            }
+            Some(UiHit::Row2(act)) => {
+                let tip = act.tooltip();
+                if tip.is_empty() {
+                    return;
+                }
+                let row2_h = self.tab_bar_height_px(sf);
+                let Some(rect) = self.row2_widget_rect(act, buf_w, menu_bar_h, row2_h, sf) else {
+                    return;
+                };
+                (tip.to_string(), rect, true, false)
             }
             Some(UiHit::BottomBar(act)) => {
                 if self.show_notifications && act == super::bottom_bar::BottomBarAction::NotificationBoard {

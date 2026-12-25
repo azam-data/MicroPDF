@@ -6574,6 +6574,9 @@ impl<'a> PdfViewerApp<'a> {
                     self.show_ui_scale_popover = false;
                     self.ui_scale_skin_dropdown_open = false;
                     self.request_redraw();
+                } else if self.active_row2_popover.is_some() {
+                    self.active_row2_popover = None;
+                    self.request_redraw();
                 } else if self.open_menu.is_some() {
                     self.open_menu = None;
                     self.request_redraw();

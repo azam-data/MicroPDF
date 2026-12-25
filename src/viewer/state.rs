@@ -1191,6 +1191,7 @@ pub(super) enum UiHit {
     UserGuide(UserGuideHit),
     ReadingModeOption(ReadingFilter),
     ScrollModeOption(ScrollMode),
+    ScrollModeSpreadOption,
     TextView(TextViewHit),
     MarkdownView(super::markdown_view::MarkdownHit),
     MarkdownExport(super::markdown_export_modal::MarkdownExportHit),
@@ -1215,6 +1216,8 @@ pub(super) enum UiHit {
     AppMenu(super::docubench_chrome::AppMenuHit),
     UiScalePopover(super::docubench_chrome::UiScalePopoverHit),
     PreferencesModal(super::docubench_chrome::PreferencesHit),
+    Row2(super::docubench_row2::Row2Action),
+    Row2PopoverItem(super::docubench_row2::Row2PopoverItem),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
@@ -1252,6 +1255,36 @@ impl StartupView {
             Self::StartHub => "Start Hub",
             Self::Today => "Today (Vault)",
             Self::Quran => "Quran (Vault)",
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub(super) enum PdfWorkspaceMode {
+    #[default]
+    Read,
+    Annotate,
+    Edit,
+    Pages,
+    Tools,
+}
+
+impl PdfWorkspaceMode {
+    pub(super) const ALL: [Self; 5] = [
+        Self::Read,
+        Self::Annotate,
+        Self::Edit,
+        Self::Pages,
+        Self::Tools,
+    ];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Read => "Read",
+            Self::Annotate => "Annotate",
+            Self::Edit => "Edit",
+            Self::Pages => "Pages",
+            Self::Tools => "Tools",
         }
     }
 }
@@ -2732,6 +2765,8 @@ pub struct PdfViewerApp<'a> {
     pub(super) show_preferences_modal: bool,
     pub(super) prefs_skin_dropdown_open: bool,
     pub(super) prefs_startup_dropdown_open: bool,
+    pub(super) pdf_mode: PdfWorkspaceMode,
+    pub(super) active_row2_popover: Option<super::docubench_row2::Row2Popover>,
     pub(super) vault: VaultState,
     pub(super) today: TodayScreenState,
     pub(super) quran: QuranScreenState,
@@ -2779,6 +2814,7 @@ impl<'a> PdfViewerApp<'a> {
         self.ui_skin = skin;
         self.open_menu = None;
         self.app_menu_open = false;
+        self.active_row2_popover = None;
         self.show_ui_scale_popover = false;
         self.ui_scale_skin_dropdown_open = false;
         if !skin.is_docubench() {
@@ -3181,6 +3217,8 @@ impl<'a> PdfViewerApp<'a> {
             show_preferences_modal: false,
             prefs_skin_dropdown_open: false,
             prefs_startup_dropdown_open: false,
+            pdf_mode: PdfWorkspaceMode::Read,
+            active_row2_popover: None,
             vault: VaultState::default(),
             today: TodayScreenState::default(),
             quran: QuranScreenState::default(),
@@ -3251,6 +3289,7 @@ impl<'a> PdfViewerApp<'a> {
     pub(super) fn has_open_popover(&self) -> bool {
         self.open_menu.is_some()
             || self.app_menu_open
+            || self.active_row2_popover.is_some()
             || self.show_ui_scale_popover
             || self.show_tab_list_popover
             || self.tab_context_menu.is_some()
@@ -3267,6 +3306,7 @@ impl<'a> PdfViewerApp<'a> {
     pub(super) fn close_all_popovers(&mut self) {
         self.open_menu = None;
         self.app_menu_open = false;
+        self.active_row2_popover = None;
         self.show_ui_scale_popover = false;
         self.ui_scale_skin_dropdown_open = false;
         self.show_tab_list_popover = false;
