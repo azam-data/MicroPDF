@@ -14,7 +14,7 @@ use super::render::{blend_rect_rgba, fill_rect_clipped};
 use super::state::*;
 use super::ui_draw::*;
 
-const WM_COLORS: [(&str, (u8, u8, u8)); 6] = [
+pub(super) const WM_COLORS: [(&str, (u8, u8, u8)); 6] = [
     ("Gray", (120, 125, 135)),
     ("Red", (210, 38, 48)),
     ("Blue", (37, 99, 235)),
@@ -107,7 +107,7 @@ impl WatermarkModalState {
 /// Renders a rotated, alpha-blended text stamp centered at `(cx, cy)` inside a clipped rect
 /// `(clip_x0..clip_x1, clip_y0..clip_y1)` for real-time CPU watermark preview.
 #[allow(clippy::too_many_arguments)]
-fn draw_rotated_text_preview(
+pub(super) fn draw_rotated_text_preview(
     buffer: &mut [u32],
     buf_w: u32,
     buf_h: u32,
@@ -197,6 +197,13 @@ impl<'a> PdfViewerApp<'a> {
         if self.doc.is_none() {
             self.status_notice = Some("Open a PDF first to add a watermark".to_string());
             self.request_redraw();
+            return;
+        }
+        if self.ui_skin.is_docubench() {
+            self.watermark_modal = None;
+            self.open_inspector_panel(super::inspector::InspectorPanel::Watermark(
+                super::inspector::WatermarkInspectorState::new(),
+            ));
             return;
         }
         self.close_all_popovers();

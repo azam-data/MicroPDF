@@ -309,7 +309,19 @@ impl<'a> PdfViewerApp<'a> {
             }
             ActiveScreen::ClassicLanding => {
                 if state == ElementState::Pressed && button == MouseButton::Left {
-                    if let Some(oh) = self.hit_test_welcome(
+                    if self.ui_skin.is_docubench() {
+                        if let Some(sh) = self.hit_test_start_hub(
+                            self.cursor_pos.0,
+                            self.cursor_pos.1,
+                            win_w,
+                            win_h,
+                            top_bars_h,
+                            status_bar_h,
+                            sf,
+                        ) {
+                            self.handle_start_hub_click(sh);
+                        }
+                    } else if let Some(oh) = self.hit_test_welcome(
                         self.cursor_pos.0,
                         self.cursor_pos.1,
                         win_w,
@@ -417,14 +429,25 @@ impl<'a> PdfViewerApp<'a> {
                 true
             }
             ActiveScreen::ClassicLanding => {
-                self.draw_welcome_screen(
-                    buffer,
-                    width,
-                    height,
-                    top_bars_h,
-                    status_bar_h,
-                    scale_factor,
-                );
+                if self.ui_skin.is_docubench() {
+                    self.draw_start_hub(
+                        buffer,
+                        width,
+                        height,
+                        top_bars_h,
+                        status_bar_h,
+                        scale_factor,
+                    );
+                } else {
+                    self.draw_welcome_screen(
+                        buffer,
+                        width,
+                        height,
+                        top_bars_h,
+                        status_bar_h,
+                        scale_factor,
+                    );
+                }
                 true
             }
             ActiveScreen::Document => false,

@@ -1223,6 +1223,7 @@ pub(super) enum UiHit {
     Row2PopoverItem(super::docubench_row2::Row2PopoverItem),
     LeftRail(super::left_rail::LeftSidebarPanel),
     LeftSidebar(super::left_rail::LeftSidebarHit),
+    StartHub(super::start_hub::StartHubHit),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
@@ -2465,6 +2466,8 @@ pub(super) enum PendingDialog {
     SaveBookmarkSampleTxt,
     SaveUserGuideTxt,
     AddFavoriteFile,
+    NewMarkdownFile,
+    NewLatexFile,
 }
 
 /// On-demand secondary editor window for Markdown / LaTeX tabs (0 bytes when closed).
