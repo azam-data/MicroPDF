@@ -1213,6 +1213,7 @@ pub(super) enum UiHit {
     TodayTab,
     Home(HomeHit),
     Quran(QuranHit),
+    Inspector(super::inspector::InspectorHit),
     VaultModal(VaultModalHit),
     DocubenchRow1(super::docubench_chrome::DocubenchRow1Hit),
     AppMenu(super::docubench_chrome::AppMenuHit),
@@ -2776,6 +2777,8 @@ pub struct PdfViewerApp<'a> {
     pub(super) left_layers_cache: Option<super::left_rail::LeftLayersPanelState>,
     pub(super) left_annots_cache: Option<super::left_rail::LeftAnnotsPanelState>,
     pub(super) left_search_scroll: usize,
+    pub(super) inspector_panel: super::inspector::InspectorPanel,
+    pub(super) inspector_scroll_y: f32,
     pub(super) vault: VaultState,
     pub(super) today: TodayScreenState,
     pub(super) quran: QuranScreenState,
@@ -2828,6 +2831,9 @@ impl<'a> PdfViewerApp<'a> {
         self.ui_scale_skin_dropdown_open = false;
         if !skin.is_docubench() {
             self.showing_quran_tab = false;
+            self.close_inspector_panel();
+        } else {
+            self.ensure_no_legacy_optimize_in_docubench();
         }
         self.sync_epub_tab_resources();
         self.invalidate_page_caches();
@@ -3233,6 +3239,8 @@ impl<'a> PdfViewerApp<'a> {
             left_layers_cache: None,
             left_annots_cache: None,
             left_search_scroll: 0,
+            inspector_panel: super::inspector::InspectorPanel::None,
+            inspector_scroll_y: 0.0,
             vault: VaultState::default(),
             today: TodayScreenState::default(),
             quran: QuranScreenState::default(),

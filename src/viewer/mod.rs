@@ -18,6 +18,7 @@ mod grid;
 mod home_page;
 mod image_tools_modal;
 mod input;
+mod inspector;
 mod left_rail;
 mod markdown_export_modal;
 mod markdown_view;
@@ -1223,6 +1224,7 @@ mod tests {
         PdfEngine::write_atomic(&src_path, &scan_bytes)?;
 
         let mut app = PdfViewerApp::new(&engine, Some(src_path.clone()))?;
+        app.ui_skin = super::theme::UiSkin::Classic;
         app.ensure_current_page_rendered(1024, 768, 0, 52, 22)?;
 
         // 1. Open Tools -> Optimize...
@@ -5642,6 +5644,177 @@ By probing image headers during layout and decoding visible figures into a bound
         app.render_frame_into_buffer(&mut fb, w, h, 1.0);
         app.ui_theme_mode = UiThemeMode::Dark;
         app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn test_docubench_phase4_right_inspector_wave_a() -> Result<()> {
+        use super::docubench_row2::Row2Action;
+        use super::image_tools_modal::ExportImageScope;
+        use super::inspector::{ExportEngine, InspectorHit, InspectorPanel};
+        use super::ocr_modal::{OcrLangPreset, OcrMdOutput, OcrMode, OcrScope};
+        use super::state::{InputMode, MouseMode, PdfViewerApp, PdfWorkspaceMode};
+        use super::theme::{UiSkin, UiThemeMode};
+
+        let engine = PdfEngine::new()?;
+        let mut app = PdfViewerApp::new(&engine, None)?;
+        app.ui_skin = UiSkin::Docubench;
+        app.show_bookmarks = false;
+
+        let w = 1366u32;
+        let h = 768u32;
+        let mut fb = vec![0u32; (w * h) as usize];
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "micropdf_phase4_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir)?;
+
+        // 1. Default closed state allocates nothing and gives 100% width
+        assert!(!app.inspector_panel.is_open());
+        assert_eq!(app.inspector_width_px(1.0), 0);
+        assert_eq!(app.canvas_right_px(w, 1.0), w);
+
+        let pdf_path = tmp_dir.join("phase4.pdf");
+        engine.create_sample_pdf(&pdf_path, 3)?;
+        app.open_document_in_new_tab(pdf_path)?;
+        assert_eq!(app.inspector_width_px(1.0), 0);
+
+        // 2. Row2 Export opens Export right inspector (280px, canvas_right = 1086)
+        app.execute_docubench_row2_action(Row2Action::PdfExportMenu, 1.0);
+        assert!(matches!(app.inspector_panel, InspectorPanel::Export(_)));
+        assert_eq!(app.inspector_width_px(1.0), 280);
+        assert_eq!(app.canvas_right_px(w, 1.0), 1086);
+
+        // Vertical scrollbar stays strictly left of the 280px right inspector
+        let sb = app.vertical_scrollbar_geometry(w, h, 62, 28, 1.0);
+        let (tx, _, _, _, _, _) = sb.expect("multi-page PDF should have vertical scrollbar");
+        assert!(
+            tx < 1086,
+            "scrollbar track x={tx} must stay left of canvas_right=1086"
+        );
+
+        // Hit-test Close button (top-right inside inspector) & Export CTA (bottom footer)
+        let close_hit = app.hit_test_docubench_right_inspector(1344.0, 80.0, w, h, 62, 28, 1.0);
+        assert_eq!(close_hit, Some(InspectorHit::Close));
+        let cta_hit = app.hit_test_docubench_right_inspector(1226.0, 717.0, w, h, 62, 28, 1.0);
+        assert_eq!(cta_hit, Some(InspectorHit::ExportRun));
+
+        // Render Export (Excel + Images) in Light & Dark
+        app.execute_inspector_hit(InspectorHit::ExcelMode(crate::export::ExcelExportMode::Lattice));
+        app.execute_inspector_hit(InspectorHit::ExcelLayout(crate::export::ExcelTableLayout::SeparateSheets));
+        app.execute_inspector_hit(InspectorHit::ExcelCommaDecimals);
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        app.execute_inspector_hit(InspectorHit::ExportEngine(ExportEngine::Images));
+        app.execute_inspector_hit(InspectorHit::ImageFormat(crate::engine::ImageExportFormat::Jpeg));
+        app.execute_inspector_hit(InspectorHit::ImageDpi(300));
+        app.execute_inspector_hit(InspectorHit::ImageScope(ExportImageScope::Custom));
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        // Toggle closes Export inspector
+        app.execute_docubench_row2_action(Row2Action::PdfExportMenu, 1.0);
+        assert!(!app.inspector_panel.is_open());
+        assert_eq!(app.canvas_right_px(w, 1.0), w);
+
+        // 3. Mutual exclusion: Export -> Optimize -> Ocr -> ObjectEdit
+        app.open_export_inspector(ExportEngine::Word);
+        assert!(matches!(app.inspector_panel, InspectorPanel::Export(_)));
+
+        app.open_optimize_prompt();
+        assert_eq!(app.input_mode, InputMode::Normal);
+        assert!(matches!(app.inspector_panel, InspectorPanel::Optimize(_)));
+        app.execute_inspector_hit(InspectorHit::OptPreset(0));
+        app.execute_inspector_hit(InspectorHit::OptColor(2)); // 1-Bit warning
+        app.execute_inspector_hit(InspectorHit::OptScanMode(1));
+        app.execute_inspector_hit(InspectorHit::OptCycleGrain);
+        app.execute_inspector_hit(InspectorHit::OptToggleFonts);
+        app.execute_inspector_hit(InspectorHit::OptToggleClean);
+        app.execute_inspector_hit(InspectorHit::OptTogglePreview);
+        assert!(matches!(
+            &app.inspector_panel,
+            InspectorPanel::Optimize(st) if st.previewing
+        ));
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.execute_inspector_hit(InspectorHit::OptTogglePreview);
+        assert!(matches!(
+            &app.inspector_panel,
+            InspectorPanel::Optimize(st) if !st.previewing
+        ));
+
+        app.open_ocr_modal();
+        assert!(app.ocr_modal.is_none());
+        assert!(matches!(app.inspector_panel, InspectorPanel::Ocr(_)));
+        app.execute_inspector_hit(InspectorHit::Ocr(super::ocr_modal::OcrHit::Mode(OcrMode::ExtractMarkdown)));
+        app.execute_inspector_hit(InspectorHit::Ocr(super::ocr_modal::OcrHit::Scope(OcrScope::Custom)));
+        app.execute_inspector_hit(InspectorHit::Ocr(super::ocr_modal::OcrHit::LangPreset(OcrLangPreset::EngBen)));
+        app.execute_inspector_hit(InspectorHit::Ocr(super::ocr_modal::OcrHit::CycleDpi));
+        app.execute_inspector_hit(InspectorHit::Ocr(super::ocr_modal::OcrHit::MdOutput(OcrMdOutput::ExportXlsx)));
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        app.enter_object_edit_mode();
+        assert_eq!(app.pdf_mode, PdfWorkspaceMode::Edit);
+        assert_eq!(app.mouse_mode, MouseMode::EditObject);
+        assert!(matches!(app.inspector_panel, InspectorPanel::ObjectEdit(_)));
+        assert!(app.object_editor.is_some());
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        // Closing ObjectEdit inspector cleanly drops object_editor and exits EditObject mode
+        app.close_inspector_panel();
+        assert!(!app.inspector_panel.is_open());
+        assert!(app.object_editor.is_none());
+        assert_eq!(app.mouse_mode, MouseMode::Select);
+
+        // 4. Non-PDF tabs always report 0px inspector width and tab switch drops inspector
+        app.open_export_inspector(ExportEngine::Markdown);
+        assert_eq!(app.inspector_width_px(1.0), 280);
+        let md_path = tmp_dir.join("note.md");
+        std::fs::write(&md_path, "# Hello\n\nBody")?;
+        app.open_document_in_new_tab(md_path)?;
+        assert_eq!(app.inspector_width_px(1.0), 0);
+        app.switch_to_tab(0);
+        assert!(!app.inspector_panel.is_open());
+
+        // 5. Legacy Distinct skin keeps original modals & closes Docubench inspector on switch
+        app.open_export_inspector(ExportEngine::Excel);
+        assert!(app.inspector_panel.is_open());
+        app.set_ui_skin(UiSkin::Distinct);
+        assert!(!app.inspector_panel.is_open());
+        assert_eq!(app.inspector_width_px(1.0), 0);
+
+        app.open_optimize_prompt();
+        assert!(matches!(app.input_mode, InputMode::OptimizePrompt { .. }));
+        app.input_mode = InputMode::Normal;
+
+        app.open_ocr_modal();
+        assert!(app.ocr_modal.is_some());
+        app.ocr_modal = None;
+
+        app.open_excel_export_modal();
+        assert!(app.excel_export_modal.is_some());
+        app.excel_export_modal = None;
+
+        app.open_export_images_modal();
+        assert!(app.export_images_modal.is_some());
+        app.export_images_modal = None;
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
         Ok(())

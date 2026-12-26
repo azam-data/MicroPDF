@@ -56,6 +56,10 @@ impl<'a> PdfViewerApp<'a> {
             self.request_redraw();
             return;
         }
+        if self.ui_skin.is_docubench() {
+            self.open_export_inspector(super::inspector::ExportEngine::Excel);
+            return;
+        }
         self.open_menu = None;
         self.excel_export_modal = Some(ExcelExportModalState::new(self.excel_export_opts));
         self.request_redraw();

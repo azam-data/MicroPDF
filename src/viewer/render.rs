@@ -1662,11 +1662,12 @@ impl<'a> PdfViewerApp<'a> {
             let thumb_y = track_y + ((track_h.saturating_sub(thumb_h)) as f32 * fraction).round() as i32;
             return Some((track_x, track_y, track_w, track_h, thumb_y, thumb_h));
         }
+        let right_edge = self.canvas_right_px(buf_w, scale_factor);
         let total = self.total_pages();
         if total == 0 {
             return None;
         }
-        let track_x = buf_w as i32 - track_w as i32 - pad_r;
+        let track_x = right_edge as i32 - track_w as i32 - pad_r;
         let track_y = top_bars_h as i32 + pad_v;
         let track_h = content_h.saturating_sub((pad_v * 2) as u32);
         if track_h < 24 {
@@ -1687,8 +1688,8 @@ impl<'a> PdfViewerApp<'a> {
                 return None;
             }
         } else if self.view.view_mode == ViewMode::ThumbnailGrid {
-            let sidebar_w = self.sidebar_width_px(scale_factor).min(buf_w.saturating_sub(64));
-            let (cols, _cw, cell_h, _sx, _sy) = self.grid_metrics(buf_w, sidebar_w, top_bars_h);
+            let sidebar_w = self.sidebar_width_px(scale_factor).min(right_edge.saturating_sub(64));
+            let (cols, _cw, cell_h, _sx, _sy) = self.grid_metrics(right_edge, sidebar_w, top_bars_h);
             let rows = (total as u32).div_ceil(cols.max(1));
             let total_h = (rows * cell_h + 40) as f32;
             if total_h <= content_h as f32 {
@@ -1764,8 +1765,9 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
         } else if self.view.view_mode == ViewMode::ThumbnailGrid {
-            let sidebar_w = self.sidebar_width_px(scale_factor).min(buf_w.saturating_sub(64));
-            let (cols, _cw, cell_h, _sx, _sy) = self.grid_metrics(buf_w, sidebar_w, top_bars_h);
+            let right_edge = self.canvas_right_px(buf_w, scale_factor);
+            let sidebar_w = self.sidebar_width_px(scale_factor).min(right_edge.saturating_sub(64));
+            let (cols, _cw, cell_h, _sx, _sy) = self.grid_metrics(right_edge, sidebar_w, top_bars_h);
             let rows = (total as u32).div_ceil(cols.max(1));
             let total_h = (rows * cell_h + 40) as f32;
             let max_scroll = (total_h - content_h as f32).max(0.0);
@@ -1793,8 +1795,9 @@ impl<'a> PdfViewerApp<'a> {
         if self.active_screen() != super::screen::ActiveScreen::Document || self.doc.is_none() || self.is_presentation {
             return None;
         }
-        let sidebar_w = self.sidebar_width_px(scale_factor).min(buf_w.saturating_sub(64));
-        let content_w = buf_w.saturating_sub(sidebar_w).max(1);
+        let right_edge = self.canvas_right_px(buf_w, scale_factor);
+        let sidebar_w = self.sidebar_width_px(scale_factor).min(right_edge.saturating_sub(64));
+        let content_w = right_edge.saturating_sub(sidebar_w).max(1);
         if let Some(cmp) = self.compare_mode.as_ref() {
             if cmp.max_pan_x <= 1.0 {
                 return None;
@@ -1828,12 +1831,13 @@ impl<'a> PdfViewerApp<'a> {
     ) -> Option<(i32, i32, u32, u32, i32, u32)> {
         let (max_pan, visible_ratio) = self.horizontal_pan_metrics(buf_w, scale_factor)?;
         let s = scale_factor as f32;
-        let sidebar_w = self.sidebar_width_px(scale_factor).min(buf_w.saturating_sub(64));
+        let right_edge = self.canvas_right_px(buf_w, scale_factor);
+        let sidebar_w = self.sidebar_width_px(scale_factor).min(right_edge.saturating_sub(64));
         let track_h = (8.0 * s).round().clamp(7.0, 12.0) as u32;
         let pad_h = (10.0 * s).round() as i32;
         let pad_b = (4.0 * s).round() as i32;
         let vscroll_clear = (18.0 * s).round() as u32;
-        let content_w = buf_w.saturating_sub(sidebar_w);
+        let content_w = right_edge.saturating_sub(sidebar_w);
         if content_w < 80 {
             return None;
         }
@@ -2036,13 +2040,14 @@ impl<'a> PdfViewerApp<'a> {
             .status_bar_height_px(scale_factor)
             .min(height.saturating_sub(top_bars_h + 16));
 
+        let canvas_right = self.canvas_right_px(width, scale_factor);
         if self.compare_mode.is_none() && !self.is_markdown_tab() && !self.is_comic_tab() {
             if self.view.view_mode.is_page_view() {
-                self.render_page_view_or_notice(width, height, sidebar_w, top_bars_h, status_bar_h);
+                self.render_page_view_or_notice(canvas_right, height, sidebar_w, top_bars_h, status_bar_h);
                 self.ensure_deskew_preview_pixels();
                 self.update_left_sidebar_thumbnails(height, top_bars_h, status_bar_h, scale_factor);
             } else if self.view.view_mode == ViewMode::ThumbnailGrid {
-                self.update_visible_thumbnails(width, height, sidebar_w, top_bars_h, status_bar_h);
+                self.update_visible_thumbnails(canvas_right, height, sidebar_w, top_bars_h, status_bar_h);
             }
         }
 
@@ -2205,7 +2210,7 @@ impl<'a> PdfViewerApp<'a> {
                     let canvas_rect = (
                         sidebar_w as i32,
                         top_bars_h as i32,
-                        width.saturating_sub(sidebar_w),
+                        canvas_right.saturating_sub(sidebar_w),
                         bottom_limit.saturating_sub(top_bars_h),
                     );
                     let cur_rect = (
@@ -2357,7 +2362,7 @@ impl<'a> PdfViewerApp<'a> {
                         let (_, target_rect) = self.resolve_target_page_and_draw_rect(sx1, sy1);
                         let (px, py, pw, ph) = target_rect;
                         let page_left = px.max(sidebar_w as i32);
-                        let page_right = (px + pw as i32).min(width as i32);
+                        let page_right = (px + pw as i32).min(canvas_right as i32);
                         let page_top = py.max(top_bars_h as i32);
                         let page_bottom =
                             (py + ph as i32).min(height.saturating_sub(status_bar_h) as i32);
@@ -2569,6 +2574,18 @@ impl<'a> PdfViewerApp<'a> {
                     scale_factor,
                 );
             }
+        }
+
+        // Docubench Right Contextual Inspector (`280px`, PDF only)
+        if self.inspector_width_px(scale_factor) > 0 {
+            self.draw_docubench_right_inspector(
+                buffer,
+                width,
+                height,
+                top_bars_h,
+                status_bar_h,
+                scale_factor,
+            );
         }
 
         if self.ui_skin.is_docubench() {

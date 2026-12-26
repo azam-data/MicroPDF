@@ -537,6 +537,10 @@ impl<'a> PdfViewerApp<'a> {
             self.request_redraw();
             return;
         }
+        if self.ui_skin.is_docubench() {
+            self.open_export_inspector(super::inspector::ExportEngine::Images);
+            return;
+        }
         self.close_all_popovers();
         self.export_images_modal = Some(ExportImagesModalState::new());
         self.request_redraw();

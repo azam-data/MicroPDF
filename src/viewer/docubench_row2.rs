@@ -34,7 +34,6 @@ pub(super) enum Row2Popover {
     Split,
     HeaderFooterNum,
     SignProtect,
-    ExportMenu,
     MdHeadings,
     ComicFit,
 }
@@ -159,12 +158,6 @@ pub(super) enum Row2PopoverItem {
     SignPdf,
     VerifySignatures,
     ToggleIncrementalSave,
-    ExportWord,
-    ExportExcel,
-    ExportImages,
-    ExportMarkdown,
-    ExportLatex,
-    ExportEpub,
     MdH1,
     MdH2,
     MdH3,
@@ -350,7 +343,6 @@ pub(super) fn popover_trigger_action(pop: Row2Popover) -> Row2Action {
         Row2Popover::Split => Row2Action::SplitMenu,
         Row2Popover::HeaderFooterNum => Row2Action::HeaderFooterNumMenu,
         Row2Popover::SignProtect => Row2Action::SignProtectMenu,
-        Row2Popover::ExportMenu => Row2Action::PdfExportMenu,
         Row2Popover::MdHeadings => Row2Action::MdHeadingsMenu,
         Row2Popover::ComicFit => Row2Action::ComicFitMenu,
     }
@@ -510,14 +502,6 @@ impl<'a> PdfViewerApp<'a> {
                     None,
                 ),
             ],
-            Row2Popover::ExportMenu => vec![
-                (Row2PopoverItem::ExportWord, "Export to Word (.docx)...".to_string(), false, None),
-                (Row2PopoverItem::ExportExcel, "Export to Excel (.xlsx)...".to_string(), false, None),
-                (Row2PopoverItem::ExportImages, "Export Pages as Images...".to_string(), false, None),
-                (Row2PopoverItem::ExportMarkdown, "Export to Markdown (.md)...".to_string(), false, None),
-                (Row2PopoverItem::ExportLatex, "Export to LaTeX (.tex)...".to_string(), false, None),
-                (Row2PopoverItem::ExportEpub, "Export to EPUB (.epub)...".to_string(), false, None),
-            ],
             Row2Popover::MdHeadings => vec![
                 (Row2PopoverItem::MdH1, "Heading 1 (# H1)".to_string(), false, None),
                 (Row2PopoverItem::MdH2, "Heading 2 (## H2)".to_string(), false, None),
@@ -643,7 +627,10 @@ impl<'a> PdfViewerApp<'a> {
                         );
                         vec![
                             BtnSpec::txt(Row2Action::EditObjects, "Edit Objects")
-                                .active(self.mouse_mode == MouseMode::EditObject)
+                                .active(
+                                    self.mouse_mode == MouseMode::EditObject
+                                        || matches!(self.inspector_panel, super::inspector::InspectorPanel::ObjectEdit(_)),
+                                )
                                 .dimmed(!has_doc),
                             BtnSpec::txt(Row2Action::Whiteout, "Whiteout")
                                 .active(self.mouse_mode == MouseMode::Whiteout)
@@ -696,8 +683,18 @@ impl<'a> PdfViewerApp<'a> {
                             .dimmed(!has_doc),
                     ],
                     PdfWorkspaceMode::Tools => vec![
-                        BtnSpec::txt(Row2Action::Ocr, "OCR").dimmed(!has_doc),
-                        BtnSpec::txt(Row2Action::Optimize, "Optimize").dimmed(!has_doc),
+                        BtnSpec::txt(Row2Action::Ocr, "OCR")
+                            .active(
+                                self.ocr_modal.is_some()
+                                    || matches!(self.inspector_panel, super::inspector::InspectorPanel::Ocr(_)),
+                            )
+                            .dimmed(!has_doc),
+                        BtnSpec::txt(Row2Action::Optimize, "Optimize")
+                            .active(
+                                matches!(self.input_mode, InputMode::OptimizePrompt { .. })
+                                    || matches!(self.inspector_panel, super::inspector::InspectorPanel::Optimize(_)),
+                            )
+                            .dimmed(!has_doc),
                         BtnSpec::txt(Row2Action::Watermark, "Watermark").dimmed(!has_doc),
                         BtnSpec::txt(Row2Action::SignProtectMenu, "Sign & Protect")
                             .dropdown()
@@ -721,7 +718,7 @@ impl<'a> PdfViewerApp<'a> {
                         .dimmed(!has_doc),
                     BtnSpec::ic_txt(Row2Action::PdfExportMenu, UiIcon::Export, "Export")
                         .primary()
-                        .dropdown()
+                        .active(matches!(self.inspector_panel, super::inspector::InspectorPanel::Export(_)))
                         .dimmed(!has_doc),
                 ];
             }
@@ -1147,7 +1144,6 @@ impl<'a> PdfViewerApp<'a> {
             Row2Popover::Stroke => 116.0,
             Row2Popover::ComicFit => 136.0,
             Row2Popover::MdHeadings => 176.0,
-            Row2Popover::ExportMenu => 228.0,
             Row2Popover::Insert | Row2Popover::SignProtect | Row2Popover::Split => 228.0,
             _ => 188.0,
         } * s)
@@ -1162,13 +1158,7 @@ impl<'a> PdfViewerApp<'a> {
             .buttons
             .iter()
             .find(|b| b.action == trigger)
-            .map(|b| {
-                if pop == Row2Popover::ExportMenu {
-                    b.x + b.w as i32 - pw as i32
-                } else {
-                    b.x
-                }
-            })
+            .map(|b| b.x)
             .unwrap_or(12);
         let max_px = (buf_w as i32 - pw as i32 - 8).max(8);
         let px = anchor_x.clamp(8, max_px);
@@ -1404,10 +1394,7 @@ impl<'a> PdfViewerApp<'a> {
             Row2Action::ColorMenu => self.toggle_row2_popover(Row2Popover::Color),
             Row2Action::StrokeMenu => self.toggle_row2_popover(Row2Popover::Stroke),
             Row2Action::EditObjects => {
-                if self.doc.is_some() {
-                    self.enter_object_edit_mode();
-                    self.request_redraw();
-                }
+                self.enter_edit_objects_from_row2();
             }
             Row2Action::Whiteout => {
                 if self.doc.is_some() {
@@ -1524,7 +1511,7 @@ impl<'a> PdfViewerApp<'a> {
             Row2Action::PdfUndo => self.perform_undo(),
             Row2Action::PdfRedo => self.perform_redo(),
             Row2Action::PdfPrint => self.trigger_print(),
-            Row2Action::PdfExportMenu => self.toggle_row2_popover(Row2Popover::ExportMenu),
+            Row2Action::PdfExportMenu => self.toggle_export_inspector(),
             Row2Action::EpubToc => {
                 if self.show_bookmarks && self.book_sidebar_tab == BookSidebarTab::Contents {
                     self.show_bookmarks = false;
@@ -1765,12 +1752,6 @@ impl<'a> PdfViewerApp<'a> {
                     "Save Mode: Full Rewrite (compact file size)".to_string()
                 });
             }
-            Row2PopoverItem::ExportWord => self.pending_dialog = Some(PendingDialog::ExportDocx),
-            Row2PopoverItem::ExportExcel => self.open_excel_export_modal(),
-            Row2PopoverItem::ExportImages => self.open_export_images_modal(),
-            Row2PopoverItem::ExportMarkdown => self.pending_dialog = Some(PendingDialog::ExportMarkdown),
-            Row2PopoverItem::ExportLatex => self.pending_dialog = Some(PendingDialog::ExportLatex),
-            Row2PopoverItem::ExportEpub => self.pending_dialog = Some(PendingDialog::ExportEpub),
             Row2PopoverItem::MdH1 => self.apply_md_format_action(EditorBarAction::H1, sf),
             Row2PopoverItem::MdH2 => self.apply_md_format_action(EditorBarAction::H2, sf),
             Row2PopoverItem::MdH3 => self.apply_md_format_action(EditorBarAction::H3, sf),

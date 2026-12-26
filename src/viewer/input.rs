@@ -3206,7 +3206,10 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     fn export_pages_as_images_dir_dialog(&mut self) {
-        let Some(st) = self.export_images_modal.clone() else {
+        let Some(st) = self.export_images_modal.clone().or_else(|| match &self.inspector_panel {
+            super::inspector::InspectorPanel::Export(ex) => Some(ex.images.clone()),
+            _ => None,
+        }) else {
             return;
         };
         let Ok(pages) = st.resolved_pages(self.view.current_page_index, self.total_pages()) else {
@@ -3315,6 +3318,14 @@ impl<'a> PdfViewerApp<'a> {
     /// Opens the interactive Optimize dialog (`Tools -> Optimize...`).
     pub(super) fn open_optimize_prompt(&mut self) {
         if self.doc.is_none() {
+            return;
+        }
+        if self.ui_skin.is_docubench() {
+            self.input_mode = InputMode::Normal;
+            self.status_notice = None;
+            self.open_inspector_panel(super::inspector::InspectorPanel::Optimize(
+                super::inspector::OptimizeInspectorState::default(),
+            ));
             return;
         }
         self.input_mode = InputMode::OptimizePrompt {
@@ -3767,7 +3778,7 @@ impl<'a> PdfViewerApp<'a> {
                 let sz = w.inner_size();
                 let sf = self.effective_scale_factor(w.scale_factor());
                 (
-                    sz.width.max(1),
+                    self.canvas_right_px(sz.width.max(1), sf),
                     sz.height.max(1),
                     self.sidebar_width_px(sf).min(sz.width.saturating_sub(64)),
                     self.top_bars_height_px(sf).min(sz.height.saturating_sub(32)),
@@ -5002,6 +5013,10 @@ impl<'a> PdfViewerApp<'a> {
         // 0a8. Portable Stamp & Signature Manager modal
         if self.stamp_manager_modal.is_some() {
             self.handle_stamp_manager_key(&logical_key, text);
+            return;
+        }
+        // 0a9. Focused text field inside Docubench Right Inspector
+        if self.handle_inspector_key(&logical_key, text) {
             return;
         }
         // 0b. Print Preview modal takes top keyboard priority
@@ -6650,6 +6665,17 @@ impl<'a> PdfViewerApp<'a> {
                     self.cancel_or_close_batch_optimize();
                 } else if self.optimize_job.is_some() {
                     self.cancel_optimize_job();
+                } else if self.ocr_job.is_some()
+                    && matches!(self.inspector_panel, super::inspector::InspectorPanel::Ocr(_))
+                {
+                    if let Some(job) = self.ocr_job.take() {
+                        job.request_cancel();
+                        drop(job);
+                        self.status_notice = Some("OCR cancelled".to_string());
+                        self.request_redraw();
+                    }
+                } else if self.inspector_panel.is_open() {
+                    self.close_inspector_panel();
                 } else if self.print_job.is_some() {
                     self.cancel_print_job();
                 } else if self.is_presentation || self.is_fullscreen {
