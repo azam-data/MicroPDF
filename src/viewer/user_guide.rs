@@ -46,28 +46,28 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Or click the blue 'Open Documents (O)' button (or 'Favorites (Ctrl+D)' for your starred folders) on the Welcome Screen.",
+                text: "Or on the Start Hub click 'Open Document (O)' (or 'Favorites' for your starred folders), 'New Markdown (.md)', or 'New LaTeX (.tex)' — each New button asks where to save the file first and opens it directly in Split view (code left, live preview right).",
             },
             GuideBlock::Step {
                 number: 3,
-                text: "Or click File -> Open Documents in Tab (O) at the top-left corner, pick any supported document or comic file, and click Open.",
+                text: "Or open the '≡' App Menu at the top-left corner and choose File -> Open Documents in Tab (O), pick any supported document or comic file, and click Open. Use Quick Workflows or Recent Documents (click ★ to pin) right on the Start Hub.",
             },
-            GuideBlock::Heading("Format Drawers & Organizing Favorites"),
+            GuideBlock::Heading("Left Navigation Rail, Favorites & Command Palette"),
             GuideBlock::Step {
                 number: 1,
-                text: "Leftmost Format Drawers: whenever you have tabs open, a slim icon rail appears on the far left for 'All' open files plus an icon for each open file type. Hover any icon to see its format name and count, or click it to show only that format in the tab bar (click the top All grid icon to show every tab again).",
+                text: "In the default Docubench skin, a slim Left Navigation Rail appears on the far left of open documents (Thumbnails, Bookmarks, Layers, Annotations, and Search on PDFs; Contents/Notes/Bookmarks on EPUBs; Outline on Markdown/LaTeX/Word; Thumbnails on Comics). Click any rail icon to open or collapse its drawer. Classic and Distinct skins keep the Format Drawer Rail.",
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Click the Favorites menu on the top menu bar, click the ★ star right beside any open tab's filename, or press Ctrl+D to save favorite documents into custom folders and subfolders.",
+                text: "Click the Favorites item in the '≡' App Menu (or top bar), click the ★ star right beside any tab or Recent Document on the Start Hub, or press Ctrl+D to save favorite documents into custom folders and subfolders.",
             },
             GuideBlock::Step {
                 number: 3,
-                text: "Quick Command Palette: press Ctrl+Shift+P (or Cmd+Shift+P on macOS) anytime to search and run any menu command (such as Split PDF, Watermark, Export to Word, Dark Mode, or Today View) or jump straight to any open tab.",
+                text: "Quick Command Palette: press Ctrl+K or Ctrl+Shift+P (Cmd+K / Cmd+Shift+P on macOS) anytime to fuzzy-search and run any command (such as Split PDF, Watermark, Export to Word, Dark Mode, Preferences, or Today View) or jump straight to any open tab.",
             },
             GuideBlock::Step {
                 number: 4,
-                text: "Optional Privacy: click File -> Obfuscate Portable Config (micropdf.ini) to scramble saved tabs, recent files, and favorites so they cannot be read casually in Notepad (note: this uses a built-in portable key for zero-prompt USB portability; use Today Vault for password protection).",
+                text: "Optional Privacy: click File -> Obfuscate Portable Config (micropdf.ini) — or toggle it inside '≡ -> Preferences' — to scramble saved tabs, recent files, and favorites so they cannot be read casually in Notepad (uses a built-in portable key for zero-prompt USB portability; use Today Vault for password protection).",
             },
             GuideBlock::Heading("How to Create a New PDF from Photos or Scanned Images"),
             GuideBlock::Step {
@@ -120,11 +120,11 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Heading("Choosing How Pages Scroll (Independent of Page Layout)"),
             GuideBlock::Step {
                 number: 1,
-                text: "Click the Scroll Mode pill on the bottom bar (or View -> Scroll: Single Page, Continuous Vertical (5), Continuous Horizontal Book, or Magazine / Book) to pick a reading flow from the popup menu.",
+                text: "Click the Page Flow pill on the bottom bar (or View -> Scroll) to pick from 5 reading flows: 1P Single Page, Continuous Vertical (5), Continuous Horizontal, Two-Page Spread (4), or 2P Magazine / Book.",
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Magazine / Book Mode works for PDF, EPUB, Markdown, and LaTeX — showing Page 1 alone as a front cover, followed by two-page spreads (2–3, 4–5, ...) with a spine crease and smooth 3D hand Page Curl animation (adjust speed anytime via View -> Magazine Page-Turn Speed...).",
+                text: "Magazine / Book Mode works for PDF, EPUB, Markdown, and LaTeX — showing Page 1 alone as a front cover, followed by two-page spreads (2–3, 4–5, ...) with a spine crease and smooth 3D hand Page Curl animation (adjust speed anytime in '≡ -> Preferences' or View -> Magazine Page-Turn Speed...).",
             },
             GuideBlock::Heading("Zooming In & Out"),
             GuideBlock::Step {
@@ -133,23 +133,23 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Or press + to zoom in, - to zoom out, and 0 (or Ctrl+0) to reset zoom back to 100%. When zoomed in, click the Hand Tool icon on the top toolbar to grab and drag the page in any direction, or drag the horizontal scrollbar along the bottom edge (press Esc to return to Select Text).",
+                text: "Or press + to zoom in, - to zoom out, and 0 (or Ctrl+0) to reset zoom back to 100%. When zoomed in, click the Hand Tool button in Read mode (or toolbar) to grab and drag the page in any direction, or drag the horizontal scrollbar along the bottom edge (press Esc to return to Select Text).",
             },
             GuideBlock::Heading("Eye-Care Reading Modes (Day & Night)"),
             GuideBlock::Step {
                 number: 1,
-                text: "Click the reading mode pill on the bottom bar (or press V) to choose from 6 comfortable paper tones:",
+                text: "Click the reading mode swatch pill on the bottom bar (or press V) to choose from 6 comfortable paper tones:",
             },
             GuideBlock::Paragraph(
                 "• Paper E-Ink (Best for day): Soft matte gray paper that cuts white screen glare.\n• Night Amber (Best for night): Deep dark background with warm amber text to minimize blue light.\n• Also available: Normal, Warm Sepia, Sage Eye-Care, and Dark Invert.",
             ),
             GuideBlock::Tip(
-                "MicroPDF automatically remembers your favorite Reading Mode and the last page & zoom for up to 50 files you have read! Toggling View -> Switch Light / Dark UI automatically pairs Dark UI with Night Amber mode and Light UI with Paper (E-Ink) mode, and you can also adjust scale anytime via View -> UI Scale: Larger (+10%).",
+                "MicroPDF automatically remembers your favorite Reading Mode and the last page & zoom for up to 50 files you have read! Toggling Light / Dark UI automatically pairs Dark UI with Night Amber mode and Light UI with Paper (E-Ink) mode, and you can also adjust scale anytime via the 'UI 100%' popover on Row 1.",
             ),
             GuideBlock::Heading("Showing or Hiding PDF Layers"),
             GuideBlock::Step {
                 number: 1,
-                text: "Some PDFs (such as architectural blueprints, maps, or multi-language brochures) contain separate layers. Click View -> PDF Layers (Show / Hide)... to see every layer in the file.",
+                text: "Some PDFs (such as architectural blueprints, maps, or multi-language brochures) contain separate layers. In Docubench skin, click the Layers icon on the Left Rail (or click Tools -> Layers on Row 2). In Classic or Distinct skin, click View -> PDF Layers (Show / Hide)...",
             },
             GuideBlock::Step {
                 number: 2,
@@ -159,19 +159,19 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
                 number: 3,
                 text: "Press Ctrl+Z to undo any layer change, or press S to save your chosen layer visibility into the PDF.",
             },
-            GuideBlock::Heading("Switching Between Classic and Distinct UI Skin"),
+            GuideBlock::Heading("Switching Between Docubench, Distinct, and Classic UI Skins"),
             GuideBlock::Step {
                 number: 1,
-                text: "Click Help -> UI Skin: Classic / Distinct in the top menu bar (a checkmark means Distinct skin is active; uncheck anytime to return to the familiar Classic look).",
+                text: "Click 'UI 100%' on the top-right bar (or open '≡ -> Preferences') and choose from the 3-way UI Skin dropdown: Docubench (default 5-zone document processor), Distinct (classic 2-row bar with per-format colors), or Classic (neutral slate).",
             },
             GuideBlock::Step {
                 number: 2,
-                text: "In Distinct skin, MicroPDF automatically adapts its colors and workspace to match the file you are reading: crisp slate & cobalt for PDFs, warm paper & serif type for EPUB e-books, indigo Studio tools for Markdown, and teal academic layout for LaTeX.",
+                text: "In Docubench and Distinct skins, MicroPDF automatically adapts its colors to match the file you are reading: crisp slate & cobalt for PDFs, warm paper & serif type for EPUB e-books, indigo Studio tools for Markdown, teal for LaTeX, cerulean for Word, and rose for Comics.",
             },
-            GuideBlock::Heading("Reading EPUB E-Books in Distinct UI Skin"),
+            GuideBlock::Heading("Reading EPUB E-Books in Docubench & Distinct Skins"),
             GuideBlock::Step {
                 number: 1,
-                text: "With Help -> UI Skin: Classic / Distinct turned on, open any .epub file to read in a calm two-page open book spread with serif fonts, chapter-per-page breaks, optional 3D hand Page Curl turns, soft page shadows, and 'Loc. X of Y · Z min left' footers (flip pages with Arrow keys, mouse wheel, or glide smoothly along the bottom scrubber slider).",
+                text: "Open any .epub file to read in a calm two-page open book spread with serif fonts, chapter-per-page breaks, optional 3D hand Page Curl turns, soft page shadows, and 'Loc. X of Y · Z min left' footers (flip pages with Arrow keys, mouse wheel, or glide smoothly along the bottom scrubber slider).",
             },
             GuideBlock::Step {
                 number: 2,
@@ -232,7 +232,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
                 text: "Right-click any tab (or open the File menu) to choose: Close Tab, Close Other Tabs (keeps only that one PDF open!), Close Tabs to Right, or Close All Tabs.",
             },
             GuideBlock::Tip(
-                "When you close MicroPDF and open it again later, a blue banner on the Welcome Screen offers 'Restore previous tab(s)?' so you can pick up right where you left off in one click.",
+                "When you close MicroPDF and open it again later, a 'Restore N tabs' chip on the Start Hub (or blue banner in Classic/Distinct) lets you pick up right where you left off in one click — or click '×' to dismiss it.",
             ),
         ],
     },
@@ -248,7 +248,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Heading("Selecting & Copying Text"),
             GuideBlock::Step {
                 number: 1,
-                text: "Make sure you are in normal Select mode (Edit -> Mouse Mode: Select Text / Fill Forms, or press Esc).",
+                text: "Make sure you are in normal Select mode (click Read -> Select on Row 2, Edit -> Mouse Mode: Select Text / Fill Forms, or press Esc).",
             },
             GuideBlock::Step {
                 number: 2,
@@ -257,11 +257,11 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Heading("Highlighting, Sticky Notes, Pen & Shapes"),
             GuideBlock::Step {
                 number: 1,
-                text: "Open the Edit menu (or click the annotation icons on the top toolbar) and pick a tool: Highlight, Underline, Strikethrough, Sticky Note, Freehand Pen, Text Box, Rectangle, Arrow, Circle / Ellipse, or Straight Line.",
+                text: "Click the Annotate mode pill on Row 2 (or open the Edit menu) and pick a tool: Highlight, Underline, Strikethrough, Sticky Note, Freehand Pen, Text Box, or Shapes (Rectangle, Arrow, Circle / Ellipse, Straight Line).",
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Click Edit -> Cycle Annotation Color (or the color dot on the toolbar) to pick from 7 colors.",
+                text: "Click Color on Row 2 (or Edit -> Cycle Annotation Color) to pick from 7 colors, and click Stroke on Row 2 to pick pen/shape thickness (1 / 2 / 3.5 / 5 pt).",
             },
             GuideBlock::Step {
                 number: 3,
@@ -270,16 +270,16 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Heading("Whiteout & Type Over (Visual Cover-Up for Scanned PDFs)"),
             GuideBlock::Step {
                 number: 1,
-                text: "Click Edit -> Whiteout & Type Over (Visual Cover-Up) and drag a box over the old text or scanned area you want to cover.",
+                text: "Click Edit -> Whiteout on Row 2 (or Edit -> Whiteout & Type Over (Visual Cover-Up)) and drag a box over the old text or scanned area you want to cover.",
             },
             GuideBlock::Step {
                 number: 2,
-                text: "MicroPDF automatically samples the surrounding paper color, opens a prompt for your replacement text (or leave it blank for a plain whiteout patch), and places crisp new text on top. Note: this is a visual cover-up — use Edit -> Mouse Mode: Black-Box Redact to permanently purge sensitive information.",
+                text: "MicroPDF automatically samples the surrounding paper color, opens a prompt for your replacement text (or leave it blank for a plain whiteout patch), and places crisp new text on top. Note: this is a visual cover-up — use Edit -> Redact (Black-Box Redact) to permanently purge sensitive information.",
             },
             GuideBlock::Heading("Reading, Moving, Editing & Deleting Existing Annotations"),
             GuideBlock::Step {
                 number: 1,
-                text: "In Select mode, click any Sticky Note to open a readable multi-line popup card with built-in Edit and Delete buttons.",
+                text: "In Select mode, click any Sticky Note to open a readable multi-line popup card with built-in Edit and Delete buttons. You can also click the Annotations icon on the Left Rail in Docubench to filter all highlights/notes by type and export a Markdown summary.",
             },
             GuideBlock::Step {
                 number: 2,
@@ -300,12 +300,12 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 3,
-                text: "Want to add new fillable fields to a plain PDF? Click Edit -> Form Builder: Add Text Field or Edit -> Form Builder: Add Checkbox, drag where the box should go, give it a name, and press Enter. Use Edit -> Cycle Stroke Width (1 / 2 / 3.5 / 5 pt) to adjust pen/shape thickness, or Tools -> Export Annotations Summary (.md)... to export all highlights and notes as a Markdown review report.",
+                text: "Want to add new fillable fields to a plain PDF? Click Edit -> Form on Row 2 (or Form Builder in the menu) to add a Text Field or Checkbox, drag where the box should go, give it a name, and press Enter. Export all highlights and notes anytime via Annotations -> Export Summary (.md) or Tools -> Export Annotations Summary (.md)...",
             },
             GuideBlock::Heading("Moving, Resizing, Rotating & Editing Page Objects"),
             GuideBlock::Step {
                 number: 1,
-                text: "Click Edit -> Edit Page Objects (Move / Resize / Delete) to turn on Direct Object Editing for the current page.",
+                text: "Click Edit -> Edit Objects on Row 2 (or Edit -> Edit Page Objects (Move / Resize / Delete)) to open the Edit Text & Objects Right Inspector in Docubench.",
             },
             GuideBlock::Step {
                 number: 2,
@@ -380,15 +380,15 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Heading("Straightening Tilted or Scanned Pages (Page Deskew)"),
             GuideBlock::Step {
                 number: 1,
-                text: "If a scanned page looks slightly crooked, click Page -> Deskew Page(s)... to open the compact Deskew bar at the top of the page.",
+                text: "If a scanned page looks slightly crooked, click Pages -> Deskew on Row 2 (or Page -> Deskew Page(s)...). In Docubench, Deskew opens cleanly in the Right Inspector with zero bar covering the top of the page.",
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Drag the Angle slider (from -15.0° to +15.0°), click - / + for 0.1° fine steps, or click 'Draw Guide' and drag a line along any crooked text margin or table edge — MicroPDF automatically straightens it with a live preview!",
+                text: "Click -1° / -0.1° / +0.1° / +1° (or click the angle readout to type), or check 'Draw Guideline Mode' and drag a line along any crooked text margin or table edge — MicroPDF automatically straightens it with a live preview!",
             },
             GuideBlock::Step {
                 number: 3,
-                text: "Toggle 'Grid' for visual alignment lines, choose Current Page or Page Range (like '1-6'), and click Apply. Your page stays sharp (no re-scanning or blurring) and can be undone with Ctrl+Z.",
+                text: "Toggle 'Show Alignment Grid' for visual lines, choose Current Page or Page Range (like '1-6'), and click Apply Deskew. Your page stays sharp (no re-scanning or blurring) and can be undone with Ctrl+Z.",
             },
             GuideBlock::Tip(
                 "Quick Page Shortcuts: Press Ctrl+R (Cmd+R on Mac) to rotate the current page 90°, Ctrl+Shift+I to insert a blank page after, Shift+Delete to delete the current page, Ctrl+Shift+K to convert a page to crisp Black & White, or G to jump straight to any page number (even Roman numerals like 'iii' or physical '#5').",
@@ -407,7 +407,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Heading("Adding, Updating, or Clearing Headers & Footers"),
             GuideBlock::Step {
                 number: 1,
-                text: "Click Tools -> Header & Footer / Clear Existing... (or press H). A live preview window opens so you can see exactly how your page will look before applying.",
+                text: "Click Pages -> Headers / Page # -> Header & Footer (H)... (or Tools -> Header & Footer / Clear Existing..., or press H). A centered live-preview window opens so you can see exactly how your page will look before applying.",
             },
             GuideBlock::Step {
                 number: 2,
@@ -420,7 +420,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Heading("Adding Smart Page Numbers (Roman + Arabic + Skip Covers)"),
             GuideBlock::Step {
                 number: 1,
-                text: "Click Tools -> Page Numbering... (or press N) to open the visual Page Numbering dialog with live preview.",
+                text: "Click Pages -> Headers / Page # -> Page Numbering (N)... (or Tools -> Page Numbering..., or press N) to open the centered visual Page Numbering dialog with live preview.",
             },
             GuideBlock::Step {
                 number: 2,
@@ -433,7 +433,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Heading("Building & Using the Bookmark Sidebar (Table of Contents)"),
             GuideBlock::Step {
                 number: 1,
-                text: "Press B (or click View -> Toggle Bookmark Sidebar) to open the left panel. For PDFs it shows your bookmarks; in Distinct skin it opens the Book Drawer for EPUBs or the clean Outline / Document Structure panel for Markdown and LaTeX. Click any entry to jump straight there.",
+                text: "Press B (or click the Bookmarks icon on the Left Rail) to open the left panel. For PDFs it shows your bookmarks alongside Thumbnails, Layers, Annotations, and Search; for EPUBs it opens the Book Drawer; for Markdown, LaTeX, and Word it shows the Outline. Click any entry to jump straight there.",
             },
             GuideBlock::Step {
                 number: 2,
@@ -509,20 +509,20 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Heading("Exporting a PDF to Word (.docx) or Excel (.xlsx)"),
             GuideBlock::Step {
                 number: 1,
-                text: "Open your PDF, then click Export in the top menu bar.",
+                text: "Open your PDF, then click the blue Export button on the far right of Row 2 (opens the 6-engine Export Suite Right Inspector) or click Export in the menu.",
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Click 'Export as Word (.docx)...' to create an editable document with headings, paragraphs, lists, and tables.",
+                text: "Pick 'Word (.docx)' and click 'Export Word (.docx)...' to create an editable document with headings, paragraphs, lists, and tables.",
             },
             GuideBlock::Step {
                 number: 3,
-                text: "Click 'Export as Excel (.xlsx)...' to open the Excel Export options: choose Auto (Hybrid) for most PDFs, Lattice for ruled tables with merged cells, or Stream for borderless columns; choose Stack on One Sheet or Separate Sheet per Table; and keep 'Normalize comma-decimal numbers' checked for financial tables (e.g. 123,9500 -> 123.95). Click 'Export Excel (.xlsx)...' to save offline.",
+                text: "Pick 'Excel (.xlsx)' inside the Export Inspector: choose Auto (Hybrid) for most PDFs, Lattice for ruled tables with merged cells, or Stream for borderless columns; choose Stack on One Sheet or Separate Sheet per Table; and keep 'Normalize comma-decimal numbers' checked for financial tables (e.g. 123,9500 -> 123.95). Click 'Export Excel (.xlsx)...' to save offline.",
             },
             GuideBlock::Heading("Exporting Pages as PNG or JPEG Images"),
             GuideBlock::Step {
                 number: 1,
-                text: "Click Export -> Export Pages as Images (PNG/JPG)....",
+                text: "Click Export on Row 2 and pick 'Images (PNG/JPG)' (or Export -> Export Pages as Images (PNG/JPG)...).",
             },
             GuideBlock::Step {
                 number: 2,
@@ -530,16 +530,16 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 3,
-                text: "Click 'Choose Folder & Export' to save numbered images straight into your chosen folder.",
+                text: "Click 'Export Images...' to save numbered images straight into your chosen folder.",
             },
             GuideBlock::Heading("Writing & Editing Markdown (.md) and LaTeX (.tex) Files"),
             GuideBlock::Step {
                 number: 1,
-                text: "Open any .md, .markdown, or .tex file (drag-and-drop or File -> Open Documents in Tab (O)). With Help -> UI Skin: Classic / Distinct set to Distinct, the window adapts its palette and starts in Split view (code left, live preview right); Classic stays in Preview mode until you click Split or Edit on the toolbar.",
+                text: "Click 'New Markdown (.md)' or 'New LaTeX (.tex)' right on the Start Hub (prompts where to save the file first and opens directly in Split view), or open any existing .md / .tex file via drag-and-drop or File -> Open Documents in Tab (O). Docubench and Distinct open in Split view (code left, live preview right) with a single Row 2 formatting strip.",
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Click the Sidebar icon (or press B) to view the Outline (Markdown) or Document Structure (LaTeX, with an equation counter pill), and click any heading to jump straight to that section.",
+                text: "Click the Outline icon on the Left Rail (or press B) to view the Outline (Markdown) or Document Structure (LaTeX, with an equation counter pill), and click any heading to jump straight to that section.",
             },
             GuideBlock::Step {
                 number: 3,
@@ -547,20 +547,20 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 4,
-                text: "Click buttons on the editor's single-row formatting bar to insert markup without memorizing codes — B, I, Code, H1, H2, H3, List, Link, Table (Markdown) or \\section, \\textbf, \\emph, $math$, Equation, \\frac, \\sum, List (LaTeX), plus A- / A+ to resize the code font directly — or click Aa on the bottom bar for separate Preview Font, Code Font, Line Spacing, Word Spacing, and Para Spacing steppers.",
+                text: "Click buttons on Row 2 (or the editor bar in Classic/Distinct) to insert markup without memorizing codes — B, I, Code, H1–H3, List, Link, Table (Markdown) or \\section, \\textbf, \\emph, $math$, Equation, \\frac, \\sum, List (LaTeX), plus A- / A+ to resize the code font directly — or click Aa on the bottom bar for separate Preview Font, Code Font, Line Spacing, Word Spacing, and Para Spacing steppers.",
             },
             GuideBlock::Step {
                 number: 5,
-                text: "Want a separate editing window? Click Pop Out ↗ at the right end of the editor bar to open a dedicated MicroPDF Editor window while the main window expands to full live preview. Click Dock Back (or close the pop-out window) anytime to return to Split view, and press Ctrl+S to save changes to disk.",
+                text: "Want a separate editing window? Click Pop Out ↗ at the right end of the bar to open a dedicated MicroPDF Editor window while the main window expands to full live preview. Click Dock Back (or close the pop-out window) anytime to return to Split view, and press Ctrl+S to save changes to disk.",
             },
             GuideBlock::Heading("EPUB Export, Stamps & Watermarks"),
             GuideBlock::Paragraph(
-                "• Export to EPUB (.epub): click Export -> Export as EPUB (.epub)... (or Export / Print from Markdown/LaTeX) to package any PDF, Markdown, or LaTeX document as a portable EPUB e-book.\n• Portable LaTeX Safety Guard: if a .tex file contains complex drawn diagrams (such as TikZ or PGFPlots), MicroPDF warns you cleanly before opening.\n• Exporting PDFs to Markdown/LaTeX: click Export -> Export as Markdown (.md)... or Export as LaTeX (.tex)... (or export directly from Text View).\n• Stamps & Signatures (P): click Tools -> Stamps & Signatures... (P) to draw a signature on the built-in freehand pad (Black or Blue ink), import a transparent PNG, or customize APPROVED / CONFIDENTIAL / DRAFT / REVIEWED / COPY stamps — saved portably in ./micropdf_assets/ — then click 'Place' and drag on any page!\n• Detailed Watermarks (W): click Tools -> Add Watermark... (W) for a live-preview dialog with a scrollable System Font Dropdown, font size, color swatches, rotation (-180° to +180°), opacity, Centered/Custom/Tiled placement, and page range.",
+                "• Export to EPUB (.epub): pick EPUB inside the Export Inspector (or Export / Print from Markdown/LaTeX) to package any PDF, Markdown, or LaTeX document as a portable EPUB e-book.\n• Portable LaTeX Safety Guard: if a .tex file contains complex drawn diagrams (such as TikZ or PGFPlots), MicroPDF warns you cleanly before opening.\n• Exporting PDFs to Markdown/LaTeX: pick Markdown (.md) or LaTeX (.tex) inside the Export Inspector (or export directly from Text View).\n• Stamps & Signatures (P): click Edit -> Stamp on Row 2 (or press P) to open the Stamps & Signatures Right Inspector for one-click presets (APPROVED, CONFIDENTIAL, DRAFT, REVIEWED, COPY), colors, border styles, and saved signatures — click 'Draw Signature / Manage Library...' to open the full-size Signature Drawing Pad modal (saved portably in ./micropdf_assets/).\n• Detailed Watermarks (W): click Tools -> Watermark on Row 2 (or press W) to open the Watermark Right Inspector with live direct-on-canvas preview, font family, size, color swatches, rotation (-180° to +180°), opacity, Centered/Tiled/Custom placement, and page scope.",
             ),
             GuideBlock::Heading("Making Scanned PDFs Searchable or Extracting Tables (OCR)"),
             GuideBlock::Step {
                 number: 1,
-                text: "Open any scanned PDF and click Tools -> OCR — Recognize Text... to open the OCR dialog. Official Windows and macOS releases include portable Tesseract OCR with English (eng) and Bangla (ben) ready out of the box — no separate install needed.",
+                text: "Open any scanned PDF and click Tools -> OCR on Row 2 (or Tools -> OCR — Recognize Text...) to open the OCR Right Inspector. Official Windows and macOS releases include portable Tesseract OCR with English (eng) and Bangla (ben) ready out of the box — no separate install needed.",
             },
             GuideBlock::Step {
                 number: 2,
@@ -576,7 +576,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 5,
-                text: "Need another language (Arabic, Hindi, French, German, CJK, etc.)? Click 'Languages' and 'Open ocr/ Folder' inside the OCR dialog, drop any *.traineddata file into ocr/tessdata/, and click 'Refresh'.",
+                text: "Need another language (Arabic, Hindi, French, German, CJK, etc.)? Click 'Languages' and 'Open ocr/ Folder' inside the OCR inspector, drop any *.traineddata file into ocr/tessdata/, and click 'Refresh'.",
             },
             GuideBlock::Tip(
                 "Editor shortcuts also work automatically: Ctrl+B (Bold), Ctrl+I (Italic), Ctrl+Shift+D (Duplicate line), Alt+Up/Down (Move line), Ctrl+/ (Toggle comment), Ctrl+Z (Undo), and Ctrl+S (Save). For the cleanest handwritten signature stamp, use a PNG image with a transparent background!",
@@ -595,7 +595,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Heading("Permanently Redacting Sensitive Information (Black-Box Redact)"),
             GuideBlock::Step {
                 number: 1,
-                text: "Click Edit -> Mouse Mode: Black-Box Redact.",
+                text: "Click Edit -> Redact on Row 2 (or Edit -> Mouse Mode: Black-Box Redact).",
             },
             GuideBlock::Step {
                 number: 2,
@@ -608,7 +608,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Heading("Checking Document Properties & Stripping Hidden Personal Info"),
             GuideBlock::Step {
                 number: 1,
-                text: "Click File -> Document Properties & Privacy... to inspect page dimensions, file size, fonts, and hidden fields like Author Name, Creator Software, and Edit Dates.",
+                text: "Click Tools -> Properties on Row 2 (or File -> Document Properties & Privacy...) to inspect page dimensions, file size, fonts, and hidden fields like Author Name, Creator Software, and Edit Dates.",
             },
             GuideBlock::Step {
                 number: 2,
@@ -617,16 +617,16 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Heading("Password-Protecting & Digitally Signing PDFs"),
             GuideBlock::Step {
                 number: 1,
-                text: "To lock a PDF with AES-128 encryption, click File -> Protect / Encrypt PDF (AES-128 Password)..., type an open password, optionally toggle permissions with F2 (Print), F3 (Copy), and F4 (Edit), and press Enter to save a protected copy.",
+                text: "Click Tools -> Sign & Protect on Row 2 (opens the Sign & Protect Right Inspector in Docubench). Type an open password, check Allow Printing / Copying / Modifying as needed, and click 'Protect & Save Copy...' to create an AES-128 encrypted PDF.",
             },
             GuideBlock::Step {
                 number: 2,
-                text: "To cryptographically sign a PDF with a PKCS#12 certificate, click File -> Sign PDF with Certificate (.pfx / .p12)..., pick your certificate file, enter its passphrase, and save. Check existing signatures anytime via File -> Verify Digital Signatures, or toggle File -> Save Mode: Incremental (Fast / Preserves Signatures).",
+                text: "In the same inspector, pick a PKCS#12 certificate (.pfx / .p12), enter its passphrase, and click 'Sign & Save Copy...'. Click 'Verify Digital Signatures' anytime to inspect signatures, toggle 'Incremental Save (keep sigs)', or click 'Flatten & Unlock PDF'.",
             },
             GuideBlock::Heading("Shrinking Huge PDFs Without Hurting Text Quality (Optimize)"),
             GuideBlock::Step {
                 number: 1,
-                text: "Click Tools -> Optimize... (or press Ctrl+Shift+O) to open the High-Fidelity Optimizer card.",
+                text: "Click Tools -> Optimize on Row 2 (or press Ctrl+Shift+O) to open the Smart MRC Optimize Right Inspector (or card in Classic/Distinct).",
             },
             GuideBlock::Step {
                 number: 2,
@@ -634,7 +634,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 3,
-                text: "For scanned pages, keep Scan Mode on 'Smart MRC' (M) — it stores scanned text as a razor-sharp 300 DPI mask while keeping blue signatures, red stamps, and logos in color! Adjust Grain (D) to clean scanner dust, keep 'Strip Fonts' (F) on to shrink embedded TrueType fonts safely, and click Preview Page (P) to check the result.",
+                text: "For scanned pages, keep Scan Mode on 'Smart MRC' — it stores scanned text as a razor-sharp 300 DPI mask while keeping blue signatures, red stamps, and logos in color! Adjust Grain to clean scanner dust, keep 'Strip Fonts' on to shrink embedded TrueType fonts safely, and click 'Preview Page' to check the result live on the canvas.",
             },
             GuideBlock::Step {
                 number: 4,
@@ -670,7 +670,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Heading("Smart Text Search (PDF, EPUB, Markdown & LaTeX)"),
             GuideBlock::Step {
                 number: 1,
-                text: "Press Ctrl+F (Cmd+F on Mac), click Edit -> Find in the document..., or click the Find magnifying-glass icon on the toolbar (or EPUB bottom bar) to open the search bar at the top right.",
+                text: "Press Ctrl+F (Cmd+F on Mac), click Read -> Search on Row 2, or click the Search icon on the Left Rail. In Docubench skin, Search opens directly in the Left Sidebar with clickable context snippets (in Classic/Distinct, it opens the floating search bar at the top right).",
             },
             GuideBlock::Step {
                 number: 2,
@@ -678,7 +678,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 3,
-                text: "Press Enter repeatedly (or click the ▲ / ▼ arrows / press F3) to jump cleanly through every match — the Find bar stays open until you click × (and fades smoothly to half transparency when you click the document, remaining ready for one-click controls).",
+                text: "Press Enter repeatedly (or click the ▲ / ▼ arrows / press F3, or click any snippet in the Left Search Sidebar) to jump cleanly through every match — press Esc or click × when finished.",
             },
             GuideBlock::Heading("Comparing Two PDF Versions Side-by-Side"),
             GuideBlock::Step {
@@ -725,7 +725,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
         summary: "Open Word documents with a Navigation Pane and read comics or manga with spreads, thumbnails, and WebP images.",
         blocks: &[
             GuideBlock::Paragraph(
-                "MicroPDF includes dedicated, clutter-free reading workspaces for both Word (.docx) documents and Comic Book (.cbz) archives — complete with custom themes when Help -> UI Skin: Classic / Distinct is set to Distinct.",
+                "MicroPDF includes dedicated, clutter-free reading workspaces for both Word (.docx) documents and Comic Book (.cbz) archives — complete with tailored Row 2 strips and custom palettes in both Docubench (default) and Distinct skins.",
             ),
             GuideBlock::Heading("How to Read & Print Word (.docx) Documents"),
             GuideBlock::Step {
@@ -734,11 +734,11 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Click View -> Toggle Bookmark Sidebar (B) (or the Sidebar icon at the top-left) to browse the Navigation Pane outline and jump straight to any heading.",
+                text: "Click the Outline icon on the Left Rail (or press B) to browse the Navigation Pane outline and jump straight to any heading.",
             },
             GuideBlock::Step {
                 number: 3,
-                text: "Use the bottom Aa button to adjust font size, line spacing, and reading flow, press Ctrl+F to search words, or click Export / Print (Ctrl+P) to save a clean PDF copy.",
+                text: "Use Row 2 (or bottom Aa button) to adjust font size, line spacing, and reading flow, press Ctrl+F to search words, or click Export / Print (Ctrl+P) to save a clean PDF copy.",
             },
             GuideBlock::Heading("How to Read Comics & Manga (.cbz with PNG, JPEG & WebP)"),
             GuideBlock::Step {
@@ -751,15 +751,15 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 3,
-                text: "Press R (or click LTR / RTL on the bottom bar or top toolbar) to switch into Right-to-Left Manga reading order — Left Arrow now advances forward and the scrubber glides right-to-left.",
+                text: "Press R (or click LTR / RTL on Row 2 or the bottom bar) to switch into Right-to-Left Manga reading order — Left Arrow now advances forward and the scrubber glides right-to-left.",
             },
             GuideBlock::Step {
                 number: 4,
-                text: "Press D (or click Single / 2-Page / Strip) to switch between Single Page, 2-Page Spread (with Cover 1st pairing), and continuous Vertical Strip for webtoons.",
+                text: "Press D (or click Single | Spread | Strip on Row 2) to switch between Single Page, 2-Page Spread (with Cover 1st pairing), and continuous Vertical Strip for webtoons.",
             },
             GuideBlock::Step {
                 number: 5,
-                text: "Press B to open the Thumbnail Drawer with embedded comic details (series, issue, creator) and page previews, press F / W for Fit Page / Fit Width, U (or click the HD button on the bottom bar) to toggle Smart Upscale sharpening for smaller scans, Ctrl+Wheel or +/- to zoom (drag to pan when zoomed), G to jump to a page number, and V for eye-care modes.",
+                text: "Press B (or click Thumbnails on the Left Rail) to open the Thumbnail Drawer with embedded comic details (series, issue, creator) and page previews, press F / W for Fit Page / Fit Width, U (or click Crisp Upscale / HD) to toggle sharpening for smaller scans, Ctrl+Wheel or +/- to zoom (drag to pan when zoomed), G to jump to a page number, and V for eye-care modes.",
             },
             GuideBlock::Tip(
                 "Both Word (.docx) and Comic (.cbz) tabs open read-only, so your original files are never altered. MicroPDF remembers the exact comic page you stopped on!",
@@ -772,26 +772,26 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
         title: "Pinned Today Tab & Ampara Quran",
         summary: "Your password-encrypted daily workspace (Today tab) and offline Ampara (Juz 30) Quran reader.",
         blocks: &[
-            GuideBlock::Heading("1. Encrypted Pinned Today Tab"),
+            GuideBlock::Heading("1. Strict Stealth Vault & Pinned Today Tab"),
             GuideBlock::Paragraph(
-                "MicroPDF opens cleanly in the Classic landing page by default with the Today tab hidden and zero startup password prompts. Your private workspace stays encrypted inside micropdf_vault.enc next to micropdf.ini (which uses portable scrambling by default).",
+                "For privacy, MicroPDF opens cleanly on the Start Hub with both Today and Quran tabs hidden on Row 1 until you unlock your Vault (unless you set Startup View to Today or Quran in Preferences, which prompts for your password and quietly falls back to Start Hub if cancelled). Your private workspace stays encrypted inside micropdf_vault.enc next to micropdf.ini.",
             ),
             GuideBlock::Step {
                 number: 1,
-                text: "Whenever you want to open Today, choose Help -> Open Today View / Password... (create a password of at least 6 characters on first use — forgotten passwords cannot be recovered). By default, an incorrect password shows an error so you can retry; turn on the optional 'Stealth mode' checkbox in Setup or Manage Password if you prefer MicroPDF to silently close and keep Today hidden on a wrong password.",
+                text: "Whenever you want to open Today or Quran, click '≡ -> Unlock Personal / Vault...' (or Help -> Open Today View / Password...). Create a password of at least 6 characters on first use — forgotten passwords cannot be recovered. Once unlocked, both Today and Quran tabs appear pinned on Row 1, and '≡' offers one-click Lock / Stealth mode.",
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Inside Today, the top vital row shows your Live Clock & Greeting, 3x2 Prayer & Sun schedule (with Sunrise/Sunset and active Salah highlight), Hydration water glass with monthly goal count, and Focus Timer (Focus / Short / Long). Below it, manage Today's Focus tasks — click '+' to open the full-screen Task Details window (Task Title, Deadline, Importance E/H/M/L, Recurring & Cycle including Daily/Weekly/Biweekly/Monthly/Quarterly/Half-Yearly/Yearly/Every N days, Task Note, and Ending Note), filter by All / Today (includes overdue & undated) / This Week / Next Week / This Month / Later, sort by Importance + Deadline, click any task to edit all fields, and search titles and notes in Finder — alongside Scratchpad notes, Work Diary reflections, a compact ePub Reading Momentum strip, and Finished EPUBs (+ Log Book, with a minimize button). Drag the vertical dividers between columns to adjust card widths, and use the B / I / U / • buttons (or Ctrl+B / Ctrl+I / Ctrl+U) for bold, italic, underline, and bullet lists in Scratchpad, Work Diary, and Task notes.",
+                text: "Inside Today, the top vital row shows your Live Clock & Greeting, 3x2 Prayer & Sun schedule (with a compact 'Quran' toggle pill right beside the Prayer & Sun header to jump straight to Quran!), Hydration water glass with monthly goal count, and Focus Timer (Focus / Short / Long). Below it, manage Today's Focus tasks — click '+' for full Task Details (Title, Deadline, Importance E/H/M/L, Recurrence, Note, Ending Note), Scratchpad notes, Work Diary reflections, ePub Reading Momentum, and Finished EPUBs (+ Log Book). Drag column dividers to resize and use B / I / U / • (or Ctrl+B / I / U) for formatting.",
             },
             GuideBlock::Step {
                 number: 3,
                 text: "Click the gear button on the Prayer & Sun strip to choose your Country, City, Calculation Method, Mazhab (Shafi / Standard or Hanafi), and Daylight Saving (Auto / Manual ON / Manual OFF — automatically follows your computer's clock in your local time zone) for offline 5-time Salah and Sunrise/Sunset times.",
             },
-            GuideBlock::Heading("2. Dual Landing Page & Ampara Reader"),
+            GuideBlock::Heading("2. Full-Width Ampara (Juz 30) Quran Reader"),
             GuideBlock::Step {
                 number: 4,
-                text: "Use Help -> Landing Page: Classic / Quran (Ampara) anytime to switch between the Drop-a-Document screen and the offline Ampara (Juz 30) Quran widget (independent of whether the Today vault is unlocked). Out of the box, MicroPDF includes a 100% offline pack with Uthmani Arabic (Tanzil Project, CC-BY 3.0), English translation (Rowwad via QuranEnc.com) + detailed English commentary (Abdullah Yusuf Ali 1938, Public Domain), and Bangla translation + detailed Tafsir with Surah info & Shane Nuzul (Dr. Abu Bakr Zakaria with Al-Mukhtasar fallback via QuranEnc.com).",
+                text: "In Docubench, Quran uses 100% of the window width (no sidebars or extra toolbars). Click the small '← Today' button at the top-left beside the Surah dropdown anytime to jump straight back to Today. Out of the box, MicroPDF includes a 100% offline pack with Uthmani Arabic (Tanzil Project, CC-BY 3.0), English translation + commentary, and Bangla translation + detailed Tafsir.",
             },
             GuideBlock::Step {
                 number: 5,
@@ -810,7 +810,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
                 text: "Back in MicroPDF's Ampara screen, click the Pack button in the top bar (next to Bookmarks) and choose your ampara_juz30.bin.z (or plain .txt) file — or simply copy ampara_juz30.bin.z into the same folder as MicroPDF. MicroPDF loads it immediately.",
             },
             GuideBlock::Tip(
-                "Both Today and the Ampara Quran screen hide the left document-type rail and bottom reader bar by default for a clean, distraction-free workspace. Use Help -> Bottom Bar in Today & Quran anytime if you want the bottom bar shown there, press V to switch between all 6 Reading Modes, or delete ampara_juz30.bin.z next to MicroPDF to return to the built-in pack.",
+                "Both Today and the Ampara Quran screen hide the Row 2 strip, Left Rail, and Bottom Bar by default for a clean, distraction-free workspace. Toggle 'Bottom Bar in Today & Quran' inside '≡ -> Preferences' anytime, press V to switch between all 6 Reading Modes, or delete ampara_juz30.bin.z next to MicroPDF to return to the built-in pack.",
             ),
         ],
     },
