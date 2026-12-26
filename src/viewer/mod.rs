@@ -6018,6 +6018,188 @@ By probing image headers during layout and decoding visible figures into a bound
         let _ = std::fs::remove_dir_all(&tmp_dir);
         Ok(())
     }
+
+    #[test]
+    fn test_docubench_phase6_full_suite_e2e() -> Result<()> {
+        use super::docubench_chrome::DocubenchRow1Hit;
+        use super::inspector::{ExportEngine, InspectorPanel, OptimizeInspectorState, SecurityInspectorState};
+        use super::left_rail::LeftSidebarPanel;
+        use super::screen::ActiveScreen;
+        use super::state::{HomeHit, QuranHit};
+        use super::theme::{UiSkin, UiThemeMode};
+
+        let engine = PdfEngine::new()?;
+        let mut app = PdfViewerApp::new(&engine, None)?;
+        assert_eq!(UiSkin::default(), UiSkin::Docubench);
+        assert_eq!(app.ui_skin, UiSkin::Docubench);
+
+        let w = 1366u32;
+        let h = 768u32;
+        let mut fb = vec![0u32; (w * h) as usize];
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "micropdf_phase6_e2e_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir)?;
+
+        // 1. Start Hub workspace chrome & Light/Dark render
+        assert_eq!(app.active_screen(), ActiveScreen::ClassicLanding);
+        assert_eq!(app.menu_bar_height_px(1.0), 30);
+        assert_eq!(app.tab_bar_height_px(1.0), 0);
+        assert_eq!(app.format_rail_width_px(1.0), 0);
+        assert_eq!(app.status_bar_height_px(1.0), 22);
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        // 2. Vault stealth: Today & Quran hidden while locked, pinned once unlocked + toggles
+        assert_ne!(app.hit_test_docubench_row1(60.0, 15.0, w, 30, 1.0), Some(DocubenchRow1Hit::TodayTab));
+        assert_ne!(app.hit_test_docubench_row1(126.0, 15.0, w, 30, 1.0), Some(DocubenchRow1Hit::QuranTab));
+        app.vault.unlocked = true;
+        app.vault.stealth_hidden = false;
+        app.showing_today_tab = true;
+        assert_eq!(app.active_screen(), ActiveScreen::Today);
+        assert_eq!(app.menu_bar_height_px(1.0), 30);
+        assert_eq!(app.tab_bar_height_px(1.0), 0);
+        assert_eq!(app.status_bar_height_px(1.0), 0);
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        app.show_bottom_bar_in_home_and_quran = true;
+        assert_eq!(app.status_bar_height_px(1.0), 22);
+        app.show_bottom_bar_in_home_and_quran = false;
+
+        app.handle_today_click(HomeHit::OpenQuranTab);
+        assert_eq!(app.active_screen(), ActiveScreen::QuranLanding);
+        assert_eq!(app.menu_bar_height_px(1.0), 30);
+        assert_eq!(app.tab_bar_height_px(1.0), 0);
+        assert_eq!(app.status_bar_height_px(1.0), 0);
+        assert_eq!(
+            app.hit_test_quran_landing(30.0, 54.0, w, h, 30, 0, 1.0),
+            Some(super::state::UiHit::Quran(QuranHit::BackToToday))
+        );
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.handle_quran_click(QuranHit::BackToToday);
+        assert_eq!(app.active_screen(), ActiveScreen::Today);
+        app.showing_today_tab = false;
+
+        // 3. Build all 6 document formats and verify 30/32/34/28 chrome + Light/Dark render
+        let pdf_path = tmp_dir.join("e2e.pdf");
+        let md_path = tmp_dir.join("e2e.md");
+        let tex_path = tmp_dir.join("e2e.tex");
+        let epub_path = tmp_dir.join("e2e.epub");
+        let docx_path = tmp_dir.join("e2e.docx");
+        let cbz_path = tmp_dir.join("e2e.cbz");
+        engine.create_sample_pdf(&pdf_path, 3)?;
+        let parsed_md = crate::markdown::parse_markdown("# Book\n\nChapter 1.", "Book");
+        crate::epub_export::export_markdown_doc_to_epub(&parsed_md, &epub_path)?;
+        crate::markdown_docx::export_markdown_to_docx(&parsed_md, &docx_path)?;
+        let img = image::RgbaImage::from_pixel(16, 16, image::Rgba([40, 120, 220, 255]));
+        let mut png_bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)?;
+        let mut zw = crate::zip_mini::ZipWriter::new();
+        zw.add_stored("01.png", &png_bytes);
+        std::fs::write(&cbz_path, zw.finish())?;
+
+        // Starter .md and .tex creation opens directly in Split mode
+        app.create_and_open_starter_document(md_path.clone(), false)?;
+        assert_eq!(app.md_editor_mode, super::text_editor::MdEditorMode::Split);
+        app.create_and_open_starter_document(tex_path.clone(), true)?;
+        assert_eq!(app.md_editor_mode, super::text_editor::MdEditorMode::Split);
+
+        app.open_document_in_new_tab(epub_path)?;
+        app.open_document_in_new_tab(docx_path)?;
+        app.open_document_in_new_tab(cbz_path)?;
+        app.open_document_in_new_tab(pdf_path)?;
+        assert_eq!(app.tabs.len(), 6);
+
+        for idx in 0..app.tabs.len() {
+            app.switch_to_tab(idx);
+            assert_eq!(app.active_screen(), ActiveScreen::Document);
+            assert_eq!(app.menu_bar_height_px(1.0), 30, "Row 1 must be 30px on tab {idx}");
+            assert_eq!(app.tab_bar_height_px(1.0), 32, "Row 2 must be 32px on tab {idx}");
+            assert_eq!(app.left_rail_width_px(1.0), 34, "Left Rail must be 34px on tab {idx}");
+            assert_eq!(app.status_bar_height_px(1.0), 28, "Bottom Bar must be 28px on tab {idx}");
+            app.ui_theme_mode = UiThemeMode::Light;
+            app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+            app.ui_theme_mode = UiThemeMode::Dark;
+            app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        }
+
+        // 4. PDF tab: Left Rail (5 panels + Ctrl+F) and strict mutual exclusion across all 8 Right Inspector panels
+        let pdf_idx = app.tabs.len() - 1;
+        app.switch_to_tab(pdf_idx);
+        for panel in [
+            LeftSidebarPanel::Thumbnails,
+            LeftSidebarPanel::Bookmarks,
+            LeftSidebarPanel::Layers,
+            LeftSidebarPanel::Annotations,
+        ] {
+            app.open_left_sidebar_panel(panel);
+            assert_eq!(app.effective_left_panel(), panel);
+        }
+        app.open_find_ui();
+        assert_eq!(app.effective_left_panel(), LeftSidebarPanel::Search);
+
+        // Mutual exclusion across all 8 InspectorPanel variants
+        app.open_export_inspector(ExportEngine::Excel);
+        assert!(matches!(app.inspector_panel, InspectorPanel::Export(_)));
+        app.open_ocr_modal();
+        assert!(matches!(app.inspector_panel, InspectorPanel::Ocr(_)));
+        app.open_inspector_panel(InspectorPanel::Optimize(OptimizeInspectorState::default()));
+        assert!(matches!(app.inspector_panel, InspectorPanel::Optimize(_)));
+        app.enter_object_edit_mode();
+        assert!(matches!(app.inspector_panel, InspectorPanel::ObjectEdit(_)));
+        assert!(app.object_editor.is_some());
+        app.open_watermark_modal();
+        assert!(matches!(app.inspector_panel, InspectorPanel::Watermark(_)));
+        assert!(app.object_editor.is_none());
+        app.open_deskew_bar();
+        assert!(matches!(app.inspector_panel, InspectorPanel::Deskew));
+        assert!(app.deskew_bar.is_some());
+        app.open_stamp_manager_modal();
+        assert!(matches!(app.inspector_panel, InspectorPanel::Stamps(_)));
+        assert!(app.deskew_bar.is_none());
+        app.open_inspector_panel(InspectorPanel::Security(SecurityInspectorState::default()));
+        assert!(matches!(app.inspector_panel, InspectorPanel::Security(_)));
+
+        // Close drops to zero idle RAM (None)
+        app.close_inspector_panel();
+        assert!(matches!(app.inspector_panel, InspectorPanel::None));
+        assert_eq!(app.inspector_width_px(1.0), 0);
+
+        // Tab switch drops any open inspector
+        app.open_export_inspector(ExportEngine::Word);
+        assert_eq!(app.inspector_width_px(1.0), 280);
+        app.switch_to_tab(0);
+        assert!(matches!(app.inspector_panel, InspectorPanel::None));
+
+        // 5. 3-way UiSkin switching & INI token roundtrip
+        for (skin, token) in [
+            (UiSkin::Docubench, "docubench"),
+            (UiSkin::Distinct, "distinct"),
+            (UiSkin::Classic, "classic"),
+        ] {
+            assert_eq!(skin.to_ini_str(), token);
+            assert_eq!(UiSkin::from_ini_str(token), skin);
+            app.set_ui_skin(skin);
+            assert_eq!(app.ui_skin, skin);
+            assert!(matches!(app.inspector_panel, InspectorPanel::None));
+            app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        }
+        app.set_ui_skin(UiSkin::Docubench);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        Ok(())
+    }
 }
 
 
