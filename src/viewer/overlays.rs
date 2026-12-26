@@ -74,7 +74,7 @@ impl<'a> PdfViewerApp<'a> {
         let s = sf as f32;
         let has_restore = matches!(self.input_mode, InputMode::RestoreSessionPrompt { .. });
         let recent_count = self.recent_files.len().min(5);
-        let rail_w = self.format_rail_width_px(sf);
+        let rail_w = self.left_rail_width_px(sf);
         let cw = ((460.0 * s).round() as u32).min(buf_w.saturating_sub(rail_w + 32));
         let mut ch = (210.0 * s).round() as u32;
         if has_restore {
@@ -137,6 +137,7 @@ impl<'a> PdfViewerApp<'a> {
         ((cx, cy, cw, ch), hits)
     }
 
+    #[inline(never)]
     pub(super) fn draw_welcome_screen(
         &self,
         buffer: &mut [u32],
@@ -293,6 +294,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     /// Draws the Floating Search Bar (`Ctrl/Cmd+F`) or interactive dialog card for `InputMode`.
+    #[inline(never)]
     pub(super) fn draw_active_input_overlay(
         &self,
         buffer: &mut [u32],
@@ -313,6 +315,13 @@ impl<'a> PdfViewerApp<'a> {
                 if self.active_screen() == super::screen::ActiveScreen::ClassicLanding =>
             {
                 // Rendered inline inside the Welcome card
+            }
+            InputMode::SearchText { .. }
+                if self.uses_docubench_search_sidebar()
+                    && self.show_bookmarks
+                    && self.left_sidebar_panel == super::left_rail::LeftSidebarPanel::Search =>
+            {
+                // Rendered inside the Docubench Left Search Sidebar
             }
             InputMode::SearchText { query_input } => {
                 let ((px, py, pw, ph), hits) = self.layout_floating_search(buf_w, top_bars_h, sf);
@@ -488,6 +497,10 @@ impl<'a> PdfViewerApp<'a> {
     /// Opens the interactive PDF Layers (Optional Content Groups / OCG) dialog if the
     /// active PDF defines layers, or shows a friendly status notice otherwise.
     pub(super) fn open_pdf_layers_modal(&mut self) {
+        if self.ui_skin.is_docubench() {
+            self.open_left_sidebar_panel(super::left_rail::LeftSidebarPanel::Layers);
+            return;
+        }
         let Some(doc) = self.doc.as_ref() else {
             self.status_notice = Some("Open a PDF first to inspect PDF Layers".to_string());
             return;
@@ -1599,6 +1612,13 @@ impl<'a> PdfViewerApp<'a> {
             {
                 None
             }
+            InputMode::SearchText { .. }
+                if self.uses_docubench_search_sidebar()
+                    && self.show_bookmarks
+                    && self.left_sidebar_panel == super::left_rail::LeftSidebarPanel::Search =>
+            {
+                None
+            }
             InputMode::SearchText { .. } => {
                 let ((px, py, pw, ph), hits) = self.layout_floating_search(buf_w, top_bars_h, sf);
                 if ix < px || ix >= px + pw as i32 || iy < py || iy >= py + ph as i32 {
@@ -1636,6 +1656,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     /// Clean 2-column Help Overlay (`?` / `F1`) with styled keycaps.
+    #[inline(never)]
     pub(super) fn draw_themed_help_overlay(&self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sf: f64) {
         let theme = self.ui_theme();
         let s = sf as f32;
@@ -1656,44 +1677,44 @@ impl<'a> PdfViewerApp<'a> {
         let body_sz = (11.5 * s).clamp(10.0, 24.0);
         let key_sz = (10.5 * s).clamp(9.0, 22.0);
 
-        draw_text(buffer, buf_w, buf_h, cx + pad, cy + (14.0 * s).round() as i32, "Keyboard & Mouse Shortcuts — MicroPDF v1.9", title_sz, theme.text_primary, true);
+        draw_text(buffer, buf_w, buf_h, cx + pad, cy + (14.0 * s).round() as i32, "Keyboard & Mouse Shortcuts — MicroPDF v1.9.6", title_sz, theme.text_primary, true);
         let close_hint = "Esc or Click to close";
         let chw = measure_text(close_hint, key_sz, false);
         draw_text(buffer, buf_w, buf_h, cx + cw as i32 - pad - chw.ceil() as i32, cy + (17.0 * s).round() as i32, close_hint, key_sz, theme.text_muted, false);
         fill_rect_clipped(buffer, buf_w, buf_h, cx + 1, cy + (42.0 * s).round() as i32, cw.saturating_sub(2), 1, theme.divider);
 
         let left_items: &[(&str, &str)] = &[
-            ("1 - 4 / 5", "Fit Page/Width/Text/2-Pg & Flow (Vert/Book/Mag 3D Curl)"),
+            ("1 - 4 / 5", "Fit Page/Width/Text/2-Pg & 5-Mode Page Flow Popover"),
             ("T", "Reflowable Text View (Tables + Export .md/.tex)"),
             ("Ctrl+Wheel", "Zoom 25%–800% (60%–300% Word/EPUB/MD/LaTeX; 0 resets)"),
             ("Tab", "Thumbnail Grid (Ctrl/Shift+Click multi-select)"),
             ("Ctrl+1..9", "Jump to Tab 1–9 (Ctrl+Tab / Ctrl+Shift+Tab)"),
-            ("B / A / L", "Sidebar (Thumbnails/Word Nav/Outline/Marks) / Add / Import"),
+            ("B / A / L", "Left Rail (Thumbs/Marks/Layers/Annots/Search) / Add / Import"),
             ("G", "Smart Jump to Page (5, iii, or #5; Works in Comic too)"),
             ("Alt+Arrows", "History Back/Fwd (or Move Line in .md/.tex Editor)"),
             ("F11 / F5", "Fullscreen / Presentation Mode"),
             ("V / Aa", "Eye-Care Modes (V); Aa: Word/EPUB Margins, Spacing & Fonts"),
-            ("Ctrl+F", "Persistent Find Bar across PDF/Word/EPUB/MD/LaTeX"),
-            ("Edit Objects", "Drag/Resize/Rotate, Ctrl+C/V/D, ] Front, Shift+Click+L/C/R/T/M/B, E Style"),
-            ("PDF Layers", "View -> PDF Layers: ↑/↓, Space/Enter toggle, A Show All, H Hide All"),
+            ("Ctrl+F", "Left Search Sidebar (Docubench) / Find Bar across 5 formats"),
+            ("Edit Objects", "Drag/Resize/Rotate, Ctrl+C/V/D, ], Shift+Click+L/C/R/T/M/B, E"),
+            ("PDF Layers", "Tools -> Layers (Left Rail in Docubench): Space, A All, H Hide"),
             ("R/D/F/W/U", "Comic (.cbz): RTL (R), 2-Pg (D), Fit (F/W), Smart Upscale (U)"),
         ];
         let right_items: &[(&str, &str)] = &[
             ("O / S / W", "Open PDF/DOCX/CBZ/EPUB/MD/TEX / Save / Watermark"),
             ("Ctrl+D / ★", "Favorites Menu & Tab ★ Star / Close Tab (Ctrl+W)"),
             ("Ctrl+P", "Print Preview (or Export Word/EPUB/MD/LaTeX to PDF)"),
-            ("Ctrl+Shift+P", "Command Palette: Search & Run Any Command or Switch Tabs"),
+            ("Ctrl+K / +Sh+P", "Command Palette: Fuzzy-Search Commands & Open Tabs"),
             ("Ctrl+Z / Y", "Undo (Ctrl+Z) / Redo (Ctrl+Y or Ctrl+Shift+Z)"),
             ("Ctrl+B/I/D", "Editor: Bold / Italic / Dup (Shift+D) / Comment (/)"),
             ("Pop Out ↗", "Detach .md/.tex Editor Window (Dock Back restores Split)"),
             ("Drag Text", "Highlight/Underline/Select; Shapes (Shift=45° Line); Whiteout"),
-            ("Arrows/Pg", "Quran Landing: Scroll Active Card, L/R Ayah, [T/L/R] Swap"),
+            ("Arrows/Pg", "Quran: ← Today toggle, Scroll Card, L/R Ayah, [T/L/R] Swap"),
             ("Shift+M / X", "Combine PDFs / Split & Extract Pages"),
-            ("N / H / P", "Page Numbers / Header & Footer / Stamps & Signatures"),
-            ("Ctrl+Shift+O", "Optimize / Compress PDF (also Tools -> Optimize)"),
+            ("N / H / P", "Page # (Modal) / Header & Footer (Modal) / Stamps Inspector"),
+            ("Ctrl+Shift+O", "Optimize / Compress PDF (Right Inspector in Docubench)"),
             ("Ctrl+R / Shift+Del", "Rotate 90° (Ctrl+R) / Delete Page (Shift+Delete)"),
             ("Ctrl+Shift+I/K", "Insert Blank Page (Ctrl+Shift+I) / Page B&W (Ctrl+Shift+K)"),
-            ("Help Menu", "12-Ch User Guide, Today Vault, Landing Page & UI Skin"),
+            ("≡ / UI 100%", "App Menu, Preferences, 3-Way Skin (Docubench/Distinct/Classic)"),
         ];
 
         let col_w = (cw.saturating_sub((pad * 3) as u32)) / 2;
@@ -1719,6 +1740,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     /// Clean `Help -> About MicroPDF` modal card.
+    #[inline(never)]
     pub(super) fn draw_about_overlay(&self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sf: f64) {
         let theme = self.ui_theme();
         let s = sf as f32;
@@ -2221,6 +2243,7 @@ impl<'a> PdfViewerApp<'a> {
 
     /// Clean `Help -> Bookmark Import Format (.txt)` documentation card with live example
     /// and a one-click `Save Sample .txt...` button.
+    #[inline(never)]
     pub(super) fn draw_bookmark_format_overlay(
         &self,
         buffer: &mut [u32],

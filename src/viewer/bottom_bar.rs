@@ -57,6 +57,12 @@ impl BottomBarAction {
     }
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum PageFlowChoice {
+    Scroll(ScrollMode),
+    TwoPageSpread,
+}
+
 #[derive(Clone)]
 pub(super) struct BottomWidgetRect {
     pub(super) x: i32,
@@ -75,11 +81,32 @@ pub(super) struct BottomSepX(pub(super) i32);
 pub(super) struct BottomBarLayout {
     pub(super) widgets: Vec<BottomWidgetRect>,
     pub(super) seps: Vec<BottomSepX>,
+    pub(super) fit_group_box: Option<(i32, i32, u32, u32)>,
     pub(super) cluster_left: i32,
     pub(super) cluster_right: i32,
 }
 
 impl<'a> PdfViewerApp<'a> {
+    pub(super) fn uses_docubench_pdf_page_flow(&self) -> bool {
+        self.ui_skin.is_docubench()
+            && !self.is_markdown_tab()
+            && !self.is_comic_tab()
+    }
+
+    pub(super) fn page_flow_choices(&self) -> Vec<PageFlowChoice> {
+        if self.uses_docubench_pdf_page_flow() {
+            vec![
+                PageFlowChoice::Scroll(ScrollMode::SinglePage),
+                PageFlowChoice::Scroll(ScrollMode::ContinuousVertical),
+                PageFlowChoice::Scroll(ScrollMode::ContinuousHorizontal),
+                PageFlowChoice::TwoPageSpread,
+                PageFlowChoice::Scroll(ScrollMode::MagazineBook),
+            ]
+        } else {
+            ScrollMode::ALL.iter().copied().map(PageFlowChoice::Scroll).collect()
+        }
+    }
+
     pub(super) fn compute_bottom_bar_layout(
         &self,
         buf_w: u32,
@@ -168,8 +195,16 @@ impl<'a> PdfViewerApp<'a> {
         let zoom_pill_w = (measure_text(&zoom_txt, font_sz, false).ceil() as u32 + (10.0 * s).round() as u32)
             .max((42.0 * s).round() as u32);
 
+        let layout_mode = self.effective_layout_mode();
+        let on_page_view = self.view.view_mode.is_page_view();
+        let docubench_pdf_flow = self.uses_docubench_pdf_page_flow();
         let scroll_mode = self.effective_scroll_mode();
-        let scroll_txt = scroll_mode.short_label().to_string();
+        let is_spread = docubench_pdf_flow && on_page_view && layout_mode == ViewMode::TwoPageSpread;
+        let scroll_txt = if is_spread {
+            "Spread".to_string()
+        } else {
+            scroll_mode.short_label().to_string()
+        };
         let scroll_pill_w = (measure_text(&scroll_txt, font_sz, false).ceil() as u32
             + (24.0 * s).round() as u32)
             .max((52.0 * s).round() as u32);
@@ -200,9 +235,7 @@ impl<'a> PdfViewerApp<'a> {
             active,
         };
 
-        let layout_mode = self.effective_layout_mode();
-        let on_page_view = self.view.view_mode.is_page_view();
-        let distinct_studio = self.ui_skin == super::theme::UiSkin::Distinct
+        let distinct_studio = self.ui_skin.uses_distinct_style()
             && matches!(
                 self.active_doc_kind(),
                 super::theme::DocKind::Markdown
@@ -258,16 +291,18 @@ impl<'a> PdfViewerApp<'a> {
                 mk_icon(sq_w, BottomBarAction::FitPage, UiIcon::FitPage, on_page_view && layout_mode == ViewMode::FitPage),
                 mk_icon(sq_w, BottomBarAction::FitWidth, UiIcon::FitWidth, on_page_view && layout_mode == ViewMode::FitWidth),
                 mk_icon(sq_w, BottomBarAction::FitTextWidth, UiIcon::FitText, on_page_view && layout_mode == ViewMode::FitTextWidth),
-                mk_icon(sq_w, BottomBarAction::TwoPage, UiIcon::TwoPage, on_page_view && layout_mode == ViewMode::TwoPageSpread),
-                mk_lbl(
-                    scroll_pill_w,
-                    BottomBarAction::Continuous,
-                    scroll_txt,
-                    Some(UiIcon::Continuous),
-                    scroll_mode != ScrollMode::SinglePage || self.show_scroll_mode_popover,
-                ),
-                mk_icon(sq_w, BottomBarAction::TextView, UiIcon::TextView, self.view.view_mode == ViewMode::TextView),
             ];
+            if !docubench_pdf_flow {
+                v.push(mk_icon(sq_w, BottomBarAction::TwoPage, UiIcon::TwoPage, on_page_view && layout_mode == ViewMode::TwoPageSpread));
+            }
+            v.push(mk_lbl(
+                scroll_pill_w,
+                BottomBarAction::Continuous,
+                scroll_txt,
+                Some(UiIcon::Continuous),
+                scroll_mode != ScrollMode::SinglePage || is_spread || self.show_scroll_mode_popover,
+            ));
+            v.push(mk_icon(sq_w, BottomBarAction::TextView, UiIcon::TextView, self.view.view_mode == ViewMode::TextView));
             if self.is_markdown_tab() && !Self::is_epub_path(&self.file_path) {
                 v.push(mk_lbl(
                     (measure_text("Aa", font_sz, true).ceil() as u32 + (16.0 * s).round() as u32).max((34.0 * s).round() as u32),
@@ -330,6 +365,8 @@ impl<'a> PdfViewerApp<'a> {
         let mut cur_x = start_x;
         let mut widgets = Vec::new();
         let mut seps = Vec::new();
+        let mut fit_left: Option<i32> = None;
+        let mut fit_right: Option<i32> = None;
 
         for (gi, g) in chosen.iter().enumerate() {
             if gi > 0 {
@@ -340,6 +377,14 @@ impl<'a> PdfViewerApp<'a> {
             for (wi, item) in g.iter().enumerate() {
                 let mut cloned = item.clone();
                 cloned.x = cur_x;
+                if docubench_pdf_flow {
+                    if cloned.action == BottomBarAction::FitPage {
+                        fit_left = Some(cloned.x - 1);
+                    }
+                    if cloned.action == BottomBarAction::FitTextWidth {
+                        fit_right = Some(cloned.x + cloned.w as i32 + 1);
+                    }
+                }
                 cur_x += cloned.w as i32;
                 if wi + 1 < g.len() {
                     cur_x += gap;
@@ -348,9 +393,15 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
 
+        let fit_group_box = match (fit_left, fit_right) {
+            (Some(lx), Some(rx)) if rx > lx => Some((lx, btn_y, (rx - lx) as u32, btn_h)),
+            _ => None,
+        };
+
         BottomBarLayout {
             widgets,
             seps,
+            fit_group_box,
             cluster_left: start_x,
             cluster_right: cur_x,
         }
@@ -381,6 +432,75 @@ impl<'a> PdfViewerApp<'a> {
             .into_iter()
             .find(|w| w.action == action)
             .map(|w| (w.x, w.y, w.w, w.h))
+    }
+
+    /// Draws the slim `22px` Docubench status strip for Start Hub (and Today/Quran when toggled ON in Preferences).
+    pub(super) fn draw_docubench_slim_bottom_bar(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        bar_h: u32,
+        sf: f64,
+    ) {
+        if bar_h == 0 || buf_h < bar_h {
+            return;
+        }
+        let theme = self.ui_theme();
+        let s = sf as f32;
+        let top_y = buf_h.saturating_sub(bar_h) as i32;
+        let pad_x = (10.0 * s).round() as i32;
+        let font_sz = (10.2 * s).clamp(8.5, 16.0);
+        let btn_rad = (4.0 * s).clamp(2.5, 6.0);
+
+        fill_rect_clipped(buffer, buf_w, buf_h, 0, top_y, buf_w, bar_h, theme.statusbar_bg);
+        fill_rect_clipped(buffer, buf_w, buf_h, 0, top_y, buf_w, 1, theme.divider);
+
+        let left_max_x = (buf_w as i32 / 3).max(pad_x + 60);
+        let notif_hov = self.hovered_widget == Some(UiHit::BottomBar(BottomBarAction::NotificationBoard));
+        if self.show_notifications || notif_hov {
+            fill_rounded_rect(
+                buffer,
+                buf_w,
+                buf_h,
+                (6.0 * s).round() as i32,
+                top_y + 2,
+                (left_max_x - (8.0 * s).round() as i32).max(20) as u32,
+                bar_h.saturating_sub(4),
+                btn_rad,
+                if self.show_notifications { theme.accent_soft_bg } else { theme.hover_bg },
+            );
+        }
+        let vault_txt = if self.vault.unlocked && !self.vault.stealth_hidden {
+            "Vault: Unlocked"
+        } else {
+            "Vault: Locked"
+        };
+        let left_txt = if let Some(ref notice) = self.status_notice {
+            format!("{vault_txt}  ·  {notice}")
+        } else if !self.notifications.is_empty() {
+            format!("{vault_txt}  ·  {} notices", self.notifications.len())
+        } else {
+            vault_txt.to_string()
+        };
+        let clipped_left = truncate_ellipsis(&left_txt, (left_max_x - pad_x).max(20) as f32, font_sz, false);
+        draw_text_vcenter(buffer, buf_w, buf_h, pad_x, top_y, bar_h, left_max_x, &clipped_left, font_sz, theme.text_secondary, false);
+
+        let center_txt = format!("Startup: {}  ·  Ctrl+K Command Palette", self.startup_view.label());
+        let cw = measure_text(&center_txt, font_sz, false);
+        let cx = ((buf_w as f32 - cw) * 0.5).round().max(left_max_x as f32 + 8.0) as i32;
+        let center_max = (buf_w as i32 * 2 / 3).max(cx);
+        if cx < center_max {
+            let clipped_c = truncate_ellipsis(&center_txt, (center_max - cx).max(20) as f32, font_sz, false);
+            draw_text_vcenter(buffer, buf_w, buf_h, cx, top_y, bar_h, center_max, &clipped_c, font_sz, theme.text_muted, false);
+        }
+
+        let rss_str = get_current_rss_mb()
+            .map(|mb| format!("Docubench  ·  {mb:.1} MB"))
+            .unwrap_or_else(|| "Docubench".to_string());
+        let rw = measure_text(&rss_str, font_sz, false).ceil() as i32;
+        let rx = (buf_w as i32 - pad_x - rw).max(center_max + 8);
+        draw_text_vcenter(buffer, buf_w, buf_h, rx, top_y, bar_h, buf_w as i32 - pad_x + 2, &rss_str, font_sz, theme.text_muted, false);
     }
 
     pub(super) fn draw_bottom_view_bar(
@@ -425,6 +545,12 @@ impl<'a> PdfViewerApp<'a> {
         let sep_y = top_y + ((bar_h.saturating_sub(sep_h)) / 2) as i32;
         for sep in &layout.seps {
             fill_rect_clipped(buffer, buf_w, buf_h, sep.0, sep_y, 1, sep_h, theme.divider);
+        }
+
+        // Subtle segmented group border around Fit Page | Fit Width | Fit Text in Docubench PDF
+        if let Some((fx, fy, fw, fh)) = layout.fit_group_box {
+            fill_rounded_rect(buffer, buf_w, buf_h, fx, fy, fw, fh, btn_rad, theme.surface_elevated);
+            stroke_rounded_rect(buffer, buf_w, buf_h, fx, fy, fw, fh, btn_rad, theme.border_subtle);
         }
 
         // Draw centered view-control buttons
@@ -602,6 +728,15 @@ impl<'a> PdfViewerApp<'a> {
         if iy < top_y || iy >= buf_h as i32 || ix < 0 || ix >= buf_w as i32 {
             return None;
         }
+        if self.ui_skin.is_docubench()
+            && self.active_screen() != super::screen::ActiveScreen::Document
+        {
+            let left_max_x = (buf_w as i32 / 3).max(70);
+            if ix >= 4 && ix < left_max_x {
+                return Some(BottomBarAction::NotificationBoard);
+            }
+            return None;
+        }
         let layout = self.compute_bottom_bar_layout(buf_w, buf_h, bar_h, sf);
         for w in &layout.widgets {
             if ix >= w.x && ix < w.x + w.w as i32 && iy >= w.y && iy < w.y + w.h as i32 {
@@ -624,6 +759,9 @@ impl<'a> PdfViewerApp<'a> {
         match action {
             BottomBarAction::ToggleSidebar => {
                 self.show_bookmarks = !self.show_bookmarks;
+                if !self.show_bookmarks {
+                    self.release_left_sidebar_panel_caches();
+                }
                 self.invalidate_page_caches();
             }
             BottomBarAction::ToggleGrid => {
@@ -734,6 +872,7 @@ impl<'a> PdfViewerApp<'a> {
         (px, py, pw, ph, (clear_x, clear_y, clear_w, clear_h))
     }
 
+    #[inline(never)]
     pub(super) fn draw_notification_board_popover(
         &self,
         buffer: &mut [u32],
@@ -851,6 +990,7 @@ impl<'a> PdfViewerApp<'a> {
         (px, py, pw, ph, hdr_h, row_h)
     }
 
+    #[inline(never)]
     pub(super) fn draw_reading_mode_popover(
         &self,
         buffer: &mut [u32],
@@ -953,7 +1093,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     // -------------------------------------------------------------------------
-    // Scroll Mode Option Menu Popover (Single / Vert / Book / Magazine)
+    // Scroll & Page Flow Option Menu Popover (4 modes Classic/Distinct, 5 in Docubench PDF)
     // -------------------------------------------------------------------------
 
     pub(super) fn scroll_mode_popover_geometry(
@@ -964,10 +1104,11 @@ impl<'a> PdfViewerApp<'a> {
         sf: f64,
     ) -> (i32, i32, u32, u32, u32, u32) {
         let s = sf as f32;
+        let count = self.page_flow_choices().len() as u32;
         let pw = (292.0 * s).round().min(buf_w.saturating_sub(20) as f32).max(220.0) as u32;
         let hdr_h = (28.0 * s).round() as u32;
         let row_h = (38.0 * s).round() as u32;
-        let ph = hdr_h + (ScrollMode::ALL.len() as u32) * row_h + (10.0 * s).round() as u32;
+        let ph = hdr_h + count * row_h + (10.0 * s).round() as u32;
         let anchor_cx = self
             .bottom_bar_widget_rect(BottomBarAction::Continuous, buf_w, buf_h, status_bar_h, sf)
             .map(|r| r.0 + (r.2 as i32) / 2)
@@ -978,6 +1119,7 @@ impl<'a> PdfViewerApp<'a> {
         (px, py, pw, ph, hdr_h, row_h)
     }
 
+    #[inline(never)]
     pub(super) fn draw_scroll_mode_popover(
         &self,
         buffer: &mut [u32],
@@ -1019,11 +1161,32 @@ impl<'a> PdfViewerApp<'a> {
         let sw_sz = (10.5 * s).clamp(8.5, 17.0);
         let row_pad = (6.0 * s).round() as i32;
         let cur_mode = self.effective_scroll_mode();
+        let on_spread = self.uses_docubench_pdf_page_flow()
+            && self.view.view_mode.is_page_view()
+            && self.effective_layout_mode() == ViewMode::TwoPageSpread;
 
-        for (i, &mode) in ScrollMode::ALL.iter().enumerate() {
+        for (i, choice) in self.page_flow_choices().into_iter().enumerate() {
             let ry = py + hdr_h as i32 + (4.0 * s).round() as i32 + (i as i32) * (row_h as i32);
-            let active = cur_mode == mode;
-            let hovered = self.hovered_widget == Some(UiHit::ScrollModeOption(mode));
+            let (active, hovered, badge, title, hint) = match choice {
+                PageFlowChoice::Scroll(mode) => (
+                    if self.uses_docubench_pdf_page_flow() && mode == ScrollMode::SinglePage {
+                        cur_mode == ScrollMode::SinglePage && !on_spread
+                    } else {
+                        cur_mode == mode
+                    },
+                    self.hovered_widget == Some(UiHit::ScrollModeOption(mode)),
+                    mode.badge_label(),
+                    mode.picker_title(),
+                    mode.picker_hint(),
+                ),
+                PageFlowChoice::TwoPageSpread => (
+                    on_spread,
+                    self.hovered_widget == Some(UiHit::ScrollModeSpreadOption),
+                    "2P",
+                    "Two-Page Spread (4)",
+                    "Paired side-by-side pages",
+                ),
+            };
             if active || hovered {
                 let bg = if active { theme.accent_soft_bg } else { theme.hover_bg };
                 fill_rounded_rect(buffer, buf_w, buf_h, px + row_pad, ry + 1, pw.saturating_sub((row_pad * 2) as u32), row_h.saturating_sub(2), sw_rad, bg);
@@ -1037,21 +1200,20 @@ impl<'a> PdfViewerApp<'a> {
             let badge_fg = if active { theme.text_on_accent } else { theme.text_primary };
             fill_rounded_rect(buffer, buf_w, buf_h, sw_x, sw_y, sw_w, sw_h, sw_rad, badge_bg);
             stroke_rounded_rect(buffer, buf_w, buf_h, sw_x, sw_y, sw_w, sw_h, sw_rad, if active { theme.accent } else { theme.border_subtle });
-            let lbl = mode.badge_label();
-            let bw = measure_text(lbl, sw_sz, true);
-            draw_text_vcenter(buffer, buf_w, buf_h, sw_x + ((sw_w as f32 - bw) * 0.5).round() as i32, sw_y, sw_h, sw_x + sw_w as i32, lbl, sw_sz, badge_fg, true);
+            let bw = measure_text(badge, sw_sz, true);
+            draw_text_vcenter(buffer, buf_w, buf_h, sw_x + ((sw_w as f32 - bw) * 0.5).round() as i32, sw_y, sw_h, sw_x + sw_w as i32, badge, sw_sz, badge_fg, true);
 
             let tx = sw_x + sw_w as i32 + (10.0 * s).round() as i32;
             let max_tx = px + pw as i32 - (10.0 * s).round() as i32;
             let title_fg = if active { theme.accent_soft_fg } else { theme.text_primary };
-            let title_txt = truncate_ellipsis(mode.picker_title(), (max_tx - tx).max(40) as f32, title_sz, active);
+            let title_txt = truncate_ellipsis(title, (max_tx - tx).max(40) as f32, title_sz, active);
             draw_text(buffer, buf_w, buf_h, tx, ry + (5.0 * s).round() as i32, &title_txt, title_sz, title_fg, active);
-            let hint_txt = truncate_ellipsis(mode.picker_hint(), (max_tx - tx).max(40) as f32, hint_sz, false);
+            let hint_txt = truncate_ellipsis(hint, (max_tx - tx).max(40) as f32, hint_sz, false);
             draw_text(buffer, buf_w, buf_h, tx, ry + (20.0 * s).round() as i32, &hint_txt, hint_sz, theme.text_muted, false);
         }
     }
 
-    /// Returns `Some(Some(mode))` if clicking a scroll mode row, `Some(None)` if inside header/border, `None` if outside.
+    /// Returns `Some(Some(choice))` on row click, `Some(None)` on header/border click, `None` outside.
     pub(super) fn hit_test_scroll_mode_popover(
         &self,
         mx: f64,
@@ -1060,7 +1222,7 @@ impl<'a> PdfViewerApp<'a> {
         buf_h: u32,
         status_bar_h: u32,
         sf: f64,
-    ) -> Option<Option<ScrollMode>> {
+    ) -> Option<Option<PageFlowChoice>> {
         if !self.show_scroll_mode_popover {
             return None;
         }
@@ -1075,10 +1237,31 @@ impl<'a> PdfViewerApp<'a> {
         let list_top = py + hdr_h as i32 + (4.0 * s).round() as i32;
         if iy >= list_top {
             let idx = ((iy - list_top) / (row_h as i32)) as usize;
-            if let Some(&mode) = ScrollMode::ALL.get(idx) {
-                return Some(Some(mode));
+            if let Some(&choice) = self.page_flow_choices().get(idx) {
+                return Some(Some(choice));
             }
         }
         Some(None)
+    }
+
+    pub(super) fn apply_page_flow_choice(&mut self, choice: PageFlowChoice) {
+        self.show_scroll_mode_popover = false;
+        match choice {
+            PageFlowChoice::TwoPageSpread => {
+                self.set_view_mode(ViewMode::TwoPageSpread);
+                if self.effective_scroll_mode() == ScrollMode::MagazineBook {
+                    self.set_scroll_mode(ScrollMode::SinglePage);
+                }
+            }
+            PageFlowChoice::Scroll(mode) => {
+                if self.uses_docubench_pdf_page_flow()
+                    && mode == ScrollMode::SinglePage
+                    && self.effective_layout_mode() == ViewMode::TwoPageSpread
+                {
+                    self.set_view_mode(ViewMode::FitPage);
+                }
+                self.set_scroll_mode(mode);
+            }
+        }
     }
 }

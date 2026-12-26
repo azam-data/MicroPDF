@@ -1436,6 +1436,13 @@ pub enum UiIcon {
     DocWord,
     #[allow(dead_code)]
     DocComic,
+    Undo,
+    Redo,
+    Export,
+    Layers,
+    Trash,
+    Bookmark,
+    Annotation,
 }
 
 const STAR_ICON_PTS: [(f32, f32); 10] = [
@@ -1969,6 +1976,78 @@ pub fn draw_icon(
             line(buffer, 0.08, 0.48, 0.92, 0.48);
             line(buffer, 0.45, 0.14, 0.45, 0.48);
             line(buffer, 0.62, 0.48, 0.62, 0.86);
+        }
+        UiIcon::Undo => {
+            // Counter-clockwise curved arrow pointing left
+            line(buffer, 0.36, 0.18, 0.16, 0.38);
+            line(buffer, 0.16, 0.38, 0.36, 0.58);
+            line(buffer, 0.18, 0.38, 0.62, 0.38);
+            line(buffer, 0.62, 0.38, 0.80, 0.48);
+            line(buffer, 0.80, 0.48, 0.82, 0.66);
+            line(buffer, 0.82, 0.66, 0.66, 0.80);
+            line(buffer, 0.66, 0.80, 0.34, 0.80);
+        }
+        UiIcon::Redo => {
+            // Clockwise curved arrow pointing right
+            line(buffer, 0.64, 0.18, 0.84, 0.38);
+            line(buffer, 0.84, 0.38, 0.64, 0.58);
+            line(buffer, 0.82, 0.38, 0.38, 0.38);
+            line(buffer, 0.38, 0.38, 0.20, 0.48);
+            line(buffer, 0.20, 0.48, 0.18, 0.66);
+            line(buffer, 0.18, 0.66, 0.34, 0.80);
+            line(buffer, 0.34, 0.80, 0.66, 0.80);
+        }
+        UiIcon::Export => {
+            // Tray + upward export arrow
+            line(buffer, 0.50, 0.62, 0.50, 0.16);
+            line(buffer, 0.30, 0.34, 0.50, 0.16);
+            line(buffer, 0.70, 0.34, 0.50, 0.16);
+            line(buffer, 0.16, 0.56, 0.16, 0.82);
+            line(buffer, 0.16, 0.82, 0.84, 0.82);
+            line(buffer, 0.84, 0.82, 0.84, 0.56);
+        }
+        UiIcon::Layers => {
+            // Stacked diamond layers
+            line(buffer, 0.50, 0.14, 0.86, 0.34);
+            line(buffer, 0.86, 0.34, 0.50, 0.54);
+            line(buffer, 0.50, 0.54, 0.14, 0.34);
+            line(buffer, 0.14, 0.34, 0.50, 0.14);
+            line(buffer, 0.14, 0.54, 0.50, 0.74);
+            line(buffer, 0.50, 0.74, 0.86, 0.54);
+            line(buffer, 0.14, 0.72, 0.50, 0.90);
+            line(buffer, 0.50, 0.90, 0.86, 0.72);
+        }
+        UiIcon::Trash => {
+            // Minimal trash bin
+            line(buffer, 0.18, 0.28, 0.82, 0.28);
+            line(buffer, 0.38, 0.28, 0.38, 0.16);
+            line(buffer, 0.38, 0.16, 0.62, 0.16);
+            line(buffer, 0.62, 0.16, 0.62, 0.28);
+            line(buffer, 0.26, 0.28, 0.30, 0.84);
+            line(buffer, 0.30, 0.84, 0.70, 0.84);
+            line(buffer, 0.70, 0.84, 0.74, 0.28);
+            line(buffer, 0.43, 0.42, 0.43, 0.72);
+            line(buffer, 0.57, 0.42, 0.57, 0.72);
+        }
+        UiIcon::Bookmark => {
+            // Classic ribbon bookmark outline
+            line(buffer, 0.24, 0.14, 0.76, 0.14);
+            line(buffer, 0.76, 0.14, 0.76, 0.86);
+            line(buffer, 0.76, 0.86, 0.50, 0.68);
+            line(buffer, 0.50, 0.68, 0.24, 0.86);
+            line(buffer, 0.24, 0.86, 0.24, 0.14);
+        }
+        UiIcon::Annotation => {
+            // Speech-bubble / comment box outline with two subtle inner text lines
+            line(buffer, 0.14, 0.18, 0.86, 0.18);
+            line(buffer, 0.86, 0.18, 0.86, 0.66);
+            line(buffer, 0.86, 0.66, 0.44, 0.66);
+            line(buffer, 0.44, 0.66, 0.24, 0.84);
+            line(buffer, 0.24, 0.84, 0.24, 0.66);
+            line(buffer, 0.24, 0.66, 0.14, 0.66);
+            line(buffer, 0.14, 0.66, 0.14, 0.18);
+            line(buffer, 0.30, 0.35, 0.70, 0.35);
+            line(buffer, 0.30, 0.50, 0.58, 0.50);
         }
     }
 }

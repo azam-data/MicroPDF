@@ -17,7 +17,7 @@ use crate::markdown::TocEntry;
 
 use super::render::fill_rect_clipped;
 use super::state::*;
-use super::theme::{DocKind, UiSkin, UiThemeMode};
+use super::theme::{DocKind, UiThemeMode};
 use super::ui_draw::*;
 
 pub(super) const EPUB_HIGHLIGHT_COLORS: [(u32, &str); 4] = [
@@ -705,7 +705,7 @@ fn advance_toc_ids(entries: &[TocEntry], next_id: &mut usize) {
 
 impl<'a> PdfViewerApp<'a> {
     pub(super) fn is_distinct_epub_mode(&self) -> bool {
-        self.ui_skin == UiSkin::Distinct && self.active_doc_kind() == DocKind::Epub
+        self.ui_skin.uses_distinct_style() && self.active_doc_kind() == DocKind::Epub
     }
 
     pub(super) fn portable_books_ini_path(&self) -> PathBuf {
@@ -964,6 +964,7 @@ impl<'a> PdfViewerApp<'a> {
         (list_top_y, list_bot_y, item_h, total_items, visible_items)
     }
 
+    #[inline(never)]
     pub(super) fn draw_distinct_epub_sidebar(
         &mut self,
         buffer: &mut [u32],
@@ -974,7 +975,7 @@ impl<'a> PdfViewerApp<'a> {
         scale_factor: f64,
     ) {
         self.ensure_epub_cover_thumb();
-        let rail_w = self.format_rail_width_px(scale_factor);
+        let rail_w = self.left_rail_width_px(scale_factor);
         let panel_x = rail_w as i32;
         let panel_w = sidebar_w.saturating_sub(rail_w);
         if panel_w < 48 {
@@ -1402,7 +1403,7 @@ impl<'a> PdfViewerApp<'a> {
         top_bars_h: u32,
         scale_factor: f64,
     ) -> Option<BookSidebarHit> {
-        let rail_w = self.format_rail_width_px(scale_factor);
+        let rail_w = self.left_rail_width_px(scale_factor);
         let panel_w = sidebar_w.saturating_sub(rail_w);
         let ix = (mx - rail_w as f64).round() as i32;
         let iy = my.round() as i32;
@@ -1651,6 +1652,7 @@ impl<'a> PdfViewerApp<'a> {
         (px, py, pw, ph)
     }
 
+    #[inline(never)]
     pub(super) fn draw_book_info_popover(&self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sidebar_w: u32, top_bars_h: u32, sf: f64) {
         if !self.book_info_popover || !self.is_distinct_epub_mode() {
             return;
@@ -1777,6 +1779,7 @@ impl<'a> PdfViewerApp<'a> {
         (track_x0, track_x1)
     }
 
+    #[inline(never)]
     pub(super) fn draw_aa_popover(&self, buffer: &mut [u32], buf_w: u32, buf_h: u32, status_bar_h: u32, sf: f64) {
         if !self.show_aa_popover || !self.is_markdown_tab() {
             return;
@@ -2613,6 +2616,7 @@ impl<'a> PdfViewerApp<'a> {
         self.epub_selection_pill_rect = Some((px, py, pw, ph));
     }
 
+    #[inline(never)]
     pub(super) fn draw_epub_selection_pill(&self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sf: f64) {
         let Some((px, py, pw, ph)) = self.epub_selection_pill_rect else {
             return;
@@ -3019,11 +3023,7 @@ impl<'a> PdfViewerApp<'a> {
             }
             EpubBottomHit::FindInDoc => {
                 self.show_aa_popover = false;
-                self.input_mode = InputMode::SearchText {
-                    query_input: self.search.query.clone(),
-                };
-                self.search.bar_focused = true;
-                self.status_notice = None;
+                self.open_find_ui();
             }
             EpubBottomHit::ToggleAa => {
                 self.show_aa_popover = !self.show_aa_popover;
@@ -3049,7 +3049,7 @@ impl<'a> PdfViewerApp<'a> {
     // -----------------------------------------------------------------------
 
     pub(super) fn is_distinct_outline_mode(&self) -> bool {
-        self.ui_skin == UiSkin::Distinct
+        self.ui_skin.uses_distinct_style()
             && matches!(self.active_doc_kind(), DocKind::Markdown | DocKind::LaTeX)
     }
 
@@ -3060,6 +3060,7 @@ impl<'a> PdfViewerApp<'a> {
         (hdr_h, row_h, pad)
     }
 
+    #[inline(never)]
     pub(super) fn draw_distinct_outline_sidebar(
         &self,
         buffer: &mut [u32],
@@ -3069,7 +3070,7 @@ impl<'a> PdfViewerApp<'a> {
         top_bars_h: u32,
         scale_factor: f64,
     ) {
-        let rail_w = self.format_rail_width_px(scale_factor);
+        let rail_w = self.left_rail_width_px(scale_factor);
         let panel_x = rail_w as i32;
         let panel_w = sidebar_w.saturating_sub(rail_w);
         let theme = self.ui_theme();
@@ -3247,7 +3248,7 @@ impl<'a> PdfViewerApp<'a> {
         top_bars_h: u32,
         scale_factor: f64,
     ) -> Option<SidebarHit> {
-        let rail_w = self.format_rail_width_px(scale_factor);
+        let rail_w = self.left_rail_width_px(scale_factor);
         let ix = mx.round() as i32;
         let iy = my.round() as i32;
         if ix < rail_w as i32 || ix >= sidebar_w as i32 {
@@ -3276,7 +3277,7 @@ impl<'a> PdfViewerApp<'a> {
     // -----------------------------------------------------------------------
 
     pub(super) fn is_distinct_word_mode(&self) -> bool {
-        self.ui_skin == UiSkin::Distinct && self.active_doc_kind() == DocKind::Word
+        self.ui_skin.uses_distinct_style() && self.active_doc_kind() == DocKind::Word
     }
 
     fn distinct_word_metrics(s: f32) -> (u32, u32, u32, u32, i32) {
@@ -3288,6 +3289,7 @@ impl<'a> PdfViewerApp<'a> {
         (hdr_h, card_h, sec_h, row_h, pad)
     }
 
+    #[inline(never)]
     pub(super) fn draw_distinct_word_sidebar(
         &self,
         buffer: &mut [u32],
@@ -3297,7 +3299,7 @@ impl<'a> PdfViewerApp<'a> {
         top_bars_h: u32,
         scale_factor: f64,
     ) {
-        let rail_w = self.format_rail_width_px(scale_factor);
+        let rail_w = self.left_rail_width_px(scale_factor);
         let panel_x = rail_w as i32;
         let panel_w = sidebar_w.saturating_sub(rail_w);
         let theme = self.ui_theme();
@@ -3545,7 +3547,7 @@ impl<'a> PdfViewerApp<'a> {
         top_bars_h: u32,
         scale_factor: f64,
     ) -> Option<SidebarHit> {
-        let rail_w = self.format_rail_width_px(scale_factor);
+        let rail_w = self.left_rail_width_px(scale_factor);
         let ix = mx.round() as i32;
         let iy = my.round() as i32;
         if ix < rail_w as i32 || ix >= sidebar_w as i32 {

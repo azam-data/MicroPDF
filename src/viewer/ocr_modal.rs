@@ -238,6 +238,11 @@ impl<'a> PdfViewerApp<'a> {
             self.request_redraw();
             return;
         }
+        if self.ui_skin.is_docubench() {
+            self.ocr_modal = None;
+            self.open_inspector_panel(super::inspector::InspectorPanel::Ocr(OcrModalState::new()));
+            return;
+        }
         self.close_all_popovers();
         self.ocr_modal = Some(OcrModalState::new());
         self.request_redraw();
@@ -251,6 +256,9 @@ impl<'a> PdfViewerApp<'a> {
         }
         self.close_all_popovers();
         self.ocr_modal = None;
+        if matches!(self.inspector_panel, super::inspector::InspectorPanel::Ocr(_)) {
+            self.close_inspector_panel();
+        }
         if !self.view.view_mode.is_page_view() {
             self.view.view_mode = ViewMode::FitPage;
         }
@@ -273,6 +281,11 @@ impl<'a> PdfViewerApp<'a> {
             rect_pt,
         });
         st.mode = OcrMode::ExtractMarkdown;
+        if self.ui_skin.is_docubench() {
+            self.ocr_modal = None;
+            self.open_inspector_panel(super::inspector::InspectorPanel::Ocr(st));
+            return;
+        }
         self.ocr_modal = Some(st);
         self.request_redraw();
     }
@@ -502,6 +515,7 @@ impl<'a> PdfViewerApp<'a> {
         Some((mx, my, mw, mh, hits))
     }
 
+    #[inline(never)]
     pub(super) fn draw_ocr_modal(&self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sf: f64) {
         let Some(st) = self.ocr_modal.as_ref() else {
             return;
@@ -1689,6 +1703,10 @@ impl<'a> PdfViewerApp<'a> {
         let Some(st) = self.ocr_modal.clone() else {
             return;
         };
+        self.start_ocr_job_from_state(st);
+    }
+
+    pub(super) fn start_ocr_job_from_state(&mut self, st: OcrModalState) {
         if !st.selected_engine_ready() {
             self.status_notice =
                 Some("Tesseract OCR binary not found in ocr/ folder".to_string());

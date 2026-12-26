@@ -213,6 +213,7 @@ impl<'a> PdfViewerApp<'a> {
         Some((mx, my, mw, mh, hits))
     }
 
+    #[inline(never)]
     pub(super) fn draw_unsaved_changes_modal(
         &self,
         buffer: &mut [u32],
@@ -463,6 +464,7 @@ impl<'a> PdfViewerApp<'a> {
         Some((mx, my, mw, mh, hits))
     }
 
+    #[inline(never)]
     pub(super) fn draw_doc_props_modal(
         &self,
         buffer: &mut [u32],
@@ -765,6 +767,7 @@ impl<'a> PdfViewerApp<'a> {
         Some((st, mx, my, mw, mh, hits))
     }
 
+    #[inline(never)]
     pub(super) fn draw_annot_context_menu(
         &self,
         buffer: &mut [u32],
@@ -987,6 +990,7 @@ impl<'a> PdfViewerApp<'a> {
         Some((note, px, py, max_pw, ph, lines, hits))
     }
 
+    #[inline(never)]
     pub(super) fn draw_active_note_popover(
         &self,
         buffer: &mut [u32],

@@ -7,7 +7,6 @@ use crate::comic::ComicPageBitmap;
 
 use super::render::fill_rect_clipped;
 use super::state::*;
-use super::theme::UiSkin;
 use super::ui_draw::{
     UiIcon, draw_icon, draw_text_clipped, draw_text_vcenter, fill_circle_aa, fill_rounded_rect,
     measure_text, stroke_rounded_rect, truncate_ellipsis,
@@ -940,6 +939,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn draw_comic_view(
         &mut self,
         buffer: &mut [u32],
@@ -1231,7 +1231,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn is_distinct_comic_mode(&self) -> bool {
-        self.ui_skin == UiSkin::Distinct && self.is_comic_tab()
+        self.ui_skin.uses_distinct_style() && self.is_comic_tab()
     }
 
     pub(super) fn comic_page_badge_text_for(
@@ -1300,6 +1300,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn draw_distinct_comic_sidebar(
         &mut self,
         buffer: &mut [u32],
@@ -1310,7 +1311,7 @@ impl<'a> PdfViewerApp<'a> {
         sf: f64,
     ) {
         let buf_h = (buffer.len() / (buf_w.max(1) as usize)) as u32;
-        let rail_w = self.format_rail_width_px(sf);
+        let rail_w = self.left_rail_width_px(sf);
         let panel_x = rail_w as i32;
         let panel_w = sidebar_w.saturating_sub(rail_w);
         if panel_w < 48 || content_bot <= top_bars_h {
@@ -1644,7 +1645,7 @@ impl<'a> PdfViewerApp<'a> {
         top_bars_h: u32,
         sf: f64,
     ) -> Option<ComicSidebarHit> {
-        let rail_w = self.format_rail_width_px(sf);
+        let rail_w = self.left_rail_width_px(sf);
         let panel_w = sidebar_w.saturating_sub(rail_w);
         if panel_w < 48 || mx < rail_w as f64 {
             return None;

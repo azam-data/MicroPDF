@@ -21,8 +21,10 @@ impl<'a> PdfViewerApp<'a> {
     pub(super) fn active_screen(&self) -> ActiveScreen {
         if self.showing_today_tab && self.vault.unlocked {
             ActiveScreen::Today
+        } else if self.showing_quran_tab && (!self.ui_skin.is_docubench() || self.vault.unlocked) {
+            ActiveScreen::QuranLanding
         } else if self.is_showing_landing_page() {
-            if self.should_show_quran_landing() {
+            if !self.ui_skin.is_docubench() && self.should_show_quran_landing() {
                 ActiveScreen::QuranLanding
             } else {
                 ActiveScreen::ClassicLanding
@@ -307,7 +309,19 @@ impl<'a> PdfViewerApp<'a> {
             }
             ActiveScreen::ClassicLanding => {
                 if state == ElementState::Pressed && button == MouseButton::Left {
-                    if let Some(oh) = self.hit_test_welcome(
+                    if self.ui_skin.is_docubench() {
+                        if let Some(sh) = self.hit_test_start_hub(
+                            self.cursor_pos.0,
+                            self.cursor_pos.1,
+                            win_w,
+                            win_h,
+                            top_bars_h,
+                            status_bar_h,
+                            sf,
+                        ) {
+                            self.handle_start_hub_click(sh);
+                        }
+                    } else if let Some(oh) = self.hit_test_welcome(
                         self.cursor_pos.0,
                         self.cursor_pos.1,
                         win_w,
@@ -331,14 +345,16 @@ impl<'a> PdfViewerApp<'a> {
         if self.handle_command_palette_key(event) {
             return true;
         }
-        // Global `Ctrl/Cmd+Shift+P` opens Command Palette from any screen when no modal blocks it
+        // Global `Ctrl/Cmd+Shift+P` or `Ctrl/Cmd+K` opens Command Palette from any screen when no modal blocks it
         if event.state == ElementState::Pressed
             && !self.has_blocking_modal()
             && (self.cmd_or_ctrl_pressed || self.ctrl_pressed)
+            && !self.alt_pressed
             && matches!(
                 &event.logical_key,
                 winit::keyboard::Key::Character(s)
-                    if s.eq_ignore_ascii_case("p") && (self.shift_pressed || s.as_str() == "P")
+                    if (s.eq_ignore_ascii_case("p") && (self.shift_pressed || s.as_str() == "P"))
+                        || (s.eq_ignore_ascii_case("k") && !self.shift_pressed && s.as_str() != "K")
             )
         {
             self.open_command_palette();
@@ -387,6 +403,7 @@ impl<'a> PdfViewerApp<'a> {
 
     /// Renders the active non-document screen (`Today`, `QuranLanding`, or `ClassicLanding`).
     /// Returns `true` if a non-document screen was drawn, `false` when a document tab should draw.
+    #[inline(never)]
     pub(super) fn draw_active_non_doc_screen(
         &self,
         buffer: &mut [u32],
@@ -413,14 +430,25 @@ impl<'a> PdfViewerApp<'a> {
                 true
             }
             ActiveScreen::ClassicLanding => {
-                self.draw_welcome_screen(
-                    buffer,
-                    width,
-                    height,
-                    top_bars_h,
-                    status_bar_h,
-                    scale_factor,
-                );
+                if self.ui_skin.is_docubench() {
+                    self.draw_start_hub(
+                        buffer,
+                        width,
+                        height,
+                        top_bars_h,
+                        status_bar_h,
+                        scale_factor,
+                    );
+                } else {
+                    self.draw_welcome_screen(
+                        buffer,
+                        width,
+                        height,
+                        top_bars_h,
+                        status_bar_h,
+                        scale_factor,
+                    );
+                }
                 true
             }
             ActiveScreen::Document => false,
@@ -428,6 +456,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     /// Renders screen modals (`PrayerSettingsModal`, `MarkFinishedModal`, `TodoModalState`, `VaultModal`, `CommandPalette`).
+    #[inline(never)]
     pub(super) fn draw_screen_modals(
         &self,
         buffer: &mut [u32],

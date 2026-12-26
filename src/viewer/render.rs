@@ -1662,11 +1662,12 @@ impl<'a> PdfViewerApp<'a> {
             let thumb_y = track_y + ((track_h.saturating_sub(thumb_h)) as f32 * fraction).round() as i32;
             return Some((track_x, track_y, track_w, track_h, thumb_y, thumb_h));
         }
+        let right_edge = self.canvas_right_px(buf_w, scale_factor);
         let total = self.total_pages();
         if total == 0 {
             return None;
         }
-        let track_x = buf_w as i32 - track_w as i32 - pad_r;
+        let track_x = right_edge as i32 - track_w as i32 - pad_r;
         let track_y = top_bars_h as i32 + pad_v;
         let track_h = content_h.saturating_sub((pad_v * 2) as u32);
         if track_h < 24 {
@@ -1687,8 +1688,8 @@ impl<'a> PdfViewerApp<'a> {
                 return None;
             }
         } else if self.view.view_mode == ViewMode::ThumbnailGrid {
-            let sidebar_w = self.sidebar_width_px(scale_factor).min(buf_w.saturating_sub(64));
-            let (cols, _cw, cell_h, _sx, _sy) = self.grid_metrics(buf_w, sidebar_w, top_bars_h);
+            let sidebar_w = self.sidebar_width_px(scale_factor).min(right_edge.saturating_sub(64));
+            let (cols, _cw, cell_h, _sx, _sy) = self.grid_metrics(right_edge, sidebar_w, top_bars_h);
             let rows = (total as u32).div_ceil(cols.max(1));
             let total_h = (rows * cell_h + 40) as f32;
             if total_h <= content_h as f32 {
@@ -1764,8 +1765,9 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
         } else if self.view.view_mode == ViewMode::ThumbnailGrid {
-            let sidebar_w = self.sidebar_width_px(scale_factor).min(buf_w.saturating_sub(64));
-            let (cols, _cw, cell_h, _sx, _sy) = self.grid_metrics(buf_w, sidebar_w, top_bars_h);
+            let right_edge = self.canvas_right_px(buf_w, scale_factor);
+            let sidebar_w = self.sidebar_width_px(scale_factor).min(right_edge.saturating_sub(64));
+            let (cols, _cw, cell_h, _sx, _sy) = self.grid_metrics(right_edge, sidebar_w, top_bars_h);
             let rows = (total as u32).div_ceil(cols.max(1));
             let total_h = (rows * cell_h + 40) as f32;
             let max_scroll = (total_h - content_h as f32).max(0.0);
@@ -1793,8 +1795,9 @@ impl<'a> PdfViewerApp<'a> {
         if self.active_screen() != super::screen::ActiveScreen::Document || self.doc.is_none() || self.is_presentation {
             return None;
         }
-        let sidebar_w = self.sidebar_width_px(scale_factor).min(buf_w.saturating_sub(64));
-        let content_w = buf_w.saturating_sub(sidebar_w).max(1);
+        let right_edge = self.canvas_right_px(buf_w, scale_factor);
+        let sidebar_w = self.sidebar_width_px(scale_factor).min(right_edge.saturating_sub(64));
+        let content_w = right_edge.saturating_sub(sidebar_w).max(1);
         if let Some(cmp) = self.compare_mode.as_ref() {
             if cmp.max_pan_x <= 1.0 {
                 return None;
@@ -1828,12 +1831,13 @@ impl<'a> PdfViewerApp<'a> {
     ) -> Option<(i32, i32, u32, u32, i32, u32)> {
         let (max_pan, visible_ratio) = self.horizontal_pan_metrics(buf_w, scale_factor)?;
         let s = scale_factor as f32;
-        let sidebar_w = self.sidebar_width_px(scale_factor).min(buf_w.saturating_sub(64));
+        let right_edge = self.canvas_right_px(buf_w, scale_factor);
+        let sidebar_w = self.sidebar_width_px(scale_factor).min(right_edge.saturating_sub(64));
         let track_h = (8.0 * s).round().clamp(7.0, 12.0) as u32;
         let pad_h = (10.0 * s).round() as i32;
         let pad_b = (4.0 * s).round() as i32;
         let vscroll_clear = (18.0 * s).round() as u32;
-        let content_w = buf_w.saturating_sub(sidebar_w);
+        let content_w = right_edge.saturating_sub(sidebar_w);
         if content_w < 80 {
             return None;
         }
@@ -1937,6 +1941,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     /// Draws a lightweight, theme-aware placeholder screen when the active tab is parsing in the background (R1).
+    #[inline(never)]
     fn draw_loading_tab_screen(
         &self,
         buffer: &mut [u32],
@@ -2036,12 +2041,14 @@ impl<'a> PdfViewerApp<'a> {
             .status_bar_height_px(scale_factor)
             .min(height.saturating_sub(top_bars_h + 16));
 
+        let canvas_right = self.canvas_right_px(width, scale_factor);
         if self.compare_mode.is_none() && !self.is_markdown_tab() && !self.is_comic_tab() {
             if self.view.view_mode.is_page_view() {
-                self.render_page_view_or_notice(width, height, sidebar_w, top_bars_h, status_bar_h);
+                self.render_page_view_or_notice(canvas_right, height, sidebar_w, top_bars_h, status_bar_h);
                 self.ensure_deskew_preview_pixels();
+                self.update_left_sidebar_thumbnails(height, top_bars_h, status_bar_h, scale_factor);
             } else if self.view.view_mode == ViewMode::ThumbnailGrid {
-                self.update_visible_thumbnails(width, height, sidebar_w, top_bars_h, status_bar_h);
+                self.update_visible_thumbnails(canvas_right, height, sidebar_w, top_bars_h, status_bar_h);
             }
         }
 
@@ -2055,11 +2062,13 @@ impl<'a> PdfViewerApp<'a> {
             self.ensure_watermark_preview_rendered(width, height, scale_factor);
         }
 
-        if self.is_showing_landing_page() && self.should_show_quran_landing() {
+        if self.active_screen() == super::screen::ActiveScreen::QuranLanding {
             self.ensure_quran_loaded();
             self.sync_quran_scroll_to_selected(width, height, top_bars_h, status_bar_h, scale_factor);
         }
-        if !self.showing_today_tab && !self.showing_landing_tab && self.active_doc_kind() == super::theme::DocKind::Epub {
+        if self.active_screen() == super::screen::ActiveScreen::Document
+            && self.active_doc_kind() == super::theme::DocKind::Epub
+        {
             self.record_epub_page_visit();
         }
 
@@ -2090,7 +2099,11 @@ impl<'a> PdfViewerApp<'a> {
         } else if self.bg_jobs.active_loading_job_id.is_some() {
             self.draw_loading_tab_screen(buffer, width, height, top_bars_h, status_bar_h, scale_factor);
         } else if self.doc.is_none() {
-            self.draw_welcome_screen(buffer, width, height, top_bars_h, status_bar_h, scale_factor);
+            if self.ui_skin.is_docubench() {
+                self.draw_start_hub(buffer, width, height, top_bars_h, status_bar_h, scale_factor);
+            } else {
+                self.draw_welcome_screen(buffer, width, height, top_bars_h, status_bar_h, scale_factor);
+            }
         } else if self.compare_mode.is_some() {
             self.render_and_draw_compare_mode(
                 buffer, width, height, sidebar_w, top_bars_h, status_bar_h, scale_factor,
@@ -2202,7 +2215,7 @@ impl<'a> PdfViewerApp<'a> {
                     let canvas_rect = (
                         sidebar_w as i32,
                         top_bars_h as i32,
-                        width.saturating_sub(sidebar_w),
+                        canvas_right.saturating_sub(sidebar_w),
                         bottom_limit.saturating_sub(top_bars_h),
                     );
                     let cur_rect = (
@@ -2354,7 +2367,7 @@ impl<'a> PdfViewerApp<'a> {
                         let (_, target_rect) = self.resolve_target_page_and_draw_rect(sx1, sy1);
                         let (px, py, pw, ph) = target_rect;
                         let page_left = px.max(sidebar_w as i32);
-                        let page_right = (px + pw as i32).min(width as i32);
+                        let page_right = (px + pw as i32).min(canvas_right as i32);
                         let page_top = py.max(top_bars_h as i32);
                         let page_bottom =
                             (py + ph as i32).min(height.saturating_sub(status_bar_h) as i32);
@@ -2433,6 +2446,16 @@ impl<'a> PdfViewerApp<'a> {
                 self.draw_annot_context_menu(buffer, width, height, scale_factor);
             }
 
+            // Live Docubench Watermark preview directly over visible page rects
+            if matches!(
+                self.inspector_panel,
+                super::inspector::InspectorPanel::Watermark(_)
+            ) {
+                self.draw_live_watermark_canvas_preview(
+                    buffer, width, height, sidebar_w, top_bars_h, status_bar_h, scale_factor,
+                );
+            }
+
             // Lightweight Matrix Page Deskew bar, alignment grid, and Draw Guideline overlay
             if self.deskew_bar.is_some() {
                 self.draw_deskew_overlay(
@@ -2487,7 +2510,18 @@ impl<'a> PdfViewerApp<'a> {
 
         // Leftmost Format Drawer Rail (`All` + open document format drawers)
         let format_rail_bot = height.saturating_sub(status_bar_h);
-        if self.format_rail_width_px(scale_factor) > 0 && format_rail_bot > top_bars_h {
+        if self.ui_skin.is_docubench() {
+            if self.docubench_nav_rail_width_px(scale_factor) > 0 && format_rail_bot > top_bars_h {
+                self.draw_docubench_left_rail(
+                    buffer,
+                    width,
+                    height,
+                    top_bars_h,
+                    format_rail_bot,
+                    scale_factor,
+                );
+            }
+        } else if self.format_rail_width_px(scale_factor) > 0 && format_rail_bot > top_bars_h {
             self.draw_format_drawer_rail(
                 buffer,
                 width,
@@ -2498,9 +2532,18 @@ impl<'a> PdfViewerApp<'a> {
             );
         }
 
-        // Left Bookmark / Distinct Book / Outline Sidebar
+        // Left Bookmark / Distinct Book / Outline / Docubench 5-Panel Sidebar
         if self.show_bookmarks && sidebar_w > 0 {
-            if self.is_distinct_epub_mode() {
+            if self.ui_skin.is_docubench() {
+                self.draw_docubench_left_sidebar(
+                    buffer,
+                    width,
+                    height.saturating_sub(status_bar_h),
+                    sidebar_w,
+                    top_bars_h,
+                    scale_factor,
+                );
+            } else if self.is_distinct_epub_mode() {
                 self.draw_distinct_epub_sidebar(
                     buffer,
                     width,
@@ -2548,11 +2591,28 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
 
-        // Multi-Document Tab Bar
-        self.draw_tab_bar(buffer, width, height, menu_bar_h, tab_bar_h, scale_factor);
+        // Docubench Right Contextual Inspector (`280px`, PDF only)
+        if self.inspector_width_px(scale_factor) > 0 {
+            self.draw_docubench_right_inspector(
+                buffer,
+                width,
+                height,
+                top_bars_h,
+                status_bar_h,
+                scale_factor,
+            );
+        }
 
-        // Unified Top Menu + Inline Customizable Toolbar Bar
-        self.draw_menu_bar(buffer, width, height, menu_bar_h, scale_factor);
+        if self.ui_skin.is_docubench() {
+            self.draw_docubench_row2(buffer, width, height, menu_bar_h, tab_bar_h, scale_factor);
+            self.draw_docubench_row1(buffer, width, height, menu_bar_h, scale_factor);
+        } else {
+            // Multi-Document Tab Bar
+            self.draw_tab_bar(buffer, width, height, menu_bar_h, tab_bar_h, scale_factor);
+
+            // Unified Top Menu + Inline Customizable Toolbar Bar
+            self.draw_menu_bar(buffer, width, height, menu_bar_h, scale_factor);
+        }
 
         // Centered Bottom Page View & Status Bar
         self.draw_status_bar(buffer, width, height, status_bar_h, scale_factor);
@@ -2626,16 +2686,28 @@ impl<'a> PdfViewerApp<'a> {
             self.draw_active_input_overlay(buffer, width, height, top_bars_h, scale_factor);
         }
 
-        // Open Menu Dropdown
+        // Open Menu Dropdown / Docubench App Menu / UI Scale Popover
         if chrome_visible {
             if let Some(cat) = self.open_menu {
                 self.draw_open_menu_dropdown(buffer, width, height, menu_bar_h, cat, scale_factor);
             }
+            if self.app_menu_open {
+                self.draw_docubench_app_menu(buffer, width, height, menu_bar_h, scale_factor);
+            }
+            if self.show_ui_scale_popover {
+                self.draw_ui_scale_popover(buffer, width, height, menu_bar_h, scale_factor);
+            }
+            if self.active_row2_popover.is_some() {
+                self.draw_docubench_row2_popover(buffer, width, height, menu_bar_h, tab_bar_h, scale_factor);
+            }
         }
 
-        // Customize Toolbar Modal
+        // Customize Toolbar Modal / Preferences Modal
         if self.show_customize_toolbar {
             self.draw_customize_toolbar_modal(buffer, width, height, scale_factor);
+        }
+        if self.show_preferences_modal {
+            self.draw_preferences_modal(buffer, width, height, scale_factor);
         }
 
         // Built-in Step-by-Step User Guide Modal (`Help -> User Guide (How to Use)`)
@@ -2961,6 +3033,7 @@ impl<'a> PdfViewerApp<'a> {
 
     /// Draws a crisp floating tooltip pill directly below hovered top-toolbar buttons
     /// or directly above hovered bottom-bar buttons.
+    #[inline(never)]
     fn draw_floating_hover_tooltip(
         &self,
         buffer: &mut [u32],
@@ -2977,6 +3050,17 @@ impl<'a> PdfViewerApp<'a> {
                     return;
                 };
                 (act.tooltip().to_string(), rect, true, false)
+            }
+            Some(UiHit::Row2(act)) => {
+                let tip = act.tooltip();
+                if tip.is_empty() {
+                    return;
+                }
+                let row2_h = self.tab_bar_height_px(sf);
+                let Some(rect) = self.row2_widget_rect(act, buf_w, menu_bar_h, row2_h, sf) else {
+                    return;
+                };
+                (tip.to_string(), rect, true, false)
             }
             Some(UiHit::BottomBar(act)) => {
                 if self.show_notifications && act == super::bottom_bar::BottomBarAction::NotificationBoard {
@@ -3008,6 +3092,13 @@ impl<'a> PdfViewerApp<'a> {
                     return;
                 };
                 (self.format_drawer_tooltip(opt_kind), rect, false, true)
+            }
+            Some(UiHit::LeftRail(panel)) => {
+                let top_bars_h = self.top_bars_height_px(sf).min(buf_h.saturating_sub(48));
+                let Some(rect) = self.left_rail_button_rect(panel, top_bars_h, sf) else {
+                    return;
+                };
+                (panel.tooltip().to_string(), rect, false, true)
             }
             _ => return,
         };

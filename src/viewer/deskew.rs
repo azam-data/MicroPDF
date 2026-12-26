@@ -193,7 +193,11 @@ pub(super) fn parse_deskew_page_range(spec: &str, total_pages: u16) -> Option<Ve
 
 impl<'a> PdfViewerApp<'a> {
     pub(super) fn deskew_bar_height_px(&self, sf: f64) -> u32 {
-        if self.deskew_bar.is_some() && !self.is_fullscreen && !self.is_presentation {
+        if !self.ui_skin.is_docubench()
+            && self.deskew_bar.is_some()
+            && !self.is_fullscreen
+            && !self.is_presentation
+        {
             (40.0 * sf).round() as u32
         } else {
             0
@@ -216,6 +220,9 @@ impl<'a> PdfViewerApp<'a> {
         let cur = self.view.current_page_index + 1;
         let total = self.total_pages().max(1);
         self.deskew_bar = Some(DeskewBarState::new(cur, total));
+        if self.ui_skin.is_docubench() {
+            self.open_inspector_panel(super::inspector::InspectorPanel::Deskew);
+        }
         self.status_notice = Some(
             "Page Deskew: Adjust angle (-15°..+15°) or enable Draw Guideline to snap along a margin/line"
                 .to_string(),
@@ -225,7 +232,14 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn close_deskew_bar(&mut self) {
-        if self.deskew_bar.take().is_some() {
+        let had = self.deskew_bar.take().is_some();
+        let had_insp = matches!(self.inspector_panel, super::inspector::InspectorPanel::Deskew);
+        if had_insp {
+            self.inspector_panel = super::inspector::InspectorPanel::None;
+            self.inspector_scroll_y = 0.0;
+            self.invalidate_page_caches();
+        }
+        if had || had_insp {
             self.status_notice = Some("Closed Page Deskew".to_string());
             self.update_title_bar();
             self.request_redraw();
@@ -512,6 +526,10 @@ impl<'a> PdfViewerApp<'a> {
                     self.grid.thumbnail_cache.remove(&p);
                 }
                 self.deskew_bar = None;
+                if matches!(self.inspector_panel, super::inspector::InspectorPanel::Deskew) {
+                    self.inspector_panel = super::inspector::InspectorPanel::None;
+                    self.inspector_scroll_y = 0.0;
+                }
                 self.invalidate_page_caches();
                 self.status_notice = Some(format!(
                     "Deskewed {count} page(s) by {angle:+.1}° (matrix transform, Ctrl+Z to undo, S to save)"
@@ -562,6 +580,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     /// Draws the optional alignment grid overlay, Draw Guideline vector overlay, and compact Deskew bar.
+    #[inline(never)]
     pub(super) fn draw_deskew_overlay(
         &self,
         buffer: &mut [u32],
@@ -575,21 +594,25 @@ impl<'a> PdfViewerApp<'a> {
         let Some(bar) = self.deskew_bar.as_ref() else {
             return;
         };
-        let Some((bx, by, bw, bh, hits)) =
-            self.deskew_bar_layout(buf_w, sidebar_w, top_bars_h, sf)
-        else {
-            return;
+        let canvas_right = self.canvas_right_px(buf_w, sf);
+        let top_bar_opt = if self.ui_skin.is_docubench() {
+            None
+        } else {
+            self.deskew_bar_layout(canvas_right, sidebar_w, top_bars_h, sf)
         };
         let theme = self.ui_theme();
         let s = sf as f32;
         let bottom_limit = buf_h.saturating_sub(status_bar_h);
-        let content_top = (by + bh as i32).max(0);
+        let content_top = match &top_bar_opt {
+            Some((_, by, _, bh, _)) => (*by + *bh as i32).max(0),
+            None => top_bars_h as i32,
+        };
 
         // 1. Optional Alignment Grid Overlay over the page draw rect
         if bar.show_grid && self.page_draw_rect.2 > 16 && self.page_draw_rect.3 > 16 {
             let (px, py, pw, ph) = self.page_draw_rect;
             let x0 = px.max(sidebar_w as i32);
-            let x1 = (px + pw as i32).min(buf_w as i32);
+            let x1 = (px + pw as i32).min(canvas_right as i32);
             let y0 = py.max(content_top);
             let y1 = (py + ph as i32).min(bottom_limit as i32);
             let step = (48.0 * s).round().max(24.0) as i32;
@@ -656,7 +679,7 @@ impl<'a> PdfViewerApp<'a> {
                 let pw = (measure_text(&pill, small_sz, true).ceil() as u32) + (14.0 * s).round() as u32;
                 let ph = (20.0 * s).round() as u32;
                 let lo_x = sidebar_w as i32 + 6;
-                let hi_x = (buf_w as i32 - pw as i32 - 6).max(lo_x);
+                let hi_x = (canvas_right as i32 - pw as i32 - 6).max(lo_x);
                 let mx = ((x0 + x1) / 2 - (pw as i32 / 2)).clamp(lo_x, hi_x);
                 let lo_y = content_top + 4;
                 let hi_y = (bottom_limit as i32 - ph as i32 - 4).max(lo_y);
@@ -668,7 +691,10 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
 
-        // 3. Compact Top Deskew Control Bar
+        // 3. Compact Top Deskew Control Bar (Classic / Distinct only)
+        let Some((bx, by, bw, bh, hits)) = top_bar_opt else {
+            return;
+        };
         fill_rect_clipped(buffer, buf_w, buf_h, bx, by, bw, bh, theme.surface_elevated);
         fill_rect_clipped(buffer, buf_w, buf_h, bx, by + bh as i32 - 1, bw, 1, theme.divider);
 

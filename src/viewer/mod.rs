@@ -9,6 +9,8 @@ mod compare_mode;
 mod deskew;
 mod doc_props_modal;
 mod doc_tools_modal;
+mod docubench_chrome;
+mod docubench_row2;
 mod excel_export_modal;
 mod favorites_modal;
 mod font_dropdown;
@@ -16,6 +18,8 @@ mod grid;
 mod home_page;
 mod image_tools_modal;
 mod input;
+mod inspector;
+mod left_rail;
 mod markdown_export_modal;
 mod markdown_view;
 mod measure;
@@ -30,6 +34,7 @@ pub(crate) mod render;
 mod screen;
 mod split_pages_modal;
 mod stamp_manager_modal;
+mod start_hub;
 mod state;
 mod statusbar;
 mod tabs;
@@ -1005,6 +1010,7 @@ mod tests {
         engine.create_sample_pdf(&tmp, 5)?;
 
         let mut app = PdfViewerApp::new(&engine, Some(tmp.clone()))?;
+        app.ui_skin = super::theme::UiSkin::Distinct;
         app.show_bookmarks = true;
         app.set_view_mode(ViewMode::ContinuousScroll);
         app.view.zoom_level = 1.75;
@@ -1219,6 +1225,7 @@ mod tests {
         PdfEngine::write_atomic(&src_path, &scan_bytes)?;
 
         let mut app = PdfViewerApp::new(&engine, Some(src_path.clone()))?;
+        app.ui_skin = super::theme::UiSkin::Classic;
         app.ensure_current_page_rendered(1024, 768, 0, 52, 22)?;
 
         // 1. Open Tools -> Optimize...
@@ -2633,28 +2640,38 @@ mod tests {
         use super::theme::{DocKind, UiSkin};
         use std::path::Path;
 
-        // UiSkin defaults, toggle, labels, and INI round-trip
-        assert_eq!(UiSkin::default(), UiSkin::Distinct);
+        // UiSkin defaults, 3-way toggle, labels, and INI round-trip
+        assert_eq!(UiSkin::default(), UiSkin::Docubench);
         assert_eq!(UiSkin::Classic.label(), "Classic");
         assert_eq!(UiSkin::Distinct.label(), "Distinct");
-        assert_eq!(UiSkin::Classic.toggle(), UiSkin::Distinct);
+        assert_eq!(UiSkin::Docubench.label(), "Docubench");
+        assert_eq!(UiSkin::Docubench.toggle(), UiSkin::Distinct);
         assert_eq!(UiSkin::Distinct.toggle(), UiSkin::Classic);
+        assert_eq!(UiSkin::Classic.toggle(), UiSkin::Docubench);
+        assert_eq!(UiSkin::from_ini_str("docubench"), UiSkin::Docubench);
+        assert_eq!(UiSkin::from_ini_str("DOCUBENCH"), UiSkin::Docubench);
         assert_eq!(UiSkin::from_ini_str("distinct"), UiSkin::Distinct);
         assert_eq!(UiSkin::from_ini_str("DISTINCT"), UiSkin::Distinct);
         assert_eq!(UiSkin::from_ini_str("classic"), UiSkin::Classic);
         assert_eq!(UiSkin::from_ini_str("CLASSIC"), UiSkin::Classic);
-        assert_eq!(UiSkin::from_ini_str("unknown"), UiSkin::Distinct);
+        assert_eq!(UiSkin::from_ini_str("unknown"), UiSkin::Docubench);
+        assert!(UiSkin::Docubench.is_docubench());
+        assert!(UiSkin::Docubench.uses_distinct_style());
+        assert!(UiSkin::Distinct.uses_distinct_style());
+        assert!(!UiSkin::Classic.uses_distinct_style());
 
         let legacy_ini = "ui_theme=dark\nactive_tab=0\n";
         let parsed_legacy = PdfViewerApp::parse_session_ini(legacy_ini);
-        assert_eq!(parsed_legacy.ui_skin, UiSkin::Distinct);
+        assert_eq!(parsed_legacy.ui_skin, UiSkin::Docubench);
 
-        let mut cfg = SessionConfig::default();
-        cfg.ui_skin = UiSkin::Classic;
-        let ini = PdfViewerApp::serialize_session_ini(&cfg);
-        assert!(ini.contains("ui_skin=classic"));
-        let roundtripped = PdfViewerApp::parse_session_ini(&ini);
-        assert_eq!(roundtripped.ui_skin, UiSkin::Classic);
+        for skin in UiSkin::ALL {
+            let mut cfg = SessionConfig::default();
+            cfg.ui_skin = skin;
+            let ini = PdfViewerApp::serialize_session_ini(&cfg);
+            assert!(ini.contains(&format!("ui_skin={}", skin.to_ini_str())));
+            let roundtripped = PdfViewerApp::parse_session_ini(&ini);
+            assert_eq!(roundtripped.ui_skin, skin);
+        }
 
         // DocKind detection
         assert_eq!(DocKind::from_path(Path::new("report.pdf")), DocKind::Pdf);
@@ -4253,8 +4270,9 @@ By probing image headers during layout and decoding visible figures into a bound
         let _ = ComicArchive::open(&cbz_path).expect("valid cbz");
 
         let mut app = PdfViewerApp::new(&engine, None).expect("init empty app");
-        assert_eq!(app.ui_skin, UiSkin::Distinct, "Distinct skin must be the app default");
+        assert_eq!(app.ui_skin, UiSkin::Docubench, "Docubench skin must be the app default");
         assert_eq!(app.format_rail_width_px(1.0), 0, "Rail hidden when no tabs are open");
+        app.ui_skin = UiSkin::Distinct;
 
         app.open_document_in_new_tab(pdf_path).expect("open pdf");
         app.open_document_in_new_tab(md_path).expect("open md");
@@ -5063,6 +5081,7 @@ By probing image headers during layout and decoding visible figures into a bound
     fn test_unified_title_menu_toolbar_bar() -> Result<()> {
         let engine = PdfEngine::new_without_pdfium("test");
         let mut app = PdfViewerApp::new(&engine, None)?;
+        app.ui_skin = super::theme::UiSkin::Distinct;
         let (w, h) = (1280u32, 800u32);
         let mb_h = app.menu_bar_height_px(1.0);
         assert_eq!(mb_h, super::state::MENU_BAR_HEIGHT_LOGICAL);
@@ -5125,6 +5144,1093 @@ By probing image headers during layout and decoding visible figures into a bound
         app.is_fullscreen = true;
         assert!(!app.uses_custom_titlebar_controls());
         assert_eq!(app.window_controls_width_px(1.0), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn test_docubench_phase1_shell_chrome_and_toggles() -> Result<()> {
+        use super::docubench_chrome::{
+            AppMenuHit, DocubenchAppCategory, DocubenchRow1Hit, PreferencesHit, UiScalePopoverHit,
+        };
+        use super::screen::ActiveScreen;
+        use super::state::{HomeHit, QuranHit, SessionConfig, StartupView};
+        use super::theme::{UiSkin, UiThemeMode};
+
+        let engine = PdfEngine::new()?;
+        let mut app = PdfViewerApp::new(&engine, None)?;
+        let tmp_dir = std::env::temp_dir().join(format!("micropdf_docubench_p1_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir)?;
+        app.custom_session_ini_path = Some(tmp_dir.join("micropdf.ini"));
+
+        // 1. Default skin is Docubench; startup_view round-trips for all 3 modes & all 3 skins
+        assert_eq!(app.ui_skin, UiSkin::Docubench);
+        assert_eq!(app.startup_view, StartupView::StartHub);
+        for sv in StartupView::ALL {
+            for skin in UiSkin::ALL {
+                let mut cfg = SessionConfig::default();
+                cfg.ui_skin = skin;
+                cfg.startup_view = sv;
+                let ini = PdfViewerApp::serialize_session_ini(&cfg);
+                assert!(ini.contains(&format!("ui_skin={}", skin.to_ini_str())));
+                assert!(ini.contains(&format!("startup_view={}", sv.to_ini_str())));
+                let parsed = PdfViewerApp::parse_session_ini(&ini);
+                assert_eq!(parsed.ui_skin, skin);
+                assert_eq!(parsed.startup_view, sv);
+            }
+        }
+
+        // 2. Chrome dimensions across Start Hub (30/0/0/22)
+        let (w, h) = (1366u32, 768u32);
+        assert_eq!(app.active_screen(), ActiveScreen::ClassicLanding);
+        assert_eq!(app.menu_bar_height_px(1.0), 30);
+        assert_eq!(app.tab_bar_height_px(1.0), 0);
+        assert_eq!(app.format_rail_width_px(1.0), 0);
+        assert_eq!(app.status_bar_height_px(1.0), 22);
+
+        // 3. Strict stealth Vault: Today & Quran hidden on Row 1 when locked
+        assert!(
+            app.hit_test_docubench_row1(60.0, 15.0, w, 30, 1.0)
+                != Some(DocubenchRow1Hit::TodayTab)
+        );
+        assert!(
+            app.hit_test_docubench_row1(126.0, 15.0, w, 30, 1.0)
+                != Some(DocubenchRow1Hit::QuranTab)
+        );
+
+        // Unlock -> Today & Quran both appear; Today dims = 30/0/0/0 (22 when toggled)
+        app.vault.unlocked = true;
+        app.vault.stealth_hidden = false;
+        app.showing_today_tab = true;
+        assert_eq!(app.active_screen(), ActiveScreen::Today);
+        assert_eq!(app.menu_bar_height_px(1.0), 30);
+        assert_eq!(app.tab_bar_height_px(1.0), 0);
+        assert_eq!(app.status_bar_height_px(1.0), 0);
+        app.show_bottom_bar_in_home_and_quran = true;
+        assert_eq!(app.status_bar_height_px(1.0), 22);
+        app.show_bottom_bar_in_home_and_quran = false;
+
+        // 4. Today -> Quran via Prayer & Sun toggle pill; Quran removes left sidebar & shows `← Today`
+        let lay_today = app.layout_today_page(w, h, 30, 0, 1.0);
+        assert!(
+            lay_today.hits.iter().any(|hb| hb.hit == HomeHit::OpenQuranTab),
+            "Today Prayer & Sun header must include OpenQuranTab pill"
+        );
+        app.handle_today_click(HomeHit::OpenQuranTab);
+        assert_eq!(app.active_screen(), ActiveScreen::QuranLanding);
+        assert!(!app.quran.surahs.is_empty(), "Opening Quran must load surahs");
+        assert_eq!(app.menu_bar_height_px(1.0), 30);
+        assert_eq!(app.tab_bar_height_px(1.0), 0);
+        assert_eq!(app.status_bar_height_px(1.0), 0);
+
+        let mut fb = vec![0u32; (w * h) as usize];
+        // Verify full-width Quran renders cleanly, left sidebar is gone, and `← Today` sits at top-left
+        assert_eq!(
+            app.hit_test_quran_landing(30.0, 54.0, w, h, 30, 0, 1.0),
+            Some(super::state::UiHit::Quran(QuranHit::BackToToday)),
+            "Docubench Quran must reclaim left edge and place BackToToday at top-left"
+        );
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        // Quran -> Today via BackToToday drops surahs
+        app.handle_quran_click(QuranHit::BackToToday);
+        assert_eq!(app.active_screen(), ActiveScreen::Today);
+        assert!(app.quran.surahs.is_empty(), "Leaving Quran must drop surah cache");
+
+        // Lock vault -> hides both Today and Quran and returns to Start Hub
+        app.lock_vault_now();
+        assert_eq!(app.active_screen(), ActiveScreen::ClassicLanding);
+        assert!(!app.showing_today_tab && !app.showing_quran_tab);
+
+        // 5. Document screen dims = 30/32/0/28
+        let pdf_path = tmp_dir.join("sample.pdf");
+        engine.create_sample_pdf(&pdf_path, 2)?;
+        app.open_document_in_new_tab(pdf_path)?;
+        assert_eq!(app.active_screen(), ActiveScreen::Document);
+        assert_eq!(app.menu_bar_height_px(1.0), 30);
+        assert_eq!(app.tab_bar_height_px(1.0), 32);
+        assert_eq!(app.format_rail_width_px(1.0), 0);
+        assert_eq!(app.status_bar_height_px(1.0), 28);
+
+        // 6. Cascading App Menu covers all 9 categories & opens Preferences modal
+        app.app_menu_open = true;
+        for cat in DocubenchAppCategory::ALL {
+            app.app_menu_category = cat;
+            app.ui_theme_mode = UiThemeMode::Light;
+            app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        }
+        app.execute_app_menu_hit(AppMenuHit::OpenPreferences);
+        assert!(!app.app_menu_open);
+        assert!(app.show_preferences_modal);
+        app.prefs_skin_dropdown_open = true;
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.execute_preferences_hit(PreferencesHit::SkinOption(UiSkin::Classic));
+        assert_eq!(app.ui_skin, UiSkin::Classic);
+        app.execute_preferences_hit(PreferencesHit::Close);
+        assert!(!app.show_preferences_modal);
+
+        // 7. UI 100% popover switches skin back to Docubench
+        app.show_ui_scale_popover = true;
+        app.ui_scale_skin_dropdown_open = true;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.execute_ui_scale_popover_hit(UiScalePopoverHit::SkinOption(UiSkin::Docubench));
+        assert_eq!(app.ui_skin, UiSkin::Docubench);
+        app.show_ui_scale_popover = false;
+
+        // 7b. Ctrl+K opens Command Palette
+        assert!(app.command_palette.is_none());
+        app.ctrl_pressed = true;
+        app.cmd_or_ctrl_pressed = true;
+        app.shift_pressed = false;
+        app.alt_pressed = false;
+        app.handle_key_input(winit::keyboard::Key::Character("k".into()), None);
+        assert!(app.command_palette.is_some(), "Ctrl+K must open Command Palette");
+        app.command_palette = None;
+        app.ctrl_pressed = false;
+        app.cmd_or_ctrl_pressed = false;
+
+        // Render Start Hub & Today in Light/Dark without panicking
+        app.showing_landing_tab = true;
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        app.vault.unlocked = true;
+        app.showing_landing_tab = false;
+        app.showing_today_tab = true;
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        // 8. View -> 19 opens Preferences (not Customize Toolbar) in Docubench
+        app.showing_today_tab = false;
+        app.execute_menu_item(super::state::MenuCategory::View, 19);
+        assert!(app.show_preferences_modal);
+        assert!(!app.show_customize_toolbar);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn test_docubench_phase2_row2_modes_and_bottom_bar() -> Result<()> {
+        use super::bottom_bar::{BottomBarAction, PageFlowChoice};
+        use super::docubench_row2::{popover_trigger_action, Row2Action, Row2Popover, Row2PopoverItem};
+        use super::state::{PdfWorkspaceMode, ScrollMode, ViewMode};
+        use super::text_editor::MdEditorMode;
+        use super::theme::{UiSkin, UiThemeMode};
+        use crate::engine::{AnnotationColor, PdfEngine};
+
+        let engine = PdfEngine::new()?;
+        let mut app = PdfViewerApp::new(&engine, None)?;
+        let tmp_dir = std::env::temp_dir().join(format!("micropdf_phase2_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir)?;
+        app.custom_session_ini_path = Some(tmp_dir.join("micropdf.ini"));
+
+        let (w, h) = (1366u32, 768u32);
+        let mut fb = vec![0u32; (w * h) as usize];
+        app.ui_skin = UiSkin::Docubench;
+
+        // 1. Open 2-page PDF
+        let pdf_path = tmp_dir.join("phase2.pdf");
+        engine.create_sample_pdf(&pdf_path, 2)?;
+        app.open_document_in_new_tab(pdf_path)?;
+        assert_eq!(app.active_screen(), super::screen::ActiveScreen::Document);
+
+        let assert_no_overlap = |btns: &[super::docubench_row2::Row2Btn], label: &str| {
+            let mut sorted: Vec<_> = btns.iter().collect();
+            sorted.sort_by_key(|b| b.x);
+            for b in &sorted {
+                assert!(b.x >= 0 && b.x + b.w as i32 <= w as i32, "{label}: button out of bounds: x={} w={}", b.x, b.w);
+            }
+            for pair in sorted.windows(2) {
+                assert!(
+                    pair[0].x + pair[0].w as i32 <= pair[1].x,
+                    "{label}: buttons overlap: ({}+{}) > {}",
+                    pair[0].x,
+                    pair[0].w,
+                    pair[1].x
+                );
+            }
+        };
+
+        // 2. All 5 PDF modes keep Save, Undo, Redo, Print, Export pinned with zero overlap
+        for mode in PdfWorkspaceMode::ALL {
+            app.pdf_mode = mode;
+            let lay = app.compute_docubench_row2_layout(w, 30, 32, 1.0);
+            assert_no_overlap(&lay.buttons, mode.label());
+            for req in [
+                Row2Action::PdfSave,
+                Row2Action::PdfUndo,
+                Row2Action::PdfRedo,
+                Row2Action::PdfPrint,
+                Row2Action::PdfExportMenu,
+            ] {
+                assert!(
+                    lay.buttons.iter().any(|b| b.action == req),
+                    "PDF mode {} missing right utility {:?}",
+                    mode.label(),
+                    req
+                );
+            }
+        }
+
+        // 3. Popovers: Color, StrokeWidth(2) -> 3.5pt, Shape, HeaderFooterModal, trigger mapping
+        app.pdf_mode = PdfWorkspaceMode::Annotate;
+        app.execute_docubench_row2_action(Row2Action::ColorMenu, 1.0);
+        assert_eq!(app.active_row2_popover, Some(Row2Popover::Color));
+        app.execute_row2_popover_item(Row2PopoverItem::Color(AnnotationColor::Red), 1.0);
+        assert_eq!(app.annotation_color, AnnotationColor::Red);
+        assert!(app.active_row2_popover.is_none());
+
+        app.execute_row2_popover_item(Row2PopoverItem::StrokeWidth(2), 1.0);
+        assert!((app.annotation_stroke_width - 3.5).abs() < 0.01);
+
+        app.execute_row2_popover_item(Row2PopoverItem::Shape(MouseMode::CircleShape), 1.0);
+        assert_eq!(app.mouse_mode, MouseMode::CircleShape);
+
+        app.execute_row2_popover_item(Row2PopoverItem::HeaderFooterModal, 1.0);
+        assert!(app.header_footer_modal.is_some());
+        app.header_footer_modal = None;
+
+        assert_eq!(popover_trigger_action(Row2Popover::Shapes), Row2Action::ShapesMenu);
+
+        // 4. Bottom Bar overhaul: no standalone TwoPage, TextView kept, fit_group_box, 5-mode Page Flow
+        let bot = app.compute_bottom_bar_layout(w, h, 28, 1.0);
+        assert!(!bot.widgets.iter().any(|bw| bw.action == BottomBarAction::TwoPage));
+        assert!(bot.widgets.iter().any(|bw| bw.action == BottomBarAction::TextView));
+        assert!(bot.fit_group_box.is_some());
+        assert_eq!(app.page_flow_choices().len(), 5);
+
+        app.ui_skin = UiSkin::Classic;
+        assert_eq!(app.page_flow_choices().len(), 4);
+        app.ui_skin = UiSkin::Distinct;
+        assert_eq!(app.page_flow_choices().len(), 4);
+        app.ui_skin = UiSkin::Docubench;
+
+        app.apply_page_flow_choice(PageFlowChoice::TwoPageSpread);
+        assert_eq!(app.effective_layout_mode(), ViewMode::TwoPageSpread);
+        let bot_sp = app.compute_bottom_bar_layout(w, h, 28, 1.0);
+        let flow_lbl = bot_sp
+            .widgets
+            .iter()
+            .find(|bw| bw.action == BottomBarAction::Continuous)
+            .and_then(|bw| bw.label.as_deref());
+        assert_eq!(flow_lbl, Some("Spread"));
+
+        app.apply_page_flow_choice(PageFlowChoice::Scroll(ScrollMode::SinglePage));
+        assert_eq!(app.effective_layout_mode(), ViewMode::FitPage);
+
+        // Offscreen render PDF Annotate + Color popover & 5-mode Page Flow popover in Light/Dark
+        app.pdf_mode = PdfWorkspaceMode::Annotate;
+        app.active_row2_popover = Some(Row2Popover::Color);
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.active_row2_popover = None;
+
+        app.show_scroll_mode_popover = true;
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.show_scroll_mode_popover = false;
+
+        // Start Hub slim 22px bottom bar
+        app.showing_landing_tab = true;
+        assert_eq!(app.status_bar_height_px(1.0), 22);
+        assert_eq!(
+            app.hit_test_bottom_bar(40.0, 760.0, w, h, 22, 1.0),
+            Some(BottomBarAction::NotificationBoard)
+        );
+        assert_eq!(app.hit_test_bottom_bar(683.0, 760.0, w, h, 22, 1.0), None);
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.showing_landing_tab = false;
+
+        // 5. Markdown & LaTeX Row 2 + duplicate studio bar removal + Preview -> Split auto-switch
+        let md_path = tmp_dir.join("note.md");
+        std::fs::write(&md_path, "# Title\n\nBody")?;
+        app.open_document_in_new_tab(md_path)?;
+        let md_lay = app.compute_docubench_row2_layout(w, 30, 32, 1.0);
+        assert_no_overlap(&md_lay.buttons, "Markdown");
+        assert!(md_lay.buttons.iter().any(|b| b.action == Row2Action::DocExportPrint));
+
+        app.md_editor_mode = MdEditorMode::Preview;
+        app.md_editor = None;
+        app.execute_docubench_row2_action(Row2Action::MdBold, 1.0);
+        assert_eq!(app.md_editor_mode, MdEditorMode::Split);
+        assert!(app.md_editor.is_some());
+        assert_eq!(app.md_studio_bar_height_px(1.0), 0);
+        app.ui_skin = UiSkin::Distinct;
+        assert!(app.md_studio_bar_height_px(1.0) > 0);
+        app.ui_skin = UiSkin::Docubench;
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        let tex_path = tmp_dir.join("paper.tex");
+        std::fs::write(&tex_path, "\\section{Intro}\n$x^2$")?;
+        app.open_document_in_new_tab(tex_path)?;
+        let tex_lay = app.compute_docubench_row2_layout(w, 30, 32, 1.0);
+        assert_no_overlap(&tex_lay.buttons, "LaTeX");
+        assert!(tex_lay.buttons.iter().any(|b| b.action == Row2Action::DocExportPrint));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn test_docubench_phase3_left_rail_and_five_panels() -> Result<()> {
+        use super::left_rail::{AnnotFilterChip, LeftSidebarHit, LeftSidebarPanel};
+        use super::screen::ActiveScreen;
+        use super::state::InputMode;
+        use super::theme::{DocKind, UiSkin, UiThemeMode};
+        use crate::engine::{AnnotationColor, PdfEngine};
+
+        let engine = PdfEngine::new()?;
+        let mut app = PdfViewerApp::new(&engine, None)?;
+        let tmp_dir = std::env::temp_dir().join(format!("micropdf_phase3_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir)?;
+        app.custom_session_ini_path = Some(tmp_dir.join("micropdf.ini"));
+
+        let (w, h) = (1366u32, 768u32);
+        let mut fb = vec![0u32; (w * h) as usize];
+        app.ui_skin = UiSkin::Docubench;
+
+        // 1. Rail is 0px on Start Hub, Today, and Quran
+        assert_eq!(app.active_screen(), ActiveScreen::ClassicLanding);
+        assert_eq!(app.docubench_nav_rail_width_px(1.0), 0);
+        assert_eq!(app.sidebar_width_px(1.0), 0);
+        app.vault.unlocked = true;
+        app.showing_today_tab = true;
+        assert_eq!(app.docubench_nav_rail_width_px(1.0), 0);
+        app.showing_today_tab = false;
+        app.showing_quran_tab = true;
+        assert_eq!(app.docubench_nav_rail_width_px(1.0), 0);
+        app.showing_quran_tab = false;
+
+        // 2. Per-format rail panel counts
+        assert_eq!(LeftSidebarPanel::rail_panels_for_doc_kind(DocKind::Pdf).len(), 5);
+        assert_eq!(LeftSidebarPanel::rail_panels_for_doc_kind(DocKind::Epub).len(), 3);
+        assert_eq!(LeftSidebarPanel::rail_panels_for_doc_kind(DocKind::Markdown).len(), 1);
+        assert_eq!(LeftSidebarPanel::rail_panels_for_doc_kind(DocKind::LaTeX).len(), 1);
+        assert_eq!(LeftSidebarPanel::rail_panels_for_doc_kind(DocKind::Word).len(), 1);
+        assert_eq!(LeftSidebarPanel::rail_panels_for_doc_kind(DocKind::Comic).len(), 1);
+
+        // 3. Open 3-page PDF, add a sticky note on page 1 (0-based 0)
+        let pdf_path = tmp_dir.join("phase3.pdf");
+        engine.create_sample_pdf(&pdf_path, 3)?;
+        app.open_document_in_new_tab(pdf_path)?;
+        assert_eq!(app.active_screen(), ActiveScreen::Document);
+        assert_eq!(app.format_rail_width_px(1.0), 0);
+        assert_eq!(app.docubench_nav_rail_width_px(1.0), 34);
+        app.show_bookmarks = false;
+        assert_eq!(app.sidebar_width_px(1.0), 34);
+
+        app.ui_skin = UiSkin::Distinct;
+        assert_eq!(app.format_rail_width_px(1.0), 38);
+        app.ui_skin = UiSkin::Docubench;
+
+        if let Some(ref mut doc) = app.doc {
+            let _ = PdfEngine::add_sticky_note(doc, 0, 100.0, 600.0, "Phase 3 note", AnnotationColor::Yellow);
+        }
+
+        // 4. Thumbnails toggle opens (282px), renders lazily, jumps page, and clears cache on collapse
+        app.toggle_or_switch_left_rail_panel(LeftSidebarPanel::Thumbnails);
+        assert!(app.show_bookmarks);
+        assert_eq!(app.sidebar_width_px(1.0), 282);
+        app.update_left_sidebar_thumbnails(h, 62, 28, 1.0);
+        assert!(!app.grid.thumbnail_cache.is_empty());
+        app.execute_left_sidebar_hit(LeftSidebarHit::ThumbPage(2));
+        assert_eq!(app.view.current_page_index, 2);
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        app.toggle_or_switch_left_rail_panel(LeftSidebarPanel::Thumbnails);
+        assert!(!app.show_bookmarks);
+        assert_eq!(app.sidebar_width_px(1.0), 34);
+        assert!(app.grid.thumbnail_cache.is_empty(), "Collapsing Thumbnails must clear thumbnail_cache");
+
+        // 5. Bookmarks panel renders cleanly
+        app.toggle_or_switch_left_rail_panel(LeftSidebarPanel::Bookmarks);
+        assert!(app.show_bookmarks);
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        // 6. Layers panel opens via open_pdf_layers_modal in Docubench (vs legacy modal in Classic)
+        app.open_pdf_layers_modal();
+        assert_eq!(app.effective_left_panel(), LeftSidebarPanel::Layers);
+        assert!(app.left_layers_cache.is_some());
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        // 7. Annotations panel loads annotations, filters, jumps, and drops cache on collapse
+        app.toggle_or_switch_left_rail_panel(LeftSidebarPanel::Annotations);
+        assert!(app.left_layers_cache.is_none());
+        assert!(app.left_annots_cache.is_some());
+        app.execute_left_sidebar_hit(LeftSidebarHit::AnnotFilter(AnnotFilterChip::Notes));
+        assert_eq!(app.left_annots_cache.as_ref().unwrap().filter, AnnotFilterChip::Notes);
+        app.execute_left_sidebar_hit(LeftSidebarHit::AnnotJump(0));
+        assert_eq!(app.view.current_page_index, 0);
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.toggle_or_switch_left_rail_panel(LeftSidebarPanel::Annotations);
+        assert!(app.left_annots_cache.is_none());
+
+        // 8. Ctrl+F opens Left Search Sidebar, suppresses floating overlay, extracts non-empty snippet
+        app.open_find_ui();
+        assert!(app.show_bookmarks);
+        assert_eq!(app.effective_left_panel(), LeftSidebarPanel::Search);
+        assert!(matches!(app.input_mode, InputMode::SearchText { .. }));
+        assert!(app.search.bar_focused);
+        assert!(app.hit_test_active_input_overlay(600.0, 90.0, w, 62, 1.0).is_none());
+
+        app.execute_text_search("Sample");
+        while app.search.incremental.is_some() {
+            app.step_incremental_search(std::time::Duration::from_millis(50));
+        }
+        assert!(!app.search.matches.is_empty(), "Sample PDF should match 'Sample'");
+        assert!(
+            !app.search.matches[0].snippet.is_empty(),
+            "SearchMatch.snippet must be populated"
+        );
+        app.execute_left_sidebar_hit(LeftSidebarHit::SearchCaseToggle);
+        assert!(app.search.case_sensitive);
+        app.execute_left_sidebar_hit(LeftSidebarHit::SearchWholeWordToggle);
+        assert!(app.search.whole_word);
+        if app.search.matches.len() > 1 {
+            app.execute_left_sidebar_hit(LeftSidebarHit::SearchMatchRow(1));
+            assert_eq!(app.search.current_match, 1);
+        }
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        // Classic still keeps PdfLayersModal behavior (not redirecting to Left Rail)
+        app.ui_skin = UiSkin::Classic;
+        app.input_mode = InputMode::Normal;
+        app.open_pdf_layers_modal();
+        assert!(app.left_layers_cache.is_none());
+        assert_eq!(app.left_sidebar_panel, LeftSidebarPanel::Search);
+        app.ui_skin = UiSkin::Docubench;
+
+        // 9. Markdown Outline renders cleanly
+        let md_path = tmp_dir.join("outline.md");
+        std::fs::write(&md_path, "# One\n\nText\n\n## Two\n\nMore")?;
+        app.open_document_in_new_tab(md_path)?;
+        app.open_left_sidebar_panel(LeftSidebarPanel::Outline);
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn test_docubench_phase4_right_inspector_wave_a() -> Result<()> {
+        use super::docubench_row2::Row2Action;
+        use super::image_tools_modal::ExportImageScope;
+        use super::inspector::{ExportEngine, InspectorHit, InspectorPanel};
+        use super::ocr_modal::{OcrLangPreset, OcrMdOutput, OcrMode, OcrScope};
+        use super::state::{InputMode, MouseMode, PdfViewerApp, PdfWorkspaceMode};
+        use super::theme::{UiSkin, UiThemeMode};
+
+        let engine = PdfEngine::new()?;
+        let mut app = PdfViewerApp::new(&engine, None)?;
+        app.ui_skin = UiSkin::Docubench;
+        app.show_bookmarks = false;
+
+        let w = 1366u32;
+        let h = 768u32;
+        let mut fb = vec![0u32; (w * h) as usize];
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "micropdf_phase4_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir)?;
+
+        // 1. Default closed state allocates nothing and gives 100% width
+        assert!(!app.inspector_panel.is_open());
+        assert_eq!(app.inspector_width_px(1.0), 0);
+        assert_eq!(app.canvas_right_px(w, 1.0), w);
+
+        let pdf_path = tmp_dir.join("phase4.pdf");
+        engine.create_sample_pdf(&pdf_path, 3)?;
+        app.open_document_in_new_tab(pdf_path)?;
+        assert_eq!(app.inspector_width_px(1.0), 0);
+
+        // 2. Row2 Export opens Export right inspector (280px, canvas_right = 1086)
+        app.execute_docubench_row2_action(Row2Action::PdfExportMenu, 1.0);
+        assert!(matches!(app.inspector_panel, InspectorPanel::Export(_)));
+        assert_eq!(app.inspector_width_px(1.0), 280);
+        assert_eq!(app.canvas_right_px(w, 1.0), 1086);
+
+        // Vertical scrollbar stays strictly left of the 280px right inspector
+        let sb = app.vertical_scrollbar_geometry(w, h, 62, 28, 1.0);
+        let (tx, _, _, _, _, _) = sb.expect("multi-page PDF should have vertical scrollbar");
+        assert!(
+            tx < 1086,
+            "scrollbar track x={tx} must stay left of canvas_right=1086"
+        );
+
+        // Hit-test Close button (top-right inside inspector) & Export CTA (bottom footer)
+        let close_hit = app.hit_test_docubench_right_inspector(1344.0, 80.0, w, h, 62, 28, 1.0);
+        assert_eq!(close_hit, Some(InspectorHit::Close));
+        let cta_hit = app.hit_test_docubench_right_inspector(1226.0, 717.0, w, h, 62, 28, 1.0);
+        assert_eq!(cta_hit, Some(InspectorHit::ExportRun));
+
+        // Render Export (Excel + Images) in Light & Dark
+        app.execute_inspector_hit(InspectorHit::ExcelMode(crate::export::ExcelExportMode::Lattice));
+        app.execute_inspector_hit(InspectorHit::ExcelLayout(crate::export::ExcelTableLayout::SeparateSheets));
+        app.execute_inspector_hit(InspectorHit::ExcelCommaDecimals);
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        app.execute_inspector_hit(InspectorHit::ExportEngine(ExportEngine::Images));
+        app.execute_inspector_hit(InspectorHit::ImageFormat(crate::engine::ImageExportFormat::Jpeg));
+        app.execute_inspector_hit(InspectorHit::ImageDpi(300));
+        app.execute_inspector_hit(InspectorHit::ImageScope(ExportImageScope::Custom));
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        // Toggle closes Export inspector
+        app.execute_docubench_row2_action(Row2Action::PdfExportMenu, 1.0);
+        assert!(!app.inspector_panel.is_open());
+        assert_eq!(app.canvas_right_px(w, 1.0), w);
+
+        // 3. Mutual exclusion: Export -> Optimize -> Ocr -> ObjectEdit
+        app.open_export_inspector(ExportEngine::Word);
+        assert!(matches!(app.inspector_panel, InspectorPanel::Export(_)));
+
+        app.open_optimize_prompt();
+        assert_eq!(app.input_mode, InputMode::Normal);
+        assert!(matches!(app.inspector_panel, InspectorPanel::Optimize(_)));
+        app.execute_inspector_hit(InspectorHit::OptPreset(0));
+        app.execute_inspector_hit(InspectorHit::OptColor(2)); // 1-Bit warning
+        app.execute_inspector_hit(InspectorHit::OptScanMode(1));
+        app.execute_inspector_hit(InspectorHit::OptCycleGrain);
+        app.execute_inspector_hit(InspectorHit::OptToggleFonts);
+        app.execute_inspector_hit(InspectorHit::OptToggleClean);
+        app.execute_inspector_hit(InspectorHit::OptTogglePreview);
+        assert!(matches!(
+            &app.inspector_panel,
+            InspectorPanel::Optimize(st) if st.previewing
+        ));
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.execute_inspector_hit(InspectorHit::OptTogglePreview);
+        assert!(matches!(
+            &app.inspector_panel,
+            InspectorPanel::Optimize(st) if !st.previewing
+        ));
+
+        app.open_ocr_modal();
+        assert!(app.ocr_modal.is_none());
+        assert!(matches!(app.inspector_panel, InspectorPanel::Ocr(_)));
+        app.execute_inspector_hit(InspectorHit::Ocr(super::ocr_modal::OcrHit::Mode(OcrMode::ExtractMarkdown)));
+        app.execute_inspector_hit(InspectorHit::Ocr(super::ocr_modal::OcrHit::Scope(OcrScope::Custom)));
+        app.execute_inspector_hit(InspectorHit::Ocr(super::ocr_modal::OcrHit::LangPreset(OcrLangPreset::EngBen)));
+        app.execute_inspector_hit(InspectorHit::Ocr(super::ocr_modal::OcrHit::CycleDpi));
+        app.execute_inspector_hit(InspectorHit::Ocr(super::ocr_modal::OcrHit::MdOutput(OcrMdOutput::ExportXlsx)));
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        app.enter_object_edit_mode();
+        assert_eq!(app.pdf_mode, PdfWorkspaceMode::Edit);
+        assert_eq!(app.mouse_mode, MouseMode::EditObject);
+        assert!(matches!(app.inspector_panel, InspectorPanel::ObjectEdit(_)));
+        assert!(app.object_editor.is_some());
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        // Closing ObjectEdit inspector cleanly drops object_editor and exits EditObject mode
+        app.close_inspector_panel();
+        assert!(!app.inspector_panel.is_open());
+        assert!(app.object_editor.is_none());
+        assert_eq!(app.mouse_mode, MouseMode::Select);
+
+        // 4. Non-PDF tabs always report 0px inspector width and tab switch drops inspector
+        app.open_export_inspector(ExportEngine::Markdown);
+        assert_eq!(app.inspector_width_px(1.0), 280);
+        let md_path = tmp_dir.join("note.md");
+        std::fs::write(&md_path, "# Hello\n\nBody")?;
+        app.open_document_in_new_tab(md_path)?;
+        assert_eq!(app.inspector_width_px(1.0), 0);
+        app.switch_to_tab(0);
+        assert!(!app.inspector_panel.is_open());
+
+        // 5. Legacy Distinct skin keeps original modals & closes Docubench inspector on switch
+        app.open_export_inspector(ExportEngine::Excel);
+        assert!(app.inspector_panel.is_open());
+        app.set_ui_skin(UiSkin::Distinct);
+        assert!(!app.inspector_panel.is_open());
+        assert_eq!(app.inspector_width_px(1.0), 0);
+
+        app.open_optimize_prompt();
+        assert!(matches!(app.input_mode, InputMode::OptimizePrompt { .. }));
+        app.input_mode = InputMode::Normal;
+
+        app.open_ocr_modal();
+        assert!(app.ocr_modal.is_some());
+        app.ocr_modal = None;
+
+        app.open_excel_export_modal();
+        assert!(app.excel_export_modal.is_some());
+        app.excel_export_modal = None;
+
+        app.open_export_images_modal();
+        assert!(app.export_images_modal.is_some());
+        app.export_images_modal = None;
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn test_docubench_phase5_inspector_wave_b_and_start_hub() -> Result<()> {
+        use super::docubench_row2::Row2Action;
+        use super::inspector::{InspectorHit, InspectorPanel};
+        use super::start_hub::StartHubHit;
+        use super::state::InputMode;
+        use super::theme::{UiSkin, UiThemeMode};
+
+        let engine = PdfEngine::new()?;
+        let mut app = PdfViewerApp::new(&engine, None)?;
+        app.ui_skin = UiSkin::Docubench;
+        app.show_bookmarks = false;
+
+        let w = 1366u32;
+        let h = 768u32;
+        let mut fb = vec![0u32; (w * h) as usize];
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "micropdf_phase5_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir)?;
+
+        // 1. Start Hub fits 1366x768 with zero scroll and zero overlapping hit rects
+        let r1 = tmp_dir.join("alpha.pdf");
+        let r2 = tmp_dir.join("notes.md");
+        let r3 = tmp_dir.join("paper.tex");
+        let r4 = tmp_dir.join("book.epub");
+        engine.create_sample_pdf(&r1, 2)?;
+        std::fs::write(&r2, "# Alpha\n")?;
+        std::fs::write(&r3, "\\documentclass{article}\n")?;
+        std::fs::write(&r4, "stub")?;
+        app.recent_files = vec![r1.clone(), r2.clone(), r3.clone(), r4.clone()];
+        app.pending_restore_tabs = vec![super::state::SavedSessionTab {
+            path: r1.clone(),
+            page_index: 0,
+            view_mode: super::state::ViewMode::FitPage,
+        }];
+        app.input_mode = InputMode::RestoreSessionPrompt { tab_count: 1 };
+
+        let lay = app.compute_start_hub_layout(w, h, 30, 22, 1.0);
+        assert!(
+            lay.content_bottom <= (h - 22) as i32,
+            "Start Hub content_bottom={} must fit zero-scroll in {}px",
+            lay.content_bottom,
+            h - 22
+        );
+        // Hero action buttons must not overlap text or each other
+        let hero_btns: Vec<_> = lay
+            .hits
+            .iter()
+            .filter(|b| {
+                matches!(
+                    b.hit,
+                    StartHubHit::OpenFile
+                        | StartHubHit::NewMarkdown
+                        | StartHubHit::NewLatex
+                        | StartHubHit::Favorites
+                        | StartHubHit::RestoreTabs
+                        | StartHubHit::DismissRestore
+                )
+            })
+            .collect();
+        for (i, a) in hero_btns.iter().enumerate() {
+            assert!(a.x >= lay.hero.0 && a.x + a.w as i32 <= lay.hero.0 + lay.hero.2 as i32);
+            for b in hero_btns.iter().skip(i + 1) {
+                let overlap_x = a.x < b.x + b.w as i32 && b.x < a.x + a.w as i32;
+                let overlap_y = a.y < b.y + b.h as i32 && b.y < a.y + a.h as i32;
+                assert!(
+                    !(overlap_x && overlap_y),
+                    "Hero buttons {:?} and {:?} overlap",
+                    a.hit,
+                    b.hit
+                );
+            }
+        }
+        // Render Start Hub in Light & Dark
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        // Pin/unpin Recent Document star syncs with Favorites
+        assert!(!app.favorites.is_starred(&r1));
+        app.handle_start_hub_click(StartHubHit::RecentPin(0));
+        assert!(app.favorites.is_starred(&r1));
+        app.handle_start_hub_click(StartHubHit::RecentPin(0));
+        assert!(!app.favorites.is_starred(&r1));
+
+        // Dismiss restore chip clears pending tabs and restores InputMode::Normal
+        app.handle_start_hub_click(StartHubHit::DismissRestore);
+        assert!(app.pending_restore_tabs.is_empty());
+        assert_eq!(app.input_mode, InputMode::Normal);
+
+        // 2. Upfront New Markdown (.md) and New LaTeX (.tex) open directly in Split mode
+        let new_md = tmp_dir.join("starter_note.md");
+        app.create_and_open_starter_document(new_md.clone(), false)?;
+        assert!(new_md.exists());
+        assert_eq!(app.md_editor_mode, super::text_editor::MdEditorMode::Split);
+        assert_eq!(app.tabs.last().map(|t| &t.file_path), Some(&new_md));
+
+        let new_tex = tmp_dir.join("starter_paper.tex");
+        app.create_and_open_starter_document(new_tex.clone(), true)?;
+        assert!(new_tex.exists());
+        assert_eq!(app.md_editor_mode, super::text_editor::MdEditorMode::Split);
+        assert_eq!(app.tabs.last().map(|t| &t.file_path), Some(&new_tex));
+
+        // 3. Wave B Right Inspector panels on an open PDF
+        app.open_document_in_new_tab(r1.clone())?;
+
+        // 3a. Watermark: opens inspector, renders live preview Light/Dark, applies to doc
+        app.open_watermark_modal();
+        assert!(app.watermark_modal.is_none());
+        assert!(matches!(app.inspector_panel, InspectorPanel::Watermark(_)));
+        app.execute_inspector_hit(InspectorHit::WmOpacityPreset(30));
+        app.execute_inspector_hit(InspectorHit::WmAnglePreset(-45));
+        app.execute_inspector_hit(InspectorHit::WmPlacement(1)); // Tiled
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.execute_inspector_hit(InspectorHit::WmApply);
+        assert!(!app.inspector_panel.is_open());
+        assert!(app.history.has_unsaved_edits);
+
+        // 3b. Deskew: floating top bar height is 0 in Docubench, step/grid/guideline work, close drops state
+        app.open_deskew_bar();
+        assert!(matches!(app.inspector_panel, InspectorPanel::Deskew));
+        assert!(app.deskew_bar.is_some());
+        assert_eq!(app.deskew_bar_height_px(1.0), 0);
+        app.execute_inspector_hit(InspectorHit::DeskewStep(10));
+        let ang = app.deskew_bar.as_ref().map(|d| d.angle_deg).unwrap_or(0.0);
+        assert!((ang - 1.0).abs() < 0.01, "expected +1.0 deg, got {ang}");
+        app.execute_inspector_hit(InspectorHit::DeskewToggleGrid);
+        app.execute_inspector_hit(InspectorHit::DeskewToggleGuideline);
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.close_inspector_panel();
+        assert!(app.deskew_bar.is_none());
+
+        // 3c. Stamps: preset arms StampImage, cancel clears, open pad modal opens centered drawing pad
+        app.open_stamp_manager_modal();
+        assert!(app.stamp_manager_modal.is_none());
+        assert!(matches!(app.inspector_panel, InspectorPanel::Stamps(_)));
+        app.execute_inspector_hit(InspectorHit::StampPreset(0));
+        assert_eq!(app.mouse_mode, MouseMode::StampImage);
+        assert!(app.pending_stamp_image.is_some());
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.execute_inspector_hit(InspectorHit::StampCancelPlace);
+        assert_eq!(app.mouse_mode, MouseMode::Select);
+        assert!(app.pending_stamp_image.is_none());
+        app.execute_inspector_hit(InspectorHit::StampOpenPadModal);
+        assert!(app.stamp_manager_modal.is_some());
+        app.stamp_manager_modal = None;
+
+        // 3d. Security: Row 2 Sign & Protect toggles Security inspector, checkboxes & verify work
+        app.execute_docubench_row2_action(Row2Action::SignProtectMenu, 1.0);
+        assert!(matches!(app.inspector_panel, InspectorPanel::Security(_)));
+        app.execute_inspector_hit(InspectorHit::SecTogglePrint);
+        app.execute_inspector_hit(InspectorHit::SecToggleCopy);
+        app.execute_inspector_hit(InspectorHit::SecToggleModify);
+        app.execute_inspector_hit(InspectorHit::SecToggleIncremental);
+        app.execute_inspector_hit(InspectorHit::SecVerifySigs);
+        assert!(matches!(
+            &app.inspector_panel,
+            InspectorPanel::Security(st) if st.verify_summary.is_some()
+        ));
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.execute_docubench_row2_action(Row2Action::SignProtectMenu, 1.0);
+        assert!(!app.inspector_panel.is_open());
+
+        // 4. Distinct skin preserves legacy modals and non-zero floating deskew bar
+        app.set_ui_skin(UiSkin::Distinct);
+        app.open_watermark_modal();
+        assert!(app.watermark_modal.is_some());
+        app.watermark_modal = None;
+
+        app.open_stamp_manager_modal();
+        assert!(app.stamp_manager_modal.is_some());
+        app.stamp_manager_modal = None;
+
+        app.open_deskew_bar();
+        assert!(app.deskew_bar.is_some());
+        assert!(app.deskew_bar_height_px(1.0) > 0);
+        app.close_deskew_bar();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn test_docubench_phase6_full_suite_e2e() -> Result<()> {
+        use super::docubench_chrome::DocubenchRow1Hit;
+        use super::inspector::{ExportEngine, InspectorPanel, OptimizeInspectorState, SecurityInspectorState};
+        use super::left_rail::LeftSidebarPanel;
+        use super::screen::ActiveScreen;
+        use super::state::{HomeHit, QuranHit};
+        use super::theme::{UiSkin, UiThemeMode};
+
+        let engine = PdfEngine::new()?;
+        let mut app = PdfViewerApp::new(&engine, None)?;
+        assert_eq!(UiSkin::default(), UiSkin::Docubench);
+        assert_eq!(app.ui_skin, UiSkin::Docubench);
+
+        let w = 1366u32;
+        let h = 768u32;
+        let mut fb = vec![0u32; (w * h) as usize];
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "micropdf_phase6_e2e_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir)?;
+
+        // 1. Start Hub workspace chrome & Light/Dark render
+        assert_eq!(app.active_screen(), ActiveScreen::ClassicLanding);
+        assert_eq!(app.menu_bar_height_px(1.0), 30);
+        assert_eq!(app.tab_bar_height_px(1.0), 0);
+        assert_eq!(app.format_rail_width_px(1.0), 0);
+        assert_eq!(app.status_bar_height_px(1.0), 22);
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        // 2. Vault stealth: Today & Quran hidden while locked, pinned once unlocked + toggles
+        assert_ne!(app.hit_test_docubench_row1(60.0, 15.0, w, 30, 1.0), Some(DocubenchRow1Hit::TodayTab));
+        assert_ne!(app.hit_test_docubench_row1(126.0, 15.0, w, 30, 1.0), Some(DocubenchRow1Hit::QuranTab));
+        app.vault.unlocked = true;
+        app.vault.stealth_hidden = false;
+        app.showing_today_tab = true;
+        assert_eq!(app.active_screen(), ActiveScreen::Today);
+        assert_eq!(app.menu_bar_height_px(1.0), 30);
+        assert_eq!(app.tab_bar_height_px(1.0), 0);
+        assert_eq!(app.status_bar_height_px(1.0), 0);
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        app.show_bottom_bar_in_home_and_quran = true;
+        assert_eq!(app.status_bar_height_px(1.0), 22);
+        app.show_bottom_bar_in_home_and_quran = false;
+
+        app.handle_today_click(HomeHit::OpenQuranTab);
+        assert_eq!(app.active_screen(), ActiveScreen::QuranLanding);
+        assert_eq!(app.menu_bar_height_px(1.0), 30);
+        assert_eq!(app.tab_bar_height_px(1.0), 0);
+        assert_eq!(app.status_bar_height_px(1.0), 0);
+        assert_eq!(
+            app.hit_test_quran_landing(30.0, 54.0, w, h, 30, 0, 1.0),
+            Some(super::state::UiHit::Quran(QuranHit::BackToToday))
+        );
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.handle_quran_click(QuranHit::BackToToday);
+        assert_eq!(app.active_screen(), ActiveScreen::Today);
+        app.showing_today_tab = false;
+
+        // 3. Build all 6 document formats and verify 30/32/34/28 chrome + Light/Dark render
+        let pdf_path = tmp_dir.join("e2e.pdf");
+        let md_path = tmp_dir.join("e2e.md");
+        let tex_path = tmp_dir.join("e2e.tex");
+        let epub_path = tmp_dir.join("e2e.epub");
+        let docx_path = tmp_dir.join("e2e.docx");
+        let cbz_path = tmp_dir.join("e2e.cbz");
+        engine.create_sample_pdf(&pdf_path, 3)?;
+        let parsed_md = crate::markdown::parse_markdown("# Book\n\nChapter 1.", "Book");
+        crate::epub_export::export_markdown_doc_to_epub(&parsed_md, &epub_path)?;
+        crate::markdown_docx::export_markdown_to_docx(&parsed_md, &docx_path)?;
+        let img = image::RgbaImage::from_pixel(16, 16, image::Rgba([40, 120, 220, 255]));
+        let mut png_bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)?;
+        let mut zw = crate::zip_mini::ZipWriter::new();
+        zw.add_stored("01.png", &png_bytes);
+        std::fs::write(&cbz_path, zw.finish())?;
+
+        // Starter .md and .tex creation opens directly in Split mode
+        app.create_and_open_starter_document(md_path.clone(), false)?;
+        assert_eq!(app.md_editor_mode, super::text_editor::MdEditorMode::Split);
+        app.create_and_open_starter_document(tex_path.clone(), true)?;
+        assert_eq!(app.md_editor_mode, super::text_editor::MdEditorMode::Split);
+
+        app.open_document_in_new_tab(epub_path)?;
+        app.open_document_in_new_tab(docx_path)?;
+        app.open_document_in_new_tab(cbz_path)?;
+        app.open_document_in_new_tab(pdf_path)?;
+        assert_eq!(app.tabs.len(), 6);
+
+        for idx in 0..app.tabs.len() {
+            app.switch_to_tab(idx);
+            assert_eq!(app.active_screen(), ActiveScreen::Document);
+            assert_eq!(app.menu_bar_height_px(1.0), 30, "Row 1 must be 30px on tab {idx}");
+            assert_eq!(app.tab_bar_height_px(1.0), 32, "Row 2 must be 32px on tab {idx}");
+            assert_eq!(app.left_rail_width_px(1.0), 34, "Left Rail must be 34px on tab {idx}");
+            assert_eq!(app.status_bar_height_px(1.0), 28, "Bottom Bar must be 28px on tab {idx}");
+            app.ui_theme_mode = UiThemeMode::Light;
+            app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+            app.ui_theme_mode = UiThemeMode::Dark;
+            app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        }
+
+        // 4. PDF tab: Left Rail (5 panels + Ctrl+F) and strict mutual exclusion across all 8 Right Inspector panels
+        let pdf_idx = app.tabs.len() - 1;
+        app.switch_to_tab(pdf_idx);
+        for panel in [
+            LeftSidebarPanel::Thumbnails,
+            LeftSidebarPanel::Bookmarks,
+            LeftSidebarPanel::Layers,
+            LeftSidebarPanel::Annotations,
+        ] {
+            app.open_left_sidebar_panel(panel);
+            assert_eq!(app.effective_left_panel(), panel);
+        }
+        app.open_find_ui();
+        assert_eq!(app.effective_left_panel(), LeftSidebarPanel::Search);
+
+        // Mutual exclusion across all 8 InspectorPanel variants
+        app.open_export_inspector(ExportEngine::Excel);
+        assert!(matches!(app.inspector_panel, InspectorPanel::Export(_)));
+        app.open_ocr_modal();
+        assert!(matches!(app.inspector_panel, InspectorPanel::Ocr(_)));
+        app.open_inspector_panel(InspectorPanel::Optimize(OptimizeInspectorState::default()));
+        assert!(matches!(app.inspector_panel, InspectorPanel::Optimize(_)));
+        app.enter_object_edit_mode();
+        assert!(matches!(app.inspector_panel, InspectorPanel::ObjectEdit(_)));
+        assert!(app.object_editor.is_some());
+        app.open_watermark_modal();
+        assert!(matches!(app.inspector_panel, InspectorPanel::Watermark(_)));
+        assert!(app.object_editor.is_none());
+        app.open_deskew_bar();
+        assert!(matches!(app.inspector_panel, InspectorPanel::Deskew));
+        assert!(app.deskew_bar.is_some());
+        app.open_stamp_manager_modal();
+        assert!(matches!(app.inspector_panel, InspectorPanel::Stamps(_)));
+        assert!(app.deskew_bar.is_none());
+        app.open_inspector_panel(InspectorPanel::Security(SecurityInspectorState::default()));
+        assert!(matches!(app.inspector_panel, InspectorPanel::Security(_)));
+
+        // Close drops to zero idle RAM (None)
+        app.close_inspector_panel();
+        assert!(matches!(app.inspector_panel, InspectorPanel::None));
+        assert_eq!(app.inspector_width_px(1.0), 0);
+
+        // Tab switch drops any open inspector
+        app.open_export_inspector(ExportEngine::Word);
+        assert_eq!(app.inspector_width_px(1.0), 280);
+        app.switch_to_tab(0);
+        assert!(matches!(app.inspector_panel, InspectorPanel::None));
+
+        // 5. 3-way UiSkin switching & INI token roundtrip
+        for (skin, token) in [
+            (UiSkin::Docubench, "docubench"),
+            (UiSkin::Distinct, "distinct"),
+            (UiSkin::Classic, "classic"),
+        ] {
+            assert_eq!(skin.to_ini_str(), token);
+            assert_eq!(UiSkin::from_ini_str(token), skin);
+            app.set_ui_skin(skin);
+            assert_eq!(app.ui_skin, skin);
+            assert!(matches!(app.inspector_panel, InspectorPanel::None));
+            app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        }
+        app.set_ui_skin(UiSkin::Docubench);
+
+        // 6. Audit checks: Command Palette starter docs, Row2 Layers/Bookmark active state, Help->Skin cleanup
+        app.open_command_palette();
+        let pal_labels: Vec<String> = app
+            .command_palette
+            .as_ref()
+            .map(|p| p.all_entries.iter().map(|e| e.label.clone()).collect())
+            .unwrap_or_default();
+        assert!(pal_labels.iter().any(|l| l == "New Markdown (.md)..."));
+        assert!(pal_labels.iter().any(|l| l == "New LaTeX (.tex)..."));
+        app.command_palette = None;
+
+        app.switch_to_tab(pdf_idx);
+        app.pdf_mode = super::state::PdfWorkspaceMode::Read;
+        app.open_left_sidebar_panel(LeftSidebarPanel::Bookmarks);
+        let lay_read = app.compute_docubench_row2_layout(w, 30, 32, 1.0);
+        assert!(lay_read.buttons.iter().any(|b| {
+            b.action == super::docubench_row2::Row2Action::Bookmark && b.active
+        }));
+
+        app.pdf_mode = super::state::PdfWorkspaceMode::Tools;
+        app.open_left_sidebar_panel(LeftSidebarPanel::Layers);
+        let lay_tools = app.compute_docubench_row2_layout(w, 30, 32, 1.0);
+        assert!(lay_tools.buttons.iter().any(|b| {
+            b.action == super::docubench_row2::Row2Action::Layers && b.active
+        }));
+
+        app.open_export_inspector(ExportEngine::Excel);
+        assert!(app.inspector_panel.is_open());
+        app.execute_menu_item(MenuCategory::Help, 3);
+        assert_eq!(app.ui_skin, UiSkin::Distinct);
+        assert!(!app.inspector_panel.is_open());
+        app.set_ui_skin(UiSkin::Docubench);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
         Ok(())
     }
 }

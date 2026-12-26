@@ -13,6 +13,15 @@ use super::ui_draw::*;
 pub(super) enum PaletteAction {
     MenuItem(MenuCategory, usize),
     SwitchTab(usize),
+    SetSkin(super::theme::UiSkin),
+    OpenPreferences,
+    OpenStartHub,
+    OpenToday,
+    OpenQuran,
+    LockVault,
+    UnlockVault,
+    NewMarkdown,
+    NewLatex,
 }
 
 #[derive(Clone, Debug)]
@@ -184,6 +193,76 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
 
+        // 3. Docubench quick actions (new files, skin picker, Preferences, navigation, Vault stealth)
+        all_entries.push(PaletteEntry {
+            category: "File",
+            label: "New Markdown (.md)...".to_string(),
+            shortcut: String::new(),
+            enabled: true,
+            action: PaletteAction::NewMarkdown,
+        });
+        all_entries.push(PaletteEntry {
+            category: "File",
+            label: "New LaTeX (.tex)...".to_string(),
+            shortcut: String::new(),
+            enabled: true,
+            action: PaletteAction::NewLatex,
+        });
+        all_entries.push(PaletteEntry {
+            category: "Prefs",
+            label: "Open Preferences...".to_string(),
+            shortcut: String::new(),
+            enabled: true,
+            action: PaletteAction::OpenPreferences,
+        });
+        for skin in super::theme::UiSkin::ALL {
+            all_entries.push(PaletteEntry {
+                category: "Skin",
+                label: format!("Switch UI Skin to {}", skin.label()),
+                shortcut: String::new(),
+                enabled: true,
+                action: PaletteAction::SetSkin(skin),
+            });
+        }
+        all_entries.push(PaletteEntry {
+            category: "Go",
+            label: "Open Start Hub".to_string(),
+            shortcut: String::new(),
+            enabled: true,
+            action: PaletteAction::OpenStartHub,
+        });
+        if self.vault.unlocked {
+            all_entries.push(PaletteEntry {
+                category: "Go",
+                label: "Open Today View".to_string(),
+                shortcut: String::new(),
+                enabled: true,
+                action: PaletteAction::OpenToday,
+            });
+            all_entries.push(PaletteEntry {
+                category: "Go",
+                label: "Open Quran View".to_string(),
+                shortcut: String::new(),
+                enabled: true,
+                action: PaletteAction::OpenQuran,
+            });
+            all_entries.push(PaletteEntry {
+                category: "Vault",
+                label: "Lock Personal / Stealth".to_string(),
+                shortcut: String::new(),
+                enabled: true,
+                action: PaletteAction::LockVault,
+            });
+        } else {
+            all_entries.push(PaletteEntry {
+                category: "Vault",
+                label: "Unlock Personal / Vault...".to_string(),
+                shortcut: String::new(),
+                enabled: true,
+                action: PaletteAction::UnlockVault,
+            });
+        }
+
         let mut st = CommandPaletteState {
             query: String::new(),
             all_entries,
@@ -214,9 +293,55 @@ impl<'a> PdfViewerApp<'a> {
             PaletteAction::SwitchTab(idx) => {
                 if idx < self.tabs.len() {
                     self.showing_today_tab = false;
+                    self.showing_quran_tab = false;
                     self.showing_landing_tab = false;
                     self.switch_to_tab(idx);
                 }
+            }
+            PaletteAction::SetSkin(skin) => self.set_ui_skin(skin),
+            PaletteAction::OpenPreferences => {
+                self.show_preferences_modal = true;
+                self.prefs_skin_dropdown_open = false;
+                self.prefs_startup_dropdown_open = false;
+            }
+            PaletteAction::OpenStartHub => {
+                self.showing_today_tab = false;
+                self.showing_quran_tab = false;
+                self.showing_landing_tab = true;
+                self.drop_quran_if_unused();
+                self.update_title_bar();
+            }
+            PaletteAction::OpenToday => {
+                if self.vault.unlocked {
+                    self.showing_today_tab = true;
+                    self.showing_quran_tab = false;
+                    self.showing_landing_tab = false;
+                    self.drop_quran_if_unused();
+                    self.update_title_bar();
+                }
+            }
+            PaletteAction::OpenQuran => {
+                if self.vault.unlocked {
+                    self.showing_today_tab = false;
+                    self.showing_quran_tab = true;
+                    self.showing_landing_tab = false;
+                    self.ensure_quran_loaded();
+                    self.update_title_bar();
+                }
+            }
+            PaletteAction::LockVault => {
+                self.lock_vault_now();
+                self.status_notice = Some("Personal workspace locked & hidden".to_string());
+                self.update_title_bar();
+            }
+            PaletteAction::UnlockVault => {
+                self.open_vault_password_modal();
+            }
+            PaletteAction::NewMarkdown => {
+                self.pending_dialog = Some(super::state::PendingDialog::NewMarkdownFile);
+            }
+            PaletteAction::NewLatex => {
+                self.pending_dialog = Some(super::state::PendingDialog::NewLatexFile);
             }
         }
         self.request_redraw();
@@ -258,6 +383,7 @@ impl<'a> PdfViewerApp<'a> {
         Some((mx, my, mw, mh, list_y, input_h, rows))
     }
 
+    #[inline(never)]
     pub(super) fn draw_command_palette(
         &self,
         buffer: &mut [u32],
@@ -524,7 +650,7 @@ impl<'a> PdfViewerApp<'a> {
             fy,
             footer_h,
             mx + mw as i32 - pad,
-            "Up/Down Navigate  ·  Enter Run  ·  Esc Close  ·  Ctrl+Shift+P Toggle",
+            "Up/Down Navigate  ·  Enter Run  ·  Esc Close  ·  Ctrl+K / Ctrl+Shift+P Toggle",
             tiny_sz,
             theme.text_muted,
             false,

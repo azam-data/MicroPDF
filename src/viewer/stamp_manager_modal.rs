@@ -13,8 +13,8 @@ use super::render::{blend_rect_rgba, fill_rect_clipped};
 use super::state::*;
 use super::ui_draw::*;
 
-const PRESET_STAMPS: [&str; 5] = ["APPROVED", "CONFIDENTIAL", "DRAFT", "REVIEWED", "COPY"];
-const STAMP_COLORS: [(&str, (u8, u8, u8)); 5] = [
+pub(super) const PRESET_STAMPS: [&str; 5] = ["APPROVED", "CONFIDENTIAL", "DRAFT", "REVIEWED", "COPY"];
+pub(super) const STAMP_COLORS: [(&str, (u8, u8, u8)); 5] = [
     ("Red", (204, 34, 42)),
     ("Green", (22, 138, 68)),
     ("Navy", (29, 78, 216)),
@@ -265,7 +265,7 @@ fn save_rgba_as_png(path: &Path, buf: &StampImageBuffer) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn load_png_as_stamp_buffer(path: &Path) -> anyhow::Result<StampImageBuffer> {
+pub(super) fn load_png_as_stamp_buffer(path: &Path) -> anyhow::Result<StampImageBuffer> {
     let img = image::open(path)?.to_rgba8();
     let (w, h) = img.dimensions();
     Ok(StampImageBuffer {
@@ -473,6 +473,23 @@ impl<'a> PdfViewerApp<'a> {
             self.request_redraw();
             return;
         }
+        if self.ui_skin.is_docubench() {
+            self.stamp_manager_modal = None;
+            self.open_inspector_panel(super::inspector::InspectorPanel::Stamps(
+                super::inspector::StampsInspectorState::load(),
+            ));
+            return;
+        }
+        self.open_stamp_manager_modal_direct();
+    }
+
+    /// Always opens the full-size centered Stamp & Signature Drawing Pad modal (Decision 6).
+    pub(super) fn open_stamp_manager_modal_direct(&mut self) {
+        if self.doc.is_none() {
+            self.status_notice = Some("Open a PDF first to place a stamp or signature".to_string());
+            self.request_redraw();
+            return;
+        }
         self.close_all_popovers();
         self.stamp_manager_modal = Some(StampManagerModalState::new());
         self.request_redraw();
@@ -615,6 +632,7 @@ impl<'a> PdfViewerApp<'a> {
         Some((mx, my, mw, mh, left_w, hits))
     }
 
+    #[inline(never)]
     pub(super) fn draw_stamp_manager_modal(
         &self,
         buffer: &mut [u32],
@@ -1076,6 +1094,14 @@ impl<'a> PdfViewerApp<'a> {
                 if let Some(st) = self.stamp_manager_modal.as_mut() {
                     st.focus = StampManagerFocus::None;
                 }
+            }
+        }
+        if matches!(
+            hit,
+            StampManagerHit::DeleteAsset | StampManagerHit::PadSave | StampManagerHit::SaveCustomStamp
+        ) {
+            if let super::inspector::InspectorPanel::Stamps(ref mut ist) = self.inspector_panel {
+                ist.reload();
             }
         }
         self.request_redraw();

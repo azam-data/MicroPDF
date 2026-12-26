@@ -246,6 +246,7 @@ impl<'a> PdfViewerApp<'a> {
         computed.min(total.saturating_sub(1))
     }
 
+    #[inline(never)]
     pub(super) fn draw_thumbnail_grid(
         &self,
         buffer: &mut [u32],
@@ -260,11 +261,12 @@ impl<'a> PdfViewerApp<'a> {
         let s = scale_factor as f32;
         let bottom_limit = buf_h.saturating_sub(status_bar_h);
         let total = self.total_pages();
+        let canvas_right = self.canvas_right_px(buf_w, scale_factor);
         let label_sz = (11.0 * s).clamp(10.0, 22.0);
         let badge_sz = (9.5 * s).clamp(8.5, 18.0);
 
         for idx in 0..total {
-            let (tx, ty, tw, th) = self.thumbnail_screen_rect(idx, buf_w, sidebar_w, top_bars_h);
+            let (tx, ty, tw, th) = self.thumbnail_screen_rect(idx, canvas_right, sidebar_w, top_bars_h);
             if ty + (th as i32) + 32 < (top_bars_h as i32) || ty >= (bottom_limit as i32) {
                 continue;
             }
@@ -420,7 +422,7 @@ impl<'a> PdfViewerApp<'a> {
             let ly = ty + (th as i32) + 6;
             if ly >= (top_bars_h as i32) && (ly as u32 + 16) < bottom_limit {
                 let text_color = if is_selected { theme.accent } else { theme.text_secondary };
-                super::ui_draw::draw_text_clipped(buffer, buf_w, bottom_limit, lx, ly, buf_w as i32 - 4, &label, label_sz, text_color, is_selected);
+                super::ui_draw::draw_text_clipped(buffer, buf_w, bottom_limit, lx, ly, canvas_right as i32 - 4, &label, label_sz, text_color, is_selected);
             }
         }
 
@@ -429,10 +431,10 @@ impl<'a> PdfViewerApp<'a> {
             let (cx, cy) = self.cursor_pos;
             let dist = ((cx - sx).powi(2) + (cy - sy).powi(2)).sqrt();
             if dist > 6.0 {
-                let target_idx = self.grid_drop_target_index(cx, cy, buf_w, sidebar_w, top_bars_h);
+                let target_idx = self.grid_drop_target_index(cx, cy, canvas_right, sidebar_w, top_bars_h);
                 if target_idx != src_idx {
                     let (tx, ty, _tw, th) =
-                        self.thumbnail_screen_rect(target_idx, buf_w, sidebar_w, top_bars_h);
+                        self.thumbnail_screen_rect(target_idx, canvas_right, sidebar_w, top_bars_h);
                     let bar_x = (tx - 10).max(sidebar_w as i32);
                     super::ui_draw::fill_rounded_rect(buffer, buf_w, bottom_limit, bar_x, ty - 4, 4, th + 8, 2.0, theme.accent);
                 }
@@ -513,6 +515,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn draw_thumb_context_menu(
         &self,
         buffer: &mut [u32],
@@ -826,7 +829,8 @@ impl<'a> PdfViewerApp<'a> {
             + count_w
             + btns_total_w
             + (gap as u32) * (btns.len() as u32);
-        let content_w = buf_w.saturating_sub(sidebar_w);
+        let canvas_right = self.canvas_right_px(buf_w, sf);
+        let content_w = canvas_right.saturating_sub(sidebar_w);
         let bar_x = sidebar_w as i32 + ((content_w.saturating_sub(bar_w)) / 2) as i32;
         let bar_y = buf_h.saturating_sub(status_bar_h + bar_h + (14.0 * s).round() as u32) as i32;
 

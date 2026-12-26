@@ -139,10 +139,17 @@ impl<'a> PdfViewerApp<'a> {
             (1024, 0, MENU_BAR_HEIGHT_LOGICAL + TAB_BAR_HEIGHT_LOGICAL)
         };
 
+        let canvas_right = self.canvas_right_px(
+            win_w,
+            self.window
+                .as_ref()
+                .map(|w| self.effective_scale_factor(w.scale_factor()))
+                .unwrap_or(1.0),
+        );
         let target_idx = self.grid_drop_target_index(
             self.cursor_pos.0,
             self.cursor_pos.1,
-            win_w,
+            canvas_right,
             sidebar_w,
             top_bars_h,
         );
@@ -270,6 +277,7 @@ impl<'a> PdfViewerApp<'a> {
         }
         if false
             || self.open_menu.is_some()
+            || self.active_row2_popover.is_some()
             || self.tab_context_menu.is_some()
             || self.grid.context_menu.is_some()
             || self.show_reading_mode_popover
@@ -315,7 +323,12 @@ impl<'a> PdfViewerApp<'a> {
             let mb_h = self.menu_bar_height_px(sf).min(sz.height.saturating_sub(48));
             let tb_h = self.tab_bar_height_px(sf).min(sz.height.saturating_sub(mb_h + 24));
             let cy = self.cursor_pos.1 as i32;
-            if cy >= mb_h as i32 && cy < (mb_h + tb_h) as i32 {
+            let on_tab_strip = if self.ui_skin.is_docubench() {
+                cy >= 0 && cy < mb_h as i32
+            } else {
+                cy >= mb_h as i32 && cy < (mb_h + tb_h) as i32
+            };
+            if on_tab_strip {
                 let dir = if dy.abs() >= dx.abs() { dy } else { dx };
                 if dir < -4.0 {
                     self.scroll_tab_strip(1);
@@ -344,6 +357,17 @@ impl<'a> PdfViewerApp<'a> {
                 let sidebar_w = self.sidebar_width_px(sf).min(sz.width.saturating_sub(64));
                 let cx = self.cursor_pos.0.round() as i32;
                 let cy = self.cursor_pos.1.round() as i32;
+                let rail_w = self.left_rail_width_px(sf);
+                if self.ui_skin.is_docubench()
+                    && self.show_bookmarks
+                    && cx >= rail_w as i32
+                    && (cx as u32) < sidebar_w
+                    && cy >= top_bars_h as i32
+                    && cy < sz.height.saturating_sub(status_bar_h) as i32
+                    && self.scroll_docubench_left_sidebar(dy, sz.height, top_bars_h, status_bar_h, sf)
+                {
+                    return;
+                }
                 if self.is_distinct_epub_mode()
                     && self.show_bookmarks
                     && cx >= 0
@@ -459,10 +483,20 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
 
-        // If cursor is over the Bookmark / Comic Sidebar, scroll it
+        // If cursor is over the Bookmark / Comic / Docubench Sidebar, scroll it
         if let Some(w) = self.window.as_ref() {
-            let sidebar_w = self.sidebar_width_px(self.effective_scale_factor(w.scale_factor()));
-            if self.show_bookmarks && (self.cursor_pos.0 as u32) < sidebar_w {
+            let sz = w.inner_size();
+            let sf = self.effective_scale_factor(w.scale_factor());
+            let sidebar_w = self.sidebar_width_px(sf);
+            let rail_w = self.left_rail_width_px(sf);
+            if self.show_bookmarks && (self.cursor_pos.0 as u32) >= rail_w && (self.cursor_pos.0 as u32) < sidebar_w {
+                let top_bars_h = self.top_bars_height_px(sf);
+                let status_bar_h = self.status_bar_height_px(sf);
+                if self.ui_skin.is_docubench()
+                    && self.scroll_docubench_left_sidebar(dy, sz.height, top_bars_h, status_bar_h, sf)
+                {
+                    return;
+                }
                 if self.is_distinct_comic_mode() {
                     let total = self.total_pages() as usize;
                     if dy < -4.0 && self.comic.sidebar_scroll + 1 < total {
@@ -481,6 +515,18 @@ impl<'a> PdfViewerApp<'a> {
                     self.outline.bookmark_scroll_y -= 1;
                     self.request_redraw();
                 }
+                return;
+            }
+            let canvas_right = self.canvas_right_px(sz.width, sf);
+            let top_bars_h = self.top_bars_height_px(sf);
+            let status_bar_h = self.status_bar_height_px(sf);
+            let content_bot = sz.height.saturating_sub(status_bar_h);
+            if self.inspector_width_px(sf) > 0
+                && (self.cursor_pos.0 as u32) >= canvas_right
+                && (self.cursor_pos.1 as i32) >= top_bars_h as i32
+                && (self.cursor_pos.1 as i32) < content_bot as i32
+                && self.scroll_docubench_right_inspector(dy, sz.width, sz.height, top_bars_h, status_bar_h, sf)
+            {
                 return;
             }
         }
@@ -867,11 +913,47 @@ impl<'a> PdfViewerApp<'a> {
             if let Some(h) = self.hit_test_bookmark_format_overlay(position.x, position.y, win_w, win_h, sf) {
                 new_hover = Some(h);
             }
+        } else if self.show_preferences_modal {
+            if let Some(h) = self.hit_test_preferences_modal(position.x, position.y, win_w, win_h, sf) {
+                if h != super::docubench_chrome::PreferencesHit::InsideModal {
+                    new_hover = Some(UiHit::PreferencesModal(h));
+                }
+            }
         } else if self.show_customize_toolbar {
             if let Some(h) = self.hit_test_customize_toolbar_modal(position.x, position.y, win_w, win_h, sf) {
                 if h != super::toolbar::CustomizeHit::InsideModal {
                     new_hover = Some(UiHit::Customize(h));
                 }
+            }
+        } else if self.app_menu_open {
+            if let Some(h) = self.hit_test_docubench_app_menu(position.x, position.y, win_w, win_h, menu_bar_h, sf) {
+                if let super::docubench_chrome::AppMenuHit::Category(cat) = h {
+                    if self.app_menu_category != cat {
+                        self.app_menu_category = cat;
+                        menu_switched = true;
+                    }
+                }
+                if h != super::docubench_chrome::AppMenuHit::InsideMenu {
+                    new_hover = Some(UiHit::AppMenu(h));
+                }
+            }
+        } else if self.show_ui_scale_popover {
+            if let Some(h) = self.hit_test_ui_scale_popover(position.x, position.y, win_w, menu_bar_h, sf) {
+                if h != super::docubench_chrome::UiScalePopoverHit::InsidePopover {
+                    new_hover = Some(UiHit::UiScalePopover(h));
+                }
+            }
+        } else if self.active_row2_popover.is_some() {
+            if let Some(Some(item)) = self.hit_test_docubench_row2_popover(
+                position.x,
+                position.y,
+                win_w,
+                win_h,
+                menu_bar_h,
+                tab_bar_h,
+                sf,
+            ) {
+                new_hover = Some(UiHit::Row2PopoverItem(item));
             }
         } else if self.open_menu.is_some() {
             if let Some(hovered_cat) = self.hit_test_menu_bar_header(position.x, position.y, menu_bar_h, sf) {
@@ -933,7 +1015,7 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             if new_hover.is_none() && self.show_scroll_mode_popover {
-                if let Some(Some(mode)) = self.hit_test_scroll_mode_popover(
+                if let Some(Some(choice)) = self.hit_test_scroll_mode_popover(
                     position.x,
                     position.y,
                     win_w,
@@ -941,7 +1023,10 @@ impl<'a> PdfViewerApp<'a> {
                     status_bar_h,
                     sf,
                 ) {
-                    new_hover = Some(UiHit::ScrollModeOption(mode));
+                    new_hover = Some(match choice {
+                        super::bottom_bar::PageFlowChoice::Scroll(mode) => UiHit::ScrollModeOption(mode),
+                        super::bottom_bar::PageFlowChoice::TwoPageSpread => UiHit::ScrollModeSpreadOption,
+                    });
                 }
             }
             if new_hover.is_none() && self.show_notifications {
@@ -1016,6 +1101,10 @@ impl<'a> PdfViewerApp<'a> {
             if new_hover.is_none() && (position.y as i32) < menu_bar_h as i32 {
                 if let Some(wc) = self.hit_test_window_control(position.x, position.y, win_w, menu_bar_h, sf) {
                     new_hover = Some(UiHit::WindowControl(wc));
+                } else if self.ui_skin.is_docubench() {
+                    if let Some(rh) = self.hit_test_docubench_row1(position.x, position.y, win_w, menu_bar_h, sf) {
+                        new_hover = Some(UiHit::DocubenchRow1(rh));
+                    }
                 } else if self.hit_test_app_logo(position.x, position.y, menu_bar_h, sf) {
                     new_hover = Some(UiHit::AppLogo);
                 } else if let Some(cat) = self.hit_test_menu_bar_header(position.x, position.y, menu_bar_h, sf) {
@@ -1027,9 +1116,14 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
             } else if new_hover.is_none() && (position.y as i32) < top_bars_h as i32 {
-                if let Some(th) = self.hit_test_tab_bar(position.x, position.y, win_w, menu_bar_h, tab_bar_h, sf) {
+                if self.ui_skin.is_docubench() {
+                    if let Some(act) = self.hit_test_docubench_row2(position.x, position.y, win_w, menu_bar_h, tab_bar_h, sf) {
+                        new_hover = Some(UiHit::Row2(act));
+                    }
+                } else if let Some(th) = self.hit_test_tab_bar(position.x, position.y, win_w, menu_bar_h, tab_bar_h, sf) {
                     new_hover = Some(match th {
                         TabBarHit::TodayTab => UiHit::TodayTab,
+                        TabBarHit::QuranTab => UiHit::DocubenchRow1(super::docubench_chrome::DocubenchRow1Hit::QuranTab),
                         TabBarHit::ScrollLeft => UiHit::TabScrollLeft,
                         TabBarHit::ScrollRight => UiHit::TabScrollRight,
                         TabBarHit::SwitchTab(i) => UiHit::Tab(i),
@@ -1055,12 +1149,22 @@ impl<'a> PdfViewerApp<'a> {
                     new_hover = Some(UiHit::BottomBar(act));
                 }
             } else if new_hover.is_none()
-                && self.format_rail_width_px(sf) > 0
-                && (position.x as u32) < self.format_rail_width_px(sf)
+                && self.left_rail_width_px(sf) > 0
+                && (position.x as u32) < self.left_rail_width_px(sf)
                 && (position.y as i32) >= top_bars_h as i32
                 && (position.y as i32) < win_h.saturating_sub(status_bar_h) as i32
             {
-                if let Some(filter) = self.hit_test_format_drawer_rail(
+                if self.ui_skin.is_docubench() {
+                    if let Some(panel) = self.hit_test_docubench_left_rail(
+                        position.x,
+                        position.y,
+                        top_bars_h,
+                        win_h.saturating_sub(status_bar_h),
+                        sf,
+                    ) {
+                        new_hover = Some(UiHit::LeftRail(panel));
+                    }
+                } else if let Some(filter) = self.hit_test_format_drawer_rail(
                     position.x,
                     position.y,
                     win_h.saturating_sub(status_bar_h),
@@ -1071,10 +1175,21 @@ impl<'a> PdfViewerApp<'a> {
                 }
             } else if new_hover.is_none()
                 && self.show_bookmarks
-                && (position.x as u32) >= self.format_rail_width_px(sf)
+                && (position.x as u32) >= self.left_rail_width_px(sf)
                 && (position.x as u32) < sidebar_w
             {
-                if self.is_distinct_epub_mode() {
+                if self.uses_custom_left_sidebar_panel() {
+                    if let Some(lh) = self.hit_test_docubench_left_sidebar(
+                        position.x,
+                        position.y,
+                        sidebar_w,
+                        win_h.saturating_sub(status_bar_h),
+                        top_bars_h,
+                        sf,
+                    ) {
+                        new_hover = Some(UiHit::LeftSidebar(lh));
+                    }
+                } else if self.is_distinct_epub_mode() {
                     if let Some(bh) = self.hit_test_distinct_epub_sidebar(position.x, position.y, sidebar_w, win_h.saturating_sub(status_bar_h), top_bars_h, sf) {
                         new_hover = Some(UiHit::BookSidebar(bh));
                     }
@@ -1104,14 +1219,37 @@ impl<'a> PdfViewerApp<'a> {
                         SidebarHit::BookmarkRow { index, on_delete: false } => UiHit::SidebarRow(index),
                     });
                 }
-            } else if new_hover.is_none() && self.showing_today_tab && self.vault.unlocked {
+            } else if new_hover.is_none()
+                && self.inspector_width_px(sf) > 0
+                && (position.x as u32) >= self.canvas_right_px(win_w, sf)
+                && (position.y as i32) >= top_bars_h as i32
+                && (position.y as i32) < win_h.saturating_sub(status_bar_h) as i32
+            {
+                if let Some(ih) = self.hit_test_docubench_right_inspector(
+                    position.x,
+                    position.y,
+                    win_w,
+                    win_h,
+                    top_bars_h,
+                    status_bar_h,
+                    sf,
+                ) {
+                    if ih != super::inspector::InspectorHit::Inside {
+                        new_hover = Some(UiHit::Inspector(ih));
+                    }
+                }
+            } else if new_hover.is_none() && self.active_screen() == super::screen::ActiveScreen::Today {
                 if let Some(hh) = self.hit_test_today_page(position.x, position.y, win_w, win_h, top_bars_h, status_bar_h, sf) {
                     new_hover = Some(UiHit::Home(hh));
                 }
-            } else if new_hover.is_none() && self.is_showing_landing_page() {
-                if self.should_show_quran_landing() {
-                    self.update_quran_active_pane_hover(position.x, position.y, win_w, win_h, top_bars_h, status_bar_h, sf);
-                    new_hover = self.hit_test_quran_landing(position.x, position.y, win_w, win_h, top_bars_h, status_bar_h, sf);
+            } else if new_hover.is_none() && self.active_screen() == super::screen::ActiveScreen::QuranLanding {
+                self.update_quran_active_pane_hover(position.x, position.y, win_w, win_h, top_bars_h, status_bar_h, sf);
+                new_hover = self.hit_test_quran_landing(position.x, position.y, win_w, win_h, top_bars_h, status_bar_h, sf);
+            } else if new_hover.is_none() && self.active_screen() == super::screen::ActiveScreen::ClassicLanding {
+                if self.ui_skin.is_docubench() {
+                    if let Some(sh) = self.hit_test_start_hub(position.x, position.y, win_w, win_h, top_bars_h, status_bar_h, sf) {
+                        new_hover = Some(UiHit::StartHub(sh));
+                    }
                 } else if let Some(oh) = self.hit_test_welcome(position.x, position.y, win_w, win_h, top_bars_h, status_bar_h, sf) {
                     new_hover = Some(UiHit::Overlay(oh));
                 }
@@ -1237,7 +1375,12 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         if self.mouse_mode == MouseMode::EditObject && self.view.view_mode.is_page_view() {
-            if self.handle_object_editor_move(position.x, position.y) {
+            let over_inspector = self.inspector_width_px(sf) > 0
+                && (position.x as u32) >= self.canvas_right_px(win_w, sf)
+                && (position.y as i32) >= top_bars_h as i32
+                && (position.y as i32) < win_h.saturating_sub(status_bar_h) as i32;
+            let dragging_obj = self.object_editor.as_ref().is_some_and(|oe| oe.drag.is_some());
+            if (dragging_obj || !over_inspector) && self.handle_object_editor_move(position.x, position.y) {
                 self.request_redraw();
             }
             return;
@@ -1287,6 +1430,16 @@ impl<'a> PdfViewerApp<'a> {
             if self.deskew_bar.as_ref().is_some_and(|d| d.guide_start.is_some() && d.guide_end.is_none()) {
                 self.request_redraw();
             }
+        } else if self.inspector_width_px(sf) > 0
+            && (position.x as u32) >= self.canvas_right_px(win_w, sf)
+            && (position.y as i32) >= top_bars_h as i32
+            && (position.y as i32) < win_h.saturating_sub(status_bar_h) as i32
+        {
+            // Keep cursor inside the docked right inspector free from canvas hover effects.
+            if self.grid.hovered_thumb.is_some() {
+                self.grid.hovered_thumb = None;
+                self.request_redraw();
+            }
         } else if self.compare_mode.is_none() && self.view.view_mode.is_page_view() && new_hover.is_none() {
             let dx_p = position.x - self.last_hover_probe_pos.0;
             let dy_p = position.y - self.last_hover_probe_pos.1;
@@ -1325,7 +1478,7 @@ impl<'a> PdfViewerApp<'a> {
             }
         } else if self.view.view_mode == ViewMode::ThumbnailGrid {
             let new_hover_thumb = self
-                .hit_test_thumbnail(position.x, position.y, win_w, sidebar_w, top_bars_h)
+                .hit_test_thumbnail(position.x, position.y, self.canvas_right_px(win_w, sf), sidebar_w, top_bars_h)
                 .map(|(idx, _)| idx);
             if new_hover_thumb != self.grid.hovered_thumb {
                 self.grid.hovered_thumb = new_hover_thumb;
@@ -1404,6 +1557,7 @@ impl<'a> PdfViewerApp<'a> {
         if self.handle_mouse_blocking_modals(state, button, ctx)
             || self.handle_mouse_popovers_and_menus(state, button, ctx)
             || self.handle_mouse_window_chrome(state, button, ctx)
+            || self.handle_mouse_right_inspector(state, button, ctx)
             || self.handle_mouse_scrollbars_and_modes(state, button, ctx)
             || self.handle_mouse_left_sidebar(state, button, ctx)
             || self.handle_mouse_grid_and_comic(state, button, ctx)
@@ -1412,6 +1566,46 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         self.handle_mouse_pdf_canvas(state, button, ctx);
+    }
+
+    fn handle_mouse_right_inspector(&mut self, state: ElementState, button: MouseButton, ctx: MouseInputCtx) -> bool {
+        let MouseInputCtx {
+            win_w,
+            win_h,
+            scale_factor,
+            top_bars_h,
+            status_bar_h,
+            ..
+        } = ctx;
+        if self.inspector_width_px(scale_factor) == 0 {
+            return false;
+        }
+        let canvas_right = self.canvas_right_px(win_w, scale_factor);
+        let content_bot = win_h.saturating_sub(status_bar_h);
+        let inside = (self.cursor_pos.0 as u32) >= canvas_right
+            && (self.cursor_pos.1 as i32) >= top_bars_h as i32
+            && (self.cursor_pos.1 as i32) < content_bot as i32;
+        if !inside {
+            if state == ElementState::Pressed && self.is_inspector_text_focused() {
+                self.blur_inspector_text_focus();
+                self.request_redraw();
+            }
+            return false;
+        }
+        if state == ElementState::Pressed && button == MouseButton::Left {
+            if let Some(hit) = self.hit_test_docubench_right_inspector(
+                self.cursor_pos.0,
+                self.cursor_pos.1,
+                win_w,
+                win_h,
+                top_bars_h,
+                status_bar_h,
+                scale_factor,
+            ) {
+                self.execute_inspector_hit(hit);
+            }
+        }
+        true
     }
 
     fn handle_mouse_drag_releases(&mut self, state: ElementState, button: MouseButton) -> bool {
@@ -1867,6 +2061,22 @@ impl<'a> PdfViewerApp<'a> {
             return true;
         }
 
+        // Preferences modal (Docubench)
+        if self.show_preferences_modal {
+            if state == ElementState::Pressed && button == MouseButton::Left {
+                match self.hit_test_preferences_modal(self.cursor_pos.0, self.cursor_pos.1, win_w, win_h, scale_factor) {
+                    Some(hit) => self.execute_preferences_hit(hit),
+                    None => {
+                        self.show_preferences_modal = false;
+                        self.prefs_skin_dropdown_open = false;
+                        self.prefs_startup_dropdown_open = false;
+                        self.request_redraw();
+                    }
+                }
+            }
+            return true;
+        }
+
         // Customize Toolbar modal
         if self.show_customize_toolbar {
             if state == ElementState::Pressed && button == MouseButton::Left {
@@ -1896,6 +2106,88 @@ impl<'a> PdfViewerApp<'a> {
             status_bar_h,
         } = ctx;
         let _ = (win_w, win_h, scale_factor, sidebar_w, menu_bar_h, tab_bar_h, top_bars_h, status_bar_h);
+        // 0a-appmenu. Docubench cascading `≡` App Menu popover
+        if self.app_menu_open {
+            if state == ElementState::Pressed && button == MouseButton::Left {
+                if let Some(hit) = self.hit_test_docubench_app_menu(
+                    self.cursor_pos.0,
+                    self.cursor_pos.1,
+                    win_w,
+                    win_h,
+                    menu_bar_h,
+                    scale_factor,
+                ) {
+                    self.execute_app_menu_hit(hit);
+                    return true;
+                }
+                self.app_menu_open = false;
+                self.request_redraw();
+                return true;
+            }
+            return true;
+        }
+        // 0a-uiscale. Docubench `UI 100%` popover (Scale + 3-way Skin dropdown)
+        if self.show_ui_scale_popover {
+            if state == ElementState::Pressed && button == MouseButton::Left {
+                if let Some(hit) = self.hit_test_ui_scale_popover(
+                    self.cursor_pos.0,
+                    self.cursor_pos.1,
+                    win_w,
+                    menu_bar_h,
+                    scale_factor,
+                ) {
+                    self.execute_ui_scale_popover_hit(hit);
+                    return true;
+                }
+                self.show_ui_scale_popover = false;
+                self.ui_scale_skin_dropdown_open = false;
+                self.request_redraw();
+                return true;
+            }
+            return true;
+        }
+        // 0a-row2pop. Docubench Row 2 anchored popover menus
+        if self.active_row2_popover.is_some() {
+            if state == ElementState::Pressed && button == MouseButton::Left {
+                if let Some(opt_item) = self.hit_test_docubench_row2_popover(
+                    self.cursor_pos.0,
+                    self.cursor_pos.1,
+                    win_w,
+                    win_h,
+                    menu_bar_h,
+                    tab_bar_h,
+                    scale_factor,
+                ) {
+                    if let Some(item) = opt_item {
+                        self.execute_row2_popover_item(item, scale_factor);
+                    }
+                    return true;
+                }
+                let prev_pop = self.active_row2_popover;
+                self.active_row2_popover = None;
+                self.request_redraw();
+                // Allow clicking directly on a Row 2 button to toggle/switch popovers cleanly
+                if (self.cursor_pos.1 as i32) >= menu_bar_h as i32
+                    && (self.cursor_pos.1 as i32) < top_bars_h as i32
+                    && self.ui_skin.is_docubench()
+                {
+                    if let Some(act) = self.hit_test_docubench_row2(
+                        self.cursor_pos.0,
+                        self.cursor_pos.1,
+                        win_w,
+                        menu_bar_h,
+                        tab_bar_h,
+                        scale_factor,
+                    ) {
+                        if prev_pop.map(super::docubench_row2::popover_trigger_action) != Some(act) {
+                            self.execute_docubench_row2_action(act, scale_factor);
+                        }
+                    }
+                }
+                return true;
+            }
+            return true;
+        }
         // 0a. If a Top Menu dropdown is open, check if the user clicked an item or header
         if self.open_menu.is_some() {
             if state == ElementState::Pressed && button == MouseButton::Left {
@@ -2030,16 +2322,27 @@ impl<'a> PdfViewerApp<'a> {
                 }
                 return true;
             }
-            let clicking_toggle = (self.cursor_pos.1 as i32) >= menu_bar_h as i32
-                && (self.cursor_pos.1 as i32) < top_bars_h as i32
-                && self.hit_test_tab_bar(
-                    self.cursor_pos.0,
-                    self.cursor_pos.1,
-                    win_w,
-                    menu_bar_h,
-                    tab_bar_h,
-                    scale_factor,
-                ) == Some(TabBarHit::TabListToggle);
+            let clicking_toggle = if self.ui_skin.is_docubench() {
+                (self.cursor_pos.1 as i32) < menu_bar_h as i32
+                    && self.hit_test_docubench_row1(
+                        self.cursor_pos.0,
+                        self.cursor_pos.1,
+                        win_w,
+                        menu_bar_h,
+                        scale_factor,
+                    ) == Some(super::docubench_chrome::DocubenchRow1Hit::TabListToggle)
+            } else {
+                (self.cursor_pos.1 as i32) >= menu_bar_h as i32
+                    && (self.cursor_pos.1 as i32) < top_bars_h as i32
+                    && self.hit_test_tab_bar(
+                        self.cursor_pos.0,
+                        self.cursor_pos.1,
+                        win_w,
+                        menu_bar_h,
+                        tab_bar_h,
+                        scale_factor,
+                    ) == Some(TabBarHit::TabListToggle)
+            };
             if !clicking_toggle {
                 self.show_tab_list_popover = false;
                 self.request_redraw();
@@ -2109,9 +2412,8 @@ impl<'a> PdfViewerApp<'a> {
                 status_bar_h,
                 scale_factor,
             ) {
-                if let Some(mode) = opt_mode {
-                    self.show_scroll_mode_popover = false;
-                    self.set_scroll_mode(mode);
+                if let Some(choice) = opt_mode {
+                    self.apply_page_flow_choice(choice);
                 }
                 return true;
             }
@@ -2251,7 +2553,14 @@ impl<'a> PdfViewerApp<'a> {
                     self.handle_overlay_click(oh);
                     return true;
                 } else if matches!(self.input_mode, InputMode::SearchText { .. }) {
-                    if self.search.bar_focused {
+                    let in_search_sidebar = self.uses_docubench_search_sidebar()
+                        && self.show_bookmarks
+                        && self.left_sidebar_panel == super::left_rail::LeftSidebarPanel::Search
+                        && (self.cursor_pos.0 as u32) >= self.left_rail_width_px(scale_factor)
+                        && (self.cursor_pos.0 as u32) < sidebar_w
+                        && (self.cursor_pos.1 as i32) >= top_bars_h as i32
+                        && (self.cursor_pos.1 as i32) < win_h.saturating_sub(status_bar_h) as i32;
+                    if !in_search_sidebar && self.search.bar_focused {
                         self.search.bar_focused = false;
                         self.request_redraw();
                     }
@@ -2336,6 +2645,37 @@ impl<'a> PdfViewerApp<'a> {
                     }
                     return true;
                 }
+                if self.ui_skin.is_docubench() {
+                    if let Some(rh) = self.hit_test_docubench_row1(
+                        self.cursor_pos.0,
+                        self.cursor_pos.1,
+                        win_w,
+                        menu_bar_h,
+                        scale_factor,
+                    ) {
+                        self.handle_docubench_row1_click(rh);
+                        return true;
+                    }
+                    // Empty Row 1 space: double-click maximizes; single drag moves window
+                    let now = std::time::Instant::now();
+                    let is_double = self
+                        .last_titlebar_click
+                        .is_some_and(|prev| now.duration_since(prev).as_millis() <= 400);
+                    if is_double {
+                        self.last_titlebar_click = None;
+                        if let Some(w) = self.window.as_ref() {
+                            w.set_maximized(!w.is_maximized());
+                        }
+                        self.invalidate_page_caches();
+                        self.request_redraw();
+                    } else {
+                        self.last_titlebar_click = Some(now);
+                        if let Some(w) = self.window.as_ref() {
+                            let _ = w.drag_window();
+                        }
+                    }
+                    return true;
+                }
                 if self.hit_test_app_logo(
                     self.cursor_pos.0,
                     self.cursor_pos.1,
@@ -2344,6 +2684,7 @@ impl<'a> PdfViewerApp<'a> {
                 ) {
                     self.open_menu = None;
                     self.showing_today_tab = false;
+                    self.showing_quran_tab = false;
                     self.showing_landing_tab = true;
                     if self.should_show_quran_landing() {
                         self.ensure_quran_loaded();
@@ -2392,12 +2733,51 @@ impl<'a> PdfViewerApp<'a> {
                         let _ = w.drag_window();
                     }
                 }
+            } else if state == ElementState::Pressed
+                && button == MouseButton::Right
+                && self.ui_skin.is_docubench()
+                && !self.tabs.is_empty()
+            {
+                if let Some(
+                    super::docubench_chrome::DocubenchRow1Hit::Tab(idx)
+                    | super::docubench_chrome::DocubenchRow1Hit::TabFavorite(idx)
+                    | super::docubench_chrome::DocubenchRow1Hit::TabClose(idx),
+                ) = self.hit_test_docubench_row1(
+                    self.cursor_pos.0,
+                    self.cursor_pos.1,
+                    win_w,
+                    menu_bar_h,
+                    scale_factor,
+                ) {
+                    self.show_tab_list_popover = false;
+                    self.tab_context_menu = Some((
+                        idx,
+                        self.cursor_pos.0.round() as i32,
+                        self.cursor_pos.1.round() as i32,
+                    ));
+                    self.request_redraw();
+                }
             }
             return true;
         }
 
-        // 0c. Multi-Tab Bar interactions (`menu_bar_h .. top_bars_h`)
+        // 0c. Multi-Tab Bar (Classic/Distinct) or Contextual Row 2 (Docubench) (`menu_bar_h .. top_bars_h`)
         if (self.cursor_pos.1 as i32) < top_bars_h as i32 {
+            if self.ui_skin.is_docubench() {
+                if state == ElementState::Pressed && button == MouseButton::Left {
+                    if let Some(action) = self.hit_test_docubench_row2(
+                        self.cursor_pos.0,
+                        self.cursor_pos.1,
+                        win_w,
+                        menu_bar_h,
+                        tab_bar_h,
+                        scale_factor,
+                    ) {
+                        self.execute_docubench_row2_action(action, scale_factor);
+                    }
+                }
+                return true;
+            }
             if state == ElementState::Pressed && button == MouseButton::Left {
                 if let Some(hit) = self.hit_test_tab_bar(
                     self.cursor_pos.0,
@@ -2410,8 +2790,18 @@ impl<'a> PdfViewerApp<'a> {
                     match hit {
                         TabBarHit::TodayTab => {
                             self.showing_today_tab = true;
+                            self.showing_quran_tab = false;
                             self.showing_landing_tab = false;
                             self.drop_quran_if_unused();
+                            self.show_tab_list_popover = false;
+                            self.tab_context_menu = None;
+                            self.request_redraw();
+                        }
+                        TabBarHit::QuranTab => {
+                            self.showing_today_tab = false;
+                            self.showing_quran_tab = true;
+                            self.showing_landing_tab = false;
+                            self.ensure_quran_loaded();
                             self.show_tab_list_popover = false;
                             self.tab_context_menu = None;
                             self.request_redraw();
@@ -2440,6 +2830,7 @@ impl<'a> PdfViewerApp<'a> {
                         }
                         TabBarHit::NewTab => {
                             self.showing_today_tab = false;
+                            self.showing_quran_tab = false;
                             self.showing_landing_tab = true;
                             if self.should_show_quran_landing() {
                                 self.ensure_quran_loaded();
@@ -2531,8 +2922,8 @@ impl<'a> PdfViewerApp<'a> {
             return true;
         }
 
-        // 0d. Leftmost Format Drawer Rail clicks (`All` or open-format drawer buttons)
-        let rail_w = self.format_rail_width_px(scale_factor);
+        // 0d. Leftmost Format Drawer Rail (Classic/Distinct) or 34px Nav Rail (Docubench) clicks
+        let rail_w = self.left_rail_width_px(scale_factor);
         let content_bot = win_h.saturating_sub(status_bar_h);
         if rail_w > 0
             && (self.cursor_pos.0 as u32) < rail_w
@@ -2540,7 +2931,17 @@ impl<'a> PdfViewerApp<'a> {
             && (self.cursor_pos.1 as i32) < content_bot as i32
         {
             if state == ElementState::Pressed && button == MouseButton::Left {
-                if let Some(filter) = self.hit_test_format_drawer_rail(
+                if self.ui_skin.is_docubench() {
+                    if let Some(panel) = self.hit_test_docubench_left_rail(
+                        self.cursor_pos.0,
+                        self.cursor_pos.1,
+                        top_bars_h,
+                        content_bot,
+                        scale_factor,
+                    ) {
+                        self.toggle_or_switch_left_rail_panel(panel);
+                    }
+                } else if let Some(filter) = self.hit_test_format_drawer_rail(
                     self.cursor_pos.0,
                     self.cursor_pos.1,
                     content_bot,
@@ -2689,6 +3090,7 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             let on_canvas = self.cursor_pos.0 >= sidebar_w as f64
+                && self.cursor_pos.0 < self.canvas_right_px(win_w, scale_factor) as f64
                 && self.cursor_pos.1 >= (top_bars_h + self.deskew_bar_height_px(scale_factor)) as f64
                 && self.cursor_pos.1 < win_h.saturating_sub(status_bar_h) as f64;
             if button == MouseButton::Left
@@ -2896,8 +3298,28 @@ impl<'a> PdfViewerApp<'a> {
             status_bar_h,
         } = ctx;
         let _ = (win_w, win_h, scale_factor, sidebar_w, menu_bar_h, tab_bar_h, top_bars_h, status_bar_h);
-        // 1. Check Left Bookmark / Outline Sidebar interactions
-        if self.show_bookmarks && (self.cursor_pos.0 as u32) < sidebar_w {
+        // 1. Check Left Bookmark / Outline / Docubench 5-Panel Sidebar interactions
+        let rail_w_sb = self.left_rail_width_px(scale_factor);
+        if self.show_bookmarks
+            && (self.cursor_pos.0 as u32) >= rail_w_sb
+            && (self.cursor_pos.0 as u32) < sidebar_w
+        {
+            if self.uses_custom_left_sidebar_panel() {
+                if state == ElementState::Pressed && button == MouseButton::Left {
+                    let content_bot = win_h.saturating_sub(status_bar_h);
+                    if let Some(hit) = self.hit_test_docubench_left_sidebar(
+                        self.cursor_pos.0,
+                        self.cursor_pos.1,
+                        sidebar_w,
+                        content_bot,
+                        top_bars_h,
+                        scale_factor,
+                    ) {
+                        self.execute_left_sidebar_hit(hit);
+                    }
+                }
+                return true;
+            }
             if self.is_distinct_epub_mode() {
                 if state == ElementState::Pressed && button == MouseButton::Left {
                     let content_bot = win_h.saturating_sub(status_bar_h);
@@ -3138,7 +3560,7 @@ impl<'a> PdfViewerApp<'a> {
                         if let Some((clicked_idx, badge_hit)) = self.hit_test_thumbnail(
                             self.cursor_pos.0,
                             self.cursor_pos.1,
-                            win_w,
+                            self.canvas_right_px(win_w, scale_factor),
                             sidebar_w,
                             top_bars_h,
                         ) {
@@ -3205,7 +3627,7 @@ impl<'a> PdfViewerApp<'a> {
                             let dist = ((cx - sx).powi(2) + (cy - sy).powi(2)).sqrt();
                             if dist > 10.0 {
                                 let dst_idx = self.grid_drop_target_index(
-                                    cx, cy, win_w, sidebar_w, top_bars_h,
+                                    cx, cy, self.canvas_right_px(win_w, scale_factor), sidebar_w, top_bars_h,
                                 );
                                 if dst_idx != src_idx {
                                     self.push_undo_snapshot();
@@ -3275,7 +3697,7 @@ impl<'a> PdfViewerApp<'a> {
                 if let Some((clicked_idx, _)) = self.hit_test_thumbnail(
                     self.cursor_pos.0,
                     self.cursor_pos.1,
-                    win_w,
+                    self.canvas_right_px(win_w, scale_factor),
                     sidebar_w,
                     top_bars_h,
                 ) {

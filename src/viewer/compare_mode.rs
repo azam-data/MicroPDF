@@ -454,6 +454,7 @@ impl<'a> PdfViewerApp<'a> {
 
     /// Ensures left/right bitmaps (and optional Visual Diff buffer) are rendered for the current
     /// compare frame, then blits the split-pane comparison view + top Compare Bar into `buffer`.
+    #[inline(never)]
     pub(super) fn render_and_draw_compare_mode(
         &mut self,
         buffer: &mut [u32],
