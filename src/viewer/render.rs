@@ -2098,7 +2098,11 @@ impl<'a> PdfViewerApp<'a> {
         } else if self.bg_jobs.active_loading_job_id.is_some() {
             self.draw_loading_tab_screen(buffer, width, height, top_bars_h, status_bar_h, scale_factor);
         } else if self.doc.is_none() {
-            self.draw_welcome_screen(buffer, width, height, top_bars_h, status_bar_h, scale_factor);
+            if self.ui_skin.is_docubench() {
+                self.draw_start_hub(buffer, width, height, top_bars_h, status_bar_h, scale_factor);
+            } else {
+                self.draw_welcome_screen(buffer, width, height, top_bars_h, status_bar_h, scale_factor);
+            }
         } else if self.compare_mode.is_some() {
             self.render_and_draw_compare_mode(
                 buffer, width, height, sidebar_w, top_bars_h, status_bar_h, scale_factor,
@@ -2439,6 +2443,16 @@ impl<'a> PdfViewerApp<'a> {
             // Right-click Annotation Inspector Context Menu
             if self.annot_context_menu.is_some() {
                 self.draw_annot_context_menu(buffer, width, height, scale_factor);
+            }
+
+            // Live Docubench Watermark preview directly over visible page rects
+            if matches!(
+                self.inspector_panel,
+                super::inspector::InspectorPanel::Watermark(_)
+            ) {
+                self.draw_live_watermark_canvas_preview(
+                    buffer, width, height, sidebar_w, top_bars_h, status_bar_h, scale_factor,
+                );
             }
 
             // Lightweight Matrix Page Deskew bar, alignment grid, and Draw Guideline overlay

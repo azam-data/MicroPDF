@@ -1246,7 +1246,11 @@ impl<'a> PdfViewerApp<'a> {
                 self.update_quran_active_pane_hover(position.x, position.y, win_w, win_h, top_bars_h, status_bar_h, sf);
                 new_hover = self.hit_test_quran_landing(position.x, position.y, win_w, win_h, top_bars_h, status_bar_h, sf);
             } else if new_hover.is_none() && self.active_screen() == super::screen::ActiveScreen::ClassicLanding {
-                if let Some(oh) = self.hit_test_welcome(position.x, position.y, win_w, win_h, top_bars_h, status_bar_h, sf) {
+                if self.ui_skin.is_docubench() {
+                    if let Some(sh) = self.hit_test_start_hub(position.x, position.y, win_w, win_h, top_bars_h, status_bar_h, sf) {
+                        new_hover = Some(UiHit::StartHub(sh));
+                    }
+                } else if let Some(oh) = self.hit_test_welcome(position.x, position.y, win_w, win_h, top_bars_h, status_bar_h, sf) {
                     new_hover = Some(UiHit::Overlay(oh));
                 }
             } else if new_hover.is_none() && self.is_markdown_tab() {

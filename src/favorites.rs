@@ -85,6 +85,36 @@ impl FavoritesTree {
         false
     }
 
+    pub(crate) fn remove_by_path(&mut self, path: &Path) -> bool {
+        if path.as_os_str().is_empty() {
+            return false;
+        }
+        Self::remove_path_recursive(&mut self.root, path)
+    }
+
+    fn remove_path_recursive(nodes: &mut Vec<FavNode>, path: &Path) -> bool {
+        let mut removed = false;
+        let mut i = 0;
+        while i < nodes.len() {
+            match &mut nodes[i] {
+                FavNode::Doc { path: p, .. } if p == path => {
+                    nodes.remove(i);
+                    removed = true;
+                }
+                FavNode::Folder { children, .. } => {
+                    if Self::remove_path_recursive(children, path) {
+                        removed = true;
+                    }
+                    i += 1;
+                }
+                _ => {
+                    i += 1;
+                }
+            }
+        }
+        removed
+    }
+
     pub(crate) fn all_docs(&self) -> Vec<(String, PathBuf)> {
         let mut out = Vec::new();
         fn walk(nodes: &[FavNode], out: &mut Vec<(String, PathBuf)>) {

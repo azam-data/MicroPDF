@@ -832,21 +832,37 @@ impl<'a> PdfViewerApp<'a> {
             }
             (MenuCategory::File, 13) => {
                 if self.doc.is_some() {
-                    self.input_mode = InputMode::EncryptPdfPrompt {
-                        password_input: String::new(),
-                        allow_print: true,
-                        allow_copy: false,
-                        allow_modify: false,
-                    };
-                    self.status_notice = Some(
-                        "Protect PDF (AES-128): type open password, F2/F3/F4 toggle Print/Copy/Edit, Enter saves copy"
-                            .to_string(),
-                    );
+                    if self.ui_skin.is_docubench() {
+                        self.open_inspector_panel(super::inspector::InspectorPanel::Security(
+                            super::inspector::SecurityInspectorState {
+                                focus: super::inspector::SecurityFieldFocus::Password,
+                                ..Default::default()
+                            },
+                        ));
+                    } else {
+                        self.input_mode = InputMode::EncryptPdfPrompt {
+                            password_input: String::new(),
+                            allow_print: true,
+                            allow_copy: false,
+                            allow_modify: false,
+                        };
+                        self.status_notice = Some(
+                            "Protect PDF (AES-128): type open password, F2/F3/F4 toggle Print/Copy/Edit, Enter saves copy"
+                                .to_string(),
+                        );
+                    }
                 }
             }
             (MenuCategory::File, 14) => {
                 if self.doc.is_some() {
-                    if let Some(p12_path) = rfd::FileDialog::new()
+                    if self.ui_skin.is_docubench() {
+                        self.open_inspector_panel(super::inspector::InspectorPanel::Security(
+                            super::inspector::SecurityInspectorState {
+                                focus: super::inspector::SecurityFieldFocus::Passphrase,
+                                ..Default::default()
+                            },
+                        ));
+                    } else if let Some(p12_path) = rfd::FileDialog::new()
                         .set_title("Choose PKCS#12 Signing Certificate (.pfx / .p12)")
                         .add_filter("PKCS#12 Certificate", &["p12", "pfx"])
                         .pick_file()

@@ -33,7 +33,6 @@ pub(super) enum Row2Popover {
     Insert,
     Split,
     HeaderFooterNum,
-    SignProtect,
     MdHeadings,
     ComicFit,
 }
@@ -154,10 +153,6 @@ pub(super) enum Row2PopoverItem {
     SplitSinglePages,
     HeaderFooterModal,
     PageNumberModal,
-    ProtectPdf,
-    SignPdf,
-    VerifySignatures,
-    ToggleIncrementalSave,
     MdH1,
     MdH2,
     MdH3,
@@ -342,7 +337,6 @@ pub(super) fn popover_trigger_action(pop: Row2Popover) -> Row2Action {
         Row2Popover::Insert => Row2Action::InsertMenu,
         Row2Popover::Split => Row2Action::SplitMenu,
         Row2Popover::HeaderFooterNum => Row2Action::HeaderFooterNumMenu,
-        Row2Popover::SignProtect => Row2Action::SignProtectMenu,
         Row2Popover::MdHeadings => Row2Action::MdHeadingsMenu,
         Row2Popover::ComicFit => Row2Action::ComicFitMenu,
     }
@@ -491,17 +485,6 @@ impl<'a> PdfViewerApp<'a> {
                 (Row2PopoverItem::HeaderFooterModal, "Header & Footer (H)...".to_string(), false, None),
                 (Row2PopoverItem::PageNumberModal, "Page Numbering (N)...".to_string(), false, None),
             ],
-            Row2Popover::SignProtect => vec![
-                (Row2PopoverItem::ProtectPdf, "Protect PDF (AES-128)...".to_string(), false, None),
-                (Row2PopoverItem::SignPdf, "Sign PDF (PKCS#12)...".to_string(), false, None),
-                (Row2PopoverItem::VerifySignatures, "Verify Signatures".to_string(), false, None),
-                (
-                    Row2PopoverItem::ToggleIncrementalSave,
-                    "Incremental Save (Keep Sigs)".to_string(),
-                    self.save_incremental,
-                    None,
-                ),
-            ],
             Row2Popover::MdHeadings => vec![
                 (Row2PopoverItem::MdH1, "Heading 1 (# H1)".to_string(), false, None),
                 (Row2PopoverItem::MdH2, "Heading 2 (## H2)".to_string(), false, None),
@@ -642,7 +625,11 @@ impl<'a> PdfViewerApp<'a> {
                                 .active(self.mouse_mode == MouseMode::AddLink)
                                 .dimmed(!has_doc),
                             BtnSpec::ic_txt(Row2Action::Stamp, UiIcon::Stamp, "Stamp")
-                                .active(self.stamp_manager_modal.is_some() || self.mouse_mode == MouseMode::StampImage)
+                                .active(
+                                    self.stamp_manager_modal.is_some()
+                                        || matches!(self.inspector_panel, super::inspector::InspectorPanel::Stamps(_))
+                                        || self.mouse_mode == MouseMode::StampImage,
+                                )
                                 .dimmed(!has_doc),
                             BtnSpec::txt(Row2Action::FormMenu, "Form")
                                 .dropdown()
@@ -661,7 +648,10 @@ impl<'a> PdfViewerApp<'a> {
                             .active(self.mouse_mode == MouseMode::Crop)
                             .dimmed(!has_doc),
                         BtnSpec::txt(Row2Action::Deskew, "Deskew")
-                            .active(self.deskew_bar.is_some())
+                            .active(
+                                self.deskew_bar.is_some()
+                                    || matches!(self.inspector_panel, super::inspector::InspectorPanel::Deskew),
+                            )
                             .dimmed(!has_doc),
                         BtnSpec::txt(Row2Action::InsertMenu, "Insert")
                             .dropdown()
@@ -695,10 +685,17 @@ impl<'a> PdfViewerApp<'a> {
                                     || matches!(self.inspector_panel, super::inspector::InspectorPanel::Optimize(_)),
                             )
                             .dimmed(!has_doc),
-                        BtnSpec::txt(Row2Action::Watermark, "Watermark").dimmed(!has_doc),
+                        BtnSpec::txt(Row2Action::Watermark, "Watermark")
+                            .active(
+                                self.watermark_modal.is_some()
+                                    || matches!(self.inspector_panel, super::inspector::InspectorPanel::Watermark(_)),
+                            )
+                            .dimmed(!has_doc),
                         BtnSpec::txt(Row2Action::SignProtectMenu, "Sign & Protect")
-                            .dropdown()
-                            .active(pop == Some(Row2Popover::SignProtect))
+                            .active(matches!(
+                                self.inspector_panel,
+                                super::inspector::InspectorPanel::Security(_)
+                            ))
                             .dimmed(!has_doc),
                         BtnSpec::ic_txt(Row2Action::Layers, UiIcon::Layers, "Layers")
                             .dimmed(!has_doc),
@@ -1144,7 +1141,7 @@ impl<'a> PdfViewerApp<'a> {
             Row2Popover::Stroke => 116.0,
             Row2Popover::ComicFit => 136.0,
             Row2Popover::MdHeadings => 176.0,
-            Row2Popover::Insert | Row2Popover::SignProtect | Row2Popover::Split => 228.0,
+            Row2Popover::Insert | Row2Popover::Split => 228.0,
             _ => 188.0,
         } * s)
             .round()
@@ -1484,7 +1481,21 @@ impl<'a> PdfViewerApp<'a> {
                     self.request_redraw();
                 }
             }
-            Row2Action::SignProtectMenu => self.toggle_row2_popover(Row2Popover::SignProtect),
+            Row2Action::SignProtectMenu => {
+                if self.doc.is_some() {
+                    if matches!(
+                        self.inspector_panel,
+                        super::inspector::InspectorPanel::Security(_)
+                    ) {
+                        self.close_inspector_panel();
+                    } else {
+                        self.open_inspector_panel(super::inspector::InspectorPanel::Security(
+                            super::inspector::SecurityInspectorState::default(),
+                        ));
+                    }
+                    self.request_redraw();
+                }
+            }
             Row2Action::Layers => {
                 if self.doc.is_some() {
                     self.open_pdf_layers_modal();
@@ -1682,76 +1693,6 @@ impl<'a> PdfViewerApp<'a> {
             Row2PopoverItem::SplitSinglePages => self.open_split_pages_modal(),
             Row2PopoverItem::HeaderFooterModal => self.open_header_footer_modal(),
             Row2PopoverItem::PageNumberModal => self.open_page_number_modal(),
-            Row2PopoverItem::ProtectPdf => {
-                if self.doc.is_some() {
-                    self.input_mode = InputMode::EncryptPdfPrompt {
-                        password_input: String::new(),
-                        allow_print: true,
-                        allow_copy: false,
-                        allow_modify: false,
-                    };
-                    self.status_notice = Some(
-                        "Protect PDF (AES-128): type open password, F2/F3/F4 toggle Print/Copy/Edit, Enter saves copy"
-                            .to_string(),
-                    );
-                }
-            }
-            Row2PopoverItem::SignPdf => {
-                if self.doc.is_some() {
-                    if let Some(p12_path) = rfd::FileDialog::new()
-                        .set_title("Choose PKCS#12 Signing Certificate (.pfx / .p12)")
-                        .add_filter("PKCS#12 Certificate", &["p12", "pfx"])
-                        .pick_file()
-                    {
-                        self.input_mode = InputMode::SignPdfPassphrasePrompt {
-                            p12_path,
-                            passphrase_input: String::new(),
-                        };
-                        self.status_notice = Some(
-                            "Sign PDF: enter certificate passphrase and press Enter to sign & save".to_string(),
-                        );
-                    }
-                }
-            }
-            Row2PopoverItem::VerifySignatures => {
-                if let Some(doc) = self.doc.as_ref() {
-                    if let Ok(bytes) = doc.save_to_bytes() {
-                        let sigs = crate::pdf_security::inspect_pdf_signatures(&bytes);
-                        if sigs.is_empty() {
-                            self.status_notice = Some(
-                                "Digital Signatures: No cryptographic signatures found in this PDF".to_string(),
-                            );
-                        } else {
-                            let summary: Vec<String> = sigs
-                                .iter()
-                                .map(|s| {
-                                    let status = if s.byte_range_ok && s.covers_whole_file {
-                                        "Valid ByteRange (Whole Document)"
-                                    } else if s.byte_range_ok {
-                                        "ByteRange OK (Modified After Signing)"
-                                    } else {
-                                        "Invalid / Incomplete"
-                                    };
-                                    format!("{} [{} | {}]", s.signer_name, status, s.sub_filter)
-                                })
-                                .collect();
-                            self.status_notice = Some(format!(
-                                "Digital Signatures ({}): {}",
-                                sigs.len(),
-                                summary.join("; ")
-                            ));
-                        }
-                    }
-                }
-            }
-            Row2PopoverItem::ToggleIncrementalSave => {
-                self.save_incremental = !self.save_incremental;
-                self.status_notice = Some(if self.save_incremental {
-                    "Save Mode: Incremental (preserves existing signatures)".to_string()
-                } else {
-                    "Save Mode: Full Rewrite (compact file size)".to_string()
-                });
-            }
             Row2PopoverItem::MdH1 => self.apply_md_format_action(EditorBarAction::H1, sf),
             Row2PopoverItem::MdH2 => self.apply_md_format_action(EditorBarAction::H2, sf),
             Row2PopoverItem::MdH3 => self.apply_md_format_action(EditorBarAction::H3, sf),

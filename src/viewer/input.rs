@@ -2377,6 +2377,82 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    pub(super) fn create_new_markdown_file_dialog(&mut self) {
+        if let Some(mut path) = rfd::FileDialog::new()
+            .set_title("New Markdown Document (.md)")
+            .set_file_name("untitled.md")
+            .add_filter("Markdown Document", &["md", "markdown"])
+            .save_file()
+        {
+            if path.extension().is_none() {
+                path.set_extension("md");
+            }
+            if let Err(e) = self.create_and_open_starter_document(path, false) {
+                self.status_notice = Some(format!("ERROR creating Markdown file: {e}"));
+                self.request_redraw();
+            }
+        }
+    }
+
+    pub(super) fn create_new_latex_file_dialog(&mut self) {
+        if let Some(mut path) = rfd::FileDialog::new()
+            .set_title("New LaTeX Document (.tex)")
+            .set_file_name("untitled.tex")
+            .add_filter("LaTeX Document", &["tex"])
+            .save_file()
+        {
+            if path.extension().is_none() {
+                path.set_extension("tex");
+            }
+            if let Err(e) = self.create_and_open_starter_document(path, true) {
+                self.status_notice = Some(format!("ERROR creating LaTeX file: {e}"));
+                self.request_redraw();
+            }
+        }
+    }
+
+    pub(super) fn create_and_open_starter_document(
+        &mut self,
+        path: PathBuf,
+        is_latex: bool,
+    ) -> anyhow::Result<()> {
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Untitled");
+        let starter = if is_latex {
+            format!(
+                "\\documentclass{{article}}\n\\usepackage{{amsmath,amssymb}}\n\\title{{{stem}}}\n\\begin{{document}}\n\\maketitle\n\n\\section{{Introduction}}\nWrite your LaTeX content here.\n\n\\end{{document}}\n"
+            )
+        } else {
+            format!(
+                "# {stem}\n\nStart writing Markdown here.\n\n## Notes\n\n- Offline live preview in Split view\n- Press `Ctrl+S` to save changes\n"
+            )
+        };
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        std::fs::write(&path, starter)?;
+        let fname = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(if is_latex { "untitled.tex" } else { "untitled.md" })
+            .to_string();
+        self.open_document_in_new_tab(path)?;
+        self.md_editor_mode = super::text_editor::MdEditorMode::Split;
+        self.ensure_md_editor_initialized();
+        self.md_layout = None;
+        self.status_notice = Some(format!(
+            "Created '{fname}' in Split view (Ctrl+S to save)"
+        ));
+        self.update_title_bar();
+        self.request_redraw();
+        Ok(())
+    }
+
     fn handle_markdown_editor_key(&mut self, key: &winit::keyboard::Key, text: Option<&str>) -> bool {
         use winit::keyboard::{Key, NamedKey};
         self.ensure_md_editor_initialized();
@@ -7470,6 +7546,8 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                 PendingDialog::SaveBookmarkSampleTxt => self.save_bookmark_sample_txt_dialog(),
                 PendingDialog::SaveUserGuideTxt => self.save_user_guide_txt_dialog(),
                 PendingDialog::AddFavoriteFile => self.add_favorite_file_dialog(),
+                PendingDialog::NewMarkdownFile => self.create_new_markdown_file_dialog(),
+                PendingDialog::NewLatexFile => self.create_new_latex_file_dialog(),
             }
         }
     }

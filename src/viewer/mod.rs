@@ -34,6 +34,7 @@ pub(crate) mod render;
 mod screen;
 mod split_pages_modal;
 mod stamp_manager_modal;
+mod start_hub;
 mod state;
 mod statusbar;
 mod tabs;
@@ -5815,6 +5816,204 @@ By probing image headers during layout and decoding visible figures into a bound
         app.open_export_images_modal();
         assert!(app.export_images_modal.is_some());
         app.export_images_modal = None;
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn test_docubench_phase5_inspector_wave_b_and_start_hub() -> Result<()> {
+        use super::docubench_row2::Row2Action;
+        use super::inspector::{InspectorHit, InspectorPanel};
+        use super::start_hub::StartHubHit;
+        use super::state::InputMode;
+        use super::theme::{UiSkin, UiThemeMode};
+
+        let engine = PdfEngine::new()?;
+        let mut app = PdfViewerApp::new(&engine, None)?;
+        app.ui_skin = UiSkin::Docubench;
+        app.show_bookmarks = false;
+
+        let w = 1366u32;
+        let h = 768u32;
+        let mut fb = vec![0u32; (w * h) as usize];
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "micropdf_phase5_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir)?;
+
+        // 1. Start Hub fits 1366x768 with zero scroll and zero overlapping hit rects
+        let r1 = tmp_dir.join("alpha.pdf");
+        let r2 = tmp_dir.join("notes.md");
+        let r3 = tmp_dir.join("paper.tex");
+        let r4 = tmp_dir.join("book.epub");
+        engine.create_sample_pdf(&r1, 2)?;
+        std::fs::write(&r2, "# Alpha\n")?;
+        std::fs::write(&r3, "\\documentclass{article}\n")?;
+        std::fs::write(&r4, "stub")?;
+        app.recent_files = vec![r1.clone(), r2.clone(), r3.clone(), r4.clone()];
+        app.pending_restore_tabs = vec![super::state::SavedSessionTab {
+            path: r1.clone(),
+            page_index: 0,
+            view_mode: super::state::ViewMode::FitPage,
+        }];
+        app.input_mode = InputMode::RestoreSessionPrompt { tab_count: 1 };
+
+        let lay = app.compute_start_hub_layout(w, h, 30, 22, 1.0);
+        assert!(
+            lay.content_bottom <= (h - 22) as i32,
+            "Start Hub content_bottom={} must fit zero-scroll in {}px",
+            lay.content_bottom,
+            h - 22
+        );
+        // Hero action buttons must not overlap text or each other
+        let hero_btns: Vec<_> = lay
+            .hits
+            .iter()
+            .filter(|b| {
+                matches!(
+                    b.hit,
+                    StartHubHit::OpenFile
+                        | StartHubHit::NewMarkdown
+                        | StartHubHit::NewLatex
+                        | StartHubHit::Favorites
+                        | StartHubHit::RestoreTabs
+                        | StartHubHit::DismissRestore
+                )
+            })
+            .collect();
+        for (i, a) in hero_btns.iter().enumerate() {
+            assert!(a.x >= lay.hero.0 && a.x + a.w as i32 <= lay.hero.0 + lay.hero.2 as i32);
+            for b in hero_btns.iter().skip(i + 1) {
+                let overlap_x = a.x < b.x + b.w as i32 && b.x < a.x + a.w as i32;
+                let overlap_y = a.y < b.y + b.h as i32 && b.y < a.y + a.h as i32;
+                assert!(
+                    !(overlap_x && overlap_y),
+                    "Hero buttons {:?} and {:?} overlap",
+                    a.hit,
+                    b.hit
+                );
+            }
+        }
+        // Render Start Hub in Light & Dark
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        // Pin/unpin Recent Document star syncs with Favorites
+        assert!(!app.favorites.is_starred(&r1));
+        app.handle_start_hub_click(StartHubHit::RecentPin(0));
+        assert!(app.favorites.is_starred(&r1));
+        app.handle_start_hub_click(StartHubHit::RecentPin(0));
+        assert!(!app.favorites.is_starred(&r1));
+
+        // Dismiss restore chip clears pending tabs and restores InputMode::Normal
+        app.handle_start_hub_click(StartHubHit::DismissRestore);
+        assert!(app.pending_restore_tabs.is_empty());
+        assert_eq!(app.input_mode, InputMode::Normal);
+
+        // 2. Upfront New Markdown (.md) and New LaTeX (.tex) open directly in Split mode
+        let new_md = tmp_dir.join("starter_note.md");
+        app.create_and_open_starter_document(new_md.clone(), false)?;
+        assert!(new_md.exists());
+        assert_eq!(app.md_editor_mode, super::text_editor::MdEditorMode::Split);
+        assert_eq!(app.tabs.last().map(|t| &t.file_path), Some(&new_md));
+
+        let new_tex = tmp_dir.join("starter_paper.tex");
+        app.create_and_open_starter_document(new_tex.clone(), true)?;
+        assert!(new_tex.exists());
+        assert_eq!(app.md_editor_mode, super::text_editor::MdEditorMode::Split);
+        assert_eq!(app.tabs.last().map(|t| &t.file_path), Some(&new_tex));
+
+        // 3. Wave B Right Inspector panels on an open PDF
+        app.open_document_in_new_tab(r1.clone())?;
+
+        // 3a. Watermark: opens inspector, renders live preview Light/Dark, applies to doc
+        app.open_watermark_modal();
+        assert!(app.watermark_modal.is_none());
+        assert!(matches!(app.inspector_panel, InspectorPanel::Watermark(_)));
+        app.execute_inspector_hit(InspectorHit::WmOpacityPreset(30));
+        app.execute_inspector_hit(InspectorHit::WmAnglePreset(-45));
+        app.execute_inspector_hit(InspectorHit::WmPlacement(1)); // Tiled
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.execute_inspector_hit(InspectorHit::WmApply);
+        assert!(!app.inspector_panel.is_open());
+        assert!(app.history.has_unsaved_edits);
+
+        // 3b. Deskew: floating top bar height is 0 in Docubench, step/grid/guideline work, close drops state
+        app.open_deskew_bar();
+        assert!(matches!(app.inspector_panel, InspectorPanel::Deskew));
+        assert!(app.deskew_bar.is_some());
+        assert_eq!(app.deskew_bar_height_px(1.0), 0);
+        app.execute_inspector_hit(InspectorHit::DeskewStep(10));
+        let ang = app.deskew_bar.as_ref().map(|d| d.angle_deg).unwrap_or(0.0);
+        assert!((ang - 1.0).abs() < 0.01, "expected +1.0 deg, got {ang}");
+        app.execute_inspector_hit(InspectorHit::DeskewToggleGrid);
+        app.execute_inspector_hit(InspectorHit::DeskewToggleGuideline);
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.close_inspector_panel();
+        assert!(app.deskew_bar.is_none());
+
+        // 3c. Stamps: preset arms StampImage, cancel clears, open pad modal opens centered drawing pad
+        app.open_stamp_manager_modal();
+        assert!(app.stamp_manager_modal.is_none());
+        assert!(matches!(app.inspector_panel, InspectorPanel::Stamps(_)));
+        app.execute_inspector_hit(InspectorHit::StampPreset(0));
+        assert_eq!(app.mouse_mode, MouseMode::StampImage);
+        assert!(app.pending_stamp_image.is_some());
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.execute_inspector_hit(InspectorHit::StampCancelPlace);
+        assert_eq!(app.mouse_mode, MouseMode::Select);
+        assert!(app.pending_stamp_image.is_none());
+        app.execute_inspector_hit(InspectorHit::StampOpenPadModal);
+        assert!(app.stamp_manager_modal.is_some());
+        app.stamp_manager_modal = None;
+
+        // 3d. Security: Row 2 Sign & Protect toggles Security inspector, checkboxes & verify work
+        app.execute_docubench_row2_action(Row2Action::SignProtectMenu, 1.0);
+        assert!(matches!(app.inspector_panel, InspectorPanel::Security(_)));
+        app.execute_inspector_hit(InspectorHit::SecTogglePrint);
+        app.execute_inspector_hit(InspectorHit::SecToggleCopy);
+        app.execute_inspector_hit(InspectorHit::SecToggleModify);
+        app.execute_inspector_hit(InspectorHit::SecToggleIncremental);
+        app.execute_inspector_hit(InspectorHit::SecVerifySigs);
+        assert!(matches!(
+            &app.inspector_panel,
+            InspectorPanel::Security(st) if st.verify_summary.is_some()
+        ));
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.execute_docubench_row2_action(Row2Action::SignProtectMenu, 1.0);
+        assert!(!app.inspector_panel.is_open());
+
+        // 4. Distinct skin preserves legacy modals and non-zero floating deskew bar
+        app.set_ui_skin(UiSkin::Distinct);
+        app.open_watermark_modal();
+        assert!(app.watermark_modal.is_some());
+        app.watermark_modal = None;
+
+        app.open_stamp_manager_modal();
+        assert!(app.stamp_manager_modal.is_some());
+        app.stamp_manager_modal = None;
+
+        app.open_deskew_bar();
+        assert!(app.deskew_bar.is_some());
+        assert!(app.deskew_bar_height_px(1.0) > 0);
+        app.close_deskew_bar();
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
         Ok(())

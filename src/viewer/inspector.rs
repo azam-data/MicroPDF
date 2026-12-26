@@ -7,6 +7,7 @@
 //! Zero idle RAM: `inspector_panel` is `InspectorPanel::None` when closed and drops previous panel
 //! state immediately on mutual-exclusion switch, tab switch, close, or skin switch.
 
+use super::deskew::{parse_deskew_page_range, DeskewScope, DeskewTextFocus};
 use super::image_tools_modal::{ExportImageScope, ExportImagesModalState};
 use super::object_editor::{
     closest_object_text_color_idx, object_text_color_rgb, object_text_font_label,
@@ -18,13 +19,19 @@ use super::ocr_modal::{
 };
 use super::render::fill_rect_clipped;
 use super::screen::ActiveScreen;
+use super::stamp_manager_modal::{
+    ensure_asset_subdirs, load_png_as_stamp_buffer, rasterize_text_stamp_rgba,
+    resolve_portable_assets_root, StampBorderStyle, PRESET_STAMPS, STAMP_COLORS,
+};
 use super::state::{InputMode, MouseMode, PdfViewerApp, PdfWorkspaceMode, PendingDialog};
 use super::theme::{DocKind, UiTheme};
 use super::ui_draw::*;
-use crate::engine::ImageExportFormat;
+use super::watermark_modal::{draw_rotated_text_preview, WatermarkFocus, WM_COLORS};
+use crate::engine::{ImageExportFormat, PdfEngine, WatermarkConfig, WatermarkPlacement};
 use crate::ocr::{discover_ocr_sidecars, ensure_ocr_dirs};
 use crate::optimize::{ColorMode, OptimizeOptions, OptimizePreset, ScanOptimizeMode};
 use crate::page_edit::{inspect_text_object, replace_text_object_styled, AlignKind, PageObjKind};
+use std::path::PathBuf;
 use winit::keyboard::{Key, NamedKey};
 
 pub(super) const DOCUBENCH_INSPECTOR_WIDTH_LOGICAL: u32 = 280;
@@ -142,6 +149,120 @@ impl Default for ObjectEditInspectorState {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct WatermarkInspectorState {
+    pub(super) cfg: WatermarkConfig,
+    pub(super) all_pages: bool,
+    pub(super) custom_range: String,
+    pub(super) focus: WatermarkFocus,
+    pub(super) font_idx: usize,
+    pub(super) status_msg: Option<String>,
+}
+
+impl WatermarkInspectorState {
+    pub(super) fn new() -> Self {
+        Self {
+            cfg: WatermarkConfig::default(),
+            all_pages: true,
+            custom_range: String::new(),
+            focus: WatermarkFocus::None,
+            font_idx: 0,
+            status_msg: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct StampsInspectorState {
+    pub(super) saved_signatures: Vec<(String, PathBuf)>,
+    pub(super) saved_stamps: Vec<(String, PathBuf)>,
+    pub(super) stamp_color_idx: usize,
+    pub(super) stamp_border: StampBorderStyle,
+}
+
+impl StampsInspectorState {
+    pub(super) fn load() -> Self {
+        let mut st = Self {
+            saved_signatures: Vec::new(),
+            saved_stamps: Vec::new(),
+            stamp_color_idx: 0,
+            stamp_border: StampBorderStyle::Boxed,
+        };
+        st.reload();
+        st
+    }
+
+    pub(super) fn reload(&mut self) {
+        self.saved_signatures.clear();
+        self.saved_stamps.clear();
+        let root = resolve_portable_assets_root();
+        let (sigs_dir, stamps_dir) = ensure_asset_subdirs(&root);
+        let read_sorted = |dir: &std::path::Path| -> Vec<(String, PathBuf)> {
+            let mut out = Vec::new();
+            if let Ok(rd) = std::fs::read_dir(dir) {
+                let mut files: Vec<PathBuf> = rd
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                            e.eq_ignore_ascii_case("png")
+                                || e.eq_ignore_ascii_case("jpg")
+                                || e.eq_ignore_ascii_case("jpeg")
+                        })
+                    })
+                    .collect();
+                files.sort();
+                for p in files {
+                    let name = p
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Asset")
+                        .to_string();
+                    out.push((name, p));
+                }
+            }
+            out
+        };
+        self.saved_signatures = read_sorted(&sigs_dir);
+        self.saved_stamps = read_sorted(&stamps_dir);
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub(super) enum SecurityFieldFocus {
+    #[default]
+    None,
+    Password,
+    Passphrase,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct SecurityInspectorState {
+    pub(super) password_input: String,
+    pub(super) allow_print: bool,
+    pub(super) allow_copy: bool,
+    pub(super) allow_modify: bool,
+    pub(super) p12_path: Option<PathBuf>,
+    pub(super) passphrase_input: String,
+    pub(super) focus: SecurityFieldFocus,
+    pub(super) verify_summary: Option<String>,
+}
+
+impl Default for SecurityInspectorState {
+    fn default() -> Self {
+        Self {
+            password_input: String::new(),
+            allow_print: true,
+            allow_copy: false,
+            allow_modify: false,
+            p12_path: None,
+            passphrase_input: String::new(),
+            focus: SecurityFieldFocus::None,
+            verify_summary: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) enum InspectorPanel {
     #[default]
@@ -150,6 +271,10 @@ pub(super) enum InspectorPanel {
     Ocr(OcrModalState),
     Optimize(OptimizeInspectorState),
     ObjectEdit(ObjectEditInspectorState),
+    Watermark(WatermarkInspectorState),
+    Deskew,
+    Stamps(StampsInspectorState),
+    Security(SecurityInspectorState),
 }
 
 impl InspectorPanel {
@@ -164,6 +289,10 @@ impl InspectorPanel {
             Self::Ocr(_) => "Offline OCR (Tesseract)",
             Self::Optimize(_) => "Smart MRC Optimize",
             Self::ObjectEdit(_) => "Edit Text & Objects",
+            Self::Watermark(_) => "Watermark (Live Preview)",
+            Self::Deskew => "Deskew Page (Matrix)",
+            Self::Stamps(_) => "Stamps & Signatures",
+            Self::Security(_) => "Sign & Protect (AES-128)",
         }
     }
 }
@@ -210,6 +339,55 @@ pub(super) enum InspectorHit {
     ObjReplaceText,
     ObjDelete,
     ObjDone,
+    // Watermark (Wave B)
+    WmTextBox,
+    WmFont(usize),
+    WmSizeDown,
+    WmSizeUp,
+    WmOpacityDown,
+    WmOpacityUp,
+    WmOpacityPreset(u8),
+    WmAnglePreset(i32),
+    WmAngleDown,
+    WmAngleUp,
+    WmColor(usize),
+    WmPlacement(u8),
+    WmScopeAll,
+    WmScopeCustom,
+    WmRangeBox,
+    WmReset,
+    WmApply,
+    // Deskew (Wave B)
+    DeskewStep(i16),
+    DeskewReset,
+    DeskewAngleBox,
+    DeskewToggleGrid,
+    DeskewToggleGuideline,
+    DeskewScopeCurrent,
+    DeskewScopeRange,
+    DeskewRangeBox,
+    DeskewApply,
+    // Stamps (Wave B)
+    StampPreset(usize),
+    StampColor(usize),
+    StampBorder(StampBorderStyle),
+    StampPlaceSavedSig(usize),
+    StampPlaceSavedStamp(usize),
+    StampOpenPadModal,
+    StampRefresh,
+    StampCancelPlace,
+    // Security (Wave B)
+    SecPasswordBox,
+    SecTogglePrint,
+    SecToggleCopy,
+    SecToggleModify,
+    SecEncryptSave,
+    SecPickP12,
+    SecPassphraseBox,
+    SecSignSave,
+    SecVerifySigs,
+    SecToggleIncremental,
+    SecFlattenUnlock,
 }
 
 #[derive(Copy, Clone)]
@@ -503,7 +681,13 @@ impl<'a> PdfViewerApp<'a> {
             }
             InspectorPanel::Ocr(st) => st.focus != OcrFieldFocus::None,
             InspectorPanel::ObjectEdit(st) => st.editing_text,
-            InspectorPanel::Optimize(_) | InspectorPanel::None => false,
+            InspectorPanel::Watermark(st) => st.focus != WatermarkFocus::None,
+            InspectorPanel::Deskew => self
+                .deskew_bar
+                .as_ref()
+                .is_some_and(|d| d.focus != DeskewTextFocus::None),
+            InspectorPanel::Security(st) => st.focus != SecurityFieldFocus::None,
+            InspectorPanel::Optimize(_) | InspectorPanel::Stamps(_) | InspectorPanel::None => false,
         }
     }
 
@@ -512,7 +696,15 @@ impl<'a> PdfViewerApp<'a> {
             InspectorPanel::Export(st) => st.images.editing_range = false,
             InspectorPanel::Ocr(st) => st.focus = OcrFieldFocus::None,
             InspectorPanel::ObjectEdit(st) => st.editing_text = false,
-            InspectorPanel::Optimize(_) | InspectorPanel::None => {}
+            InspectorPanel::Watermark(st) => st.focus = WatermarkFocus::None,
+            InspectorPanel::Deskew => {
+                if let Some(ref mut d) = self.deskew_bar {
+                    d.focus = DeskewTextFocus::None;
+                    d.angle_input = format!("{:.1}", d.angle_deg);
+                }
+            }
+            InspectorPanel::Security(st) => st.focus = SecurityFieldFocus::None,
+            InspectorPanel::Optimize(_) | InspectorPanel::Stamps(_) | InspectorPanel::None => {}
         }
     }
 
@@ -520,6 +712,7 @@ impl<'a> PdfViewerApp<'a> {
     pub(super) fn close_inspector_panel(&mut self) {
         let was_open = self.inspector_panel.is_open();
         let was_object_edit = matches!(self.inspector_panel, InspectorPanel::ObjectEdit(_));
+        let was_deskew = matches!(self.inspector_panel, InspectorPanel::Deskew);
         let was_previewing = matches!(
             &self.inspector_panel,
             InspectorPanel::Optimize(st) if st.previewing
@@ -533,6 +726,9 @@ impl<'a> PdfViewerApp<'a> {
                 self.mouse_mode = MouseMode::Select;
             }
         }
+        if was_deskew {
+            self.deskew_bar = None;
+        }
         if was_open || was_previewing {
             self.invalidate_page_caches();
             self.update_title_bar();
@@ -544,6 +740,8 @@ impl<'a> PdfViewerApp<'a> {
     pub(super) fn open_inspector_panel(&mut self, panel: InspectorPanel) {
         let incoming_is_obj = matches!(panel, InspectorPanel::ObjectEdit(_));
         let outgoing_was_obj = matches!(self.inspector_panel, InspectorPanel::ObjectEdit(_));
+        let incoming_is_deskew = matches!(panel, InspectorPanel::Deskew);
+        let outgoing_was_deskew = matches!(self.inspector_panel, InspectorPanel::Deskew);
         self.close_all_popovers();
         self.inspector_panel = panel;
         self.inspector_scroll_y = 0.0;
@@ -553,6 +751,9 @@ impl<'a> PdfViewerApp<'a> {
             if matches!(self.mouse_mode, MouseMode::EditObject | MouseMode::InsertImage) {
                 self.mouse_mode = MouseMode::Select;
             }
+        }
+        if outgoing_was_deskew && !incoming_is_deskew {
+            self.deskew_bar = None;
         }
         self.invalidate_page_caches();
         self.update_title_bar();
@@ -1321,6 +1522,307 @@ impl<'a> PdfViewerApp<'a> {
                     hit: InspectorHit::ObjDelete,
                     in_body: false,
                 });
+            }
+            InspectorPanel::Watermark(st) => {
+                // Watermark Text
+                y += lbl_h + (3.0 * s).round() as i32;
+                hits.push(InspBox {
+                    x: ix,
+                    y,
+                    w: iw,
+                    h: btn_h,
+                    hit: InspectorHit::WmTextBox,
+                    in_body: true,
+                });
+                y += btn_h as i32 + (9.0 * s).round() as i32;
+
+                // Font Family (3 pills)
+                y += lbl_h + (3.0 * s).round() as i32;
+                let fw = (iw.saturating_sub((gap * 2) as u32)) / 3;
+                for i in 0..3 {
+                    hits.push(InspBox {
+                        x: ix + (i as i32) * (fw as i32 + gap),
+                        y,
+                        w: if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw },
+                        h: sm_h,
+                        hit: InspectorHit::WmFont(i),
+                        in_body: true,
+                    });
+                }
+                y += sm_h as i32 + (9.0 * s).round() as i32;
+
+                // Font Size stepper
+                let step_sz = (24.0 * s).round() as u32;
+                let val_w = (46.0 * s).round() as u32;
+                let plus_x = ix + iw as i32 - step_sz as i32;
+                let minus_x = plus_x - val_w as i32 - step_sz as i32;
+                hits.push(InspBox { x: minus_x, y, w: step_sz, h: sm_h, hit: InspectorHit::WmSizeDown, in_body: true });
+                hits.push(InspBox { x: plus_x, y, w: step_sz, h: sm_h, hit: InspectorHit::WmSizeUp, in_body: true });
+                y += sm_h as i32 + (8.0 * s).round() as i32;
+
+                // Opacity stepper + 3 presets
+                hits.push(InspBox { x: minus_x, y, w: step_sz, h: sm_h, hit: InspectorHit::WmOpacityDown, in_body: true });
+                hits.push(InspBox { x: plus_x, y, w: step_sz, h: sm_h, hit: InspectorHit::WmOpacityUp, in_body: true });
+                y += sm_h as i32 + (4.0 * s).round() as i32;
+                for (i, pct) in [15u8, 30, 50].iter().enumerate() {
+                    hits.push(InspBox {
+                        x: ix + (i as i32) * (fw as i32 + gap),
+                        y,
+                        w: if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw },
+                        h: sm_h,
+                        hit: InspectorHit::WmOpacityPreset(*pct),
+                        in_body: true,
+                    });
+                }
+                y += sm_h as i32 + (9.0 * s).round() as i32;
+
+                // Rotation stepper + 3 presets
+                hits.push(InspBox { x: minus_x, y, w: step_sz, h: sm_h, hit: InspectorHit::WmAngleDown, in_body: true });
+                hits.push(InspBox { x: plus_x, y, w: step_sz, h: sm_h, hit: InspectorHit::WmAngleUp, in_body: true });
+                y += sm_h as i32 + (4.0 * s).round() as i32;
+                for (i, deg) in [-45i32, 0, 45].iter().enumerate() {
+                    hits.push(InspBox {
+                        x: ix + (i as i32) * (fw as i32 + gap),
+                        y,
+                        w: if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw },
+                        h: sm_h,
+                        hit: InspectorHit::WmAnglePreset(*deg),
+                        in_body: true,
+                    });
+                }
+                y += sm_h as i32 + (9.0 * s).round() as i32;
+
+                // 6 Color swatches
+                y += lbl_h + (3.0 * s).round() as i32;
+                let sw_gap = (4.0 * s).round() as i32;
+                let sw_w = (iw.saturating_sub((sw_gap * 5) as u32)) / 6;
+                let sw_h = (20.0 * s).round() as u32;
+                for i in 0..WM_COLORS.len() {
+                    hits.push(InspBox {
+                        x: ix + (i as i32) * (sw_w as i32 + sw_gap),
+                        y,
+                        w: if i == 5 { iw.saturating_sub((sw_w + sw_gap as u32) * 5) } else { sw_w },
+                        h: sw_h,
+                        hit: InspectorHit::WmColor(i),
+                        in_body: true,
+                    });
+                }
+                y += sw_h as i32 + (9.0 * s).round() as i32;
+
+                // Placement (3 pills)
+                y += lbl_h + (3.0 * s).round() as i32;
+                for i in 0..3u8 {
+                    hits.push(InspBox {
+                        x: ix + (i as i32) * (fw as i32 + gap),
+                        y,
+                        w: if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw },
+                        h: sm_h,
+                        hit: InspectorHit::WmPlacement(i),
+                        in_body: true,
+                    });
+                }
+                y += sm_h as i32 + (9.0 * s).round() as i32;
+
+                // Page Scope (2 pills)
+                y += lbl_h + (3.0 * s).round() as i32;
+                let hw = (iw.saturating_sub(gap as u32)) / 2;
+                let rw = iw.saturating_sub(hw + gap as u32);
+                hits.push(InspBox { x: ix, y, w: hw, h: sm_h, hit: InspectorHit::WmScopeAll, in_body: true });
+                hits.push(InspBox { x: ix + hw as i32 + gap, y, w: rw, h: sm_h, hit: InspectorHit::WmScopeCustom, in_body: true });
+                y += sm_h as i32 + (6.0 * s).round() as i32;
+
+                if !st.all_pages {
+                    hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::WmRangeBox, in_body: true });
+                    y += btn_h as i32 + (6.0 * s).round() as i32;
+                }
+                if st.status_msg.is_some() {
+                    y += (34.0 * s).round() as i32 + (6.0 * s).round() as i32;
+                }
+
+                // Footer: Reset | Apply
+                hits.push(InspBox { x: ix, y: fy_btn, w: hw, h: btn_h, hit: InspectorHit::WmReset, in_body: false });
+                hits.push(InspBox { x: ix + hw as i32 + gap, y: fy_btn, w: rw, h: btn_h, hit: InspectorHit::WmApply, in_body: false });
+            }
+            InspectorPanel::Deskew => {
+                // Angle readout card
+                let card_h = (44.0 * s).round() as u32;
+                hits.push(InspBox { x: ix, y, w: iw, h: card_h, hit: InspectorHit::DeskewAngleBox, in_body: true });
+                y += card_h as i32 + (8.0 * s).round() as i32;
+
+                // Fine / coarse step row
+                let q_w = (iw.saturating_sub((gap * 3) as u32)) / 4;
+                for (i, tenths) in [-10i16, -1, 1, 10].iter().enumerate() {
+                    hits.push(InspBox {
+                        x: ix + (i as i32) * (q_w as i32 + gap),
+                        y,
+                        w: if i == 3 { iw.saturating_sub((q_w + gap as u32) * 3) } else { q_w },
+                        h: sm_h,
+                        hit: InspectorHit::DeskewStep(*tenths),
+                        in_body: true,
+                    });
+                }
+                y += sm_h as i32 + (8.0 * s).round() as i32;
+
+                // Angle gauge
+                y += (18.0 * s).round() as i32 + (10.0 * s).round() as i32;
+
+                // Grid & Guideline checkboxes + hint
+                let cb_h = (22.0 * s).round() as u32;
+                hits.push(InspBox { x: ix, y, w: iw, h: cb_h, hit: InspectorHit::DeskewToggleGrid, in_body: true });
+                y += cb_h as i32 + (4.0 * s).round() as i32;
+                hits.push(InspBox { x: ix, y, w: iw, h: cb_h, hit: InspectorHit::DeskewToggleGuideline, in_body: true });
+                y += cb_h as i32 + (2.0 * s).round() as i32;
+                y += (28.0 * s).round() as i32 + (8.0 * s).round() as i32 + (10.0 * s).round() as i32;
+
+                // Page Scope
+                y += lbl_h + (3.0 * s).round() as i32;
+                let hw = (iw.saturating_sub(gap as u32)) / 2;
+                let rw = iw.saturating_sub(hw + gap as u32);
+                hits.push(InspBox { x: ix, y, w: hw, h: sm_h, hit: InspectorHit::DeskewScopeCurrent, in_body: true });
+                hits.push(InspBox { x: ix + hw as i32 + gap, y, w: rw, h: sm_h, hit: InspectorHit::DeskewScopeRange, in_body: true });
+                y += sm_h as i32 + (6.0 * s).round() as i32;
+
+                if self.deskew_bar.as_ref().is_some_and(|d| d.scope == DeskewScope::PageRange) {
+                    hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::DeskewRangeBox, in_body: true });
+                    y += btn_h as i32 + (6.0 * s).round() as i32;
+                }
+
+                // Footer: Reset | Apply Deskew
+                hits.push(InspBox { x: ix, y: fy_btn, w: hw, h: btn_h, hit: InspectorHit::DeskewReset, in_body: false });
+                hits.push(InspBox { x: ix + hw as i32 + gap, y: fy_btn, w: rw, h: btn_h, hit: InspectorHit::DeskewApply, in_body: false });
+            }
+            InspectorPanel::Stamps(st) => {
+                // Preset Stamps (2-col grid)
+                y += lbl_h + (3.0 * s).round() as i32;
+                let hw = (iw.saturating_sub(gap as u32)) / 2;
+                let rw = iw.saturating_sub(hw + gap as u32);
+                for i in 0..PRESET_STAMPS.len() {
+                    let col = (i % 2) as i32;
+                    let row = (i / 2) as i32;
+                    hits.push(InspBox {
+                        x: ix + col * (hw as i32 + gap),
+                        y: y + row * (sm_h as i32 + gap),
+                        w: if col == 1 { rw } else { hw },
+                        h: sm_h,
+                        hit: InspectorHit::StampPreset(i),
+                        in_body: true,
+                    });
+                }
+                let preset_rows = PRESET_STAMPS.len().div_ceil(2) as i32;
+                y += preset_rows * (sm_h as i32 + gap) + (4.0 * s).round() as i32;
+
+                // 5 stamp colors
+                y += lbl_h + (3.0 * s).round() as i32;
+                let sw_gap = (4.0 * s).round() as i32;
+                let sw_w = (iw.saturating_sub((sw_gap * 4) as u32)) / 5;
+                let sw_h = (20.0 * s).round() as u32;
+                for i in 0..STAMP_COLORS.len() {
+                    hits.push(InspBox {
+                        x: ix + (i as i32) * (sw_w as i32 + sw_gap),
+                        y,
+                        w: if i == 4 { iw.saturating_sub((sw_w + sw_gap as u32) * 4) } else { sw_w },
+                        h: sw_h,
+                        hit: InspectorHit::StampColor(i),
+                        in_body: true,
+                    });
+                }
+                y += sw_h as i32 + (8.0 * s).round() as i32;
+
+                // Border Style
+                y += lbl_h + (3.0 * s).round() as i32;
+                let fw = (iw.saturating_sub((gap * 2) as u32)) / 3;
+                for (i, bs) in [StampBorderStyle::Boxed, StampBorderStyle::Double, StampBorderStyle::Plain].iter().enumerate() {
+                    hits.push(InspBox {
+                        x: ix + (i as i32) * (fw as i32 + gap),
+                        y,
+                        w: if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw },
+                        h: sm_h,
+                        hit: InspectorHit::StampBorder(*bs),
+                        in_body: true,
+                    });
+                }
+                y += sm_h as i32 + (10.0 * s).round() as i32 + (8.0 * s).round() as i32;
+
+                // Saved Signatures
+                y += lbl_h + (3.0 * s).round() as i32;
+                if st.saved_signatures.is_empty() {
+                    y += (22.0 * s).round() as i32 + (6.0 * s).round() as i32;
+                } else {
+                    for i in 0..st.saved_signatures.len() {
+                        hits.push(InspBox { x: ix, y, w: iw, h: sm_h, hit: InspectorHit::StampPlaceSavedSig(i), in_body: true });
+                        y += sm_h as i32 + (4.0 * s).round() as i32;
+                    }
+                    y += (4.0 * s).round() as i32;
+                }
+
+                // Saved Stamps (if any)
+                if !st.saved_stamps.is_empty() {
+                    y += lbl_h + (3.0 * s).round() as i32;
+                    for i in 0..st.saved_stamps.len() {
+                        hits.push(InspBox { x: ix, y, w: iw, h: sm_h, hit: InspectorHit::StampPlaceSavedStamp(i), in_body: true });
+                        y += sm_h as i32 + (4.0 * s).round() as i32;
+                    }
+                    y += (4.0 * s).round() as i32;
+                }
+
+                // Open full-size centered Signature Drawing Pad modal
+                hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::StampOpenPadModal, in_body: true });
+                y += btn_h as i32 + (6.0 * s).round() as i32;
+
+                // Footer: Cancel Placement (when armed) | Refresh Library
+                hits.push(InspBox {
+                    x: ix,
+                    y: fy_btn,
+                    w: iw,
+                    h: btn_h,
+                    hit: if self.mouse_mode == MouseMode::StampImage {
+                        InspectorHit::StampCancelPlace
+                    } else {
+                        InspectorHit::StampRefresh
+                    },
+                    in_body: false,
+                });
+            }
+            InspectorPanel::Security(st) => {
+                // AES-128 Encryption
+                y += lbl_h + (3.0 * s).round() as i32;
+                hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecPasswordBox, in_body: true });
+                y += btn_h as i32 + (7.0 * s).round() as i32;
+
+                let cb_h = (22.0 * s).round() as u32;
+                hits.push(InspBox { x: ix, y, w: iw, h: cb_h, hit: InspectorHit::SecTogglePrint, in_body: true });
+                y += cb_h as i32 + (2.0 * s).round() as i32;
+                hits.push(InspBox { x: ix, y, w: iw, h: cb_h, hit: InspectorHit::SecToggleCopy, in_body: true });
+                y += cb_h as i32 + (2.0 * s).round() as i32;
+                hits.push(InspBox { x: ix, y, w: iw, h: cb_h, hit: InspectorHit::SecToggleModify, in_body: true });
+                y += cb_h as i32 + (6.0 * s).round() as i32;
+
+                hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecEncryptSave, in_body: true });
+                y += btn_h as i32 + (10.0 * s).round() as i32 + (8.0 * s).round() as i32;
+
+                // PKCS#12 Digital Signature
+                y += lbl_h + (3.0 * s).round() as i32;
+                hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecPickP12, in_body: true });
+                y += btn_h as i32 + (6.0 * s).round() as i32;
+                hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecPassphraseBox, in_body: true });
+                y += btn_h as i32 + (6.0 * s).round() as i32;
+                hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecSignSave, in_body: true });
+                y += btn_h as i32 + (10.0 * s).round() as i32 + (8.0 * s).round() as i32;
+
+                // Verification & Save Mode
+                y += lbl_h + (3.0 * s).round() as i32;
+                hits.push(InspBox { x: ix, y, w: iw, h: sm_h, hit: InspectorHit::SecVerifySigs, in_body: true });
+                y += sm_h as i32 + (6.0 * s).round() as i32;
+                if st.verify_summary.is_some() {
+                    y += (44.0 * s).round() as i32 + (6.0 * s).round() as i32;
+                }
+                hits.push(InspBox { x: ix, y, w: iw, h: cb_h, hit: InspectorHit::SecToggleIncremental, in_body: true });
+                y += cb_h as i32 + (8.0 * s).round() as i32;
+                hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecFlattenUnlock, in_body: true });
+                y += btn_h as i32 + (6.0 * s).round() as i32;
+
+                // Footer: Protect PDF (AES-128)...
+                hits.push(InspBox { x: ix, y: fy_btn, w: iw, h: btn_h, hit: InspectorHit::SecEncryptSave, in_body: false });
             }
         }
 
@@ -2119,6 +2621,522 @@ impl<'a> PdfViewerApp<'a> {
                     );
                 }
             }
+            InspectorPanel::Watermark(st) => {
+                // Watermark Text
+                if y + lbl_h > ct && y < cb {
+                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Watermark Text", sec_sz, theme.text_primary, true);
+                }
+                y += lbl_h + (3.0 * s).round() as i32;
+                if y + btn_h as i32 > ct && y < cb {
+                    let focused = st.focus == WatermarkFocus::Text;
+                    fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, theme.surface_bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, if focused { theme.accent } else { theme.border_subtle });
+                    let disp = if focused {
+                        format!("{}|", st.cfg.text)
+                    } else if st.cfg.text.is_empty() {
+                        "CONFIDENTIAL".to_string()
+                    } else {
+                        st.cfg.text.clone()
+                    };
+                    let fg = if st.cfg.text.is_empty() && !focused { theme.text_muted } else { theme.text_primary };
+                    draw_text_vcenter(buffer, buf_w, buf_h, ix + 7, y, btn_h, ix + iw as i32 - 6, &disp, body_sz, fg, false);
+                }
+                y += btn_h as i32 + (9.0 * s).round() as i32;
+
+                // Font Family
+                if y + lbl_h > ct && y < cb {
+                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Font Family", sec_sz, theme.text_primary, true);
+                }
+                y += lbl_h + (3.0 * s).round() as i32;
+                let fw = (iw.saturating_sub((gap * 2) as u32)) / 3;
+                for (i, lbl) in ["Helvetica", "Times", "Courier"].iter().enumerate() {
+                    let w = if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw };
+                    draw_seg_button(
+                        buffer, buf_w, buf_h, ix + (i as i32) * (fw as i32 + gap), y, w, sm_h,
+                        lbl, hint_sz, st.font_idx == i, is_hov(InspectorHit::WmFont(i)), theme, rad, ct, cb,
+                    );
+                }
+                y += sm_h as i32 + (9.0 * s).round() as i32;
+
+                // Font Size stepper
+                let step_sz = (24.0 * s).round() as u32;
+                let val_w = (46.0 * s).round() as u32;
+                let plus_x = ix + iw as i32 - step_sz as i32;
+                let minus_x = plus_x - val_w as i32 - step_sz as i32;
+                if y + sm_h as i32 > ct && y < cb {
+                    draw_text_vcenter(buffer, buf_w, buf_h, ix, y, sm_h, minus_x - 4, "Font Size", sec_sz, theme.text_primary, true);
+                    draw_outline_button(buffer, buf_w, buf_h, minus_x, y, step_sz, sm_h, "-", body_sz, false, is_hov(InspectorHit::WmSizeDown), false, false, theme, 4.0 * s, ct, cb);
+                    let lbl = format!("{:.0} pt", st.cfg.font_size);
+                    let tw = measure_text(&lbl, hint_sz, false);
+                    draw_text_vcenter(buffer, buf_w, buf_h, minus_x + step_sz as i32 + ((val_w as f32 - tw) * 0.5).max(0.0).round() as i32, y, sm_h, plus_x, &lbl, hint_sz, theme.text_primary, false);
+                    draw_outline_button(buffer, buf_w, buf_h, plus_x, y, step_sz, sm_h, "+", body_sz, false, is_hov(InspectorHit::WmSizeUp), false, false, theme, 4.0 * s, ct, cb);
+                }
+                y += sm_h as i32 + (8.0 * s).round() as i32;
+
+                // Opacity stepper + presets
+                if y + sm_h as i32 > ct && y < cb {
+                    draw_text_vcenter(buffer, buf_w, buf_h, ix, y, sm_h, minus_x - 4, "Opacity", sec_sz, theme.text_primary, true);
+                    draw_outline_button(buffer, buf_w, buf_h, minus_x, y, step_sz, sm_h, "-", body_sz, false, is_hov(InspectorHit::WmOpacityDown), false, false, theme, 4.0 * s, ct, cb);
+                    let lbl = format!("{}%", st.cfg.opacity_pct);
+                    let tw = measure_text(&lbl, hint_sz, false);
+                    draw_text_vcenter(buffer, buf_w, buf_h, minus_x + step_sz as i32 + ((val_w as f32 - tw) * 0.5).max(0.0).round() as i32, y, sm_h, plus_x, &lbl, hint_sz, theme.text_primary, false);
+                    draw_outline_button(buffer, buf_w, buf_h, plus_x, y, step_sz, sm_h, "+", body_sz, false, is_hov(InspectorHit::WmOpacityUp), false, false, theme, 4.0 * s, ct, cb);
+                }
+                y += sm_h as i32 + (4.0 * s).round() as i32;
+                for (i, (pct, lbl)) in [(15u8, "15%"), (30u8, "30%"), (50u8, "50%")].iter().enumerate() {
+                    let w = if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw };
+                    draw_outline_button(
+                        buffer, buf_w, buf_h, ix + (i as i32) * (fw as i32 + gap), y, w, sm_h,
+                        lbl, hint_sz, st.cfg.opacity_pct == *pct, is_hov(InspectorHit::WmOpacityPreset(*pct)),
+                        false, false, theme, 4.0 * s, ct, cb,
+                    );
+                }
+                y += sm_h as i32 + (9.0 * s).round() as i32;
+
+                // Rotation stepper + presets
+                if y + sm_h as i32 > ct && y < cb {
+                    draw_text_vcenter(buffer, buf_w, buf_h, ix, y, sm_h, minus_x - 4, "Rotation", sec_sz, theme.text_primary, true);
+                    draw_outline_button(buffer, buf_w, buf_h, minus_x, y, step_sz, sm_h, "-", body_sz, false, is_hov(InspectorHit::WmAngleDown), false, false, theme, 4.0 * s, ct, cb);
+                    let lbl = format!("{:.0}°", st.cfg.rotation_deg);
+                    let tw = measure_text(&lbl, hint_sz, false);
+                    draw_text_vcenter(buffer, buf_w, buf_h, minus_x + step_sz as i32 + ((val_w as f32 - tw) * 0.5).max(0.0).round() as i32, y, sm_h, plus_x, &lbl, hint_sz, theme.text_primary, false);
+                    draw_outline_button(buffer, buf_w, buf_h, plus_x, y, step_sz, sm_h, "+", body_sz, false, is_hov(InspectorHit::WmAngleUp), false, false, theme, 4.0 * s, ct, cb);
+                }
+                y += sm_h as i32 + (4.0 * s).round() as i32;
+                for (i, (deg, lbl)) in [(-45i32, "-45°"), (0i32, "0°"), (45i32, "45°")].iter().enumerate() {
+                    let w = if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw };
+                    draw_outline_button(
+                        buffer, buf_w, buf_h, ix + (i as i32) * (fw as i32 + gap), y, w, sm_h,
+                        lbl, hint_sz, (st.cfg.rotation_deg - *deg as f32).abs() < 0.5,
+                        is_hov(InspectorHit::WmAnglePreset(*deg)), false, false, theme, 4.0 * s, ct, cb,
+                    );
+                }
+                y += sm_h as i32 + (9.0 * s).round() as i32;
+
+                // 6 color swatches
+                if y + lbl_h > ct && y < cb {
+                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Color", sec_sz, theme.text_primary, true);
+                }
+                y += lbl_h + (3.0 * s).round() as i32;
+                let sw_gap = (4.0 * s).round() as i32;
+                let sw_w = (iw.saturating_sub((sw_gap * 5) as u32)) / 6;
+                let sw_h = (20.0 * s).round() as u32;
+                if y + sw_h as i32 > ct && y < cb {
+                    for (i, &(_, (r, g, b))) in WM_COLORS.iter().enumerate() {
+                        let col_rgb = ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
+                        let sx = ix + (i as i32) * (sw_w as i32 + sw_gap);
+                        let w = if i == 5 { iw.saturating_sub((sw_w + sw_gap as u32) * 5) } else { sw_w };
+                        fill_rounded_rect(buffer, buf_w, buf_h, sx, y, w, sw_h, 3.0 * s, col_rgb);
+                        let bcol = if st.cfg.color_rgb == (r, g, b) { theme.accent } else { theme.border_subtle };
+                        stroke_rounded_rect(buffer, buf_w, buf_h, sx, y, w, sw_h, 3.0 * s, bcol);
+                    }
+                }
+                y += sw_h as i32 + (9.0 * s).round() as i32;
+
+                // Placement
+                if y + lbl_h > ct && y < cb {
+                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Placement", sec_sz, theme.text_primary, true);
+                }
+                y += lbl_h + (3.0 * s).round() as i32;
+                let p_idx = match st.cfg.placement {
+                    WatermarkPlacement::Centered => 0u8,
+                    WatermarkPlacement::Tiled { .. } => 1,
+                    WatermarkPlacement::Custom { .. } => 2,
+                };
+                for (i, lbl) in ["Centered", "Tiled", "Custom"].iter().enumerate() {
+                    let w = if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw };
+                    draw_seg_button(
+                        buffer, buf_w, buf_h, ix + (i as i32) * (fw as i32 + gap), y, w, sm_h,
+                        lbl, hint_sz, p_idx == i as u8, is_hov(InspectorHit::WmPlacement(i as u8)),
+                        theme, rad, ct, cb,
+                    );
+                }
+                y += sm_h as i32 + (9.0 * s).round() as i32;
+
+                // Page Scope
+                if y + lbl_h > ct && y < cb {
+                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Page Scope", sec_sz, theme.text_primary, true);
+                }
+                y += lbl_h + (3.0 * s).round() as i32;
+                let hw = (iw.saturating_sub(gap as u32)) / 2;
+                let rw = iw.saturating_sub(hw + gap as u32);
+                draw_seg_button(buffer, buf_w, buf_h, ix, y, hw, sm_h, "All Pages", hint_sz, st.all_pages, is_hov(InspectorHit::WmScopeAll), theme, rad, ct, cb);
+                draw_seg_button(buffer, buf_w, buf_h, ix + hw as i32 + gap, y, rw, sm_h, "Range", hint_sz, !st.all_pages, is_hov(InspectorHit::WmScopeCustom), theme, rad, ct, cb);
+                y += sm_h as i32 + (6.0 * s).round() as i32;
+
+                if !st.all_pages {
+                    if y + btn_h as i32 > ct && y < cb {
+                        let focused = st.focus == WatermarkFocus::CustomRange;
+                        fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, theme.surface_bg);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, if focused { theme.accent } else { theme.border_subtle });
+                        let disp = if focused {
+                            format!("{}|", st.custom_range)
+                        } else if st.custom_range.is_empty() {
+                            "e.g. 1-3, 5".to_string()
+                        } else {
+                            st.custom_range.clone()
+                        };
+                        let fg = if st.custom_range.is_empty() && !focused { theme.text_muted } else { theme.text_primary };
+                        draw_text_vcenter(buffer, buf_w, buf_h, ix + 7, y, btn_h, ix + iw as i32 - 6, &disp, body_sz, fg, false);
+                    }
+                    y += btn_h as i32 + (6.0 * s).round() as i32;
+                }
+
+                if let Some(ref msg) = st.status_msg {
+                    let msg_h = (34.0 * s).round() as u32;
+                    if y + msg_h as i32 > ct && y < cb {
+                        fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, msg_h, rad, theme.danger_soft_bg);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, msg_h, rad, theme.danger);
+                        let lines = wrap_lines(msg, iw as f32 - 14.0 * s, hint_sz, false, 2);
+                        for (li, ln) in lines.iter().enumerate() {
+                            draw_text_clipped(buffer, buf_w, buf_h, ix + 7, y + 4 + (li as i32) * (13.0 * s).round() as i32, ix + iw as i32 - 6, ln, hint_sz, theme.danger, false);
+                        }
+                    }
+                }
+            }
+            InspectorPanel::Deskew => {
+                let (angle_deg, angle_input, scope, range_input, focus, show_grid, draw_guideline) =
+                    match self.deskew_bar.as_ref() {
+                        Some(d) => (
+                            d.angle_deg,
+                            d.angle_input.as_str(),
+                            d.scope,
+                            d.range_input.as_str(),
+                            d.focus,
+                            d.show_grid,
+                            d.draw_guideline,
+                        ),
+                        None => (0.0, "0.0", DeskewScope::CurrentPage, "", DeskewTextFocus::None, true, false),
+                    };
+
+                // Angle readout card
+                let card_h = (44.0 * s).round() as u32;
+                if y + card_h as i32 > ct && y < cb {
+                    let focused = focus == DeskewTextFocus::Angle;
+                    fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, card_h, rad, theme.surface_bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, card_h, rad, if focused { theme.accent } else { theme.border_subtle });
+                    draw_text_clipped(buffer, buf_w, buf_h, ix + 8, y + 5, ix + iw as i32 - 6, "Rotation Angle (click to type)", hint_sz, theme.text_muted, false);
+                    let val_str = if focused {
+                        format!("{angle_input}°|")
+                    } else {
+                        format!("Angle: {:+.1}°", angle_deg)
+                    };
+                    draw_text_clipped(buffer, buf_w, buf_h, ix + 8, y + 22, ix + iw as i32 - 6, &val_str, title_sz, theme.accent, true);
+                }
+                y += card_h as i32 + (8.0 * s).round() as i32;
+
+                // Fine / coarse step row
+                let q_w = (iw.saturating_sub((gap * 3) as u32)) / 4;
+                for (i, (tenths, lbl)) in [(-10i16, "-1°"), (-1, "-0.1°"), (1, "+0.1°"), (10, "+1°")].iter().enumerate() {
+                    let w = if i == 3 { iw.saturating_sub((q_w + gap as u32) * 3) } else { q_w };
+                    draw_outline_button(
+                        buffer, buf_w, buf_h, ix + (i as i32) * (q_w as i32 + gap), y, w, sm_h,
+                        lbl, hint_sz, false, is_hov(InspectorHit::DeskewStep(*tenths)), false, false,
+                        theme, 4.0 * s, ct, cb,
+                    );
+                }
+                y += sm_h as i32 + (8.0 * s).round() as i32;
+
+                // Visual angle gauge (-15..+15)
+                let gauge_h = (18.0 * s).round() as u32;
+                if y + gauge_h as i32 > ct && y < cb {
+                    let track_h = (6.0 * s).round().max(4.0) as u32;
+                    let track_y = y + ((gauge_h.saturating_sub(track_h)) / 2) as i32;
+                    fill_rounded_rect(buffer, buf_w, buf_h, ix, track_y, iw, track_h, 3.0 * s, theme.surface_bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, ix, track_y, iw, track_h, 3.0 * s, theme.border_subtle);
+                    let mid_x = ix + (iw / 2) as i32;
+                    fill_rect_clipped(buffer, buf_w, buf_h, mid_x, y + 2, 1, gauge_h.saturating_sub(4), theme.border_subtle);
+                    let norm = (angle_deg.clamp(-15.0, 15.0) + 15.0) / 30.0;
+                    let knob_w = (8.0 * s).round().max(6.0) as u32;
+                    let kx = ix + ((iw.saturating_sub(knob_w) as f32) * norm).round() as i32;
+                    fill_rounded_rect(buffer, buf_w, buf_h, kx, y + 1, knob_w, gauge_h.saturating_sub(2), 3.0 * s, theme.accent);
+                }
+                y += gauge_h as i32 + (10.0 * s).round() as i32;
+
+                let cb_h = (22.0 * s).round() as u32;
+                draw_checkbox_row(buffer, buf_w, buf_h, ix, y, iw, cb_h, "Show Alignment Grid", show_grid, is_hov(InspectorHit::DeskewToggleGrid), body_sz, theme, s, ct, cb);
+                y += cb_h as i32 + (4.0 * s).round() as i32;
+                draw_checkbox_row(buffer, buf_w, buf_h, ix, y, iw, cb_h, "Draw Guideline Mode", draw_guideline, is_hov(InspectorHit::DeskewToggleGuideline), body_sz, theme, s, ct, cb);
+                y += cb_h as i32 + (2.0 * s).round() as i32;
+                let hint_h = (28.0 * s).round() as u32;
+                if y + hint_h as i32 > ct && y < cb {
+                    let lines = wrap_lines("Drag a line along a tilted text baseline or table edge on the page.", iw as f32 - 4.0 * s, hint_sz, false, 2);
+                    for (li, ln) in lines.iter().enumerate() {
+                        draw_text_clipped(buffer, buf_w, buf_h, ix, y + (li as i32) * (13.0 * s).round() as i32, ix + iw as i32, ln, hint_sz, theme.text_muted, false);
+                    }
+                }
+                y += hint_h as i32 + (8.0 * s).round() as i32;
+
+                if y >= ct && y < cb {
+                    fill_rect_clipped(buffer, buf_w, buf_h, ix, y, iw, 1, theme.divider);
+                }
+                y += (10.0 * s).round() as i32;
+
+                if y + lbl_h > ct && y < cb {
+                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Page Scope", sec_sz, theme.text_primary, true);
+                }
+                y += lbl_h + (3.0 * s).round() as i32;
+                let hw = (iw.saturating_sub(gap as u32)) / 2;
+                let rw = iw.saturating_sub(hw + gap as u32);
+                draw_seg_button(buffer, buf_w, buf_h, ix, y, hw, sm_h, "Current Page", hint_sz, scope == DeskewScope::CurrentPage, is_hov(InspectorHit::DeskewScopeCurrent), theme, rad, ct, cb);
+                draw_seg_button(buffer, buf_w, buf_h, ix + hw as i32 + gap, y, rw, sm_h, "Page Range", hint_sz, scope == DeskewScope::PageRange, is_hov(InspectorHit::DeskewScopeRange), theme, rad, ct, cb);
+                y += sm_h as i32 + (6.0 * s).round() as i32;
+
+                if scope == DeskewScope::PageRange {
+                    if y + btn_h as i32 > ct && y < cb {
+                        let focused = focus == DeskewTextFocus::Range;
+                        fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, theme.surface_bg);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, if focused { theme.accent } else { theme.border_subtle });
+                        let disp = if focused {
+                            format!("{range_input}|")
+                        } else if range_input.is_empty() {
+                            "e.g. 1-3, 5".to_string()
+                        } else {
+                            range_input.to_string()
+                        };
+                        let fg = if range_input.is_empty() && !focused { theme.text_muted } else { theme.text_primary };
+                        draw_text_vcenter(buffer, buf_w, buf_h, ix + 7, y, btn_h, ix + iw as i32 - 6, &disp, body_sz, fg, false);
+                    }
+                }
+            }
+            InspectorPanel::Stamps(st) => {
+                if y + lbl_h > ct && y < cb {
+                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Preset Stamps", sec_sz, theme.text_primary, true);
+                }
+                y += lbl_h + (3.0 * s).round() as i32;
+                let stamp_rgb = STAMP_COLORS[st.stamp_color_idx % STAMP_COLORS.len()].1;
+                let stamp_col = ((stamp_rgb.0 as u32) << 16) | ((stamp_rgb.1 as u32) << 8) | (stamp_rgb.2 as u32);
+                let hw = (iw.saturating_sub(gap as u32)) / 2;
+                let rw = iw.saturating_sub(hw + gap as u32);
+                for (i, label) in PRESET_STAMPS.iter().enumerate() {
+                    let col = (i % 2) as i32;
+                    let row = (i / 2) as i32;
+                    let bx = ix + col * (hw as i32 + gap);
+                    let by = y + row * (sm_h as i32 + gap);
+                    let bw = if col == 1 { rw } else { hw };
+                    if by + sm_h as i32 > ct && by < cb {
+                        let hov = is_hov(InspectorHit::StampPreset(i));
+                        fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, sm_h, 4.0 * s, if hov { theme.hover_bg } else { theme.surface_bg });
+                        stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, sm_h, 4.0 * s, stamp_col);
+                        let tw = measure_text(label, hint_sz, true);
+                        let tx = bx + ((bw as f32 - tw) * 0.5).max(3.0).round() as i32;
+                        draw_text_vcenter(buffer, buf_w, buf_h, tx, by, sm_h, bx + bw as i32 - 3, label, hint_sz, stamp_col, true);
+                    }
+                }
+                let preset_rows = PRESET_STAMPS.len().div_ceil(2) as i32;
+                y += preset_rows * (sm_h as i32 + gap) + (4.0 * s).round() as i32;
+
+                // 5 stamp colors
+                if y + lbl_h > ct && y < cb {
+                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Stamp Color", sec_sz, theme.text_primary, true);
+                }
+                y += lbl_h + (3.0 * s).round() as i32;
+                let sw_gap = (4.0 * s).round() as i32;
+                let sw_w = (iw.saturating_sub((sw_gap * 4) as u32)) / 5;
+                let sw_h = (20.0 * s).round() as u32;
+                if y + sw_h as i32 > ct && y < cb {
+                    for (i, &(_, (r, g, b))) in STAMP_COLORS.iter().enumerate() {
+                        let c = ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
+                        let sx = ix + (i as i32) * (sw_w as i32 + sw_gap);
+                        let w = if i == 4 { iw.saturating_sub((sw_w + sw_gap as u32) * 4) } else { sw_w };
+                        fill_rounded_rect(buffer, buf_w, buf_h, sx, y, w, sw_h, 3.0 * s, c);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, sx, y, w, sw_h, 3.0 * s, if st.stamp_color_idx == i { theme.accent } else { theme.border_subtle });
+                    }
+                }
+                y += sw_h as i32 + (8.0 * s).round() as i32;
+
+                // Border style
+                if y + lbl_h > ct && y < cb {
+                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Border Style", sec_sz, theme.text_primary, true);
+                }
+                y += lbl_h + (3.0 * s).round() as i32;
+                let fw = (iw.saturating_sub((gap * 2) as u32)) / 3;
+                for (i, (bs, lbl)) in [
+                    (StampBorderStyle::Boxed, "Boxed"),
+                    (StampBorderStyle::Double, "Double"),
+                    (StampBorderStyle::Plain, "Plain"),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let w = if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw };
+                    draw_seg_button(
+                        buffer, buf_w, buf_h, ix + (i as i32) * (fw as i32 + gap), y, w, sm_h,
+                        lbl, hint_sz, st.stamp_border == *bs, is_hov(InspectorHit::StampBorder(*bs)),
+                        theme, rad, ct, cb,
+                    );
+                }
+                y += sm_h as i32 + (10.0 * s).round() as i32;
+
+                if y >= ct && y < cb {
+                    fill_rect_clipped(buffer, buf_w, buf_h, ix, y, iw, 1, theme.divider);
+                }
+                y += (8.0 * s).round() as i32;
+
+                // Saved Signatures
+                if y + lbl_h > ct && y < cb {
+                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Saved Signatures", sec_sz, theme.text_primary, true);
+                }
+                y += lbl_h + (3.0 * s).round() as i32;
+                if st.saved_signatures.is_empty() {
+                    let eh = (22.0 * s).round() as u32;
+                    if y + eh as i32 > ct && y < cb {
+                        draw_text_vcenter(buffer, buf_w, buf_h, ix, y, eh, ix + iw as i32, "No saved signatures yet", hint_sz, theme.text_muted, false);
+                    }
+                    y += eh as i32 + (6.0 * s).round() as i32;
+                } else {
+                    for (i, (name, _)) in st.saved_signatures.iter().enumerate() {
+                        draw_outline_button(
+                            buffer, buf_w, buf_h, ix, y, iw, sm_h, name, hint_sz, false,
+                            is_hov(InspectorHit::StampPlaceSavedSig(i)), false, false, theme, 4.0 * s, ct, cb,
+                        );
+                        y += sm_h as i32 + (4.0 * s).round() as i32;
+                    }
+                    y += (4.0 * s).round() as i32;
+                }
+
+                // Saved Stamps (if any)
+                if !st.saved_stamps.is_empty() {
+                    if y + lbl_h > ct && y < cb {
+                        draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Saved Stamps", sec_sz, theme.text_primary, true);
+                    }
+                    y += lbl_h + (3.0 * s).round() as i32;
+                    for (i, (name, _)) in st.saved_stamps.iter().enumerate() {
+                        draw_outline_button(
+                            buffer, buf_w, buf_h, ix, y, iw, sm_h, name, hint_sz, false,
+                            is_hov(InspectorHit::StampPlaceSavedStamp(i)), false, false, theme, 4.0 * s, ct, cb,
+                        );
+                        y += sm_h as i32 + (4.0 * s).round() as i32;
+                    }
+                    y += (4.0 * s).round() as i32;
+                }
+
+                // Full-size centered Signature Drawing Pad button (Decision 6)
+                draw_outline_button(
+                    buffer, buf_w, buf_h, ix, y, iw, btn_h, "Draw Signature / Manage Library...",
+                    hint_sz, true, is_hov(InspectorHit::StampOpenPadModal), false, false, theme, rad, ct, cb,
+                );
+            }
+            InspectorPanel::Security(st) => {
+                // AES-128 Encryption
+                if y + lbl_h > ct && y < cb {
+                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "AES-128 Password Protection", sec_sz, theme.text_primary, true);
+                }
+                y += lbl_h + (3.0 * s).round() as i32;
+                if y + btn_h as i32 > ct && y < cb {
+                    let focused = st.focus == SecurityFieldFocus::Password;
+                    fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, theme.surface_bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, if focused { theme.accent } else { theme.border_subtle });
+                    let masked: String = std::iter::repeat_n('•', st.password_input.chars().count()).collect();
+                    let disp = if focused {
+                        format!("{masked}|")
+                    } else if masked.is_empty() {
+                        "Enter open password...".to_string()
+                    } else {
+                        masked
+                    };
+                    let fg = if st.password_input.is_empty() && !focused { theme.text_muted } else { theme.text_primary };
+                    draw_text_vcenter(buffer, buf_w, buf_h, ix + 7, y, btn_h, ix + iw as i32 - 6, &disp, body_sz, fg, false);
+                }
+                y += btn_h as i32 + (7.0 * s).round() as i32;
+
+                let cb_h = (22.0 * s).round() as u32;
+                draw_checkbox_row(buffer, buf_w, buf_h, ix, y, iw, cb_h, "Allow Printing", st.allow_print, is_hov(InspectorHit::SecTogglePrint), body_sz, theme, s, ct, cb);
+                y += cb_h as i32 + (2.0 * s).round() as i32;
+                draw_checkbox_row(buffer, buf_w, buf_h, ix, y, iw, cb_h, "Allow Copying", st.allow_copy, is_hov(InspectorHit::SecToggleCopy), body_sz, theme, s, ct, cb);
+                y += cb_h as i32 + (2.0 * s).round() as i32;
+                draw_checkbox_row(buffer, buf_w, buf_h, ix, y, iw, cb_h, "Allow Modifying", st.allow_modify, is_hov(InspectorHit::SecToggleModify), body_sz, theme, s, ct, cb);
+                y += cb_h as i32 + (6.0 * s).round() as i32;
+
+                draw_outline_button(
+                    buffer, buf_w, buf_h, ix, y, iw, btn_h, "Protect & Save Copy...", hint_sz,
+                    false, is_hov(InspectorHit::SecEncryptSave), false, false, theme, rad, ct, cb,
+                );
+                y += btn_h as i32 + (10.0 * s).round() as i32;
+
+                if y >= ct && y < cb {
+                    fill_rect_clipped(buffer, buf_w, buf_h, ix, y, iw, 1, theme.divider);
+                }
+                y += (8.0 * s).round() as i32;
+
+                // Digital Signature (PKCS#12)
+                if y + lbl_h > ct && y < cb {
+                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Digital Signature (PKCS#12)", sec_sz, theme.text_primary, true);
+                }
+                y += lbl_h + (3.0 * s).round() as i32;
+                let cert_lbl = st
+                    .p12_path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .and_then(|n| n.to_str())
+                    .map(|n| format!("Cert: {n}"))
+                    .unwrap_or_else(|| "Choose .pfx / .p12 Certificate...".to_string());
+                draw_outline_button(
+                    buffer, buf_w, buf_h, ix, y, iw, btn_h, &cert_lbl, hint_sz,
+                    st.p12_path.is_some(), is_hov(InspectorHit::SecPickP12), false, false, theme, rad, ct, cb,
+                );
+                y += btn_h as i32 + (6.0 * s).round() as i32;
+
+                if y + btn_h as i32 > ct && y < cb {
+                    let focused = st.focus == SecurityFieldFocus::Passphrase;
+                    fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, theme.surface_bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, if focused { theme.accent } else { theme.border_subtle });
+                    let masked: String = std::iter::repeat_n('•', st.passphrase_input.chars().count()).collect();
+                    let disp = if focused {
+                        format!("{masked}|")
+                    } else if masked.is_empty() {
+                        "Certificate passphrase...".to_string()
+                    } else {
+                        masked
+                    };
+                    let fg = if st.passphrase_input.is_empty() && !focused { theme.text_muted } else { theme.text_primary };
+                    draw_text_vcenter(buffer, buf_w, buf_h, ix + 7, y, btn_h, ix + iw as i32 - 6, &disp, body_sz, fg, false);
+                }
+                y += btn_h as i32 + (6.0 * s).round() as i32;
+
+                draw_outline_button(
+                    buffer, buf_w, buf_h, ix, y, iw, btn_h, "Sign & Save Copy...", hint_sz,
+                    false, is_hov(InspectorHit::SecSignSave), false, false, theme, rad, ct, cb,
+                );
+                y += btn_h as i32 + (10.0 * s).round() as i32;
+
+                if y >= ct && y < cb {
+                    fill_rect_clipped(buffer, buf_w, buf_h, ix, y, iw, 1, theme.divider);
+                }
+                y += (8.0 * s).round() as i32;
+
+                // Verification & Save Mode
+                if y + lbl_h > ct && y < cb {
+                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Verification & Save Mode", sec_sz, theme.text_primary, true);
+                }
+                y += lbl_h + (3.0 * s).round() as i32;
+                draw_outline_button(
+                    buffer, buf_w, buf_h, ix, y, iw, sm_h, "Verify Digital Signatures", hint_sz,
+                    false, is_hov(InspectorHit::SecVerifySigs), false, false, theme, rad, ct, cb,
+                );
+                y += sm_h as i32 + (6.0 * s).round() as i32;
+
+                if let Some(ref sum) = st.verify_summary {
+                    let sh = (44.0 * s).round() as u32;
+                    if y + sh as i32 > ct && y < cb {
+                        fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, sh, rad, theme.surface_bg);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, sh, rad, theme.border_subtle);
+                        let lines = wrap_lines(sum, iw as f32 - 14.0 * s, hint_sz, false, 3);
+                        for (li, ln) in lines.iter().enumerate() {
+                            draw_text_clipped(buffer, buf_w, buf_h, ix + 7, y + 4 + (li as i32) * (13.0 * s).round() as i32, ix + iw as i32 - 6, ln, hint_sz, theme.text_secondary, false);
+                        }
+                    }
+                    y += sh as i32 + (6.0 * s).round() as i32;
+                }
+
+                draw_checkbox_row(buffer, buf_w, buf_h, ix, y, iw, cb_h, "Incremental Save (keep sigs)", self.save_incremental, is_hov(InspectorHit::SecToggleIncremental), hint_sz, theme, s, ct, cb);
+                y += cb_h as i32 + (8.0 * s).round() as i32;
+
+                draw_outline_button(
+                    buffer, buf_w, buf_h, ix, y, iw, btn_h, "Flatten & Unlock PDF", hint_sz,
+                    false, is_hov(InspectorHit::SecFlattenUnlock), true, false, theme, rad, ct, cb,
+                );
+            }
         }
 
         // Fixed header (paints cleanly over any scrolled body overflow)
@@ -2228,6 +3246,56 @@ impl<'a> PdfViewerApp<'a> {
                 draw_outline_button(
                     buffer, buf_w, buf_h, ix + half_w as i32 + gap, fy_btn, rw, btn_h, "Delete", body_sz,
                     false, is_hov(InspectorHit::ObjDelete), true, !has_sel, theme, rad,
+                    f.footer_y, f.footer_y + f.footer_h as i32,
+                );
+            }
+            InspectorPanel::Watermark(_) => {
+                let half_w = (iw.saturating_sub(gap as u32)) / 2;
+                let rw = iw.saturating_sub(half_w + gap as u32);
+                draw_outline_button(
+                    buffer, buf_w, buf_h, ix, fy_btn, half_w, btn_h, "Reset", body_sz,
+                    false, is_hov(InspectorHit::WmReset), false, false, theme, rad,
+                    f.footer_y, f.footer_y + f.footer_h as i32,
+                );
+                draw_seg_button(
+                    buffer, buf_w, buf_h, ix + half_w as i32 + gap, fy_btn, rw, btn_h, "Apply", body_sz,
+                    true, is_hov(InspectorHit::WmApply), theme, rad,
+                    f.footer_y, f.footer_y + f.footer_h as i32,
+                );
+            }
+            InspectorPanel::Deskew => {
+                let half_w = (iw.saturating_sub(gap as u32)) / 2;
+                let rw = iw.saturating_sub(half_w + gap as u32);
+                draw_outline_button(
+                    buffer, buf_w, buf_h, ix, fy_btn, half_w, btn_h, "Reset", body_sz,
+                    false, is_hov(InspectorHit::DeskewReset), false, false, theme, rad,
+                    f.footer_y, f.footer_y + f.footer_h as i32,
+                );
+                draw_seg_button(
+                    buffer, buf_w, buf_h, ix + half_w as i32 + gap, fy_btn, rw, btn_h, "Apply Deskew", hint_sz,
+                    true, is_hov(InspectorHit::DeskewApply), theme, rad,
+                    f.footer_y, f.footer_y + f.footer_h as i32,
+                );
+            }
+            InspectorPanel::Stamps(_) => {
+                if self.mouse_mode == MouseMode::StampImage {
+                    draw_outline_button(
+                        buffer, buf_w, buf_h, ix, fy_btn, iw, btn_h, "Cancel Placement", body_sz,
+                        false, is_hov(InspectorHit::StampCancelPlace), true, false, theme, rad,
+                        f.footer_y, f.footer_y + f.footer_h as i32,
+                    );
+                } else {
+                    draw_outline_button(
+                        buffer, buf_w, buf_h, ix, fy_btn, iw, btn_h, "Refresh Library", body_sz,
+                        false, is_hov(InspectorHit::StampRefresh), false, false, theme, rad,
+                        f.footer_y, f.footer_y + f.footer_h as i32,
+                    );
+                }
+            }
+            InspectorPanel::Security(_) => {
+                draw_seg_button(
+                    buffer, buf_w, buf_h, ix, fy_btn, iw, btn_h, "Protect PDF (AES-128)...", hint_sz,
+                    true, is_hov(InspectorHit::SecEncryptSave), theme, rad,
                     f.footer_y, f.footer_y + f.footer_h as i32,
                 );
             }
@@ -2532,6 +3600,348 @@ impl<'a> PdfViewerApp<'a> {
                 self.sync_object_edit_inspector_selection();
             }
             InspectorHit::ObjDone => self.close_inspector_panel(),
+            // === Watermark ===
+            InspectorHit::WmTextBox => {
+                if let InspectorPanel::Watermark(ref mut st) = self.inspector_panel {
+                    st.focus = WatermarkFocus::Text;
+                }
+                self.request_redraw();
+            }
+            InspectorHit::WmFont(idx) => {
+                if let InspectorPanel::Watermark(ref mut st) = self.inspector_panel {
+                    st.font_idx = idx % 3;
+                    st.cfg.font_name = match st.font_idx {
+                        1 => "Times-Roman Bold (Built-in)",
+                        2 => "Courier Bold (Built-in)",
+                        _ => "Helvetica Bold (Built-in)",
+                    }
+                    .to_string();
+                }
+                self.request_redraw();
+            }
+            InspectorHit::WmSizeDown => {
+                if let InspectorPanel::Watermark(ref mut st) = self.inspector_panel {
+                    st.cfg.font_size = (st.cfg.font_size - 4.0).max(10.0);
+                }
+                self.request_redraw();
+            }
+            InspectorHit::WmSizeUp => {
+                if let InspectorPanel::Watermark(ref mut st) = self.inspector_panel {
+                    st.cfg.font_size = (st.cfg.font_size + 4.0).min(160.0);
+                }
+                self.request_redraw();
+            }
+            InspectorHit::WmOpacityDown => {
+                if let InspectorPanel::Watermark(ref mut st) = self.inspector_panel {
+                    st.cfg.opacity_pct = st.cfg.opacity_pct.saturating_sub(5).max(5);
+                }
+                self.request_redraw();
+            }
+            InspectorHit::WmOpacityUp => {
+                if let InspectorPanel::Watermark(ref mut st) = self.inspector_panel {
+                    st.cfg.opacity_pct = (st.cfg.opacity_pct + 5).min(100);
+                }
+                self.request_redraw();
+            }
+            InspectorHit::WmOpacityPreset(pct) => {
+                if let InspectorPanel::Watermark(ref mut st) = self.inspector_panel {
+                    st.cfg.opacity_pct = pct.clamp(5, 100);
+                }
+                self.request_redraw();
+            }
+            InspectorHit::WmAnglePreset(deg) => {
+                if let InspectorPanel::Watermark(ref mut st) = self.inspector_panel {
+                    st.cfg.rotation_deg = (deg as f32).clamp(-180.0, 180.0);
+                }
+                self.request_redraw();
+            }
+            InspectorHit::WmAngleDown => {
+                if let InspectorPanel::Watermark(ref mut st) = self.inspector_panel {
+                    st.cfg.rotation_deg = (st.cfg.rotation_deg - 5.0).max(-180.0);
+                }
+                self.request_redraw();
+            }
+            InspectorHit::WmAngleUp => {
+                if let InspectorPanel::Watermark(ref mut st) = self.inspector_panel {
+                    st.cfg.rotation_deg = (st.cfg.rotation_deg + 5.0).min(180.0);
+                }
+                self.request_redraw();
+            }
+            InspectorHit::WmColor(i) => {
+                if let (InspectorPanel::Watermark(st), Some(&(_, rgb))) =
+                    (&mut self.inspector_panel, WM_COLORS.get(i))
+                {
+                    st.cfg.color_rgb = rgb;
+                }
+                self.request_redraw();
+            }
+            InspectorHit::WmPlacement(p) => {
+                if let InspectorPanel::Watermark(ref mut st) = self.inspector_panel {
+                    st.cfg.placement = match p {
+                        1 => WatermarkPlacement::Tiled { gap_x_pt: 90.0, gap_y_pt: 90.0 },
+                        2 => WatermarkPlacement::Custom { x_pct: 0.5, y_pct: 0.5 },
+                        _ => WatermarkPlacement::Centered,
+                    };
+                }
+                self.request_redraw();
+            }
+            InspectorHit::WmScopeAll => {
+                if let InspectorPanel::Watermark(ref mut st) = self.inspector_panel {
+                    st.all_pages = true;
+                    st.focus = WatermarkFocus::None;
+                }
+                self.request_redraw();
+            }
+            InspectorHit::WmScopeCustom | InspectorHit::WmRangeBox => {
+                if let InspectorPanel::Watermark(ref mut st) = self.inspector_panel {
+                    st.all_pages = false;
+                    st.focus = WatermarkFocus::CustomRange;
+                }
+                self.request_redraw();
+            }
+            InspectorHit::WmReset => {
+                self.inspector_panel = InspectorPanel::Watermark(WatermarkInspectorState::new());
+                self.request_redraw();
+            }
+            InspectorHit::WmApply => self.apply_watermark_from_inspector(),
+            // === Deskew ===
+            InspectorHit::DeskewStep(tenths) => {
+                if let Some(ref mut d) = self.deskew_bar {
+                    d.set_angle(d.angle_deg + (tenths as f32) / 10.0);
+                    d.focus = DeskewTextFocus::None;
+                }
+                self.request_redraw();
+            }
+            InspectorHit::DeskewReset => {
+                if let Some(ref mut d) = self.deskew_bar {
+                    d.set_angle(0.0);
+                    d.guide_start = None;
+                    d.guide_end = None;
+                    d.guide_dragging = false;
+                    d.focus = DeskewTextFocus::None;
+                }
+                self.request_redraw();
+            }
+            InspectorHit::DeskewAngleBox => {
+                if let Some(ref mut d) = self.deskew_bar {
+                    d.focus = DeskewTextFocus::Angle;
+                }
+                self.request_redraw();
+            }
+            InspectorHit::DeskewToggleGrid => {
+                if let Some(ref mut d) = self.deskew_bar {
+                    d.show_grid = !d.show_grid;
+                }
+                self.request_redraw();
+            }
+            InspectorHit::DeskewToggleGuideline => {
+                if let Some(ref mut d) = self.deskew_bar {
+                    d.draw_guideline = !d.draw_guideline;
+                    if !d.draw_guideline {
+                        d.guide_start = None;
+                        d.guide_end = None;
+                        d.guide_dragging = false;
+                    }
+                }
+                self.request_redraw();
+            }
+            InspectorHit::DeskewScopeCurrent => {
+                if let Some(ref mut d) = self.deskew_bar {
+                    d.scope = DeskewScope::CurrentPage;
+                    d.focus = DeskewTextFocus::None;
+                }
+                self.request_redraw();
+            }
+            InspectorHit::DeskewScopeRange | InspectorHit::DeskewRangeBox => {
+                if let Some(ref mut d) = self.deskew_bar {
+                    d.scope = DeskewScope::PageRange;
+                    d.focus = DeskewTextFocus::Range;
+                }
+                self.request_redraw();
+            }
+            InspectorHit::DeskewApply => self.apply_deskew_from_bar(),
+            // === Stamps ===
+            InspectorHit::StampPreset(i) => {
+                if let (Some(&label), InspectorPanel::Stamps(st)) =
+                    (PRESET_STAMPS.get(i), &self.inspector_panel)
+                {
+                    let rgb = STAMP_COLORS[st.stamp_color_idx % STAMP_COLORS.len()].1;
+                    let buf = rasterize_text_stamp_rgba(label, rgb, st.stamp_border);
+                    self.pending_stamp_image = Some(buf);
+                    self.mouse_mode = MouseMode::StampImage;
+                    self.status_notice = Some(format!(
+                        "Stamp '{label}' armed — click or drag on the page to place (Esc cancels)"
+                    ));
+                    self.update_title_bar();
+                }
+                self.request_redraw();
+            }
+            InspectorHit::StampColor(i) => {
+                if let InspectorPanel::Stamps(ref mut st) = self.inspector_panel {
+                    st.stamp_color_idx = i % STAMP_COLORS.len();
+                }
+                self.request_redraw();
+            }
+            InspectorHit::StampBorder(bs) => {
+                if let InspectorPanel::Stamps(ref mut st) = self.inspector_panel {
+                    st.stamp_border = bs;
+                }
+                self.request_redraw();
+            }
+            InspectorHit::StampPlaceSavedSig(i) => {
+                let item = match &self.inspector_panel {
+                    InspectorPanel::Stamps(st) => st.saved_signatures.get(i).cloned(),
+                    _ => None,
+                };
+                if let Some((name, path)) = item {
+                    match load_png_as_stamp_buffer(&path) {
+                        Ok(buf) => {
+                            self.pending_stamp_image = Some(buf);
+                            self.mouse_mode = MouseMode::StampImage;
+                            self.status_notice = Some(format!(
+                                "Signature '{name}' armed — click or drag on the page to place (Esc cancels)"
+                            ));
+                            self.update_title_bar();
+                        }
+                        Err(e) => {
+                            self.status_notice = Some(format!("Could not load '{name}': {e}"));
+                        }
+                    }
+                }
+                self.request_redraw();
+            }
+            InspectorHit::StampPlaceSavedStamp(i) => {
+                let item = match &self.inspector_panel {
+                    InspectorPanel::Stamps(st) => st.saved_stamps.get(i).cloned(),
+                    _ => None,
+                };
+                if let Some((name, path)) = item {
+                    match load_png_as_stamp_buffer(&path) {
+                        Ok(buf) => {
+                            self.pending_stamp_image = Some(buf);
+                            self.mouse_mode = MouseMode::StampImage;
+                            self.status_notice = Some(format!(
+                                "Stamp '{name}' armed — click or drag on the page to place (Esc cancels)"
+                            ));
+                            self.update_title_bar();
+                        }
+                        Err(e) => {
+                            self.status_notice = Some(format!("Could not load '{name}': {e}"));
+                        }
+                    }
+                }
+                self.request_redraw();
+            }
+            InspectorHit::StampOpenPadModal => {
+                self.open_stamp_manager_modal_direct();
+            }
+            InspectorHit::StampRefresh => {
+                if let InspectorPanel::Stamps(ref mut st) = self.inspector_panel {
+                    st.reload();
+                }
+                self.request_redraw();
+            }
+            InspectorHit::StampCancelPlace => {
+                self.pending_stamp_image = None;
+                if self.mouse_mode == MouseMode::StampImage {
+                    self.mouse_mode = MouseMode::Select;
+                }
+                self.status_notice = Some("Cancelled stamp placement".to_string());
+                self.update_title_bar();
+                self.request_redraw();
+            }
+            // === Security ===
+            InspectorHit::SecPasswordBox => {
+                if let InspectorPanel::Security(ref mut st) = self.inspector_panel {
+                    st.focus = SecurityFieldFocus::Password;
+                }
+                self.request_redraw();
+            }
+            InspectorHit::SecTogglePrint => {
+                if let InspectorPanel::Security(ref mut st) = self.inspector_panel {
+                    st.allow_print = !st.allow_print;
+                }
+                self.request_redraw();
+            }
+            InspectorHit::SecToggleCopy => {
+                if let InspectorPanel::Security(ref mut st) = self.inspector_panel {
+                    st.allow_copy = !st.allow_copy;
+                }
+                self.request_redraw();
+            }
+            InspectorHit::SecToggleModify => {
+                if let InspectorPanel::Security(ref mut st) = self.inspector_panel {
+                    st.allow_modify = !st.allow_modify;
+                }
+                self.request_redraw();
+            }
+            InspectorHit::SecEncryptSave => self.encrypt_pdf_from_inspector(),
+            InspectorHit::SecPickP12 => {
+                if let Some(p12_path) = rfd::FileDialog::new()
+                    .set_title("Choose PKCS#12 Signing Certificate (.pfx / .p12)")
+                    .add_filter("PKCS#12 Certificate", &["p12", "pfx"])
+                    .pick_file()
+                {
+                    if let InspectorPanel::Security(ref mut st) = self.inspector_panel {
+                        st.p12_path = Some(p12_path);
+                        st.focus = SecurityFieldFocus::Passphrase;
+                    }
+                }
+                self.request_redraw();
+            }
+            InspectorHit::SecPassphraseBox => {
+                if let InspectorPanel::Security(ref mut st) = self.inspector_panel {
+                    st.focus = SecurityFieldFocus::Passphrase;
+                }
+                self.request_redraw();
+            }
+            InspectorHit::SecSignSave => self.sign_pdf_from_inspector(),
+            InspectorHit::SecVerifySigs => {
+                let msg = if let Some(doc) = self.doc.as_ref() {
+                    if let Ok(bytes) = doc.save_to_bytes() {
+                        let sigs = crate::pdf_security::inspect_pdf_signatures(&bytes);
+                        if sigs.is_empty() {
+                            "0 signatures found (unsigned PDF)".to_string()
+                        } else {
+                            let summary: Vec<String> = sigs
+                                .iter()
+                                .map(|s| {
+                                    let status = if s.byte_range_ok && s.covers_whole_file {
+                                        "Valid (Whole File)"
+                                    } else if s.byte_range_ok {
+                                        "Modified After Sign"
+                                    } else {
+                                        "Invalid / Incomplete"
+                                    };
+                                    format!("{} [{}]", s.signer_name, status)
+                                })
+                                .collect();
+                            format!("{} sig(s): {}", sigs.len(), summary.join("; "))
+                        }
+                    } else {
+                        "Could not read PDF bytes".to_string()
+                    }
+                } else {
+                    "No open PDF".to_string()
+                };
+                if let InspectorPanel::Security(ref mut st) = self.inspector_panel {
+                    st.verify_summary = Some(msg.clone());
+                }
+                self.status_notice = Some(format!("Digital Signatures: {msg}"));
+                self.request_redraw();
+            }
+            InspectorHit::SecToggleIncremental => {
+                self.save_incremental = !self.save_incremental;
+                self.status_notice = Some(if self.save_incremental {
+                    "Save Mode: Incremental (preserves existing signatures)".to_string()
+                } else {
+                    "Save Mode: Full Rewrite (compact file size)".to_string()
+                });
+                self.request_redraw();
+            }
+            InspectorHit::SecFlattenUnlock => {
+                self.flatten_and_unlock_current_pdf();
+            }
         }
     }
 
@@ -2893,8 +4303,394 @@ impl<'a> PdfViewerApp<'a> {
                 self.request_redraw();
                 true
             }
-            InspectorPanel::Optimize(_) | InspectorPanel::None => false,
+            InspectorPanel::Optimize(_) | InspectorPanel::Stamps(_) | InspectorPanel::None => false,
+            InspectorPanel::Watermark(_) => {
+                match key {
+                    Key::Named(NamedKey::Escape) => self.blur_inspector_text_focus(),
+                    Key::Named(NamedKey::Enter) => self.apply_watermark_from_inspector(),
+                    Key::Named(NamedKey::Backspace) => {
+                        if let InspectorPanel::Watermark(ref mut st) = self.inspector_panel {
+                            match st.focus {
+                                WatermarkFocus::Text => { st.cfg.text.pop(); }
+                                WatermarkFocus::CustomRange => { st.custom_range.pop(); }
+                                WatermarkFocus::None => {}
+                            }
+                        }
+                    }
+                    _ if !self.cmd_or_ctrl_pressed && !self.alt_pressed => {
+                        if let (Some(t), InspectorPanel::Watermark(st)) = (text, &mut self.inspector_panel) {
+                            for ch in t.chars() {
+                                if ch.is_control() {
+                                    continue;
+                                }
+                                match st.focus {
+                                    WatermarkFocus::Text if st.cfg.text.len() < 48 => st.cfg.text.push(ch),
+                                    WatermarkFocus::CustomRange
+                                        if (ch.is_ascii_digit() || matches!(ch, '-' | ',' | ' '))
+                                            && st.custom_range.len() < 36 =>
+                                    {
+                                        st.custom_range.push(ch);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                self.request_redraw();
+                true
+            }
+            InspectorPanel::Deskew => {
+                let mut should_apply = false;
+                if let Some(ref mut d) = self.deskew_bar {
+                    match key {
+                        Key::Named(NamedKey::Escape) => {
+                            d.focus = DeskewTextFocus::None;
+                            d.angle_input = format!("{:.1}", d.angle_deg);
+                        }
+                        Key::Named(NamedKey::Enter) => {
+                            if d.focus == DeskewTextFocus::Angle {
+                                if let Ok(v) = d.angle_input.trim().parse::<f32>() {
+                                    d.set_angle(v);
+                                }
+                                d.focus = DeskewTextFocus::None;
+                            } else {
+                                should_apply = true;
+                            }
+                        }
+                        Key::Named(NamedKey::Backspace) => match d.focus {
+                            DeskewTextFocus::Angle => { d.angle_input.pop(); }
+                            DeskewTextFocus::Range => { d.range_input.pop(); }
+                            DeskewTextFocus::None => {}
+                        },
+                        _ if !self.cmd_or_ctrl_pressed && !self.alt_pressed => {
+                            if let Some(t) = text {
+                                for ch in t.chars() {
+                                    match d.focus {
+                                        DeskewTextFocus::Angle
+                                            if (ch.is_ascii_digit() || matches!(ch, '-' | '+' | '.'))
+                                                && d.angle_input.len() < 8 =>
+                                        {
+                                            d.angle_input.push(ch);
+                                        }
+                                        DeskewTextFocus::Range
+                                            if (ch.is_ascii_digit() || matches!(ch, '-' | ',' | ' '))
+                                                && d.range_input.len() < 36 =>
+                                        {
+                                            d.range_input.push(ch);
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if should_apply {
+                    self.apply_deskew_from_bar();
+                } else {
+                    self.request_redraw();
+                }
+                true
+            }
+            InspectorPanel::Security(_) => {
+                let mut action: Option<bool> = None;
+                match key {
+                    Key::Named(NamedKey::Escape) => self.blur_inspector_text_focus(),
+                    Key::Named(NamedKey::Enter) => {
+                        if let InspectorPanel::Security(ref st) = self.inspector_panel {
+                            action = Some(st.focus == SecurityFieldFocus::Passphrase);
+                        }
+                    }
+                    Key::Named(NamedKey::Backspace) => {
+                        if let InspectorPanel::Security(ref mut st) = self.inspector_panel {
+                            match st.focus {
+                                SecurityFieldFocus::Password => { st.password_input.pop(); }
+                                SecurityFieldFocus::Passphrase => { st.passphrase_input.pop(); }
+                                SecurityFieldFocus::None => {}
+                            }
+                        }
+                    }
+                    _ if !self.cmd_or_ctrl_pressed && !self.alt_pressed => {
+                        if let (Some(t), InspectorPanel::Security(st)) = (text, &mut self.inspector_panel) {
+                            for ch in t.chars() {
+                                if ch.is_control() {
+                                    continue;
+                                }
+                                match st.focus {
+                                    SecurityFieldFocus::Password if st.password_input.len() < 128 => {
+                                        st.password_input.push(ch);
+                                    }
+                                    SecurityFieldFocus::Passphrase if st.passphrase_input.len() < 128 => {
+                                        st.passphrase_input.push(ch);
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                match action {
+                    Some(false) => self.encrypt_pdf_from_inspector(),
+                    Some(true) => self.sign_pdf_from_inspector(),
+                    None => self.request_redraw(),
+                }
+                true
+            }
         }
+    }
+
+    /// Draws the live direct-on-canvas watermark preview when `InspectorPanel::Watermark` is open.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_live_watermark_canvas_preview(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        sidebar_w: u32,
+        top_bars_h: u32,
+        status_bar_h: u32,
+        sf: f64,
+    ) {
+        let InspectorPanel::Watermark(ref st) = self.inspector_panel else {
+            return;
+        };
+        if st.cfg.text.trim().is_empty() || !self.view.view_mode.is_page_view() {
+            return;
+        }
+        let canvas_right = self.canvas_right_px(buf_w, sf);
+        let clip_x0 = sidebar_w as i32;
+        let clip_y0 = top_bars_h as i32;
+        let clip_x1 = canvas_right as i32;
+        let clip_y1 = buf_h.saturating_sub(status_bar_h) as i32;
+
+        let mut rects: Vec<(i32, i32, u32, u32)> = Vec::new();
+        if self.is_continuous_scroll() {
+            for &(_, r) in &self.continuous_draw_rects {
+                rects.push(r);
+            }
+        } else {
+            if self.page_draw_rect.2 > 8 && self.page_draw_rect.3 > 8 {
+                rects.push(self.page_draw_rect);
+            }
+            if let Some(r2) = self.second_page_draw_rect {
+                if r2.2 > 8 && r2.3 > 8 {
+                    rects.push(r2);
+                }
+            }
+        }
+
+        for (px, py, pw, ph) in rects {
+            let scale_pt_to_px = (pw as f32) / 612.0;
+            let preview_font_px = (st.cfg.font_size * scale_pt_to_px).clamp(8.0, 68.0);
+            let centers: Vec<(f32, f32)> = match st.cfg.placement {
+                WatermarkPlacement::Centered => {
+                    vec![(px as f32 + pw as f32 * 0.5, py as f32 + ph as f32 * 0.5)]
+                }
+                WatermarkPlacement::Custom { x_pct, y_pct } => vec![(
+                    px as f32 + pw as f32 * x_pct.clamp(0.05, 0.95),
+                    py as f32 + ph as f32 * y_pct.clamp(0.05, 0.95),
+                )],
+                WatermarkPlacement::Tiled { gap_x_pt, gap_y_pt } => {
+                    let tw_px = measure_text(&st.cfg.text, preview_font_px, true).max(24.0);
+                    let sx = (tw_px * 0.85 + gap_x_pt * scale_pt_to_px).max(40.0);
+                    let sy = (preview_font_px * 1.4 + gap_y_pt * scale_pt_to_px).max(32.0);
+                    let mut pts = Vec::new();
+                    let mut row_i = 0usize;
+                    let mut ty = py as f32 + sy * 0.5;
+                    while ty < (py + ph as i32) as f32 + sy * 0.5 {
+                        let offset_x = if row_i % 2 == 1 { sx * 0.5 } else { 0.0 };
+                        let mut tx = px as f32 + offset_x;
+                        while tx < (px + pw as i32) as f32 + sx * 0.5 {
+                            pts.push((tx, ty));
+                            tx += sx;
+                        }
+                        ty += sy;
+                        row_i += 1;
+                    }
+                    pts
+                }
+            };
+            for (cx, cy) in centers {
+                draw_rotated_text_preview(
+                    buffer,
+                    buf_w,
+                    buf_h,
+                    clip_x0.max(px),
+                    clip_y0.max(py),
+                    clip_x1.min(px + pw as i32),
+                    clip_y1.min(py + ph as i32),
+                    cx,
+                    cy,
+                    &st.cfg.text,
+                    preview_font_px,
+                    st.cfg.color_rgb,
+                    st.cfg.opacity_pct,
+                    st.cfg.rotation_deg,
+                );
+            }
+        }
+    }
+
+    fn apply_watermark_from_inspector(&mut self) {
+        let (cfg, all_pages, custom_range) = match &self.inspector_panel {
+            InspectorPanel::Watermark(st) => (st.cfg.clone(), st.all_pages, st.custom_range.clone()),
+            _ => return,
+        };
+        if cfg.text.trim().is_empty() {
+            if let InspectorPanel::Watermark(ref mut st) = self.inspector_panel {
+                st.status_msg = Some("Enter watermark text first".to_string());
+            }
+            self.request_redraw();
+            return;
+        }
+        let total = self.total_pages();
+        let pages: Vec<u16> = if all_pages {
+            (0..total).collect()
+        } else {
+            match parse_deskew_page_range(&custom_range, total) {
+                Some(p) => p,
+                None => {
+                    if let InspectorPanel::Watermark(ref mut st) = self.inspector_panel {
+                        st.status_msg = Some(format!("Invalid range (1-{total}, e.g. 1-3, 5)"));
+                    }
+                    self.request_redraw();
+                    return;
+                }
+            }
+        };
+        self.push_undo_snapshot();
+        let res = match self.doc.as_mut() {
+            Some(doc) => PdfEngine::apply_watermark_full(doc, &cfg, &pages),
+            None => return,
+        };
+        match res {
+            Ok(()) => {
+                self.history.has_unsaved_edits = true;
+                self.grid.thumbnail_cache.clear();
+                self.status_notice = Some(format!(
+                    "Applied watermark '{}' ({}) to {} page(s) — Ctrl+Z to undo, S to save",
+                    cfg.text.trim(),
+                    cfg.font_name,
+                    pages.len()
+                ));
+                self.close_inspector_panel();
+            }
+            Err(e) => {
+                let _ = self.history.undo_stack.pop_back();
+                if let InspectorPanel::Watermark(ref mut st) = self.inspector_panel {
+                    st.status_msg = Some(format!("Watermark failed: {e}"));
+                }
+                self.request_redraw();
+            }
+        }
+    }
+
+    fn encrypt_pdf_from_inspector(&mut self) {
+        let (pw, allow_print, allow_copy, allow_modify) = match &self.inspector_panel {
+            InspectorPanel::Security(st) => (
+                st.password_input.clone(),
+                st.allow_print,
+                st.allow_copy,
+                st.allow_modify,
+            ),
+            _ => return,
+        };
+        if pw.is_empty() {
+            self.status_notice = Some("Enter an open password first".to_string());
+            self.request_redraw();
+            return;
+        }
+        let Some(doc) = self.doc.as_ref() else {
+            return;
+        };
+        let default_name = format!(
+            "{}_protected.pdf",
+            self.file_path.file_stem().and_then(|s| s.to_str()).unwrap_or("document")
+        );
+        if let Some(out_path) = rfd::FileDialog::new()
+            .set_file_name(&default_name)
+            .add_filter("PDF Document", &["pdf"])
+            .save_file()
+        {
+            let opts = crate::pdf_security::PdfEncryptionOptions {
+                user_password: pw.clone(),
+                owner_password: pw,
+                allow_print,
+                allow_copy,
+                allow_modify,
+            };
+            let res = doc
+                .save_to_bytes()
+                .map_err(|e| anyhow::anyhow!("{e}"))
+                .and_then(|bytes| crate::pdf_security::encrypt_pdf_bytes_aes128(&bytes, &opts))
+                .and_then(|enc| PdfEngine::write_atomic(&out_path, &enc));
+            match res {
+                Ok(()) => {
+                    self.status_notice = Some(format!(
+                        "Saved AES-128 password-protected PDF to '{}'",
+                        out_path.display()
+                    ));
+                }
+                Err(e) => {
+                    self.status_notice = Some(format!("PDF encryption failed: {e}"));
+                }
+            }
+        }
+        self.request_redraw();
+    }
+
+    fn sign_pdf_from_inspector(&mut self) {
+        let (p12_opt, pass) = match &self.inspector_panel {
+            InspectorPanel::Security(st) => (st.p12_path.clone(), st.passphrase_input.clone()),
+            _ => return,
+        };
+        let Some(p12_path) = p12_opt else {
+            self.status_notice = Some("Choose a PKCS#12 (.pfx/.p12) certificate first".to_string());
+            self.request_redraw();
+            return;
+        };
+        let Some(doc) = self.doc.as_ref() else {
+            return;
+        };
+        let default_name = format!(
+            "{}_signed.pdf",
+            self.file_path.file_stem().and_then(|s| s.to_str()).unwrap_or("document")
+        );
+        if let Some(out_path) = rfd::FileDialog::new()
+            .set_file_name(&default_name)
+            .add_filter("PDF Document", &["pdf"])
+            .save_file()
+        {
+            let res = doc
+                .save_to_bytes()
+                .map_err(|e| anyhow::anyhow!("{e}"))
+                .and_then(|bytes| {
+                    crate::pdf_security::sign_pdf_with_pkcs12(
+                        &bytes,
+                        &p12_path,
+                        &pass,
+                        "MicroPDF Signer",
+                        "Digitally signed with MicroPDF",
+                    )
+                })
+                .and_then(|signed| PdfEngine::write_atomic(&out_path, &signed));
+            match res {
+                Ok(()) => {
+                    self.status_notice = Some(format!(
+                        "Digitally signed PDF saved to '{}'",
+                        out_path.display()
+                    ));
+                }
+                Err(e) => {
+                    self.status_notice = Some(format!("Digital signing failed: {e}"));
+                }
+            }
+        }
+        self.request_redraw();
     }
 
     /// Helper used by `docubench_row2.rs` to highlight active inspector triggers.
