@@ -964,6 +964,7 @@ impl<'a> PdfViewerApp<'a> {
         (list_top_y, list_bot_y, item_h, total_items, visible_items)
     }
 
+    #[inline(never)]
     pub(super) fn draw_distinct_epub_sidebar(
         &mut self,
         buffer: &mut [u32],
@@ -1651,6 +1652,7 @@ impl<'a> PdfViewerApp<'a> {
         (px, py, pw, ph)
     }
 
+    #[inline(never)]
     pub(super) fn draw_book_info_popover(&self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sidebar_w: u32, top_bars_h: u32, sf: f64) {
         if !self.book_info_popover || !self.is_distinct_epub_mode() {
             return;
@@ -1777,6 +1779,7 @@ impl<'a> PdfViewerApp<'a> {
         (track_x0, track_x1)
     }
 
+    #[inline(never)]
     pub(super) fn draw_aa_popover(&self, buffer: &mut [u32], buf_w: u32, buf_h: u32, status_bar_h: u32, sf: f64) {
         if !self.show_aa_popover || !self.is_markdown_tab() {
             return;
@@ -2613,6 +2616,7 @@ impl<'a> PdfViewerApp<'a> {
         self.epub_selection_pill_rect = Some((px, py, pw, ph));
     }
 
+    #[inline(never)]
     pub(super) fn draw_epub_selection_pill(&self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sf: f64) {
         let Some((px, py, pw, ph)) = self.epub_selection_pill_rect else {
             return;
@@ -3056,6 +3060,7 @@ impl<'a> PdfViewerApp<'a> {
         (hdr_h, row_h, pad)
     }
 
+    #[inline(never)]
     pub(super) fn draw_distinct_outline_sidebar(
         &self,
         buffer: &mut [u32],
@@ -3284,6 +3289,7 @@ impl<'a> PdfViewerApp<'a> {
         (hdr_h, card_h, sec_h, row_h, pad)
     }
 
+    #[inline(never)]
     pub(super) fn draw_distinct_word_sidebar(
         &self,
         buffer: &mut [u32],

@@ -383,6 +383,7 @@ impl<'a> PdfViewerApp<'a> {
         Some((mx, my, mw, mh, list_y, input_h, rows))
     }
 
+    #[inline(never)]
     pub(super) fn draw_command_palette(
         &self,
         buffer: &mut [u32],

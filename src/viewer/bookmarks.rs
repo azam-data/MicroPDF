@@ -12,6 +12,7 @@ impl<'a> PdfViewerApp<'a> {
         (96.0 * s).round() as u32
     }
 
+    #[inline(never)]
     pub(super) fn draw_bookmark_sidebar(
         &self,
         buffer: &mut [u32],

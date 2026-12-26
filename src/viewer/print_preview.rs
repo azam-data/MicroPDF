@@ -632,6 +632,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn draw_print_preview_modal(
         &self,
         buffer: &mut [u32],
@@ -1496,6 +1497,7 @@ impl<'a> PdfViewerApp<'a> {
         (mx, my, mw, mh)
     }
 
+    #[inline(never)]
     pub(super) fn draw_manual_duplex_modal(
         &self,
         buffer: &mut [u32],

@@ -1878,6 +1878,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn draw_tab_bar(
         &self,
         buffer: &mut [u32],
@@ -2290,6 +2291,7 @@ impl<'a> PdfViewerApp<'a> {
         (px, py, pw, ph, hdr_h, row_h, foot_h, vis_rows)
     }
 
+    #[inline(never)]
     pub(super) fn draw_tab_list_popover(
         &self,
         buffer: &mut [u32],
@@ -2508,6 +2510,7 @@ impl<'a> PdfViewerApp<'a> {
         Some((tab_idx, x, y, mw, mh, row_h))
     }
 
+    #[inline(never)]
     pub(super) fn draw_tab_context_menu(
         &self,
         buffer: &mut [u32],
@@ -2670,6 +2673,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn draw_format_drawer_rail(
         &self,
         buffer: &mut [u32],

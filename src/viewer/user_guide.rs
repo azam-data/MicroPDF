@@ -1120,6 +1120,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn draw_user_guide_modal(
         &mut self,
         buffer: &mut [u32],

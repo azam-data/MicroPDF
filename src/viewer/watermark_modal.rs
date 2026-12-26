@@ -390,6 +390,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn draw_watermark_modal(
         &self,
         buffer: &mut [u32],

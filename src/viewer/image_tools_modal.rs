@@ -243,6 +243,7 @@ impl<'a> PdfViewerApp<'a> {
         Some((mx, my, mw, mh, hits, visible_rows))
     }
 
+    #[inline(never)]
     pub(super) fn draw_create_pdf_images_modal(
         &self,
         buffer: &mut [u32],
@@ -637,6 +638,7 @@ impl<'a> PdfViewerApp<'a> {
         Some((mx, my, mw, mh, hits))
     }
 
+    #[inline(never)]
     pub(super) fn draw_export_images_modal(
         &self,
         buffer: &mut [u32],

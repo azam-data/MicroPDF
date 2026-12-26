@@ -274,6 +274,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn draw_status_bar(
         &self,
         buffer: &mut [u32],

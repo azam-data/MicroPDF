@@ -129,6 +129,7 @@ impl<'a> PdfViewerApp<'a> {
         (col_x, bar_y, col_w, bar_h, hits)
     }
 
+    #[inline(never)]
     pub(super) fn draw_text_view(
         &mut self,
         buffer: &mut [u32],

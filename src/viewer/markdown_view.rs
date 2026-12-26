@@ -2022,6 +2022,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn draw_markdown_view(
         &mut self,
         buffer: &mut [u32],

@@ -1197,6 +1197,7 @@ impl<'a> PdfViewerApp<'a> {
         (mx, my, mw, mh)
     }
 
+    #[inline(never)]
     pub(super) fn draw_customize_toolbar_modal(
         &self,
         buffer: &mut [u32],

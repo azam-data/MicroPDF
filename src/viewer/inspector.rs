@@ -646,6 +646,37 @@ fn draw_checkbox_row(
     );
 }
 
+
+#[derive(Copy, Clone)]
+struct InspLayoutMetrics {
+    s: f32,
+    ix: i32,
+    iw: u32,
+    gap: i32,
+    btn_h: u32,
+    sm_h: u32,
+    lbl_h: i32,
+    fy_btn: i32,
+}
+
+#[derive(Copy, Clone)]
+struct InspDrawMetrics {
+    s: f32,
+    ix: i32,
+    iw: u32,
+    gap: i32,
+    rad: f32,
+    title_sz: f32,
+    sec_sz: f32,
+    body_sz: f32,
+    hint_sz: f32,
+    btn_h: u32,
+    sm_h: u32,
+    lbl_h: i32,
+    ct: i32,
+    cb: i32,
+}
+
 impl<'a> PdfViewerApp<'a> {
     /// Width of the docked right contextual inspector in physical pixels (`0` when closed,
     /// in Classic/Distinct skins, fullscreen/presentation, or non-PDF screens).
@@ -833,6 +864,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     /// Computes geometry + hit boxes for the active inspector panel.
+    #[inline(never)]
     fn compute_inspector_frame(
         &self,
         buf_w: u32,
@@ -881,949 +913,18 @@ impl<'a> PdfViewerApp<'a> {
         let scroll = self.inspector_scroll_y.max(0.0).round() as i32;
         let mut y = body_top + pad - scroll;
         let fy_btn = footer_y + ((footer_h.saturating_sub(btn_h)) / 2) as i32;
+        let m = InspLayoutMetrics { s, ix, iw, gap, btn_h, sm_h, lbl_h, fy_btn };
 
         match &self.inspector_panel {
             InspectorPanel::None => return None,
-            InspectorPanel::Export(st) => {
-                // 2x3 engine grid
-                let card_w = (iw.saturating_sub(gap as u32)) / 2;
-                let card_h = (42.0 * s).round().max(34.0) as u32;
-                for (i, eng) in ExportEngine::ALL.iter().enumerate() {
-                    let col = (i % 2) as i32;
-                    let row = (i / 2) as i32;
-                    let cx = ix + col * (card_w as i32 + gap);
-                    let cy = y + row * (card_h as i32 + gap);
-                    hits.push(InspBox {
-                        x: cx,
-                        y: cy,
-                        w: if col == 1 { iw.saturating_sub(card_w + gap as u32) } else { card_w },
-                        h: card_h,
-                        hit: InspectorHit::ExportEngine(*eng),
-                        in_body: true,
-                    });
-                }
-                y += 3 * (card_h as i32 + gap) + (10.0 * s).round() as i32;
-
-                match st.engine {
-                    ExportEngine::Excel => {
-                        y += lbl_h + (3.0 * s).round() as i32;
-                        let mw = (iw.saturating_sub((gap * 2) as u32)) / 3;
-                        for (i, mode) in [
-                            crate::export::ExcelExportMode::AutoHybrid,
-                            crate::export::ExcelExportMode::Lattice,
-                            crate::export::ExcelExportMode::Stream,
-                        ]
-                        .iter()
-                        .enumerate()
-                        {
-                            hits.push(InspBox {
-                                x: ix + (i as i32) * (mw as i32 + gap),
-                                y,
-                                w: if i == 2 { iw.saturating_sub((mw + gap as u32) * 2) } else { mw },
-                                h: btn_h,
-                                hit: InspectorHit::ExcelMode(*mode),
-                                in_body: true,
-                            });
-                        }
-                        y += btn_h as i32 + (8.0 * s).round() as i32;
-                        // Helper text box height
-                        y += (48.0 * s).round() as i32 + (10.0 * s).round() as i32;
-                        // Layout label + 2 pills
-                        y += lbl_h + (3.0 * s).round() as i32;
-                        let lw = (iw.saturating_sub(gap as u32)) / 2;
-                        hits.push(InspBox {
-                            x: ix,
-                            y,
-                            w: lw,
-                            h: btn_h,
-                            hit: InspectorHit::ExcelLayout(crate::export::ExcelTableLayout::StackOnOneSheet),
-                            in_body: true,
-                        });
-                        hits.push(InspBox {
-                            x: ix + lw as i32 + gap,
-                            y,
-                            w: iw.saturating_sub(lw + gap as u32),
-                            h: btn_h,
-                            hit: InspectorHit::ExcelLayout(crate::export::ExcelTableLayout::SeparateSheets),
-                            in_body: true,
-                        });
-                        y += btn_h as i32 + (10.0 * s).round() as i32;
-                        let chk_h = (28.0 * s).round() as u32;
-                        hits.push(InspBox {
-                            x: ix,
-                            y,
-                            w: iw,
-                            h: chk_h,
-                            hit: InspectorHit::ExcelCommaDecimals,
-                            in_body: true,
-                        });
-                        y += chk_h as i32;
-                    }
-                    ExportEngine::Images => {
-                        y += lbl_h + (3.0 * s).round() as i32;
-                        let fw = (iw.saturating_sub(gap as u32)) / 2;
-                        hits.push(InspBox {
-                            x: ix,
-                            y,
-                            w: fw,
-                            h: btn_h,
-                            hit: InspectorHit::ImageFormat(ImageExportFormat::Png),
-                            in_body: true,
-                        });
-                        hits.push(InspBox {
-                            x: ix + fw as i32 + gap,
-                            y,
-                            w: iw.saturating_sub(fw + gap as u32),
-                            h: btn_h,
-                            hit: InspectorHit::ImageFormat(ImageExportFormat::Jpeg),
-                            in_body: true,
-                        });
-                        y += btn_h as i32 + (10.0 * s).round() as i32;
-
-                        y += lbl_h + (3.0 * s).round() as i32;
-                        let dw = (iw.saturating_sub((gap * 2) as u32)) / 3;
-                        for (i, dpi) in [150u32, 200u32, 300u32].iter().enumerate() {
-                            hits.push(InspBox {
-                                x: ix + (i as i32) * (dw as i32 + gap),
-                                y,
-                                w: if i == 2 { iw.saturating_sub((dw + gap as u32) * 2) } else { dw },
-                                h: btn_h,
-                                hit: InspectorHit::ImageDpi(*dpi),
-                                in_body: true,
-                            });
-                        }
-                        y += btn_h as i32 + (10.0 * s).round() as i32;
-
-                        y += lbl_h + (3.0 * s).round() as i32;
-                        let sw = (iw.saturating_sub((gap * 2) as u32)) / 3;
-                        for (i, sc) in [
-                            ExportImageScope::Current,
-                            ExportImageScope::All,
-                            ExportImageScope::Custom,
-                        ]
-                        .iter()
-                        .enumerate()
-                        {
-                            hits.push(InspBox {
-                                x: ix + (i as i32) * (sw as i32 + gap),
-                                y,
-                                w: if i == 2 { iw.saturating_sub((sw + gap as u32) * 2) } else { sw },
-                                h: btn_h,
-                                hit: InspectorHit::ImageScope(*sc),
-                                in_body: true,
-                            });
-                        }
-                        y += btn_h as i32 + (8.0 * s).round() as i32;
-
-                        if st.images.scope == ExportImageScope::Custom {
-                            hits.push(InspBox {
-                                x: ix,
-                                y,
-                                w: iw,
-                                h: btn_h,
-                                hit: InspectorHit::ImageCustomRangeBox,
-                                in_body: true,
-                            });
-                            y += btn_h as i32 + (18.0 * s).round() as i32;
-                        }
-                    }
-                    _ => {
-                        y += (58.0 * s).round() as i32;
-                    }
-                }
-
-                hits.push(InspBox {
-                    x: ix,
-                    y: fy_btn,
-                    w: iw,
-                    h: btn_h,
-                    hit: InspectorHit::ExportRun,
-                    in_body: false,
-                });
-            }
-            InspectorPanel::Ocr(st) => {
-                // Status banner + Refresh/Setup/Folder
-                let ban_h = (32.0 * s).round() as u32;
-                let mini_w = (48.0 * s).round() as u32;
-                hits.push(InspBox {
-                    x: ix + iw as i32 - mini_w as i32 - (4.0 * s).round() as i32,
-                    y: y + ((ban_h.saturating_sub(sm_h)) / 2) as i32,
-                    w: mini_w,
-                    h: sm_h,
-                    hit: InspectorHit::Ocr(OcrHit::OpenOcrFolder),
-                    in_body: true,
-                });
-                y += ban_h as i32 + (6.0 * s).round() as i32;
-                let util_w = (iw.saturating_sub(gap as u32)) / 2;
-                hits.push(InspBox {
-                    x: ix,
-                    y,
-                    w: util_w,
-                    h: sm_h,
-                    hit: InspectorHit::Ocr(OcrHit::RefreshSidecars),
-                    in_body: true,
-                });
-                hits.push(InspBox {
-                    x: ix + util_w as i32 + gap,
-                    y,
-                    w: iw.saturating_sub(util_w + gap as u32),
-                    h: sm_h,
-                    hit: InspectorHit::Ocr(OcrHit::ToggleSetupGuide),
-                    in_body: true,
-                });
-                y += sm_h as i32 + (8.0 * s).round() as i32;
-
-                if st.show_setup_guide {
-                    y += (78.0 * s).round() as i32 + (8.0 * s).round() as i32;
-                }
-
-                // Workflow mode
-                y += lbl_h + (3.0 * s).round() as i32;
-                let mw = (iw.saturating_sub(gap as u32)) / 2;
-                hits.push(InspBox {
-                    x: ix,
-                    y,
-                    w: mw,
-                    h: btn_h,
-                    hit: InspectorHit::Ocr(OcrHit::Mode(OcrMode::SearchablePdf)),
-                    in_body: true,
-                });
-                hits.push(InspBox {
-                    x: ix + mw as i32 + gap,
-                    y,
-                    w: iw.saturating_sub(mw + gap as u32),
-                    h: btn_h,
-                    hit: InspectorHit::Ocr(OcrHit::Mode(OcrMode::ExtractMarkdown)),
-                    in_body: true,
-                });
-                y += btn_h as i32 + (10.0 * s).round() as i32;
-
-                // Scope 2x2: Current / All / Range / Snip Region
-                y += lbl_h + (3.0 * s).round() as i32;
-                let scw = (iw.saturating_sub(gap as u32)) / 2;
-                let sc_items = [
-                    OcrHit::Scope(OcrScope::Current),
-                    OcrHit::Scope(OcrScope::All),
-                    OcrHit::Scope(OcrScope::Custom),
-                    OcrHit::StartSnip,
-                ];
-                for (i, oh) in sc_items.iter().enumerate() {
-                    let col = (i % 2) as i32;
-                    let row = (i / 2) as i32;
-                    hits.push(InspBox {
-                        x: ix + col * (scw as i32 + gap),
-                        y: y + row * (btn_h as i32 + gap),
-                        w: if col == 1 { iw.saturating_sub(scw + gap as u32) } else { scw },
-                        h: btn_h,
-                        hit: InspectorHit::Ocr(*oh),
-                        in_body: true,
-                    });
-                }
-                y += 2 * (btn_h as i32 + gap) + (4.0 * s).round() as i32;
-
-                if st.snip_region.is_some() {
-                    let clr_w = (50.0 * s).round() as u32;
-                    hits.push(InspBox {
-                        x: ix + iw as i32 - clr_w as i32 - (4.0 * s).round() as i32,
-                        y: y + 2,
-                        w: clr_w,
-                        h: sm_h,
-                        hit: InspectorHit::Ocr(OcrHit::ClearSnip),
-                        in_body: true,
-                    });
-                    y += (28.0 * s).round() as i32 + (6.0 * s).round() as i32;
-                } else if st.scope == OcrScope::Custom {
-                    hits.push(InspBox {
-                        x: ix,
-                        y,
-                        w: iw,
-                        h: btn_h,
-                        hit: InspectorHit::Ocr(OcrHit::CustomRangeBox),
-                        in_body: true,
-                    });
-                    y += btn_h as i32 + (8.0 * s).round() as i32;
-                }
-
-                // Languages presets + editable box
-                y += lbl_h + (3.0 * s).round() as i32;
-                let lw = (iw.saturating_sub((gap * 2) as u32)) / 3;
-                for (i, pr) in [OcrLangPreset::Eng, OcrLangPreset::Ben, OcrLangPreset::EngBen]
-                    .iter()
-                    .enumerate()
-                {
-                    hits.push(InspBox {
-                        x: ix + (i as i32) * (lw as i32 + gap),
-                        y,
-                        w: if i == 2 { iw.saturating_sub((lw + gap as u32) * 2) } else { lw },
-                        h: sm_h,
-                        hit: InspectorHit::Ocr(OcrHit::LangPreset(*pr)),
-                        in_body: true,
-                    });
-                }
-                y += sm_h as i32 + (5.0 * s).round() as i32;
-                hits.push(InspBox {
-                    x: ix,
-                    y,
-                    w: iw,
-                    h: btn_h,
-                    hit: InspectorHit::Ocr(OcrHit::LanguageBox),
-                    in_body: true,
-                });
-                y += btn_h as i32 + (8.0 * s).round() as i32;
-
-                // DPI row
-                hits.push(InspBox {
-                    x: ix,
-                    y,
-                    w: iw,
-                    h: sm_h,
-                    hit: InspectorHit::Ocr(OcrHit::CycleDpi),
-                    in_body: true,
-                });
-                y += sm_h as i32 + (10.0 * s).round() as i32;
-
-                // Output target
-                y += lbl_h + (3.0 * s).round() as i32;
-                if st.mode == OcrMode::SearchablePdf {
-                    let ow = (iw.saturating_sub(gap as u32)) / 2;
-                    hits.push(InspBox {
-                        x: ix,
-                        y,
-                        w: ow,
-                        h: btn_h,
-                        hit: InspectorHit::Ocr(OcrHit::PdfOutput(OcrPdfOutput::SaveAsNew)),
-                        in_body: true,
-                    });
-                    hits.push(InspBox {
-                        x: ix + ow as i32 + gap,
-                        y,
-                        w: iw.saturating_sub(ow + gap as u32),
-                        h: btn_h,
-                        hit: InspectorHit::Ocr(OcrHit::PdfOutput(OcrPdfOutput::UpdateCurrent)),
-                        in_body: true,
-                    });
-                    y += btn_h as i32 + (8.0 * s).round() as i32;
-                } else {
-                    let ow = (iw.saturating_sub(gap as u32)) / 2;
-                    let outs = [
-                        OcrMdOutput::OpenInTab,
-                        OcrMdOutput::SaveMd,
-                        OcrMdOutput::ExportDocx,
-                        OcrMdOutput::ExportXlsx,
-                        OcrMdOutput::CopyClipboard,
-                    ];
-                    for (i, out) in outs.iter().enumerate() {
-                        let col = (i % 2) as i32;
-                        let row = (i / 2) as i32;
-                        let w = if i == 4 {
-                            iw
-                        } else if col == 1 {
-                            iw.saturating_sub(ow + gap as u32)
-                        } else {
-                            ow
-                        };
-                        hits.push(InspBox {
-                            x: if i == 4 { ix } else { ix + col * (ow as i32 + gap) },
-                            y: y + row * (sm_h as i32 + gap),
-                            w,
-                            h: sm_h,
-                            hit: InspectorHit::Ocr(OcrHit::MdOutput(*out)),
-                            in_body: true,
-                        });
-                    }
-                    y += 3 * (sm_h as i32 + gap) + (4.0 * s).round() as i32;
-                }
-
-                if self.ocr_job.is_some() {
-                    y += (44.0 * s).round() as i32;
-                }
-
-                hits.push(InspBox {
-                    x: ix,
-                    y: fy_btn,
-                    w: iw,
-                    h: btn_h,
-                    hit: if self.ocr_job.is_some() {
-                        InspectorHit::Ocr(OcrHit::CancelJob)
-                    } else {
-                        InspectorHit::Ocr(OcrHit::RunNow)
-                    },
-                    in_body: false,
-                });
-            }
-            InspectorPanel::Optimize(st) => {
-                // Quality Preset (150 / 200 / 300)
-                y += lbl_h + (3.0 * s).round() as i32;
-                let pw = (iw.saturating_sub((gap * 2) as u32)) / 3;
-                for i in 0..3u8 {
-                    hits.push(InspBox {
-                        x: ix + (i as i32) * (pw as i32 + gap),
-                        y,
-                        w: if i == 2 { iw.saturating_sub((pw + gap as u32) * 2) } else { pw },
-                        h: btn_h,
-                        hit: InspectorHit::OptPreset(i),
-                        in_body: true,
-                    });
-                }
-                y += btn_h as i32 + (10.0 * s).round() as i32;
-
-                // Color mode
-                y += lbl_h + (3.0 * s).round() as i32;
-                for i in 0..3u8 {
-                    hits.push(InspBox {
-                        x: ix + (i as i32) * (pw as i32 + gap),
-                        y,
-                        w: if i == 2 { iw.saturating_sub((pw + gap as u32) * 2) } else { pw },
-                        h: btn_h,
-                        hit: InspectorHit::OptColor(i),
-                        in_body: true,
-                    });
-                }
-                y += btn_h as i32 + (6.0 * s).round() as i32;
-                if st.mode == ColorMode::BlackWhite {
-                    y += (32.0 * s).round() as i32 + (6.0 * s).round() as i32;
-                }
-
-                // Scan mode
-                y += lbl_h + (3.0 * s).round() as i32;
-                for i in 0..3u8 {
-                    hits.push(InspBox {
-                        x: ix + (i as i32) * (pw as i32 + gap),
-                        y,
-                        w: if i == 2 { iw.saturating_sub((pw + gap as u32) * 2) } else { pw },
-                        h: btn_h,
-                        hit: InspectorHit::OptScanMode(i),
-                        in_body: true,
-                    });
-                }
-                y += btn_h as i32 + (10.0 * s).round() as i32;
-
-                // Grain despeckle cycle button
-                hits.push(InspBox {
-                    x: ix,
-                    y,
-                    w: iw,
-                    h: sm_h,
-                    hit: InspectorHit::OptCycleGrain,
-                    in_body: true,
-                });
-                y += sm_h as i32 + (8.0 * s).round() as i32;
-
-                let chk_h = (25.0 * s).round() as u32;
-                hits.push(InspBox {
-                    x: ix,
-                    y,
-                    w: iw,
-                    h: chk_h,
-                    hit: InspectorHit::OptToggleFonts,
-                    in_body: true,
-                });
-                y += chk_h as i32 + 2;
-                hits.push(InspBox {
-                    x: ix,
-                    y,
-                    w: iw,
-                    h: chk_h,
-                    hit: InspectorHit::OptToggleClean,
-                    in_body: true,
-                });
-                y += chk_h as i32 + (10.0 * s).round() as i32;
-
-                hits.push(InspBox {
-                    x: ix,
-                    y,
-                    w: iw,
-                    h: btn_h,
-                    hit: InspectorHit::OptBatchFolder,
-                    in_body: true,
-                });
-                y += btn_h as i32 + (8.0 * s).round() as i32;
-
-                if self.optimize_job.is_some() {
-                    y += (44.0 * s).round() as i32;
-                }
-
-                // Footer: Preview | Optimize (or Cancel)
-                let half_w = (iw.saturating_sub(gap as u32)) / 2;
-                hits.push(InspBox {
-                    x: ix,
-                    y: fy_btn,
-                    w: half_w,
-                    h: btn_h,
-                    hit: InspectorHit::OptTogglePreview,
-                    in_body: false,
-                });
-                hits.push(InspBox {
-                    x: ix + half_w as i32 + gap,
-                    y: fy_btn,
-                    w: iw.saturating_sub(half_w + gap as u32),
-                    h: btn_h,
-                    hit: if self.optimize_job.is_some() {
-                        InspectorHit::OptCancelJob
-                    } else {
-                        InspectorHit::OptRun
-                    },
-                    in_body: false,
-                });
-            }
-            InspectorPanel::ObjectEdit(_st) => {
-                // Status summary card
-                y += (38.0 * s).round() as i32 + (10.0 * s).round() as i32;
-
-                // Selected Block Text box
-                y += lbl_h + (3.0 * s).round() as i32;
-                let tb_h = (60.0 * s).round() as u32;
-                hits.push(InspBox {
-                    x: ix,
-                    y,
-                    w: iw,
-                    h: tb_h,
-                    hit: InspectorHit::ObjTextBox,
-                    in_body: true,
-                });
-                y += tb_h as i32 + (10.0 * s).round() as i32;
-
-                // Font Family (3 pills)
-                y += lbl_h + (3.0 * s).round() as i32;
-                let fw = (iw.saturating_sub((gap * 2) as u32)) / 3;
-                for i in 0..3 {
-                    hits.push(InspBox {
-                        x: ix + (i as i32) * (fw as i32 + gap),
-                        y,
-                        w: if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw },
-                        h: sm_h,
-                        hit: InspectorHit::ObjFont(i),
-                        in_body: true,
-                    });
-                }
-                y += sm_h as i32 + (9.0 * s).round() as i32;
-
-                // Size row (- | 12 pt | +)
-                let step_sz = (24.0 * s).round() as u32;
-                let val_w = (44.0 * s).round() as u32;
-                let plus_x = ix + iw as i32 - step_sz as i32;
-                let minus_x = plus_x - val_w as i32 - step_sz as i32;
-                hits.push(InspBox {
-                    x: minus_x,
-                    y,
-                    w: step_sz,
-                    h: sm_h,
-                    hit: InspectorHit::ObjSizeDown,
-                    in_body: true,
-                });
-                hits.push(InspBox {
-                    x: plus_x,
-                    y,
-                    w: step_sz,
-                    h: sm_h,
-                    hit: InspectorHit::ObjSizeUp,
-                    in_body: true,
-                });
-                y += sm_h as i32 + (9.0 * s).round() as i32;
-
-                // 8 Color swatches
-                y += lbl_h + (3.0 * s).round() as i32;
-                let sw_gap = (3.0 * s).round() as i32;
-                let sw_w = (iw.saturating_sub((sw_gap * 7) as u32)) / 8;
-                let sw_h = (20.0 * s).round() as u32;
-                for i in 0..OBJECT_TEXT_COLORS.len() {
-                    hits.push(InspBox {
-                        x: ix + (i as i32) * (sw_w as i32 + sw_gap),
-                        y,
-                        w: sw_w,
-                        h: sw_h,
-                        hit: InspectorHit::ObjColor(i),
-                        in_body: true,
-                    });
-                }
-                y += sw_h as i32 + (14.0 * s).round() as i32;
-
-                // Object Actions & Z-Order (2x2)
-                y += lbl_h + (3.0 * s).round() as i32;
-                let aw = (iw.saturating_sub(gap as u32)) / 2;
-                let acts = [
-                    InspectorHit::ObjCopy,
-                    InspectorHit::ObjDuplicate,
-                    InspectorHit::ObjPaste,
-                    InspectorHit::ObjBringFront,
-                ];
-                for (i, hit) in acts.iter().enumerate() {
-                    let col = (i % 2) as i32;
-                    let row = (i / 2) as i32;
-                    hits.push(InspBox {
-                        x: ix + col * (aw as i32 + gap),
-                        y: y + row * (sm_h as i32 + gap),
-                        w: if col == 1 { iw.saturating_sub(aw + gap as u32) } else { aw },
-                        h: sm_h,
-                        hit: *hit,
-                        in_body: true,
-                    });
-                }
-                y += 2 * (sm_h as i32 + gap) + (2.0 * s).round() as i32;
-
-                hits.push(InspBox {
-                    x: ix,
-                    y,
-                    w: iw,
-                    h: sm_h,
-                    hit: InspectorHit::ObjInsertImage,
-                    in_body: true,
-                });
-                y += sm_h as i32 + (10.0 * s).round() as i32;
-
-                // Multi-Select Align (6 buttons: L C R T M B)
-                y += lbl_h + (3.0 * s).round() as i32;
-                let agap = (3.0 * s).round() as i32;
-                let al_w = (iw.saturating_sub((agap * 5) as u32)) / 6;
-                let aligns = [
-                    AlignKind::Left,
-                    AlignKind::CenterH,
-                    AlignKind::Right,
-                    AlignKind::Top,
-                    AlignKind::MiddleV,
-                    AlignKind::Bottom,
-                ];
-                for (i, ak) in aligns.iter().enumerate() {
-                    hits.push(InspBox {
-                        x: ix + (i as i32) * (al_w as i32 + agap),
-                        y,
-                        w: if i == 5 { iw.saturating_sub((al_w + agap as u32) * 5) } else { al_w },
-                        h: sm_h,
-                        hit: InspectorHit::ObjAlign(*ak),
-                        in_body: true,
-                    });
-                }
-                y += sm_h as i32 + (6.0 * s).round() as i32;
-
-                // Footer: Replace (or Done) | Delete
-                let text_sel = self.object_editor.as_ref().is_some_and(|oe| {
-                    oe.selected
-                        .and_then(|pos| oe.entries.get(pos))
-                        .is_some_and(|e| e.kind == PageObjKind::Text)
-                });
-                let half_w = (iw.saturating_sub(gap as u32)) / 2;
-                hits.push(InspBox {
-                    x: ix,
-                    y: fy_btn,
-                    w: half_w,
-                    h: btn_h,
-                    hit: if text_sel {
-                        InspectorHit::ObjReplaceText
-                    } else {
-                        InspectorHit::ObjDone
-                    },
-                    in_body: false,
-                });
-                hits.push(InspBox {
-                    x: ix + half_w as i32 + gap,
-                    y: fy_btn,
-                    w: iw.saturating_sub(half_w + gap as u32),
-                    h: btn_h,
-                    hit: InspectorHit::ObjDelete,
-                    in_body: false,
-                });
-            }
-            InspectorPanel::Watermark(st) => {
-                // Watermark Text
-                y += lbl_h + (3.0 * s).round() as i32;
-                hits.push(InspBox {
-                    x: ix,
-                    y,
-                    w: iw,
-                    h: btn_h,
-                    hit: InspectorHit::WmTextBox,
-                    in_body: true,
-                });
-                y += btn_h as i32 + (9.0 * s).round() as i32;
-
-                // Font Family (3 pills)
-                y += lbl_h + (3.0 * s).round() as i32;
-                let fw = (iw.saturating_sub((gap * 2) as u32)) / 3;
-                for i in 0..3 {
-                    hits.push(InspBox {
-                        x: ix + (i as i32) * (fw as i32 + gap),
-                        y,
-                        w: if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw },
-                        h: sm_h,
-                        hit: InspectorHit::WmFont(i),
-                        in_body: true,
-                    });
-                }
-                y += sm_h as i32 + (9.0 * s).round() as i32;
-
-                // Font Size stepper
-                let step_sz = (24.0 * s).round() as u32;
-                let val_w = (46.0 * s).round() as u32;
-                let plus_x = ix + iw as i32 - step_sz as i32;
-                let minus_x = plus_x - val_w as i32 - step_sz as i32;
-                hits.push(InspBox { x: minus_x, y, w: step_sz, h: sm_h, hit: InspectorHit::WmSizeDown, in_body: true });
-                hits.push(InspBox { x: plus_x, y, w: step_sz, h: sm_h, hit: InspectorHit::WmSizeUp, in_body: true });
-                y += sm_h as i32 + (8.0 * s).round() as i32;
-
-                // Opacity stepper + 3 presets
-                hits.push(InspBox { x: minus_x, y, w: step_sz, h: sm_h, hit: InspectorHit::WmOpacityDown, in_body: true });
-                hits.push(InspBox { x: plus_x, y, w: step_sz, h: sm_h, hit: InspectorHit::WmOpacityUp, in_body: true });
-                y += sm_h as i32 + (4.0 * s).round() as i32;
-                for (i, pct) in [15u8, 30, 50].iter().enumerate() {
-                    hits.push(InspBox {
-                        x: ix + (i as i32) * (fw as i32 + gap),
-                        y,
-                        w: if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw },
-                        h: sm_h,
-                        hit: InspectorHit::WmOpacityPreset(*pct),
-                        in_body: true,
-                    });
-                }
-                y += sm_h as i32 + (9.0 * s).round() as i32;
-
-                // Rotation stepper + 3 presets
-                hits.push(InspBox { x: minus_x, y, w: step_sz, h: sm_h, hit: InspectorHit::WmAngleDown, in_body: true });
-                hits.push(InspBox { x: plus_x, y, w: step_sz, h: sm_h, hit: InspectorHit::WmAngleUp, in_body: true });
-                y += sm_h as i32 + (4.0 * s).round() as i32;
-                for (i, deg) in [-45i32, 0, 45].iter().enumerate() {
-                    hits.push(InspBox {
-                        x: ix + (i as i32) * (fw as i32 + gap),
-                        y,
-                        w: if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw },
-                        h: sm_h,
-                        hit: InspectorHit::WmAnglePreset(*deg),
-                        in_body: true,
-                    });
-                }
-                y += sm_h as i32 + (9.0 * s).round() as i32;
-
-                // 6 Color swatches
-                y += lbl_h + (3.0 * s).round() as i32;
-                let sw_gap = (4.0 * s).round() as i32;
-                let sw_w = (iw.saturating_sub((sw_gap * 5) as u32)) / 6;
-                let sw_h = (20.0 * s).round() as u32;
-                for i in 0..WM_COLORS.len() {
-                    hits.push(InspBox {
-                        x: ix + (i as i32) * (sw_w as i32 + sw_gap),
-                        y,
-                        w: if i == 5 { iw.saturating_sub((sw_w + sw_gap as u32) * 5) } else { sw_w },
-                        h: sw_h,
-                        hit: InspectorHit::WmColor(i),
-                        in_body: true,
-                    });
-                }
-                y += sw_h as i32 + (9.0 * s).round() as i32;
-
-                // Placement (3 pills)
-                y += lbl_h + (3.0 * s).round() as i32;
-                for i in 0..3u8 {
-                    hits.push(InspBox {
-                        x: ix + (i as i32) * (fw as i32 + gap),
-                        y,
-                        w: if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw },
-                        h: sm_h,
-                        hit: InspectorHit::WmPlacement(i),
-                        in_body: true,
-                    });
-                }
-                y += sm_h as i32 + (9.0 * s).round() as i32;
-
-                // Page Scope (2 pills)
-                y += lbl_h + (3.0 * s).round() as i32;
-                let hw = (iw.saturating_sub(gap as u32)) / 2;
-                let rw = iw.saturating_sub(hw + gap as u32);
-                hits.push(InspBox { x: ix, y, w: hw, h: sm_h, hit: InspectorHit::WmScopeAll, in_body: true });
-                hits.push(InspBox { x: ix + hw as i32 + gap, y, w: rw, h: sm_h, hit: InspectorHit::WmScopeCustom, in_body: true });
-                y += sm_h as i32 + (6.0 * s).round() as i32;
-
-                if !st.all_pages {
-                    hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::WmRangeBox, in_body: true });
-                    y += btn_h as i32 + (6.0 * s).round() as i32;
-                }
-                if st.status_msg.is_some() {
-                    y += (34.0 * s).round() as i32 + (6.0 * s).round() as i32;
-                }
-
-                // Footer: Reset | Apply
-                hits.push(InspBox { x: ix, y: fy_btn, w: hw, h: btn_h, hit: InspectorHit::WmReset, in_body: false });
-                hits.push(InspBox { x: ix + hw as i32 + gap, y: fy_btn, w: rw, h: btn_h, hit: InspectorHit::WmApply, in_body: false });
-            }
-            InspectorPanel::Deskew => {
-                // Angle readout card
-                let card_h = (44.0 * s).round() as u32;
-                hits.push(InspBox { x: ix, y, w: iw, h: card_h, hit: InspectorHit::DeskewAngleBox, in_body: true });
-                y += card_h as i32 + (8.0 * s).round() as i32;
-
-                // Fine / coarse step row
-                let q_w = (iw.saturating_sub((gap * 3) as u32)) / 4;
-                for (i, tenths) in [-10i16, -1, 1, 10].iter().enumerate() {
-                    hits.push(InspBox {
-                        x: ix + (i as i32) * (q_w as i32 + gap),
-                        y,
-                        w: if i == 3 { iw.saturating_sub((q_w + gap as u32) * 3) } else { q_w },
-                        h: sm_h,
-                        hit: InspectorHit::DeskewStep(*tenths),
-                        in_body: true,
-                    });
-                }
-                y += sm_h as i32 + (8.0 * s).round() as i32;
-
-                // Angle gauge
-                y += (18.0 * s).round() as i32 + (10.0 * s).round() as i32;
-
-                // Grid & Guideline checkboxes + hint
-                let cb_h = (22.0 * s).round() as u32;
-                hits.push(InspBox { x: ix, y, w: iw, h: cb_h, hit: InspectorHit::DeskewToggleGrid, in_body: true });
-                y += cb_h as i32 + (4.0 * s).round() as i32;
-                hits.push(InspBox { x: ix, y, w: iw, h: cb_h, hit: InspectorHit::DeskewToggleGuideline, in_body: true });
-                y += cb_h as i32 + (2.0 * s).round() as i32;
-                y += (28.0 * s).round() as i32 + (8.0 * s).round() as i32 + (10.0 * s).round() as i32;
-
-                // Page Scope
-                y += lbl_h + (3.0 * s).round() as i32;
-                let hw = (iw.saturating_sub(gap as u32)) / 2;
-                let rw = iw.saturating_sub(hw + gap as u32);
-                hits.push(InspBox { x: ix, y, w: hw, h: sm_h, hit: InspectorHit::DeskewScopeCurrent, in_body: true });
-                hits.push(InspBox { x: ix + hw as i32 + gap, y, w: rw, h: sm_h, hit: InspectorHit::DeskewScopeRange, in_body: true });
-                y += sm_h as i32 + (6.0 * s).round() as i32;
-
-                if self.deskew_bar.as_ref().is_some_and(|d| d.scope == DeskewScope::PageRange) {
-                    hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::DeskewRangeBox, in_body: true });
-                    y += btn_h as i32 + (6.0 * s).round() as i32;
-                }
-
-                // Footer: Reset | Apply Deskew
-                hits.push(InspBox { x: ix, y: fy_btn, w: hw, h: btn_h, hit: InspectorHit::DeskewReset, in_body: false });
-                hits.push(InspBox { x: ix + hw as i32 + gap, y: fy_btn, w: rw, h: btn_h, hit: InspectorHit::DeskewApply, in_body: false });
-            }
-            InspectorPanel::Stamps(st) => {
-                // Preset Stamps (2-col grid)
-                y += lbl_h + (3.0 * s).round() as i32;
-                let hw = (iw.saturating_sub(gap as u32)) / 2;
-                let rw = iw.saturating_sub(hw + gap as u32);
-                for i in 0..PRESET_STAMPS.len() {
-                    let col = (i % 2) as i32;
-                    let row = (i / 2) as i32;
-                    hits.push(InspBox {
-                        x: ix + col * (hw as i32 + gap),
-                        y: y + row * (sm_h as i32 + gap),
-                        w: if col == 1 { rw } else { hw },
-                        h: sm_h,
-                        hit: InspectorHit::StampPreset(i),
-                        in_body: true,
-                    });
-                }
-                let preset_rows = PRESET_STAMPS.len().div_ceil(2) as i32;
-                y += preset_rows * (sm_h as i32 + gap) + (4.0 * s).round() as i32;
-
-                // 5 stamp colors
-                y += lbl_h + (3.0 * s).round() as i32;
-                let sw_gap = (4.0 * s).round() as i32;
-                let sw_w = (iw.saturating_sub((sw_gap * 4) as u32)) / 5;
-                let sw_h = (20.0 * s).round() as u32;
-                for i in 0..STAMP_COLORS.len() {
-                    hits.push(InspBox {
-                        x: ix + (i as i32) * (sw_w as i32 + sw_gap),
-                        y,
-                        w: if i == 4 { iw.saturating_sub((sw_w + sw_gap as u32) * 4) } else { sw_w },
-                        h: sw_h,
-                        hit: InspectorHit::StampColor(i),
-                        in_body: true,
-                    });
-                }
-                y += sw_h as i32 + (8.0 * s).round() as i32;
-
-                // Border Style
-                y += lbl_h + (3.0 * s).round() as i32;
-                let fw = (iw.saturating_sub((gap * 2) as u32)) / 3;
-                for (i, bs) in [StampBorderStyle::Boxed, StampBorderStyle::Double, StampBorderStyle::Plain].iter().enumerate() {
-                    hits.push(InspBox {
-                        x: ix + (i as i32) * (fw as i32 + gap),
-                        y,
-                        w: if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw },
-                        h: sm_h,
-                        hit: InspectorHit::StampBorder(*bs),
-                        in_body: true,
-                    });
-                }
-                y += sm_h as i32 + (10.0 * s).round() as i32 + (8.0 * s).round() as i32;
-
-                // Saved Signatures
-                y += lbl_h + (3.0 * s).round() as i32;
-                if st.saved_signatures.is_empty() {
-                    y += (22.0 * s).round() as i32 + (6.0 * s).round() as i32;
-                } else {
-                    for i in 0..st.saved_signatures.len() {
-                        hits.push(InspBox { x: ix, y, w: iw, h: sm_h, hit: InspectorHit::StampPlaceSavedSig(i), in_body: true });
-                        y += sm_h as i32 + (4.0 * s).round() as i32;
-                    }
-                    y += (4.0 * s).round() as i32;
-                }
-
-                // Saved Stamps (if any)
-                if !st.saved_stamps.is_empty() {
-                    y += lbl_h + (3.0 * s).round() as i32;
-                    for i in 0..st.saved_stamps.len() {
-                        hits.push(InspBox { x: ix, y, w: iw, h: sm_h, hit: InspectorHit::StampPlaceSavedStamp(i), in_body: true });
-                        y += sm_h as i32 + (4.0 * s).round() as i32;
-                    }
-                    y += (4.0 * s).round() as i32;
-                }
-
-                // Open full-size centered Signature Drawing Pad modal
-                hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::StampOpenPadModal, in_body: true });
-                y += btn_h as i32 + (6.0 * s).round() as i32;
-
-                // Footer: Cancel Placement (when armed) | Refresh Library
-                hits.push(InspBox {
-                    x: ix,
-                    y: fy_btn,
-                    w: iw,
-                    h: btn_h,
-                    hit: if self.mouse_mode == MouseMode::StampImage {
-                        InspectorHit::StampCancelPlace
-                    } else {
-                        InspectorHit::StampRefresh
-                    },
-                    in_body: false,
-                });
-            }
-            InspectorPanel::Security(st) => {
-                // AES-128 Encryption
-                y += lbl_h + (3.0 * s).round() as i32;
-                hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecPasswordBox, in_body: true });
-                y += btn_h as i32 + (7.0 * s).round() as i32;
-
-                let cb_h = (22.0 * s).round() as u32;
-                hits.push(InspBox { x: ix, y, w: iw, h: cb_h, hit: InspectorHit::SecTogglePrint, in_body: true });
-                y += cb_h as i32 + (2.0 * s).round() as i32;
-                hits.push(InspBox { x: ix, y, w: iw, h: cb_h, hit: InspectorHit::SecToggleCopy, in_body: true });
-                y += cb_h as i32 + (2.0 * s).round() as i32;
-                hits.push(InspBox { x: ix, y, w: iw, h: cb_h, hit: InspectorHit::SecToggleModify, in_body: true });
-                y += cb_h as i32 + (6.0 * s).round() as i32;
-
-                hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecEncryptSave, in_body: true });
-                y += btn_h as i32 + (10.0 * s).round() as i32 + (8.0 * s).round() as i32;
-
-                // PKCS#12 Digital Signature
-                y += lbl_h + (3.0 * s).round() as i32;
-                hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecPickP12, in_body: true });
-                y += btn_h as i32 + (6.0 * s).round() as i32;
-                hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecPassphraseBox, in_body: true });
-                y += btn_h as i32 + (6.0 * s).round() as i32;
-                hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecSignSave, in_body: true });
-                y += btn_h as i32 + (10.0 * s).round() as i32 + (8.0 * s).round() as i32;
-
-                // Verification & Save Mode
-                y += lbl_h + (3.0 * s).round() as i32;
-                hits.push(InspBox { x: ix, y, w: iw, h: sm_h, hit: InspectorHit::SecVerifySigs, in_body: true });
-                y += sm_h as i32 + (6.0 * s).round() as i32;
-                if st.verify_summary.is_some() {
-                    y += (44.0 * s).round() as i32 + (6.0 * s).round() as i32;
-                }
-                hits.push(InspBox { x: ix, y, w: iw, h: cb_h, hit: InspectorHit::SecToggleIncremental, in_body: true });
-                y += cb_h as i32 + (8.0 * s).round() as i32;
-                hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecFlattenUnlock, in_body: true });
-                y += btn_h as i32 + (6.0 * s).round() as i32;
-
-                // Footer: Protect PDF (AES-128)...
-                hits.push(InspBox { x: ix, y: fy_btn, w: iw, h: btn_h, hit: InspectorHit::SecEncryptSave, in_body: false });
-            }
+            InspectorPanel::Export(st) => self.layout_inspector_export(st, m, &mut y, &mut hits),
+            InspectorPanel::Ocr(st) => self.layout_inspector_ocr(st, m, &mut y, &mut hits),
+            InspectorPanel::Optimize(st) => self.layout_inspector_optimize(st, m, &mut y, &mut hits),
+            InspectorPanel::ObjectEdit(st) => self.layout_inspector_object_edit(st, m, &mut y, &mut hits),
+            InspectorPanel::Watermark(st) => self.layout_inspector_watermark(st, m, &mut y, &mut hits),
+            InspectorPanel::Deskew => self.layout_inspector_deskew(m, &mut y, &mut hits),
+            InspectorPanel::Stamps(st) => self.layout_inspector_stamps(st, m, &mut y, &mut hits),
+            InspectorPanel::Security(st) => self.layout_inspector_security(st, m, &mut y, &mut hits),
         }
 
         let content_h = (y + scroll - (body_top + pad)).max(0) as u32 + (pad as u32);
@@ -1842,6 +943,7 @@ impl<'a> PdfViewerApp<'a> {
         })
     }
 
+    #[inline(never)]
     pub(super) fn draw_docubench_right_inspector(
         &self,
         buffer: &mut [u32],
@@ -1872,9 +974,8 @@ impl<'a> PdfViewerApp<'a> {
         let scroll = self.inspector_scroll_y.max(0.0).round() as i32;
         let ct = f.body_top;
         let cb = f.body_bot;
-
-        let is_hov = |h: InspectorHit| -> bool {
-            self.hovered_widget == Some(super::state::UiHit::Inspector(h))
+        let m = InspDrawMetrics {
+            s, ix, iw, gap, rad, title_sz, sec_sz, body_sz, hint_sz, btn_h, sm_h, lbl_h, ct, cb,
         };
 
         // Panel background + left hairline border
@@ -1882,1261 +983,17 @@ impl<'a> PdfViewerApp<'a> {
         fill_rect_clipped(buffer, buf_w, buf_h, f.panel_x, f.panel_y, 1, f.panel_h, theme.border_subtle);
 
         // Scrollable body contents
-        let mut y = f.body_top + pad - scroll;
+        let y = f.body_top + pad - scroll;
         match &self.inspector_panel {
             InspectorPanel::None => {}
-            InspectorPanel::Export(st) => {
-                let card_w = (iw.saturating_sub(gap as u32)) / 2;
-                let card_h = (42.0 * s).round().max(34.0) as u32;
-                for (i, eng) in ExportEngine::ALL.iter().enumerate() {
-                    let col = (i % 2) as i32;
-                    let row = (i / 2) as i32;
-                    let cx = ix + col * (card_w as i32 + gap);
-                    let cy = y + row * (card_h as i32 + gap);
-                    let cw = if col == 1 { iw.saturating_sub(card_w + gap as u32) } else { card_w };
-                    if cy + card_h as i32 > ct && cy < cb {
-                        let active = st.engine == *eng;
-                        let hov = is_hov(InspectorHit::ExportEngine(*eng));
-                        let bg = if active {
-                            theme.accent_soft_bg
-                        } else if hov {
-                            theme.hover_bg
-                        } else {
-                            theme.surface_bg
-                        };
-                        let border = if active { theme.accent } else { theme.border_subtle };
-                        fill_rounded_rect(buffer, buf_w, buf_h, cx, cy, cw, card_h, rad, bg);
-                        stroke_rounded_rect(buffer, buf_w, buf_h, cx, cy, cw, card_h, rad, border);
-                        draw_text_clipped(
-                            buffer, buf_w, buf_h, cx + (8.0 * s).round() as i32,
-                            cy + (7.0 * s).round() as i32, cx + cw as i32 - 4,
-                            eng.label(), sec_sz, if active { theme.accent } else { theme.text_primary }, true,
-                        );
-                        draw_text_clipped(
-                            buffer, buf_w, buf_h, cx + (8.0 * s).round() as i32,
-                            cy + (23.0 * s).round() as i32, cx + cw as i32 - 4,
-                            eng.ext(), hint_sz, theme.text_muted, false,
-                        );
-                    }
-                }
-                y += 3 * (card_h as i32 + gap) + (3.0 * s).round() as i32;
-                if y >= ct && y < cb {
-                    fill_rect_clipped(buffer, buf_w, buf_h, ix, y, iw, 1, theme.divider);
-                }
-                y += (7.0 * s).round() as i32;
-
-                match st.engine {
-                    ExportEngine::Excel => {
-                        if y + lbl_h > ct && y < cb {
-                            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Table Detection Engine", sec_sz, theme.text_primary, true);
-                        }
-                        y += lbl_h + (3.0 * s).round() as i32;
-                        let mw = (iw.saturating_sub((gap * 2) as u32)) / 3;
-                        for (i, (mode, lbl)) in [
-                            (crate::export::ExcelExportMode::AutoHybrid, "Auto"),
-                            (crate::export::ExcelExportMode::Lattice, "Lattice"),
-                            (crate::export::ExcelExportMode::Stream, "Stream"),
-                        ]
-                        .iter()
-                        .enumerate()
-                        {
-                            let w = if i == 2 { iw.saturating_sub((mw + gap as u32) * 2) } else { mw };
-                            draw_seg_button(
-                                buffer, buf_w, buf_h, ix + (i as i32) * (mw as i32 + gap), y, w, btn_h,
-                                lbl, body_sz, st.excel_opts.mode == *mode,
-                                is_hov(InspectorHit::ExcelMode(*mode)), theme, rad, ct, cb,
-                            );
-                        }
-                        y += btn_h as i32 + (8.0 * s).round() as i32;
-                        let box_h = (48.0 * s).round() as u32;
-                        if y + box_h as i32 > ct && y < cb {
-                            fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, box_h, rad, theme.surface_bg);
-                            stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, box_h, rad, theme.border_subtle);
-                            let helper = match st.excel_opts.mode {
-                                crate::export::ExcelExportMode::AutoHybrid => {
-                                    "Auto: detects ruled vector tables first, then falls back to whitespace columns."
-                                }
-                                crate::export::ExcelExportMode::Lattice => {
-                                    "Lattice: detects explicit ruling lines and bordered grid cells."
-                                }
-                                crate::export::ExcelExportMode::Stream => {
-                                    "Stream: infers columns from whitespace alignment on borderless tables."
-                                }
-                            };
-                            let lines = wrap_lines(helper, iw as f32 - 14.0 * s, hint_sz, false, 3);
-                            for (li, ln) in lines.iter().enumerate() {
-                                draw_text_clipped(
-                                    buffer, buf_w, buf_h, ix + (7.0 * s).round() as i32,
-                                    y + (7.0 * s).round() as i32 + (li as i32) * (13.0 * s).round() as i32,
-                                    ix + iw as i32 - 6, ln, hint_sz, theme.text_secondary, false,
-                                );
-                            }
-                        }
-                        y += box_h as i32 + (10.0 * s).round() as i32;
-                        if y + lbl_h > ct && y < cb {
-                            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Multi-Table Worksheet Layout", sec_sz, theme.text_primary, true);
-                        }
-                        y += lbl_h + (3.0 * s).round() as i32;
-                        let lw = (iw.saturating_sub(gap as u32)) / 2;
-                        draw_seg_button(
-                            buffer, buf_w, buf_h, ix, y, lw, btn_h, "One Sheet", body_sz,
-                            st.excel_opts.layout == crate::export::ExcelTableLayout::StackOnOneSheet,
-                            is_hov(InspectorHit::ExcelLayout(crate::export::ExcelTableLayout::StackOnOneSheet)),
-                            theme, rad, ct, cb,
-                        );
-                        draw_seg_button(
-                            buffer, buf_w, buf_h, ix + lw as i32 + gap, y, iw.saturating_sub(lw + gap as u32), btn_h,
-                            "Sheet / Table", body_sz,
-                            st.excel_opts.layout == crate::export::ExcelTableLayout::SeparateSheets,
-                            is_hov(InspectorHit::ExcelLayout(crate::export::ExcelTableLayout::SeparateSheets)),
-                            theme, rad, ct, cb,
-                        );
-                        y += btn_h as i32 + (10.0 * s).round() as i32;
-                        let chk_h = (28.0 * s).round() as u32;
-                        draw_checkbox_row(
-                            buffer, buf_w, buf_h, ix, y, iw, chk_h,
-                            "Normalize comma-decimal", st.excel_opts.normalize_comma_decimals,
-                            is_hov(InspectorHit::ExcelCommaDecimals), body_sz, theme, s, ct, cb,
-                        );
-                    }
-                    ExportEngine::Images => {
-                        if y + lbl_h > ct && y < cb {
-                            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Format", sec_sz, theme.text_primary, true);
-                        }
-                        y += lbl_h + (3.0 * s).round() as i32;
-                        let fw = (iw.saturating_sub(gap as u32)) / 2;
-                        draw_seg_button(
-                            buffer, buf_w, buf_h, ix, y, fw, btn_h, "PNG", body_sz,
-                            st.images.format == ImageExportFormat::Png,
-                            is_hov(InspectorHit::ImageFormat(ImageExportFormat::Png)), theme, rad, ct, cb,
-                        );
-                        draw_seg_button(
-                            buffer, buf_w, buf_h, ix + fw as i32 + gap, y, iw.saturating_sub(fw + gap as u32), btn_h,
-                            "JPG", body_sz,
-                            st.images.format == ImageExportFormat::Jpeg,
-                            is_hov(InspectorHit::ImageFormat(ImageExportFormat::Jpeg)), theme, rad, ct, cb,
-                        );
-                        y += btn_h as i32 + (10.0 * s).round() as i32;
-
-                        if y + lbl_h > ct && y < cb {
-                            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "DPI Resolution", sec_sz, theme.text_primary, true);
-                        }
-                        y += lbl_h + (3.0 * s).round() as i32;
-                        let dw = (iw.saturating_sub((gap * 2) as u32)) / 3;
-                        for (i, dpi) in [150u32, 200u32, 300u32].iter().enumerate() {
-                            let w = if i == 2 { iw.saturating_sub((dw + gap as u32) * 2) } else { dw };
-                            let lbl = format!("{dpi}");
-                            draw_seg_button(
-                                buffer, buf_w, buf_h, ix + (i as i32) * (dw as i32 + gap), y, w, btn_h,
-                                &lbl, body_sz, st.images.dpi == *dpi,
-                                is_hov(InspectorHit::ImageDpi(*dpi)), theme, rad, ct, cb,
-                            );
-                        }
-                        y += btn_h as i32 + (10.0 * s).round() as i32;
-
-                        if y + lbl_h > ct && y < cb {
-                            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Page Scope", sec_sz, theme.text_primary, true);
-                        }
-                        y += lbl_h + (3.0 * s).round() as i32;
-                        let sw = (iw.saturating_sub((gap * 2) as u32)) / 3;
-                        for (i, (sc, lbl)) in [
-                            (ExportImageScope::Current, "Current"),
-                            (ExportImageScope::All, "All"),
-                            (ExportImageScope::Custom, "Range"),
-                        ]
-                        .iter()
-                        .enumerate()
-                        {
-                            let w = if i == 2 { iw.saturating_sub((sw + gap as u32) * 2) } else { sw };
-                            draw_seg_button(
-                                buffer, buf_w, buf_h, ix + (i as i32) * (sw as i32 + gap), y, w, btn_h,
-                                lbl, body_sz, st.images.scope == *sc,
-                                is_hov(InspectorHit::ImageScope(*sc)), theme, rad, ct, cb,
-                            );
-                        }
-                        y += btn_h as i32 + (8.0 * s).round() as i32;
-
-                        if st.images.scope == ExportImageScope::Custom && y + btn_h as i32 > ct && y < cb {
-                            let border = if st.images.editing_range { theme.accent } else { theme.border_subtle };
-                            fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, theme.surface_bg);
-                            stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, border);
-                            let disp = if st.images.custom_range.is_empty() && !st.images.editing_range {
-                                "e.g. 1-3, 5".to_string()
-                            } else if st.images.editing_range {
-                                format!("{}|", st.images.custom_range)
-                            } else {
-                                st.images.custom_range.clone()
-                            };
-                            let fg = if st.images.custom_range.is_empty() && !st.images.editing_range {
-                                theme.text_muted
-                            } else {
-                                theme.text_primary
-                            };
-                            draw_text_vcenter(buffer, buf_w, buf_h, ix + 8, y, btn_h, ix + iw as i32 - 6, &disp, body_sz, fg, false);
-                            let err = st.images.resolved_pages(self.view.current_page_index, self.total_pages()).err();
-                            if let Some(msg) = err {
-                                draw_text_clipped(buffer, buf_w, buf_h, ix, y + btn_h as i32 + 3, ix + iw as i32, &msg, hint_sz, theme.danger, false);
-                            }
-                        }
-                    }
-                    _ => {
-                        let box_h = (52.0 * s).round() as u32;
-                        if y + box_h as i32 > ct && y < cb {
-                            fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, box_h, rad, theme.surface_bg);
-                            stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, box_h, rad, theme.border_subtle);
-                            let msg = "Offline pure-Rust conversion preserving structure and vector layout.";
-                            let lines = wrap_lines(msg, iw as f32 - 14.0 * s, hint_sz, false, 3);
-                            for (li, ln) in lines.iter().enumerate() {
-                                draw_text_clipped(
-                                    buffer, buf_w, buf_h, ix + (7.0 * s).round() as i32,
-                                    y + (8.0 * s).round() as i32 + (li as i32) * (13.0 * s).round() as i32,
-                                    ix + iw as i32 - 6, ln, hint_sz, theme.text_secondary, false,
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-            InspectorPanel::Ocr(st) => {
-                let ready = st.selected_engine_ready();
-                let ban_h = (32.0 * s).round() as u32;
-                let mini_w = (48.0 * s).round() as u32;
-                if y + ban_h as i32 > ct && y < cb {
-                    let bg = if ready {
-                        if self.ui_theme_mode == super::theme::UiThemeMode::Dark { 0x0013_2A1F } else { 0x00DC_FCE7 }
-                    } else if self.ui_theme_mode == super::theme::UiThemeMode::Dark {
-                        0x0033_220F
-                    } else {
-                        0x00FE_F3C7
-                    };
-                    let fg = if ready {
-                        if self.ui_theme_mode == super::theme::UiThemeMode::Dark { 0x004A_DE80 } else { 0x0016_6534 }
-                    } else if self.ui_theme_mode == super::theme::UiThemeMode::Dark {
-                        0x00FB_BF24
-                    } else {
-                        0x0092_400E
-                    };
-                    fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, ban_h, rad, bg);
-                    let status_txt = if ready { "● Tesseract Ready" } else { "● Tesseract Missing" };
-                    draw_text_vcenter(buffer, buf_w, buf_h, ix + 8, y, ban_h, ix + iw as i32 - mini_w as i32 - 8, status_txt, hint_sz, fg, true);
-                    draw_outline_button(
-                        buffer, buf_w, buf_h,
-                        ix + iw as i32 - mini_w as i32 - (4.0 * s).round() as i32,
-                        y + ((ban_h.saturating_sub(sm_h)) / 2) as i32,
-                        mini_w, sm_h, "Folder", hint_sz, false,
-                        is_hov(InspectorHit::Ocr(OcrHit::OpenOcrFolder)), false, false, theme, 4.0 * s, ct, cb,
-                    );
-                }
-                y += ban_h as i32 + (6.0 * s).round() as i32;
-                let util_w = (iw.saturating_sub(gap as u32)) / 2;
-                draw_outline_button(
-                    buffer, buf_w, buf_h, ix, y, util_w, sm_h, "Refresh", hint_sz, false,
-                    is_hov(InspectorHit::Ocr(OcrHit::RefreshSidecars)), false, false, theme, rad, ct, cb,
-                );
-                draw_outline_button(
-                    buffer, buf_w, buf_h, ix + util_w as i32 + gap, y, iw.saturating_sub(util_w + gap as u32), sm_h,
-                    if st.show_setup_guide { "Hide Setup" } else { "Setup Guide" }, hint_sz, st.show_setup_guide,
-                    is_hov(InspectorHit::Ocr(OcrHit::ToggleSetupGuide)), false, false, theme, rad, ct, cb,
-                );
-                y += sm_h as i32 + (8.0 * s).round() as i32;
-
-                if st.show_setup_guide {
-                    let gh = (78.0 * s).round() as u32;
-                    if y + gh as i32 > ct && y < cb {
-                        fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, gh, rad, theme.surface_bg);
-                        stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, gh, rad, theme.border_subtle);
-                        let lines = [
-                            "Place portable tesseract inside:",
-                            "ocr/tesseract/ (with tessdata/)",
-                            "Add eng.traineddata / ben.traineddata",
-                            "then click Refresh above.",
-                        ];
-                        for (i, ln) in lines.iter().enumerate() {
-                            draw_text_clipped(
-                                buffer, buf_w, buf_h, ix + 8,
-                                y + (8.0 * s).round() as i32 + (i as i32) * (16.0 * s).round() as i32,
-                                ix + iw as i32 - 6, ln, hint_sz, theme.text_secondary, false,
-                            );
-                        }
-                    }
-                    y += gh as i32 + (8.0 * s).round() as i32;
-                }
-
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Workflow Mode", sec_sz, theme.text_primary, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                let mw = (iw.saturating_sub(gap as u32)) / 2;
-                draw_seg_button(
-                    buffer, buf_w, buf_h, ix, y, mw, btn_h, "Searchable PDF", hint_sz,
-                    st.mode == OcrMode::SearchablePdf,
-                    is_hov(InspectorHit::Ocr(OcrHit::Mode(OcrMode::SearchablePdf))), theme, rad, ct, cb,
-                );
-                draw_seg_button(
-                    buffer, buf_w, buf_h, ix + mw as i32 + gap, y, iw.saturating_sub(mw + gap as u32), btn_h,
-                    "Extract Tables", hint_sz,
-                    st.mode == OcrMode::ExtractMarkdown,
-                    is_hov(InspectorHit::Ocr(OcrHit::Mode(OcrMode::ExtractMarkdown))), theme, rad, ct, cb,
-                );
-                y += btn_h as i32 + (10.0 * s).round() as i32;
-
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Page Scope", sec_sz, theme.text_primary, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                let scw = (iw.saturating_sub(gap as u32)) / 2;
-                let sc_defs = [
-                    (OcrHit::Scope(OcrScope::Current), "Current", st.snip_region.is_none() && st.scope == OcrScope::Current),
-                    (OcrHit::Scope(OcrScope::All), "All", st.snip_region.is_none() && st.scope == OcrScope::All),
-                    (OcrHit::Scope(OcrScope::Custom), "Range", st.snip_region.is_none() && st.scope == OcrScope::Custom),
-                    (OcrHit::StartSnip, "Snip Region", st.snip_region.is_some()),
-                ];
-                for (i, (oh, lbl, active)) in sc_defs.iter().enumerate() {
-                    let col = (i % 2) as i32;
-                    let row = (i / 2) as i32;
-                    let w = if col == 1 { iw.saturating_sub(scw + gap as u32) } else { scw };
-                    draw_outline_button(
-                        buffer, buf_w, buf_h, ix + col * (scw as i32 + gap), y + row * (btn_h as i32 + gap),
-                        w, btn_h, lbl, body_sz, *active, is_hov(InspectorHit::Ocr(*oh)), false, false, theme, rad, ct, cb,
-                    );
-                }
-                y += 2 * (btn_h as i32 + gap) + (4.0 * s).round() as i32;
-
-                if let Some(snip) = st.snip_region {
-                    let sh = (28.0 * s).round() as u32;
-                    let clr_w = (50.0 * s).round() as u32;
-                    if y + sh as i32 > ct && y < cb {
-                        fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, sh, rad, theme.accent_soft_bg);
-                        let txt = format!("Snip on Page {}", snip.page_index + 1);
-                        draw_text_vcenter(buffer, buf_w, buf_h, ix + 8, y, sh, ix + iw as i32 - clr_w as i32 - 6, &txt, hint_sz, theme.accent, true);
-                        draw_outline_button(
-                            buffer, buf_w, buf_h, ix + iw as i32 - clr_w as i32 - (4.0 * s).round() as i32,
-                            y + 2, clr_w, sm_h, "Clear", hint_sz, false,
-                            is_hov(InspectorHit::Ocr(OcrHit::ClearSnip)), false, false, theme, 4.0 * s, ct, cb,
-                        );
-                    }
-                    y += sh as i32 + (6.0 * s).round() as i32;
-                } else if st.scope == OcrScope::Custom {
-                    if y + btn_h as i32 > ct && y < cb {
-                        let focused = st.focus == OcrFieldFocus::CustomRange;
-                        fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, theme.surface_bg);
-                        stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, if focused { theme.accent } else { theme.border_subtle });
-                        let disp = if st.custom_range.is_empty() && !focused {
-                            "e.g. 1-3, 5".to_string()
-                        } else if focused {
-                            format!("{}|", st.custom_range)
-                        } else {
-                            st.custom_range.clone()
-                        };
-                        let fg = if st.custom_range.is_empty() && !focused { theme.text_muted } else { theme.text_primary };
-                        draw_text_vcenter(buffer, buf_w, buf_h, ix + 8, y, btn_h, ix + iw as i32 - 6, &disp, body_sz, fg, false);
-                    }
-                    y += btn_h as i32 + (8.0 * s).round() as i32;
-                }
-
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Languages", sec_sz, theme.text_primary, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                let lw = (iw.saturating_sub((gap * 2) as u32)) / 3;
-                for (i, (pr, lbl, code)) in [
-                    (OcrLangPreset::Eng, "eng", "eng"),
-                    (OcrLangPreset::Ben, "ben", "ben"),
-                    (OcrLangPreset::EngBen, "eng+ben", "eng+ben"),
-                ]
-                .iter()
-                .enumerate()
-                {
-                    let w = if i == 2 { iw.saturating_sub((lw + gap as u32) * 2) } else { lw };
-                    draw_seg_button(
-                        buffer, buf_w, buf_h, ix + (i as i32) * (lw as i32 + gap), y, w, sm_h,
-                        lbl, hint_sz, st.lang_input == *code,
-                        is_hov(InspectorHit::Ocr(OcrHit::LangPreset(*pr))), theme, rad, ct, cb,
-                    );
-                }
-                y += sm_h as i32 + (5.0 * s).round() as i32;
-                if y + btn_h as i32 > ct && y < cb {
-                    let focused = st.focus == OcrFieldFocus::Language;
-                    fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, theme.surface_bg);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, if focused { theme.accent } else { theme.border_subtle });
-                    let disp = if focused { format!("{}|", st.lang_input) } else { st.lang_input.clone() };
-                    draw_text_vcenter(buffer, buf_w, buf_h, ix + 8, y, btn_h, ix + iw as i32 - 6, &disp, body_sz, theme.text_primary, false);
-                }
-                y += btn_h as i32 + (8.0 * s).round() as i32;
-
-                let dpi_lbl = format!("Resolution: {} DPI  (click to cycle)", st.dpi);
-                draw_outline_button(
-                    buffer, buf_w, buf_h, ix, y, iw, sm_h, &dpi_lbl, hint_sz, false,
-                    is_hov(InspectorHit::Ocr(OcrHit::CycleDpi)), false, false, theme, rad, ct, cb,
-                );
-                y += sm_h as i32 + (10.0 * s).round() as i32;
-
-                let out_lbl = if st.mode == OcrMode::SearchablePdf { "PDF Output" } else { "Extract Output" };
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, out_lbl, sec_sz, theme.text_primary, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                if st.mode == OcrMode::SearchablePdf {
-                    let ow = (iw.saturating_sub(gap as u32)) / 2;
-                    draw_seg_button(
-                        buffer, buf_w, buf_h, ix, y, ow, btn_h, "Save New", hint_sz,
-                        st.pdf_output == OcrPdfOutput::SaveAsNew,
-                        is_hov(InspectorHit::Ocr(OcrHit::PdfOutput(OcrPdfOutput::SaveAsNew))), theme, rad, ct, cb,
-                    );
-                    draw_seg_button(
-                        buffer, buf_w, buf_h, ix + ow as i32 + gap, y, iw.saturating_sub(ow + gap as u32), btn_h,
-                        "Update Current", hint_sz,
-                        st.pdf_output == OcrPdfOutput::UpdateCurrent,
-                        is_hov(InspectorHit::Ocr(OcrHit::PdfOutput(OcrPdfOutput::UpdateCurrent))), theme, rad, ct, cb,
-                    );
-                    y += btn_h as i32 + (8.0 * s).round() as i32;
-                } else {
-                    let ow = (iw.saturating_sub(gap as u32)) / 2;
-                    let outs = [
-                        (OcrMdOutput::OpenInTab, "Open in Tab"),
-                        (OcrMdOutput::SaveMd, "Save .md"),
-                        (OcrMdOutput::ExportDocx, "Export .docx"),
-                        (OcrMdOutput::ExportXlsx, "Export .xlsx"),
-                        (OcrMdOutput::CopyClipboard, "Copy Clipboard"),
-                    ];
-                    for (i, (out, lbl)) in outs.iter().enumerate() {
-                        let col = (i % 2) as i32;
-                        let row = (i / 2) as i32;
-                        let w = if i == 4 { iw } else if col == 1 { iw.saturating_sub(ow + gap as u32) } else { ow };
-                        let ox = if i == 4 { ix } else { ix + col * (ow as i32 + gap) };
-                        draw_seg_button(
-                            buffer, buf_w, buf_h, ox, y + row * (sm_h as i32 + gap), w, sm_h,
-                            lbl, hint_sz, st.md_output == *out,
-                            is_hov(InspectorHit::Ocr(OcrHit::MdOutput(*out))), theme, rad, ct, cb,
-                        );
-                    }
-                    y += 3 * (sm_h as i32 + gap) + (4.0 * s).round() as i32;
-                }
-
-                if let Some(ref job) = self.ocr_job {
-                    if y + (40.0 * s).round() as i32 > ct && y < cb {
-                        let total = job.pages.len().max(1);
-                        let done = job.next_idx.min(total);
-                        let frac = done as f32 / total as f32;
-                        let txt = format!("{}  ({done}/{total}, {}s)", job.status_line, job.started_at.elapsed().as_secs());
-                        draw_text_clipped(buffer, buf_w, buf_h, ix, y + 4, ix + iw as i32, &txt, hint_sz, theme.text_secondary, false);
-                        let bar_y = y + (22.0 * s).round() as i32;
-                        let bar_h = (7.0 * s).round().max(5.0) as u32;
-                        fill_rounded_rect(buffer, buf_w, buf_h, ix, bar_y, iw, bar_h, 3.0 * s, theme.border_subtle);
-                        let fw = ((iw as f32) * frac).round().max(if done > 0 { 4.0 } else { 0.0 }) as u32;
-                        if fw > 0 {
-                            fill_rounded_rect(buffer, buf_w, buf_h, ix, bar_y, fw.min(iw), bar_h, 3.0 * s, theme.accent);
-                        }
-                    }
-                }
-            }
-            InspectorPanel::Optimize(st) => {
-                let pw = (iw.saturating_sub((gap * 2) as u32)) / 3;
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Quality Preset", sec_sz, theme.text_primary, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                for (i, (pr, lbl)) in [
-                    (OptimizePreset::Smaller, "150 dpi"),
-                    (OptimizePreset::Balanced, "200 dpi"),
-                    (OptimizePreset::Print, "300 dpi"),
-                ]
-                .iter()
-                .enumerate()
-                {
-                    let w = if i == 2 { iw.saturating_sub((pw + gap as u32) * 2) } else { pw };
-                    draw_seg_button(
-                        buffer, buf_w, buf_h, ix + (i as i32) * (pw as i32 + gap), y, w, btn_h,
-                        lbl, body_sz, st.preset == *pr, is_hov(InspectorHit::OptPreset(i as u8)), theme, rad, ct, cb,
-                    );
-                }
-                y += btn_h as i32 + (10.0 * s).round() as i32;
-
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Color Mode", sec_sz, theme.text_primary, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                for (i, (cm, lbl)) in [
-                    (ColorMode::Color, "Color"),
-                    (ColorMode::Gray, "Gray"),
-                    (ColorMode::BlackWhite, "1-Bit"),
-                ]
-                .iter()
-                .enumerate()
-                {
-                    let w = if i == 2 { iw.saturating_sub((pw + gap as u32) * 2) } else { pw };
-                    draw_seg_button(
-                        buffer, buf_w, buf_h, ix + (i as i32) * (pw as i32 + gap), y, w, btn_h,
-                        lbl, body_sz, st.mode == *cm, is_hov(InspectorHit::OptColor(i as u8)), theme, rad, ct, cb,
-                    );
-                }
-                y += btn_h as i32 + (6.0 * s).round() as i32;
-
-                if st.mode == ColorMode::BlackWhite {
-                    let wh = (32.0 * s).round() as u32;
-                    if y + wh as i32 > ct && y < cb {
-                        let bg = if self.ui_theme_mode == super::theme::UiThemeMode::Dark { 0x0033_220F } else { 0x00FE_F3C7 };
-                        let fg = if self.ui_theme_mode == super::theme::UiThemeMode::Dark { 0x00FB_BF24 } else { 0x0092_400E };
-                        fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, wh, 4.0 * s, bg);
-                        let lines = wrap_lines("1-Bit B/W can make signatures look jagged.", iw as f32 - 12.0 * s, hint_sz, false, 2);
-                        for (li, ln) in lines.iter().enumerate() {
-                            draw_text_clipped(buffer, buf_w, buf_h, ix + 6, y + 4 + (li as i32) * (12.0 * s).round() as i32, ix + iw as i32 - 4, ln, hint_sz, fg, false);
-                        }
-                    }
-                    y += wh as i32 + (6.0 * s).round() as i32;
-                }
-
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Scan Mode", sec_sz, theme.text_primary, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                for (i, (sm, lbl)) in [
-                    (ScanOptimizeMode::AutoMrc, "Smart MRC"),
-                    (ScanOptimizeMode::BlackWhiteOnly, "B&W"),
-                    (ScanOptimizeMode::Off, "Photo"),
-                ]
-                .iter()
-                .enumerate()
-                {
-                    let w = if i == 2 { iw.saturating_sub((pw + gap as u32) * 2) } else { pw };
-                    draw_seg_button(
-                        buffer, buf_w, buf_h, ix + (i as i32) * (pw as i32 + gap), y, w, btn_h,
-                        lbl, hint_sz, st.scan_mode == *sm, is_hov(InspectorHit::OptScanMode(i as u8)), theme, rad, ct, cb,
-                    );
-                }
-                y += btn_h as i32 + (10.0 * s).round() as i32;
-
-                let grain_lbl = match st.grain_despeckle {
-                    0 => "Background Grain: Off",
-                    1 => "Background Grain: Light",
-                    2 => "Background Grain: Medium",
-                    _ => "Background Grain: Strong",
-                };
-                draw_outline_button(
-                    buffer, buf_w, buf_h, ix, y, iw, sm_h, grain_lbl, hint_sz, false,
-                    is_hov(InspectorHit::OptCycleGrain), false, false, theme, rad, ct, cb,
-                );
-                y += sm_h as i32 + (8.0 * s).round() as i32;
-
-                let chk_h = (25.0 * s).round() as u32;
-                draw_checkbox_row(
-                    buffer, buf_w, buf_h, ix, y, iw, chk_h,
-                    "Strip Unused Font Hinting", st.strip_font_hinting,
-                    is_hov(InspectorHit::OptToggleFonts), body_sz, theme, s, ct, cb,
-                );
-                y += chk_h as i32 + 2;
-                draw_checkbox_row(
-                    buffer, buf_w, buf_h, ix, y, iw, chk_h,
-                    "Clean Scan Borders", st.clean_scans,
-                    is_hov(InspectorHit::OptToggleClean), body_sz, theme, s, ct, cb,
-                );
-                y += chk_h as i32 + (10.0 * s).round() as i32;
-
-                draw_outline_button(
-                    buffer, buf_w, buf_h, ix, y, iw, btn_h, "Batch Optimize Folder...", body_sz, false,
-                    is_hov(InspectorHit::OptBatchFolder), false, false, theme, rad, ct, cb,
-                );
-                y += btn_h as i32 + (8.0 * s).round() as i32;
-
-                if let Some(ref active) = self.optimize_job {
-                    if y + (40.0 * s).round() as i32 > ct && y < cb {
-                        let proc = active.job.processed();
-                        let tot = active.job.total().max(1);
-                        let frac = proc as f32 / tot as f32;
-                        let msg = format!("Optimizing image {proc} / {tot}...");
-                        draw_text_clipped(buffer, buf_w, buf_h, ix, y + 4, ix + iw as i32, &msg, hint_sz, theme.text_secondary, false);
-                        let bar_y = y + (22.0 * s).round() as i32;
-                        let bar_h = (7.0 * s).round().max(5.0) as u32;
-                        fill_rounded_rect(buffer, buf_w, buf_h, ix, bar_y, iw, bar_h, 3.0 * s, theme.border_subtle);
-                        let fw = ((iw as f32) * frac).round().max(if proc > 0 { 4.0 } else { 0.0 }) as u32;
-                        if fw > 0 {
-                            fill_rounded_rect(buffer, buf_w, buf_h, ix, bar_y, fw.min(iw), bar_h, 3.0 * s, theme.accent);
-                        }
-                    }
-                }
-            }
-            InspectorPanel::ObjectEdit(st) => {
-                let (obj_count, sel_entry, extra_count) = match self.object_editor.as_ref() {
-                    Some(oe) => (
-                        oe.entries.len(),
-                        oe.selected.and_then(|p| oe.entries.get(p)),
-                        oe.selected_extra.len(),
-                    ),
-                    None => (0, None, 0),
-                };
-                let is_text = sel_entry.is_some_and(|e| e.kind == PageObjKind::Text);
-                let has_sel = sel_entry.is_some();
-
-                let card_h = (38.0 * s).round() as u32;
-                if y + card_h as i32 > ct && y < cb {
-                    fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, card_h, rad, theme.surface_bg);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, card_h, rad, theme.border_subtle);
-                    let line1 = format!("Page {}  ·  {obj_count} object(s)", self.view.current_page_index + 1);
-                    let line2 = if extra_count > 0 {
-                        format!("{} objects selected (Shift+Click)", extra_count + usize::from(has_sel))
-                    } else if let Some(e) = sel_entry {
-                        format!("Selected: {}", e.kind.short_label())
-                    } else {
-                        "Click any object on the page".to_string()
-                    };
-                    draw_text_clipped(buffer, buf_w, buf_h, ix + 8, y + 5, ix + iw as i32 - 6, &line1, hint_sz, theme.text_primary, true);
-                    draw_text_clipped(buffer, buf_w, buf_h, ix + 8, y + 20, ix + iw as i32 - 6, &line2, hint_sz, theme.text_muted, false);
-                }
-                y += card_h as i32 + (10.0 * s).round() as i32;
-
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Selected Block Text", sec_sz, if is_text { theme.text_primary } else { theme.text_muted }, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                let tb_h = (60.0 * s).round() as u32;
-                if y + tb_h as i32 > ct && y < cb {
-                    let border = if st.editing_text { theme.accent } else { theme.border_subtle };
-                    fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, tb_h, rad, theme.surface_bg);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, tb_h, rad, border);
-                    let disp = if !is_text {
-                        "Select a text block to edit".to_string()
-                    } else if st.editing_text {
-                        format!("{}|", st.text_input)
-                    } else if st.text_input.is_empty() {
-                        "Click to edit text...".to_string()
-                    } else {
-                        st.text_input.clone()
-                    };
-                    let fg = if !is_text || (st.text_input.is_empty() && !st.editing_text) {
-                        theme.text_muted
-                    } else {
-                        theme.text_primary
-                    };
-                    let lines = wrap_lines(&disp, iw as f32 - 14.0 * s, hint_sz, false, 3);
-                    for (li, ln) in lines.iter().enumerate() {
-                        draw_text_clipped(
-                            buffer, buf_w, buf_h, ix + 7,
-                            y + 7 + (li as i32) * (15.0 * s).round() as i32,
-                            ix + iw as i32 - 6, ln, hint_sz, fg, false,
-                        );
-                    }
-                }
-                y += tb_h as i32 + (10.0 * s).round() as i32;
-
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Font Family", sec_sz, if is_text { theme.text_primary } else { theme.text_muted }, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                let fw = (iw.saturating_sub((gap * 2) as u32)) / 3;
-                for (i, lbl) in ["Helvetica", "Times", "Courier"].iter().enumerate() {
-                    let w = if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw };
-                    draw_seg_button(
-                        buffer, buf_w, buf_h, ix + (i as i32) * (fw as i32 + gap), y, w, sm_h,
-                        lbl, hint_sz, is_text && st.font_idx == i,
-                        is_hov(InspectorHit::ObjFont(i)), theme, rad, ct, cb,
-                    );
-                }
-                y += sm_h as i32 + (9.0 * s).round() as i32;
-
-                // Size stepper row
-                let step_sz = (24.0 * s).round() as u32;
-                let val_w = (44.0 * s).round() as u32;
-                let plus_x = ix + iw as i32 - step_sz as i32;
-                let minus_x = plus_x - val_w as i32 - step_sz as i32;
-                if y + sm_h as i32 > ct && y < cb {
-                    draw_text_vcenter(buffer, buf_w, buf_h, ix, y, sm_h, minus_x - 4, "Size (pt)", sec_sz, if is_text { theme.text_primary } else { theme.text_muted }, true);
-                    draw_outline_button(buffer, buf_w, buf_h, minus_x, y, step_sz, sm_h, "-", body_sz, false, is_hov(InspectorHit::ObjSizeDown), false, !is_text, theme, 4.0 * s, ct, cb);
-                    let sz_lbl = format!("{:.0}", st.font_size_pt);
-                    let tw = measure_text(&sz_lbl, body_sz, false);
-                    draw_text_vcenter(buffer, buf_w, buf_h, minus_x + step_sz as i32 + ((val_w as f32 - tw) * 0.5).max(0.0).round() as i32, y, sm_h, plus_x, &sz_lbl, body_sz, theme.text_primary, false);
-                    draw_outline_button(buffer, buf_w, buf_h, plus_x, y, step_sz, sm_h, "+", body_sz, false, is_hov(InspectorHit::ObjSizeUp), false, !is_text, theme, 4.0 * s, ct, cb);
-                }
-                y += sm_h as i32 + (9.0 * s).round() as i32;
-
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Text Color (8)", sec_sz, if is_text { theme.text_primary } else { theme.text_muted }, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                let sw_gap = (3.0 * s).round() as i32;
-                let sw_w = (iw.saturating_sub((sw_gap * 7) as u32)) / 8;
-                let sw_h = (20.0 * s).round() as u32;
-                if y + sw_h as i32 > ct && y < cb {
-                    for (i, (_, (r, g, b))) in OBJECT_TEXT_COLORS.iter().enumerate() {
-                        let col_rgb = ((*r as u32) << 16) | ((*g as u32) << 8) | (*b as u32);
-                        let sx = ix + (i as i32) * (sw_w as i32 + sw_gap);
-                        fill_rounded_rect(buffer, buf_w, buf_h, sx, y, sw_w, sw_h, 3.0 * s, col_rgb);
-                        let bcol = if is_text && st.color_idx == i { theme.accent } else { theme.border_subtle };
-                        stroke_rounded_rect(buffer, buf_w, buf_h, sx, y, sw_w, sw_h, 3.0 * s, bcol);
-                    }
-                }
-                y += sw_h as i32 + (7.0 * s).round() as i32;
-                if y >= ct && y < cb {
-                    fill_rect_clipped(buffer, buf_w, buf_h, ix, y, iw, 1, theme.divider);
-                }
-                y += (7.0 * s).round() as i32;
-
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Object Actions & Z-Order", sec_sz, theme.text_primary, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                let aw = (iw.saturating_sub(gap as u32)) / 2;
-                let acts = [
-                    (InspectorHit::ObjCopy, "Copy", !has_sel),
-                    (InspectorHit::ObjDuplicate, "Duplicate", !has_sel),
-                    (InspectorHit::ObjPaste, "Paste", self.object_clipboard.is_none()),
-                    (InspectorHit::ObjBringFront, "Bring Front", !has_sel),
-                ];
-                for (i, (hit, lbl, dim)) in acts.iter().enumerate() {
-                    let col = (i % 2) as i32;
-                    let row = (i / 2) as i32;
-                    let w = if col == 1 { iw.saturating_sub(aw + gap as u32) } else { aw };
-                    draw_outline_button(
-                        buffer, buf_w, buf_h, ix + col * (aw as i32 + gap), y + row * (sm_h as i32 + gap),
-                        w, sm_h, lbl, hint_sz, false, is_hov(*hit), false, *dim, theme, rad, ct, cb,
-                    );
-                }
-                y += 2 * (sm_h as i32 + gap) + (2.0 * s).round() as i32;
-                draw_outline_button(
-                    buffer, buf_w, buf_h, ix, y, iw, sm_h, "Insert Image...", hint_sz, false,
-                    is_hov(InspectorHit::ObjInsertImage), false, false, theme, rad, ct, cb,
-                );
-                y += sm_h as i32 + (10.0 * s).round() as i32;
-
-                let can_align = usize::from(has_sel) + extra_count >= 2;
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Multi-Select Align", sec_sz, if can_align { theme.text_primary } else { theme.text_muted }, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                let agap = (3.0 * s).round() as i32;
-                let al_w = (iw.saturating_sub((agap * 5) as u32)) / 6;
-                let aligns = [
-                    (AlignKind::Left, "L"),
-                    (AlignKind::CenterH, "C"),
-                    (AlignKind::Right, "R"),
-                    (AlignKind::Top, "T"),
-                    (AlignKind::MiddleV, "M"),
-                    (AlignKind::Bottom, "B"),
-                ];
-                for (i, (ak, lbl)) in aligns.iter().enumerate() {
-                    let w = if i == 5 { iw.saturating_sub((al_w + agap as u32) * 5) } else { al_w };
-                    draw_outline_button(
-                        buffer, buf_w, buf_h, ix + (i as i32) * (al_w as i32 + agap), y, w, sm_h,
-                        lbl, hint_sz, false, is_hov(InspectorHit::ObjAlign(*ak)), false, !can_align,
-                        theme, 4.0 * s, ct, cb,
-                    );
-                }
-            }
-            InspectorPanel::Watermark(st) => {
-                // Watermark Text
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Watermark Text", sec_sz, theme.text_primary, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                if y + btn_h as i32 > ct && y < cb {
-                    let focused = st.focus == WatermarkFocus::Text;
-                    fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, theme.surface_bg);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, if focused { theme.accent } else { theme.border_subtle });
-                    let disp = if focused {
-                        format!("{}|", st.cfg.text)
-                    } else if st.cfg.text.is_empty() {
-                        "CONFIDENTIAL".to_string()
-                    } else {
-                        st.cfg.text.clone()
-                    };
-                    let fg = if st.cfg.text.is_empty() && !focused { theme.text_muted } else { theme.text_primary };
-                    draw_text_vcenter(buffer, buf_w, buf_h, ix + 7, y, btn_h, ix + iw as i32 - 6, &disp, body_sz, fg, false);
-                }
-                y += btn_h as i32 + (9.0 * s).round() as i32;
-
-                // Font Family
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Font Family", sec_sz, theme.text_primary, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                let fw = (iw.saturating_sub((gap * 2) as u32)) / 3;
-                for (i, lbl) in ["Helvetica", "Times", "Courier"].iter().enumerate() {
-                    let w = if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw };
-                    draw_seg_button(
-                        buffer, buf_w, buf_h, ix + (i as i32) * (fw as i32 + gap), y, w, sm_h,
-                        lbl, hint_sz, st.font_idx == i, is_hov(InspectorHit::WmFont(i)), theme, rad, ct, cb,
-                    );
-                }
-                y += sm_h as i32 + (9.0 * s).round() as i32;
-
-                // Font Size stepper
-                let step_sz = (24.0 * s).round() as u32;
-                let val_w = (46.0 * s).round() as u32;
-                let plus_x = ix + iw as i32 - step_sz as i32;
-                let minus_x = plus_x - val_w as i32 - step_sz as i32;
-                if y + sm_h as i32 > ct && y < cb {
-                    draw_text_vcenter(buffer, buf_w, buf_h, ix, y, sm_h, minus_x - 4, "Font Size", sec_sz, theme.text_primary, true);
-                    draw_outline_button(buffer, buf_w, buf_h, minus_x, y, step_sz, sm_h, "-", body_sz, false, is_hov(InspectorHit::WmSizeDown), false, false, theme, 4.0 * s, ct, cb);
-                    let lbl = format!("{:.0} pt", st.cfg.font_size);
-                    let tw = measure_text(&lbl, hint_sz, false);
-                    draw_text_vcenter(buffer, buf_w, buf_h, minus_x + step_sz as i32 + ((val_w as f32 - tw) * 0.5).max(0.0).round() as i32, y, sm_h, plus_x, &lbl, hint_sz, theme.text_primary, false);
-                    draw_outline_button(buffer, buf_w, buf_h, plus_x, y, step_sz, sm_h, "+", body_sz, false, is_hov(InspectorHit::WmSizeUp), false, false, theme, 4.0 * s, ct, cb);
-                }
-                y += sm_h as i32 + (8.0 * s).round() as i32;
-
-                // Opacity stepper + presets
-                if y + sm_h as i32 > ct && y < cb {
-                    draw_text_vcenter(buffer, buf_w, buf_h, ix, y, sm_h, minus_x - 4, "Opacity", sec_sz, theme.text_primary, true);
-                    draw_outline_button(buffer, buf_w, buf_h, minus_x, y, step_sz, sm_h, "-", body_sz, false, is_hov(InspectorHit::WmOpacityDown), false, false, theme, 4.0 * s, ct, cb);
-                    let lbl = format!("{}%", st.cfg.opacity_pct);
-                    let tw = measure_text(&lbl, hint_sz, false);
-                    draw_text_vcenter(buffer, buf_w, buf_h, minus_x + step_sz as i32 + ((val_w as f32 - tw) * 0.5).max(0.0).round() as i32, y, sm_h, plus_x, &lbl, hint_sz, theme.text_primary, false);
-                    draw_outline_button(buffer, buf_w, buf_h, plus_x, y, step_sz, sm_h, "+", body_sz, false, is_hov(InspectorHit::WmOpacityUp), false, false, theme, 4.0 * s, ct, cb);
-                }
-                y += sm_h as i32 + (4.0 * s).round() as i32;
-                for (i, (pct, lbl)) in [(15u8, "15%"), (30u8, "30%"), (50u8, "50%")].iter().enumerate() {
-                    let w = if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw };
-                    draw_outline_button(
-                        buffer, buf_w, buf_h, ix + (i as i32) * (fw as i32 + gap), y, w, sm_h,
-                        lbl, hint_sz, st.cfg.opacity_pct == *pct, is_hov(InspectorHit::WmOpacityPreset(*pct)),
-                        false, false, theme, 4.0 * s, ct, cb,
-                    );
-                }
-                y += sm_h as i32 + (9.0 * s).round() as i32;
-
-                // Rotation stepper + presets
-                if y + sm_h as i32 > ct && y < cb {
-                    draw_text_vcenter(buffer, buf_w, buf_h, ix, y, sm_h, minus_x - 4, "Rotation", sec_sz, theme.text_primary, true);
-                    draw_outline_button(buffer, buf_w, buf_h, minus_x, y, step_sz, sm_h, "-", body_sz, false, is_hov(InspectorHit::WmAngleDown), false, false, theme, 4.0 * s, ct, cb);
-                    let lbl = format!("{:.0}°", st.cfg.rotation_deg);
-                    let tw = measure_text(&lbl, hint_sz, false);
-                    draw_text_vcenter(buffer, buf_w, buf_h, minus_x + step_sz as i32 + ((val_w as f32 - tw) * 0.5).max(0.0).round() as i32, y, sm_h, plus_x, &lbl, hint_sz, theme.text_primary, false);
-                    draw_outline_button(buffer, buf_w, buf_h, plus_x, y, step_sz, sm_h, "+", body_sz, false, is_hov(InspectorHit::WmAngleUp), false, false, theme, 4.0 * s, ct, cb);
-                }
-                y += sm_h as i32 + (4.0 * s).round() as i32;
-                for (i, (deg, lbl)) in [(-45i32, "-45°"), (0i32, "0°"), (45i32, "45°")].iter().enumerate() {
-                    let w = if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw };
-                    draw_outline_button(
-                        buffer, buf_w, buf_h, ix + (i as i32) * (fw as i32 + gap), y, w, sm_h,
-                        lbl, hint_sz, (st.cfg.rotation_deg - *deg as f32).abs() < 0.5,
-                        is_hov(InspectorHit::WmAnglePreset(*deg)), false, false, theme, 4.0 * s, ct, cb,
-                    );
-                }
-                y += sm_h as i32 + (9.0 * s).round() as i32;
-
-                // 6 color swatches
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Color", sec_sz, theme.text_primary, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                let sw_gap = (4.0 * s).round() as i32;
-                let sw_w = (iw.saturating_sub((sw_gap * 5) as u32)) / 6;
-                let sw_h = (20.0 * s).round() as u32;
-                if y + sw_h as i32 > ct && y < cb {
-                    for (i, &(_, (r, g, b))) in WM_COLORS.iter().enumerate() {
-                        let col_rgb = ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
-                        let sx = ix + (i as i32) * (sw_w as i32 + sw_gap);
-                        let w = if i == 5 { iw.saturating_sub((sw_w + sw_gap as u32) * 5) } else { sw_w };
-                        fill_rounded_rect(buffer, buf_w, buf_h, sx, y, w, sw_h, 3.0 * s, col_rgb);
-                        let bcol = if st.cfg.color_rgb == (r, g, b) { theme.accent } else { theme.border_subtle };
-                        stroke_rounded_rect(buffer, buf_w, buf_h, sx, y, w, sw_h, 3.0 * s, bcol);
-                    }
-                }
-                y += sw_h as i32 + (9.0 * s).round() as i32;
-
-                // Placement
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Placement", sec_sz, theme.text_primary, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                let p_idx = match st.cfg.placement {
-                    WatermarkPlacement::Centered => 0u8,
-                    WatermarkPlacement::Tiled { .. } => 1,
-                    WatermarkPlacement::Custom { .. } => 2,
-                };
-                for (i, lbl) in ["Centered", "Tiled", "Custom"].iter().enumerate() {
-                    let w = if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw };
-                    draw_seg_button(
-                        buffer, buf_w, buf_h, ix + (i as i32) * (fw as i32 + gap), y, w, sm_h,
-                        lbl, hint_sz, p_idx == i as u8, is_hov(InspectorHit::WmPlacement(i as u8)),
-                        theme, rad, ct, cb,
-                    );
-                }
-                y += sm_h as i32 + (9.0 * s).round() as i32;
-
-                // Page Scope
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Page Scope", sec_sz, theme.text_primary, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                let hw = (iw.saturating_sub(gap as u32)) / 2;
-                let rw = iw.saturating_sub(hw + gap as u32);
-                draw_seg_button(buffer, buf_w, buf_h, ix, y, hw, sm_h, "All Pages", hint_sz, st.all_pages, is_hov(InspectorHit::WmScopeAll), theme, rad, ct, cb);
-                draw_seg_button(buffer, buf_w, buf_h, ix + hw as i32 + gap, y, rw, sm_h, "Range", hint_sz, !st.all_pages, is_hov(InspectorHit::WmScopeCustom), theme, rad, ct, cb);
-                y += sm_h as i32 + (6.0 * s).round() as i32;
-
-                if !st.all_pages {
-                    if y + btn_h as i32 > ct && y < cb {
-                        let focused = st.focus == WatermarkFocus::CustomRange;
-                        fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, theme.surface_bg);
-                        stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, if focused { theme.accent } else { theme.border_subtle });
-                        let disp = if focused {
-                            format!("{}|", st.custom_range)
-                        } else if st.custom_range.is_empty() {
-                            "e.g. 1-3, 5".to_string()
-                        } else {
-                            st.custom_range.clone()
-                        };
-                        let fg = if st.custom_range.is_empty() && !focused { theme.text_muted } else { theme.text_primary };
-                        draw_text_vcenter(buffer, buf_w, buf_h, ix + 7, y, btn_h, ix + iw as i32 - 6, &disp, body_sz, fg, false);
-                    }
-                    y += btn_h as i32 + (6.0 * s).round() as i32;
-                }
-
-                if let Some(ref msg) = st.status_msg {
-                    let msg_h = (34.0 * s).round() as u32;
-                    if y + msg_h as i32 > ct && y < cb {
-                        fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, msg_h, rad, theme.danger_soft_bg);
-                        stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, msg_h, rad, theme.danger);
-                        let lines = wrap_lines(msg, iw as f32 - 14.0 * s, hint_sz, false, 2);
-                        for (li, ln) in lines.iter().enumerate() {
-                            draw_text_clipped(buffer, buf_w, buf_h, ix + 7, y + 4 + (li as i32) * (13.0 * s).round() as i32, ix + iw as i32 - 6, ln, hint_sz, theme.danger, false);
-                        }
-                    }
-                }
-            }
-            InspectorPanel::Deskew => {
-                let (angle_deg, angle_input, scope, range_input, focus, show_grid, draw_guideline) =
-                    match self.deskew_bar.as_ref() {
-                        Some(d) => (
-                            d.angle_deg,
-                            d.angle_input.as_str(),
-                            d.scope,
-                            d.range_input.as_str(),
-                            d.focus,
-                            d.show_grid,
-                            d.draw_guideline,
-                        ),
-                        None => (0.0, "0.0", DeskewScope::CurrentPage, "", DeskewTextFocus::None, true, false),
-                    };
-
-                // Angle readout card
-                let card_h = (44.0 * s).round() as u32;
-                if y + card_h as i32 > ct && y < cb {
-                    let focused = focus == DeskewTextFocus::Angle;
-                    fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, card_h, rad, theme.surface_bg);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, card_h, rad, if focused { theme.accent } else { theme.border_subtle });
-                    draw_text_clipped(buffer, buf_w, buf_h, ix + 8, y + 5, ix + iw as i32 - 6, "Rotation Angle (click to type)", hint_sz, theme.text_muted, false);
-                    let val_str = if focused {
-                        format!("{angle_input}°|")
-                    } else {
-                        format!("Angle: {:+.1}°", angle_deg)
-                    };
-                    draw_text_clipped(buffer, buf_w, buf_h, ix + 8, y + 22, ix + iw as i32 - 6, &val_str, title_sz, theme.accent, true);
-                }
-                y += card_h as i32 + (8.0 * s).round() as i32;
-
-                // Fine / coarse step row
-                let q_w = (iw.saturating_sub((gap * 3) as u32)) / 4;
-                for (i, (tenths, lbl)) in [(-10i16, "-1°"), (-1, "-0.1°"), (1, "+0.1°"), (10, "+1°")].iter().enumerate() {
-                    let w = if i == 3 { iw.saturating_sub((q_w + gap as u32) * 3) } else { q_w };
-                    draw_outline_button(
-                        buffer, buf_w, buf_h, ix + (i as i32) * (q_w as i32 + gap), y, w, sm_h,
-                        lbl, hint_sz, false, is_hov(InspectorHit::DeskewStep(*tenths)), false, false,
-                        theme, 4.0 * s, ct, cb,
-                    );
-                }
-                y += sm_h as i32 + (8.0 * s).round() as i32;
-
-                // Visual angle gauge (-15..+15)
-                let gauge_h = (18.0 * s).round() as u32;
-                if y + gauge_h as i32 > ct && y < cb {
-                    let track_h = (6.0 * s).round().max(4.0) as u32;
-                    let track_y = y + ((gauge_h.saturating_sub(track_h)) / 2) as i32;
-                    fill_rounded_rect(buffer, buf_w, buf_h, ix, track_y, iw, track_h, 3.0 * s, theme.surface_bg);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, ix, track_y, iw, track_h, 3.0 * s, theme.border_subtle);
-                    let mid_x = ix + (iw / 2) as i32;
-                    fill_rect_clipped(buffer, buf_w, buf_h, mid_x, y + 2, 1, gauge_h.saturating_sub(4), theme.border_subtle);
-                    let norm = (angle_deg.clamp(-15.0, 15.0) + 15.0) / 30.0;
-                    let knob_w = (8.0 * s).round().max(6.0) as u32;
-                    let kx = ix + ((iw.saturating_sub(knob_w) as f32) * norm).round() as i32;
-                    fill_rounded_rect(buffer, buf_w, buf_h, kx, y + 1, knob_w, gauge_h.saturating_sub(2), 3.0 * s, theme.accent);
-                }
-                y += gauge_h as i32 + (10.0 * s).round() as i32;
-
-                let cb_h = (22.0 * s).round() as u32;
-                draw_checkbox_row(buffer, buf_w, buf_h, ix, y, iw, cb_h, "Show Alignment Grid", show_grid, is_hov(InspectorHit::DeskewToggleGrid), body_sz, theme, s, ct, cb);
-                y += cb_h as i32 + (4.0 * s).round() as i32;
-                draw_checkbox_row(buffer, buf_w, buf_h, ix, y, iw, cb_h, "Draw Guideline Mode", draw_guideline, is_hov(InspectorHit::DeskewToggleGuideline), body_sz, theme, s, ct, cb);
-                y += cb_h as i32 + (2.0 * s).round() as i32;
-                let hint_h = (28.0 * s).round() as u32;
-                if y + hint_h as i32 > ct && y < cb {
-                    let lines = wrap_lines("Drag a line along a tilted text baseline or table edge on the page.", iw as f32 - 4.0 * s, hint_sz, false, 2);
-                    for (li, ln) in lines.iter().enumerate() {
-                        draw_text_clipped(buffer, buf_w, buf_h, ix, y + (li as i32) * (13.0 * s).round() as i32, ix + iw as i32, ln, hint_sz, theme.text_muted, false);
-                    }
-                }
-                y += hint_h as i32 + (8.0 * s).round() as i32;
-
-                if y >= ct && y < cb {
-                    fill_rect_clipped(buffer, buf_w, buf_h, ix, y, iw, 1, theme.divider);
-                }
-                y += (10.0 * s).round() as i32;
-
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Page Scope", sec_sz, theme.text_primary, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                let hw = (iw.saturating_sub(gap as u32)) / 2;
-                let rw = iw.saturating_sub(hw + gap as u32);
-                draw_seg_button(buffer, buf_w, buf_h, ix, y, hw, sm_h, "Current Page", hint_sz, scope == DeskewScope::CurrentPage, is_hov(InspectorHit::DeskewScopeCurrent), theme, rad, ct, cb);
-                draw_seg_button(buffer, buf_w, buf_h, ix + hw as i32 + gap, y, rw, sm_h, "Page Range", hint_sz, scope == DeskewScope::PageRange, is_hov(InspectorHit::DeskewScopeRange), theme, rad, ct, cb);
-                y += sm_h as i32 + (6.0 * s).round() as i32;
-
-                if scope == DeskewScope::PageRange {
-                    if y + btn_h as i32 > ct && y < cb {
-                        let focused = focus == DeskewTextFocus::Range;
-                        fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, theme.surface_bg);
-                        stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, if focused { theme.accent } else { theme.border_subtle });
-                        let disp = if focused {
-                            format!("{range_input}|")
-                        } else if range_input.is_empty() {
-                            "e.g. 1-3, 5".to_string()
-                        } else {
-                            range_input.to_string()
-                        };
-                        let fg = if range_input.is_empty() && !focused { theme.text_muted } else { theme.text_primary };
-                        draw_text_vcenter(buffer, buf_w, buf_h, ix + 7, y, btn_h, ix + iw as i32 - 6, &disp, body_sz, fg, false);
-                    }
-                }
-            }
-            InspectorPanel::Stamps(st) => {
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Preset Stamps", sec_sz, theme.text_primary, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                let stamp_rgb = STAMP_COLORS[st.stamp_color_idx % STAMP_COLORS.len()].1;
-                let stamp_col = ((stamp_rgb.0 as u32) << 16) | ((stamp_rgb.1 as u32) << 8) | (stamp_rgb.2 as u32);
-                let hw = (iw.saturating_sub(gap as u32)) / 2;
-                let rw = iw.saturating_sub(hw + gap as u32);
-                for (i, label) in PRESET_STAMPS.iter().enumerate() {
-                    let col = (i % 2) as i32;
-                    let row = (i / 2) as i32;
-                    let bx = ix + col * (hw as i32 + gap);
-                    let by = y + row * (sm_h as i32 + gap);
-                    let bw = if col == 1 { rw } else { hw };
-                    if by + sm_h as i32 > ct && by < cb {
-                        let hov = is_hov(InspectorHit::StampPreset(i));
-                        fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, sm_h, 4.0 * s, if hov { theme.hover_bg } else { theme.surface_bg });
-                        stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, sm_h, 4.0 * s, stamp_col);
-                        let tw = measure_text(label, hint_sz, true);
-                        let tx = bx + ((bw as f32 - tw) * 0.5).max(3.0).round() as i32;
-                        draw_text_vcenter(buffer, buf_w, buf_h, tx, by, sm_h, bx + bw as i32 - 3, label, hint_sz, stamp_col, true);
-                    }
-                }
-                let preset_rows = PRESET_STAMPS.len().div_ceil(2) as i32;
-                y += preset_rows * (sm_h as i32 + gap) + (4.0 * s).round() as i32;
-
-                // 5 stamp colors
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Stamp Color", sec_sz, theme.text_primary, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                let sw_gap = (4.0 * s).round() as i32;
-                let sw_w = (iw.saturating_sub((sw_gap * 4) as u32)) / 5;
-                let sw_h = (20.0 * s).round() as u32;
-                if y + sw_h as i32 > ct && y < cb {
-                    for (i, &(_, (r, g, b))) in STAMP_COLORS.iter().enumerate() {
-                        let c = ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
-                        let sx = ix + (i as i32) * (sw_w as i32 + sw_gap);
-                        let w = if i == 4 { iw.saturating_sub((sw_w + sw_gap as u32) * 4) } else { sw_w };
-                        fill_rounded_rect(buffer, buf_w, buf_h, sx, y, w, sw_h, 3.0 * s, c);
-                        stroke_rounded_rect(buffer, buf_w, buf_h, sx, y, w, sw_h, 3.0 * s, if st.stamp_color_idx == i { theme.accent } else { theme.border_subtle });
-                    }
-                }
-                y += sw_h as i32 + (8.0 * s).round() as i32;
-
-                // Border style
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Border Style", sec_sz, theme.text_primary, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                let fw = (iw.saturating_sub((gap * 2) as u32)) / 3;
-                for (i, (bs, lbl)) in [
-                    (StampBorderStyle::Boxed, "Boxed"),
-                    (StampBorderStyle::Double, "Double"),
-                    (StampBorderStyle::Plain, "Plain"),
-                ]
-                .iter()
-                .enumerate()
-                {
-                    let w = if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw };
-                    draw_seg_button(
-                        buffer, buf_w, buf_h, ix + (i as i32) * (fw as i32 + gap), y, w, sm_h,
-                        lbl, hint_sz, st.stamp_border == *bs, is_hov(InspectorHit::StampBorder(*bs)),
-                        theme, rad, ct, cb,
-                    );
-                }
-                y += sm_h as i32 + (10.0 * s).round() as i32;
-
-                if y >= ct && y < cb {
-                    fill_rect_clipped(buffer, buf_w, buf_h, ix, y, iw, 1, theme.divider);
-                }
-                y += (8.0 * s).round() as i32;
-
-                // Saved Signatures
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Saved Signatures", sec_sz, theme.text_primary, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                if st.saved_signatures.is_empty() {
-                    let eh = (22.0 * s).round() as u32;
-                    if y + eh as i32 > ct && y < cb {
-                        draw_text_vcenter(buffer, buf_w, buf_h, ix, y, eh, ix + iw as i32, "No saved signatures yet", hint_sz, theme.text_muted, false);
-                    }
-                    y += eh as i32 + (6.0 * s).round() as i32;
-                } else {
-                    for (i, (name, _)) in st.saved_signatures.iter().enumerate() {
-                        draw_outline_button(
-                            buffer, buf_w, buf_h, ix, y, iw, sm_h, name, hint_sz, false,
-                            is_hov(InspectorHit::StampPlaceSavedSig(i)), false, false, theme, 4.0 * s, ct, cb,
-                        );
-                        y += sm_h as i32 + (4.0 * s).round() as i32;
-                    }
-                    y += (4.0 * s).round() as i32;
-                }
-
-                // Saved Stamps (if any)
-                if !st.saved_stamps.is_empty() {
-                    if y + lbl_h > ct && y < cb {
-                        draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Saved Stamps", sec_sz, theme.text_primary, true);
-                    }
-                    y += lbl_h + (3.0 * s).round() as i32;
-                    for (i, (name, _)) in st.saved_stamps.iter().enumerate() {
-                        draw_outline_button(
-                            buffer, buf_w, buf_h, ix, y, iw, sm_h, name, hint_sz, false,
-                            is_hov(InspectorHit::StampPlaceSavedStamp(i)), false, false, theme, 4.0 * s, ct, cb,
-                        );
-                        y += sm_h as i32 + (4.0 * s).round() as i32;
-                    }
-                    y += (4.0 * s).round() as i32;
-                }
-
-                // Full-size centered Signature Drawing Pad button (Decision 6)
-                draw_outline_button(
-                    buffer, buf_w, buf_h, ix, y, iw, btn_h, "Draw Signature / Manage Library...",
-                    hint_sz, true, is_hov(InspectorHit::StampOpenPadModal), false, false, theme, rad, ct, cb,
-                );
-            }
-            InspectorPanel::Security(st) => {
-                // AES-128 Encryption
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "AES-128 Password Protection", sec_sz, theme.text_primary, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                if y + btn_h as i32 > ct && y < cb {
-                    let focused = st.focus == SecurityFieldFocus::Password;
-                    fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, theme.surface_bg);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, if focused { theme.accent } else { theme.border_subtle });
-                    let masked: String = std::iter::repeat_n('•', st.password_input.chars().count()).collect();
-                    let disp = if focused {
-                        format!("{masked}|")
-                    } else if masked.is_empty() {
-                        "Enter open password...".to_string()
-                    } else {
-                        masked
-                    };
-                    let fg = if st.password_input.is_empty() && !focused { theme.text_muted } else { theme.text_primary };
-                    draw_text_vcenter(buffer, buf_w, buf_h, ix + 7, y, btn_h, ix + iw as i32 - 6, &disp, body_sz, fg, false);
-                }
-                y += btn_h as i32 + (7.0 * s).round() as i32;
-
-                let cb_h = (22.0 * s).round() as u32;
-                draw_checkbox_row(buffer, buf_w, buf_h, ix, y, iw, cb_h, "Allow Printing", st.allow_print, is_hov(InspectorHit::SecTogglePrint), body_sz, theme, s, ct, cb);
-                y += cb_h as i32 + (2.0 * s).round() as i32;
-                draw_checkbox_row(buffer, buf_w, buf_h, ix, y, iw, cb_h, "Allow Copying", st.allow_copy, is_hov(InspectorHit::SecToggleCopy), body_sz, theme, s, ct, cb);
-                y += cb_h as i32 + (2.0 * s).round() as i32;
-                draw_checkbox_row(buffer, buf_w, buf_h, ix, y, iw, cb_h, "Allow Modifying", st.allow_modify, is_hov(InspectorHit::SecToggleModify), body_sz, theme, s, ct, cb);
-                y += cb_h as i32 + (6.0 * s).round() as i32;
-
-                draw_outline_button(
-                    buffer, buf_w, buf_h, ix, y, iw, btn_h, "Protect & Save Copy...", hint_sz,
-                    false, is_hov(InspectorHit::SecEncryptSave), false, false, theme, rad, ct, cb,
-                );
-                y += btn_h as i32 + (10.0 * s).round() as i32;
-
-                if y >= ct && y < cb {
-                    fill_rect_clipped(buffer, buf_w, buf_h, ix, y, iw, 1, theme.divider);
-                }
-                y += (8.0 * s).round() as i32;
-
-                // Digital Signature (PKCS#12)
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Digital Signature (PKCS#12)", sec_sz, theme.text_primary, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                let cert_lbl = st
-                    .p12_path
-                    .as_ref()
-                    .and_then(|p| p.file_name())
-                    .and_then(|n| n.to_str())
-                    .map(|n| format!("Cert: {n}"))
-                    .unwrap_or_else(|| "Choose .pfx / .p12 Certificate...".to_string());
-                draw_outline_button(
-                    buffer, buf_w, buf_h, ix, y, iw, btn_h, &cert_lbl, hint_sz,
-                    st.p12_path.is_some(), is_hov(InspectorHit::SecPickP12), false, false, theme, rad, ct, cb,
-                );
-                y += btn_h as i32 + (6.0 * s).round() as i32;
-
-                if y + btn_h as i32 > ct && y < cb {
-                    let focused = st.focus == SecurityFieldFocus::Passphrase;
-                    fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, theme.surface_bg);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, if focused { theme.accent } else { theme.border_subtle });
-                    let masked: String = std::iter::repeat_n('•', st.passphrase_input.chars().count()).collect();
-                    let disp = if focused {
-                        format!("{masked}|")
-                    } else if masked.is_empty() {
-                        "Certificate passphrase...".to_string()
-                    } else {
-                        masked
-                    };
-                    let fg = if st.passphrase_input.is_empty() && !focused { theme.text_muted } else { theme.text_primary };
-                    draw_text_vcenter(buffer, buf_w, buf_h, ix + 7, y, btn_h, ix + iw as i32 - 6, &disp, body_sz, fg, false);
-                }
-                y += btn_h as i32 + (6.0 * s).round() as i32;
-
-                draw_outline_button(
-                    buffer, buf_w, buf_h, ix, y, iw, btn_h, "Sign & Save Copy...", hint_sz,
-                    false, is_hov(InspectorHit::SecSignSave), false, false, theme, rad, ct, cb,
-                );
-                y += btn_h as i32 + (10.0 * s).round() as i32;
-
-                if y >= ct && y < cb {
-                    fill_rect_clipped(buffer, buf_w, buf_h, ix, y, iw, 1, theme.divider);
-                }
-                y += (8.0 * s).round() as i32;
-
-                // Verification & Save Mode
-                if y + lbl_h > ct && y < cb {
-                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Verification & Save Mode", sec_sz, theme.text_primary, true);
-                }
-                y += lbl_h + (3.0 * s).round() as i32;
-                draw_outline_button(
-                    buffer, buf_w, buf_h, ix, y, iw, sm_h, "Verify Digital Signatures", hint_sz,
-                    false, is_hov(InspectorHit::SecVerifySigs), false, false, theme, rad, ct, cb,
-                );
-                y += sm_h as i32 + (6.0 * s).round() as i32;
-
-                if let Some(ref sum) = st.verify_summary {
-                    let sh = (44.0 * s).round() as u32;
-                    if y + sh as i32 > ct && y < cb {
-                        fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, sh, rad, theme.surface_bg);
-                        stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, sh, rad, theme.border_subtle);
-                        let lines = wrap_lines(sum, iw as f32 - 14.0 * s, hint_sz, false, 3);
-                        for (li, ln) in lines.iter().enumerate() {
-                            draw_text_clipped(buffer, buf_w, buf_h, ix + 7, y + 4 + (li as i32) * (13.0 * s).round() as i32, ix + iw as i32 - 6, ln, hint_sz, theme.text_secondary, false);
-                        }
-                    }
-                    y += sh as i32 + (6.0 * s).round() as i32;
-                }
-
-                draw_checkbox_row(buffer, buf_w, buf_h, ix, y, iw, cb_h, "Incremental Save (keep sigs)", self.save_incremental, is_hov(InspectorHit::SecToggleIncremental), hint_sz, theme, s, ct, cb);
-                y += cb_h as i32 + (8.0 * s).round() as i32;
-
-                draw_outline_button(
-                    buffer, buf_w, buf_h, ix, y, iw, btn_h, "Flatten & Unlock PDF", hint_sz,
-                    false, is_hov(InspectorHit::SecFlattenUnlock), true, false, theme, rad, ct, cb,
-                );
-            }
+            InspectorPanel::Export(st) => self.draw_inspector_export(st, buffer, buf_w, buf_h, &theme, m, y),
+            InspectorPanel::Ocr(st) => self.draw_inspector_ocr(st, buffer, buf_w, buf_h, &theme, m, y),
+            InspectorPanel::Optimize(st) => self.draw_inspector_optimize(st, buffer, buf_w, buf_h, &theme, m, y),
+            InspectorPanel::ObjectEdit(st) => self.draw_inspector_object_edit(st, buffer, buf_w, buf_h, &theme, m, y),
+            InspectorPanel::Watermark(st) => self.draw_inspector_watermark(st, buffer, buf_w, buf_h, &theme, m, y),
+            InspectorPanel::Deskew => self.draw_inspector_deskew(buffer, buf_w, buf_h, &theme, m, y),
+            InspectorPanel::Stamps(st) => self.draw_inspector_stamps(st, buffer, buf_w, buf_h, &theme, m, y),
+            InspectorPanel::Security(st) => self.draw_inspector_security(st, buffer, buf_w, buf_h, &theme, m, y),
         }
 
         // Fixed header (paints cleanly over any scrolled body overflow)
@@ -3156,7 +1013,7 @@ impl<'a> PdfViewerApp<'a> {
             true,
         );
         if let Some(cb_box) = f.hits.iter().find(|b| b.hit == InspectorHit::Close) {
-            if is_hov(InspectorHit::Close) {
+            if self.is_inspector_hovered(InspectorHit::Close) {
                 fill_rounded_rect(buffer, buf_w, buf_h, cb_box.x, cb_box.y, cb_box.w, cb_box.h, 4.0 * s, theme.hover_bg);
             }
             draw_icon(buffer, buf_w, buf_h, UiIcon::Close, cb_box.x + 4, cb_box.y + 4, cb_box.w.saturating_sub(8), theme.text_secondary);
@@ -3166,141 +1023,2553 @@ impl<'a> PdfViewerApp<'a> {
         fill_rect_clipped(buffer, buf_w, buf_h, f.panel_x + 1, f.footer_y, f.panel_w.saturating_sub(1), f.footer_h, theme.surface_bg);
         fill_rect_clipped(buffer, buf_w, buf_h, f.panel_x, f.footer_y, f.panel_w, 1, theme.divider);
         let fy_btn = f.footer_y + ((f.footer_h.saturating_sub(btn_h)) / 2) as i32;
-        match &self.inspector_panel {
-            InspectorPanel::None => {}
-            InspectorPanel::Export(st) => {
-                draw_seg_button(
-                    buffer, buf_w, buf_h, ix, fy_btn, iw, btn_h, st.engine.cta_label(), body_sz,
-                    true, is_hov(InspectorHit::ExportRun), theme, rad, f.footer_y, f.footer_y + f.footer_h as i32,
+        self.draw_inspector_footer(buffer, buf_w, buf_h, &f, &theme, m, fy_btn);
+    }
+
+    fn is_inspector_hovered(&self, h: InspectorHit) -> bool {
+        self.hovered_widget == Some(super::state::UiHit::Inspector(h))
+    }
+
+    #[inline(never)]
+    fn layout_inspector_export(
+        &self,
+        st: &ExportInspectorState,
+        m: InspLayoutMetrics,
+        y_out: &mut i32,
+        hits: &mut Vec<InspBox>,
+    ) {
+        let InspLayoutMetrics { s, ix, iw, gap, btn_h, lbl_h, fy_btn, .. } = m;
+        let mut y = *y_out;
+        // 2x3 engine grid
+        let card_w = (iw.saturating_sub(gap as u32)) / 2;
+        let card_h = (42.0 * s).round().max(34.0) as u32;
+        for (i, eng) in ExportEngine::ALL.iter().enumerate() {
+            let col = (i % 2) as i32;
+            let row = (i / 2) as i32;
+            let cx = ix + col * (card_w as i32 + gap);
+            let cy = y + row * (card_h as i32 + gap);
+            hits.push(InspBox {
+                x: cx,
+                y: cy,
+                w: if col == 1 { iw.saturating_sub(card_w + gap as u32) } else { card_w },
+                h: card_h,
+                hit: InspectorHit::ExportEngine(*eng),
+                in_body: true,
+            });
+        }
+        y += 3 * (card_h as i32 + gap) + (10.0 * s).round() as i32;
+
+        match st.engine {
+            ExportEngine::Excel => {
+                y += lbl_h + (3.0 * s).round() as i32;
+                let mw = (iw.saturating_sub((gap * 2) as u32)) / 3;
+                for (i, mode) in [
+                    crate::export::ExcelExportMode::AutoHybrid,
+                    crate::export::ExcelExportMode::Lattice,
+                    crate::export::ExcelExportMode::Stream,
+                ]
+                .iter()
+                .enumerate()
+                {
+                    hits.push(InspBox {
+                        x: ix + (i as i32) * (mw as i32 + gap),
+                        y,
+                        w: if i == 2 { iw.saturating_sub((mw + gap as u32) * 2) } else { mw },
+                        h: btn_h,
+                        hit: InspectorHit::ExcelMode(*mode),
+                        in_body: true,
+                    });
+                }
+                y += btn_h as i32 + (8.0 * s).round() as i32;
+                // Helper text box height
+                y += (48.0 * s).round() as i32 + (10.0 * s).round() as i32;
+                // Layout label + 2 pills
+                y += lbl_h + (3.0 * s).round() as i32;
+                let lw = (iw.saturating_sub(gap as u32)) / 2;
+                hits.push(InspBox {
+                    x: ix,
+                    y,
+                    w: lw,
+                    h: btn_h,
+                    hit: InspectorHit::ExcelLayout(crate::export::ExcelTableLayout::StackOnOneSheet),
+                    in_body: true,
+                });
+                hits.push(InspBox {
+                    x: ix + lw as i32 + gap,
+                    y,
+                    w: iw.saturating_sub(lw + gap as u32),
+                    h: btn_h,
+                    hit: InspectorHit::ExcelLayout(crate::export::ExcelTableLayout::SeparateSheets),
+                    in_body: true,
+                });
+                y += btn_h as i32 + (10.0 * s).round() as i32;
+                let chk_h = (28.0 * s).round() as u32;
+                hits.push(InspBox {
+                    x: ix,
+                    y,
+                    w: iw,
+                    h: chk_h,
+                    hit: InspectorHit::ExcelCommaDecimals,
+                    in_body: true,
+                });
+                y += chk_h as i32;
+            }
+            ExportEngine::Images => {
+                y += lbl_h + (3.0 * s).round() as i32;
+                let fw = (iw.saturating_sub(gap as u32)) / 2;
+                hits.push(InspBox {
+                    x: ix,
+                    y,
+                    w: fw,
+                    h: btn_h,
+                    hit: InspectorHit::ImageFormat(ImageExportFormat::Png),
+                    in_body: true,
+                });
+                hits.push(InspBox {
+                    x: ix + fw as i32 + gap,
+                    y,
+                    w: iw.saturating_sub(fw + gap as u32),
+                    h: btn_h,
+                    hit: InspectorHit::ImageFormat(ImageExportFormat::Jpeg),
+                    in_body: true,
+                });
+                y += btn_h as i32 + (10.0 * s).round() as i32;
+
+                y += lbl_h + (3.0 * s).round() as i32;
+                let dw = (iw.saturating_sub((gap * 2) as u32)) / 3;
+                for (i, dpi) in [150u32, 200u32, 300u32].iter().enumerate() {
+                    hits.push(InspBox {
+                        x: ix + (i as i32) * (dw as i32 + gap),
+                        y,
+                        w: if i == 2 { iw.saturating_sub((dw + gap as u32) * 2) } else { dw },
+                        h: btn_h,
+                        hit: InspectorHit::ImageDpi(*dpi),
+                        in_body: true,
+                    });
+                }
+                y += btn_h as i32 + (10.0 * s).round() as i32;
+
+                y += lbl_h + (3.0 * s).round() as i32;
+                let sw = (iw.saturating_sub((gap * 2) as u32)) / 3;
+                for (i, sc) in [
+                    ExportImageScope::Current,
+                    ExportImageScope::All,
+                    ExportImageScope::Custom,
+                ]
+                .iter()
+                .enumerate()
+                {
+                    hits.push(InspBox {
+                        x: ix + (i as i32) * (sw as i32 + gap),
+                        y,
+                        w: if i == 2 { iw.saturating_sub((sw + gap as u32) * 2) } else { sw },
+                        h: btn_h,
+                        hit: InspectorHit::ImageScope(*sc),
+                        in_body: true,
+                    });
+                }
+                y += btn_h as i32 + (8.0 * s).round() as i32;
+
+                if st.images.scope == ExportImageScope::Custom {
+                    hits.push(InspBox {
+                        x: ix,
+                        y,
+                        w: iw,
+                        h: btn_h,
+                        hit: InspectorHit::ImageCustomRangeBox,
+                        in_body: true,
+                    });
+                    y += btn_h as i32 + (18.0 * s).round() as i32;
+                }
+            }
+            _ => {
+                y += (58.0 * s).round() as i32;
+            }
+        }
+
+        hits.push(InspBox {
+            x: ix,
+            y: fy_btn,
+            w: iw,
+            h: btn_h,
+            hit: InspectorHit::ExportRun,
+            in_body: false,
+        });
+        *y_out = y;
+    }
+
+    #[inline(never)]
+    fn layout_inspector_ocr(
+        &self,
+        st: &OcrModalState,
+        m: InspLayoutMetrics,
+        y_out: &mut i32,
+        hits: &mut Vec<InspBox>,
+    ) {
+        let InspLayoutMetrics { s, ix, iw, gap, btn_h, sm_h, lbl_h, fy_btn } = m;
+        let mut y = *y_out;
+        // Status banner + Refresh/Setup/Folder
+        let ban_h = (32.0 * s).round() as u32;
+        let mini_w = (48.0 * s).round() as u32;
+        hits.push(InspBox {
+            x: ix + iw as i32 - mini_w as i32 - (4.0 * s).round() as i32,
+            y: y + ((ban_h.saturating_sub(sm_h)) / 2) as i32,
+            w: mini_w,
+            h: sm_h,
+            hit: InspectorHit::Ocr(OcrHit::OpenOcrFolder),
+            in_body: true,
+        });
+        y += ban_h as i32 + (6.0 * s).round() as i32;
+        let util_w = (iw.saturating_sub(gap as u32)) / 2;
+        hits.push(InspBox {
+            x: ix,
+            y,
+            w: util_w,
+            h: sm_h,
+            hit: InspectorHit::Ocr(OcrHit::RefreshSidecars),
+            in_body: true,
+        });
+        hits.push(InspBox {
+            x: ix + util_w as i32 + gap,
+            y,
+            w: iw.saturating_sub(util_w + gap as u32),
+            h: sm_h,
+            hit: InspectorHit::Ocr(OcrHit::ToggleSetupGuide),
+            in_body: true,
+        });
+        y += sm_h as i32 + (8.0 * s).round() as i32;
+
+        if st.show_setup_guide {
+            y += (78.0 * s).round() as i32 + (8.0 * s).round() as i32;
+        }
+
+        // Workflow mode
+        y += lbl_h + (3.0 * s).round() as i32;
+        let mw = (iw.saturating_sub(gap as u32)) / 2;
+        hits.push(InspBox {
+            x: ix,
+            y,
+            w: mw,
+            h: btn_h,
+            hit: InspectorHit::Ocr(OcrHit::Mode(OcrMode::SearchablePdf)),
+            in_body: true,
+        });
+        hits.push(InspBox {
+            x: ix + mw as i32 + gap,
+            y,
+            w: iw.saturating_sub(mw + gap as u32),
+            h: btn_h,
+            hit: InspectorHit::Ocr(OcrHit::Mode(OcrMode::ExtractMarkdown)),
+            in_body: true,
+        });
+        y += btn_h as i32 + (10.0 * s).round() as i32;
+
+        // Scope 2x2: Current / All / Range / Snip Region
+        y += lbl_h + (3.0 * s).round() as i32;
+        let scw = (iw.saturating_sub(gap as u32)) / 2;
+        let sc_items = [
+            OcrHit::Scope(OcrScope::Current),
+            OcrHit::Scope(OcrScope::All),
+            OcrHit::Scope(OcrScope::Custom),
+            OcrHit::StartSnip,
+        ];
+        for (i, oh) in sc_items.iter().enumerate() {
+            let col = (i % 2) as i32;
+            let row = (i / 2) as i32;
+            hits.push(InspBox {
+                x: ix + col * (scw as i32 + gap),
+                y: y + row * (btn_h as i32 + gap),
+                w: if col == 1 { iw.saturating_sub(scw + gap as u32) } else { scw },
+                h: btn_h,
+                hit: InspectorHit::Ocr(*oh),
+                in_body: true,
+            });
+        }
+        y += 2 * (btn_h as i32 + gap) + (4.0 * s).round() as i32;
+
+        if st.snip_region.is_some() {
+            let clr_w = (50.0 * s).round() as u32;
+            hits.push(InspBox {
+                x: ix + iw as i32 - clr_w as i32 - (4.0 * s).round() as i32,
+                y: y + 2,
+                w: clr_w,
+                h: sm_h,
+                hit: InspectorHit::Ocr(OcrHit::ClearSnip),
+                in_body: true,
+            });
+            y += (28.0 * s).round() as i32 + (6.0 * s).round() as i32;
+        } else if st.scope == OcrScope::Custom {
+            hits.push(InspBox {
+                x: ix,
+                y,
+                w: iw,
+                h: btn_h,
+                hit: InspectorHit::Ocr(OcrHit::CustomRangeBox),
+                in_body: true,
+            });
+            y += btn_h as i32 + (8.0 * s).round() as i32;
+        }
+
+        // Languages presets + editable box
+        y += lbl_h + (3.0 * s).round() as i32;
+        let lw = (iw.saturating_sub((gap * 2) as u32)) / 3;
+        for (i, pr) in [OcrLangPreset::Eng, OcrLangPreset::Ben, OcrLangPreset::EngBen]
+            .iter()
+            .enumerate()
+        {
+            hits.push(InspBox {
+                x: ix + (i as i32) * (lw as i32 + gap),
+                y,
+                w: if i == 2 { iw.saturating_sub((lw + gap as u32) * 2) } else { lw },
+                h: sm_h,
+                hit: InspectorHit::Ocr(OcrHit::LangPreset(*pr)),
+                in_body: true,
+            });
+        }
+        y += sm_h as i32 + (5.0 * s).round() as i32;
+        hits.push(InspBox {
+            x: ix,
+            y,
+            w: iw,
+            h: btn_h,
+            hit: InspectorHit::Ocr(OcrHit::LanguageBox),
+            in_body: true,
+        });
+        y += btn_h as i32 + (8.0 * s).round() as i32;
+
+        // DPI row
+        hits.push(InspBox {
+            x: ix,
+            y,
+            w: iw,
+            h: sm_h,
+            hit: InspectorHit::Ocr(OcrHit::CycleDpi),
+            in_body: true,
+        });
+        y += sm_h as i32 + (10.0 * s).round() as i32;
+
+        // Output target
+        y += lbl_h + (3.0 * s).round() as i32;
+        if st.mode == OcrMode::SearchablePdf {
+            let ow = (iw.saturating_sub(gap as u32)) / 2;
+            hits.push(InspBox {
+                x: ix,
+                y,
+                w: ow,
+                h: btn_h,
+                hit: InspectorHit::Ocr(OcrHit::PdfOutput(OcrPdfOutput::SaveAsNew)),
+                in_body: true,
+            });
+            hits.push(InspBox {
+                x: ix + ow as i32 + gap,
+                y,
+                w: iw.saturating_sub(ow + gap as u32),
+                h: btn_h,
+                hit: InspectorHit::Ocr(OcrHit::PdfOutput(OcrPdfOutput::UpdateCurrent)),
+                in_body: true,
+            });
+            y += btn_h as i32 + (8.0 * s).round() as i32;
+        } else {
+            let ow = (iw.saturating_sub(gap as u32)) / 2;
+            let outs = [
+                OcrMdOutput::OpenInTab,
+                OcrMdOutput::SaveMd,
+                OcrMdOutput::ExportDocx,
+                OcrMdOutput::ExportXlsx,
+                OcrMdOutput::CopyClipboard,
+            ];
+            for (i, out) in outs.iter().enumerate() {
+                let col = (i % 2) as i32;
+                let row = (i / 2) as i32;
+                let w = if i == 4 {
+                    iw
+                } else if col == 1 {
+                    iw.saturating_sub(ow + gap as u32)
+                } else {
+                    ow
+                };
+                hits.push(InspBox {
+                    x: if i == 4 { ix } else { ix + col * (ow as i32 + gap) },
+                    y: y + row * (sm_h as i32 + gap),
+                    w,
+                    h: sm_h,
+                    hit: InspectorHit::Ocr(OcrHit::MdOutput(*out)),
+                    in_body: true,
+                });
+            }
+            y += 3 * (sm_h as i32 + gap) + (4.0 * s).round() as i32;
+        }
+
+        if self.ocr_job.is_some() {
+            y += (44.0 * s).round() as i32;
+        }
+
+        hits.push(InspBox {
+            x: ix,
+            y: fy_btn,
+            w: iw,
+            h: btn_h,
+            hit: if self.ocr_job.is_some() {
+                InspectorHit::Ocr(OcrHit::CancelJob)
+            } else {
+                InspectorHit::Ocr(OcrHit::RunNow)
+            },
+            in_body: false,
+        });
+        *y_out = y;
+    }
+
+    #[inline(never)]
+    fn layout_inspector_optimize(
+        &self,
+        st: &OptimizeInspectorState,
+        m: InspLayoutMetrics,
+        y_out: &mut i32,
+        hits: &mut Vec<InspBox>,
+    ) {
+        let InspLayoutMetrics { s, ix, iw, gap, btn_h, sm_h, lbl_h, fy_btn } = m;
+        let mut y = *y_out;
+        // Quality Preset (150 / 200 / 300)
+        y += lbl_h + (3.0 * s).round() as i32;
+        let pw = (iw.saturating_sub((gap * 2) as u32)) / 3;
+        for i in 0..3u8 {
+            hits.push(InspBox {
+                x: ix + (i as i32) * (pw as i32 + gap),
+                y,
+                w: if i == 2 { iw.saturating_sub((pw + gap as u32) * 2) } else { pw },
+                h: btn_h,
+                hit: InspectorHit::OptPreset(i),
+                in_body: true,
+            });
+        }
+        y += btn_h as i32 + (10.0 * s).round() as i32;
+
+        // Color mode
+        y += lbl_h + (3.0 * s).round() as i32;
+        for i in 0..3u8 {
+            hits.push(InspBox {
+                x: ix + (i as i32) * (pw as i32 + gap),
+                y,
+                w: if i == 2 { iw.saturating_sub((pw + gap as u32) * 2) } else { pw },
+                h: btn_h,
+                hit: InspectorHit::OptColor(i),
+                in_body: true,
+            });
+        }
+        y += btn_h as i32 + (6.0 * s).round() as i32;
+        if st.mode == ColorMode::BlackWhite {
+            y += (32.0 * s).round() as i32 + (6.0 * s).round() as i32;
+        }
+
+        // Scan mode
+        y += lbl_h + (3.0 * s).round() as i32;
+        for i in 0..3u8 {
+            hits.push(InspBox {
+                x: ix + (i as i32) * (pw as i32 + gap),
+                y,
+                w: if i == 2 { iw.saturating_sub((pw + gap as u32) * 2) } else { pw },
+                h: btn_h,
+                hit: InspectorHit::OptScanMode(i),
+                in_body: true,
+            });
+        }
+        y += btn_h as i32 + (10.0 * s).round() as i32;
+
+        // Grain despeckle cycle button
+        hits.push(InspBox {
+            x: ix,
+            y,
+            w: iw,
+            h: sm_h,
+            hit: InspectorHit::OptCycleGrain,
+            in_body: true,
+        });
+        y += sm_h as i32 + (8.0 * s).round() as i32;
+
+        let chk_h = (25.0 * s).round() as u32;
+        hits.push(InspBox {
+            x: ix,
+            y,
+            w: iw,
+            h: chk_h,
+            hit: InspectorHit::OptToggleFonts,
+            in_body: true,
+        });
+        y += chk_h as i32 + 2;
+        hits.push(InspBox {
+            x: ix,
+            y,
+            w: iw,
+            h: chk_h,
+            hit: InspectorHit::OptToggleClean,
+            in_body: true,
+        });
+        y += chk_h as i32 + (10.0 * s).round() as i32;
+
+        hits.push(InspBox {
+            x: ix,
+            y,
+            w: iw,
+            h: btn_h,
+            hit: InspectorHit::OptBatchFolder,
+            in_body: true,
+        });
+        y += btn_h as i32 + (8.0 * s).round() as i32;
+
+        if self.optimize_job.is_some() {
+            y += (44.0 * s).round() as i32;
+        }
+
+        // Footer: Preview | Optimize (or Cancel)
+        let half_w = (iw.saturating_sub(gap as u32)) / 2;
+        hits.push(InspBox {
+            x: ix,
+            y: fy_btn,
+            w: half_w,
+            h: btn_h,
+            hit: InspectorHit::OptTogglePreview,
+            in_body: false,
+        });
+        hits.push(InspBox {
+            x: ix + half_w as i32 + gap,
+            y: fy_btn,
+            w: iw.saturating_sub(half_w + gap as u32),
+            h: btn_h,
+            hit: if self.optimize_job.is_some() {
+                InspectorHit::OptCancelJob
+            } else {
+                InspectorHit::OptRun
+            },
+            in_body: false,
+        });
+        *y_out = y;
+    }
+
+    #[inline(never)]
+    fn layout_inspector_object_edit(
+        &self,
+        _st: &ObjectEditInspectorState,
+        m: InspLayoutMetrics,
+        y_out: &mut i32,
+        hits: &mut Vec<InspBox>,
+    ) {
+        let InspLayoutMetrics { s, ix, iw, gap, btn_h, sm_h, lbl_h, fy_btn } = m;
+        let mut y = *y_out;
+        // Status summary card
+        y += (38.0 * s).round() as i32 + (10.0 * s).round() as i32;
+
+        // Selected Block Text box
+        y += lbl_h + (3.0 * s).round() as i32;
+        let tb_h = (60.0 * s).round() as u32;
+        hits.push(InspBox {
+            x: ix,
+            y,
+            w: iw,
+            h: tb_h,
+            hit: InspectorHit::ObjTextBox,
+            in_body: true,
+        });
+        y += tb_h as i32 + (10.0 * s).round() as i32;
+
+        // Font Family (3 pills)
+        y += lbl_h + (3.0 * s).round() as i32;
+        let fw = (iw.saturating_sub((gap * 2) as u32)) / 3;
+        for i in 0..3 {
+            hits.push(InspBox {
+                x: ix + (i as i32) * (fw as i32 + gap),
+                y,
+                w: if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw },
+                h: sm_h,
+                hit: InspectorHit::ObjFont(i),
+                in_body: true,
+            });
+        }
+        y += sm_h as i32 + (9.0 * s).round() as i32;
+
+        // Size row (- | 12 pt | +)
+        let step_sz = (24.0 * s).round() as u32;
+        let val_w = (44.0 * s).round() as u32;
+        let plus_x = ix + iw as i32 - step_sz as i32;
+        let minus_x = plus_x - val_w as i32 - step_sz as i32;
+        hits.push(InspBox {
+            x: minus_x,
+            y,
+            w: step_sz,
+            h: sm_h,
+            hit: InspectorHit::ObjSizeDown,
+            in_body: true,
+        });
+        hits.push(InspBox {
+            x: plus_x,
+            y,
+            w: step_sz,
+            h: sm_h,
+            hit: InspectorHit::ObjSizeUp,
+            in_body: true,
+        });
+        y += sm_h as i32 + (9.0 * s).round() as i32;
+
+        // 8 Color swatches
+        y += lbl_h + (3.0 * s).round() as i32;
+        let sw_gap = (3.0 * s).round() as i32;
+        let sw_w = (iw.saturating_sub((sw_gap * 7) as u32)) / 8;
+        let sw_h = (20.0 * s).round() as u32;
+        for i in 0..OBJECT_TEXT_COLORS.len() {
+            hits.push(InspBox {
+                x: ix + (i as i32) * (sw_w as i32 + sw_gap),
+                y,
+                w: sw_w,
+                h: sw_h,
+                hit: InspectorHit::ObjColor(i),
+                in_body: true,
+            });
+        }
+        y += sw_h as i32 + (14.0 * s).round() as i32;
+
+        // Object Actions & Z-Order (2x2)
+        y += lbl_h + (3.0 * s).round() as i32;
+        let aw = (iw.saturating_sub(gap as u32)) / 2;
+        let acts = [
+            InspectorHit::ObjCopy,
+            InspectorHit::ObjDuplicate,
+            InspectorHit::ObjPaste,
+            InspectorHit::ObjBringFront,
+        ];
+        for (i, hit) in acts.iter().enumerate() {
+            let col = (i % 2) as i32;
+            let row = (i / 2) as i32;
+            hits.push(InspBox {
+                x: ix + col * (aw as i32 + gap),
+                y: y + row * (sm_h as i32 + gap),
+                w: if col == 1 { iw.saturating_sub(aw + gap as u32) } else { aw },
+                h: sm_h,
+                hit: *hit,
+                in_body: true,
+            });
+        }
+        y += 2 * (sm_h as i32 + gap) + (2.0 * s).round() as i32;
+
+        hits.push(InspBox {
+            x: ix,
+            y,
+            w: iw,
+            h: sm_h,
+            hit: InspectorHit::ObjInsertImage,
+            in_body: true,
+        });
+        y += sm_h as i32 + (10.0 * s).round() as i32;
+
+        // Multi-Select Align (6 buttons: L C R T M B)
+        y += lbl_h + (3.0 * s).round() as i32;
+        let agap = (3.0 * s).round() as i32;
+        let al_w = (iw.saturating_sub((agap * 5) as u32)) / 6;
+        let aligns = [
+            AlignKind::Left,
+            AlignKind::CenterH,
+            AlignKind::Right,
+            AlignKind::Top,
+            AlignKind::MiddleV,
+            AlignKind::Bottom,
+        ];
+        for (i, ak) in aligns.iter().enumerate() {
+            hits.push(InspBox {
+                x: ix + (i as i32) * (al_w as i32 + agap),
+                y,
+                w: if i == 5 { iw.saturating_sub((al_w + agap as u32) * 5) } else { al_w },
+                h: sm_h,
+                hit: InspectorHit::ObjAlign(*ak),
+                in_body: true,
+            });
+        }
+        y += sm_h as i32 + (6.0 * s).round() as i32;
+
+        // Footer: Replace (or Done) | Delete
+        let text_sel = self.object_editor.as_ref().is_some_and(|oe| {
+            oe.selected
+                .and_then(|pos| oe.entries.get(pos))
+                .is_some_and(|e| e.kind == PageObjKind::Text)
+        });
+        let half_w = (iw.saturating_sub(gap as u32)) / 2;
+        hits.push(InspBox {
+            x: ix,
+            y: fy_btn,
+            w: half_w,
+            h: btn_h,
+            hit: if text_sel {
+                InspectorHit::ObjReplaceText
+            } else {
+                InspectorHit::ObjDone
+            },
+            in_body: false,
+        });
+        hits.push(InspBox {
+            x: ix + half_w as i32 + gap,
+            y: fy_btn,
+            w: iw.saturating_sub(half_w + gap as u32),
+            h: btn_h,
+            hit: InspectorHit::ObjDelete,
+            in_body: false,
+        });
+        *y_out = y;
+    }
+
+    #[inline(never)]
+    fn layout_inspector_watermark(
+        &self,
+        st: &WatermarkInspectorState,
+        m: InspLayoutMetrics,
+        y_out: &mut i32,
+        hits: &mut Vec<InspBox>,
+    ) {
+        let InspLayoutMetrics { s, ix, iw, gap, btn_h, sm_h, lbl_h, fy_btn } = m;
+        let mut y = *y_out;
+        // Watermark Text
+        y += lbl_h + (3.0 * s).round() as i32;
+        hits.push(InspBox {
+            x: ix,
+            y,
+            w: iw,
+            h: btn_h,
+            hit: InspectorHit::WmTextBox,
+            in_body: true,
+        });
+        y += btn_h as i32 + (9.0 * s).round() as i32;
+
+        // Font Family (3 pills)
+        y += lbl_h + (3.0 * s).round() as i32;
+        let fw = (iw.saturating_sub((gap * 2) as u32)) / 3;
+        for i in 0..3 {
+            hits.push(InspBox {
+                x: ix + (i as i32) * (fw as i32 + gap),
+                y,
+                w: if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw },
+                h: sm_h,
+                hit: InspectorHit::WmFont(i),
+                in_body: true,
+            });
+        }
+        y += sm_h as i32 + (9.0 * s).round() as i32;
+
+        // Font Size stepper
+        let step_sz = (24.0 * s).round() as u32;
+        let val_w = (46.0 * s).round() as u32;
+        let plus_x = ix + iw as i32 - step_sz as i32;
+        let minus_x = plus_x - val_w as i32 - step_sz as i32;
+        hits.push(InspBox { x: minus_x, y, w: step_sz, h: sm_h, hit: InspectorHit::WmSizeDown, in_body: true });
+        hits.push(InspBox { x: plus_x, y, w: step_sz, h: sm_h, hit: InspectorHit::WmSizeUp, in_body: true });
+        y += sm_h as i32 + (8.0 * s).round() as i32;
+
+        // Opacity stepper + 3 presets
+        hits.push(InspBox { x: minus_x, y, w: step_sz, h: sm_h, hit: InspectorHit::WmOpacityDown, in_body: true });
+        hits.push(InspBox { x: plus_x, y, w: step_sz, h: sm_h, hit: InspectorHit::WmOpacityUp, in_body: true });
+        y += sm_h as i32 + (4.0 * s).round() as i32;
+        for (i, pct) in [15u8, 30, 50].iter().enumerate() {
+            hits.push(InspBox {
+                x: ix + (i as i32) * (fw as i32 + gap),
+                y,
+                w: if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw },
+                h: sm_h,
+                hit: InspectorHit::WmOpacityPreset(*pct),
+                in_body: true,
+            });
+        }
+        y += sm_h as i32 + (9.0 * s).round() as i32;
+
+        // Rotation stepper + 3 presets
+        hits.push(InspBox { x: minus_x, y, w: step_sz, h: sm_h, hit: InspectorHit::WmAngleDown, in_body: true });
+        hits.push(InspBox { x: plus_x, y, w: step_sz, h: sm_h, hit: InspectorHit::WmAngleUp, in_body: true });
+        y += sm_h as i32 + (4.0 * s).round() as i32;
+        for (i, deg) in [-45i32, 0, 45].iter().enumerate() {
+            hits.push(InspBox {
+                x: ix + (i as i32) * (fw as i32 + gap),
+                y,
+                w: if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw },
+                h: sm_h,
+                hit: InspectorHit::WmAnglePreset(*deg),
+                in_body: true,
+            });
+        }
+        y += sm_h as i32 + (9.0 * s).round() as i32;
+
+        // 6 Color swatches
+        y += lbl_h + (3.0 * s).round() as i32;
+        let sw_gap = (4.0 * s).round() as i32;
+        let sw_w = (iw.saturating_sub((sw_gap * 5) as u32)) / 6;
+        let sw_h = (20.0 * s).round() as u32;
+        for i in 0..WM_COLORS.len() {
+            hits.push(InspBox {
+                x: ix + (i as i32) * (sw_w as i32 + sw_gap),
+                y,
+                w: if i == 5 { iw.saturating_sub((sw_w + sw_gap as u32) * 5) } else { sw_w },
+                h: sw_h,
+                hit: InspectorHit::WmColor(i),
+                in_body: true,
+            });
+        }
+        y += sw_h as i32 + (9.0 * s).round() as i32;
+
+        // Placement (3 pills)
+        y += lbl_h + (3.0 * s).round() as i32;
+        for i in 0..3u8 {
+            hits.push(InspBox {
+                x: ix + (i as i32) * (fw as i32 + gap),
+                y,
+                w: if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw },
+                h: sm_h,
+                hit: InspectorHit::WmPlacement(i),
+                in_body: true,
+            });
+        }
+        y += sm_h as i32 + (9.0 * s).round() as i32;
+
+        // Page Scope (2 pills)
+        y += lbl_h + (3.0 * s).round() as i32;
+        let hw = (iw.saturating_sub(gap as u32)) / 2;
+        let rw = iw.saturating_sub(hw + gap as u32);
+        hits.push(InspBox { x: ix, y, w: hw, h: sm_h, hit: InspectorHit::WmScopeAll, in_body: true });
+        hits.push(InspBox { x: ix + hw as i32 + gap, y, w: rw, h: sm_h, hit: InspectorHit::WmScopeCustom, in_body: true });
+        y += sm_h as i32 + (6.0 * s).round() as i32;
+
+        if !st.all_pages {
+            hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::WmRangeBox, in_body: true });
+            y += btn_h as i32 + (6.0 * s).round() as i32;
+        }
+        if st.status_msg.is_some() {
+            y += (34.0 * s).round() as i32 + (6.0 * s).round() as i32;
+        }
+
+        // Footer: Reset | Apply
+        hits.push(InspBox { x: ix, y: fy_btn, w: hw, h: btn_h, hit: InspectorHit::WmReset, in_body: false });
+        hits.push(InspBox { x: ix + hw as i32 + gap, y: fy_btn, w: rw, h: btn_h, hit: InspectorHit::WmApply, in_body: false });
+        *y_out = y;
+    }
+
+    #[inline(never)]
+    fn layout_inspector_deskew(
+        &self,
+        m: InspLayoutMetrics,
+        y_out: &mut i32,
+        hits: &mut Vec<InspBox>,
+    ) {
+        let InspLayoutMetrics { s, ix, iw, gap, btn_h, sm_h, lbl_h, fy_btn } = m;
+        let mut y = *y_out;
+        // Angle readout card
+        let card_h = (44.0 * s).round() as u32;
+        hits.push(InspBox { x: ix, y, w: iw, h: card_h, hit: InspectorHit::DeskewAngleBox, in_body: true });
+        y += card_h as i32 + (8.0 * s).round() as i32;
+
+        // Fine / coarse step row
+        let q_w = (iw.saturating_sub((gap * 3) as u32)) / 4;
+        for (i, tenths) in [-10i16, -1, 1, 10].iter().enumerate() {
+            hits.push(InspBox {
+                x: ix + (i as i32) * (q_w as i32 + gap),
+                y,
+                w: if i == 3 { iw.saturating_sub((q_w + gap as u32) * 3) } else { q_w },
+                h: sm_h,
+                hit: InspectorHit::DeskewStep(*tenths),
+                in_body: true,
+            });
+        }
+        y += sm_h as i32 + (8.0 * s).round() as i32;
+
+        // Angle gauge
+        y += (18.0 * s).round() as i32 + (10.0 * s).round() as i32;
+
+        // Grid & Guideline checkboxes + hint
+        let cb_h = (22.0 * s).round() as u32;
+        hits.push(InspBox { x: ix, y, w: iw, h: cb_h, hit: InspectorHit::DeskewToggleGrid, in_body: true });
+        y += cb_h as i32 + (4.0 * s).round() as i32;
+        hits.push(InspBox { x: ix, y, w: iw, h: cb_h, hit: InspectorHit::DeskewToggleGuideline, in_body: true });
+        y += cb_h as i32 + (2.0 * s).round() as i32;
+        y += (28.0 * s).round() as i32 + (8.0 * s).round() as i32 + (10.0 * s).round() as i32;
+
+        // Page Scope
+        y += lbl_h + (3.0 * s).round() as i32;
+        let hw = (iw.saturating_sub(gap as u32)) / 2;
+        let rw = iw.saturating_sub(hw + gap as u32);
+        hits.push(InspBox { x: ix, y, w: hw, h: sm_h, hit: InspectorHit::DeskewScopeCurrent, in_body: true });
+        hits.push(InspBox { x: ix + hw as i32 + gap, y, w: rw, h: sm_h, hit: InspectorHit::DeskewScopeRange, in_body: true });
+        y += sm_h as i32 + (6.0 * s).round() as i32;
+
+        if self.deskew_bar.as_ref().is_some_and(|d| d.scope == DeskewScope::PageRange) {
+            hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::DeskewRangeBox, in_body: true });
+            y += btn_h as i32 + (6.0 * s).round() as i32;
+        }
+
+        // Footer: Reset | Apply Deskew
+        hits.push(InspBox { x: ix, y: fy_btn, w: hw, h: btn_h, hit: InspectorHit::DeskewReset, in_body: false });
+        hits.push(InspBox { x: ix + hw as i32 + gap, y: fy_btn, w: rw, h: btn_h, hit: InspectorHit::DeskewApply, in_body: false });
+        *y_out = y;
+    }
+
+    #[inline(never)]
+    fn layout_inspector_stamps(
+        &self,
+        st: &StampsInspectorState,
+        m: InspLayoutMetrics,
+        y_out: &mut i32,
+        hits: &mut Vec<InspBox>,
+    ) {
+        let InspLayoutMetrics { s, ix, iw, gap, btn_h, sm_h, lbl_h, fy_btn } = m;
+        let mut y = *y_out;
+        // Preset Stamps (2-col grid)
+        y += lbl_h + (3.0 * s).round() as i32;
+        let hw = (iw.saturating_sub(gap as u32)) / 2;
+        let rw = iw.saturating_sub(hw + gap as u32);
+        for i in 0..PRESET_STAMPS.len() {
+            let col = (i % 2) as i32;
+            let row = (i / 2) as i32;
+            hits.push(InspBox {
+                x: ix + col * (hw as i32 + gap),
+                y: y + row * (sm_h as i32 + gap),
+                w: if col == 1 { rw } else { hw },
+                h: sm_h,
+                hit: InspectorHit::StampPreset(i),
+                in_body: true,
+            });
+        }
+        let preset_rows = PRESET_STAMPS.len().div_ceil(2) as i32;
+        y += preset_rows * (sm_h as i32 + gap) + (4.0 * s).round() as i32;
+
+        // 5 stamp colors
+        y += lbl_h + (3.0 * s).round() as i32;
+        let sw_gap = (4.0 * s).round() as i32;
+        let sw_w = (iw.saturating_sub((sw_gap * 4) as u32)) / 5;
+        let sw_h = (20.0 * s).round() as u32;
+        for i in 0..STAMP_COLORS.len() {
+            hits.push(InspBox {
+                x: ix + (i as i32) * (sw_w as i32 + sw_gap),
+                y,
+                w: if i == 4 { iw.saturating_sub((sw_w + sw_gap as u32) * 4) } else { sw_w },
+                h: sw_h,
+                hit: InspectorHit::StampColor(i),
+                in_body: true,
+            });
+        }
+        y += sw_h as i32 + (8.0 * s).round() as i32;
+
+        // Border Style
+        y += lbl_h + (3.0 * s).round() as i32;
+        let fw = (iw.saturating_sub((gap * 2) as u32)) / 3;
+        for (i, bs) in [StampBorderStyle::Boxed, StampBorderStyle::Double, StampBorderStyle::Plain].iter().enumerate() {
+            hits.push(InspBox {
+                x: ix + (i as i32) * (fw as i32 + gap),
+                y,
+                w: if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw },
+                h: sm_h,
+                hit: InspectorHit::StampBorder(*bs),
+                in_body: true,
+            });
+        }
+        y += sm_h as i32 + (10.0 * s).round() as i32 + (8.0 * s).round() as i32;
+
+        // Saved Signatures
+        y += lbl_h + (3.0 * s).round() as i32;
+        if st.saved_signatures.is_empty() {
+            y += (22.0 * s).round() as i32 + (6.0 * s).round() as i32;
+        } else {
+            for i in 0..st.saved_signatures.len() {
+                hits.push(InspBox { x: ix, y, w: iw, h: sm_h, hit: InspectorHit::StampPlaceSavedSig(i), in_body: true });
+                y += sm_h as i32 + (4.0 * s).round() as i32;
+            }
+            y += (4.0 * s).round() as i32;
+        }
+
+        // Saved Stamps (if any)
+        if !st.saved_stamps.is_empty() {
+            y += lbl_h + (3.0 * s).round() as i32;
+            for i in 0..st.saved_stamps.len() {
+                hits.push(InspBox { x: ix, y, w: iw, h: sm_h, hit: InspectorHit::StampPlaceSavedStamp(i), in_body: true });
+                y += sm_h as i32 + (4.0 * s).round() as i32;
+            }
+            y += (4.0 * s).round() as i32;
+        }
+
+        // Open full-size centered Signature Drawing Pad modal
+        hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::StampOpenPadModal, in_body: true });
+        y += btn_h as i32 + (6.0 * s).round() as i32;
+
+        // Footer: Cancel Placement (when armed) | Refresh Library
+        hits.push(InspBox {
+            x: ix,
+            y: fy_btn,
+            w: iw,
+            h: btn_h,
+            hit: if self.mouse_mode == MouseMode::StampImage {
+                InspectorHit::StampCancelPlace
+            } else {
+                InspectorHit::StampRefresh
+            },
+            in_body: false,
+        });
+        *y_out = y;
+    }
+
+    #[inline(never)]
+    fn layout_inspector_security(
+        &self,
+        st: &SecurityInspectorState,
+        m: InspLayoutMetrics,
+        y_out: &mut i32,
+        hits: &mut Vec<InspBox>,
+    ) {
+        let InspLayoutMetrics { s, ix, iw, btn_h, sm_h, lbl_h, fy_btn, .. } = m;
+        let mut y = *y_out;
+        // AES-128 Encryption
+        y += lbl_h + (3.0 * s).round() as i32;
+        hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecPasswordBox, in_body: true });
+        y += btn_h as i32 + (7.0 * s).round() as i32;
+
+        let cb_h = (22.0 * s).round() as u32;
+        hits.push(InspBox { x: ix, y, w: iw, h: cb_h, hit: InspectorHit::SecTogglePrint, in_body: true });
+        y += cb_h as i32 + (2.0 * s).round() as i32;
+        hits.push(InspBox { x: ix, y, w: iw, h: cb_h, hit: InspectorHit::SecToggleCopy, in_body: true });
+        y += cb_h as i32 + (2.0 * s).round() as i32;
+        hits.push(InspBox { x: ix, y, w: iw, h: cb_h, hit: InspectorHit::SecToggleModify, in_body: true });
+        y += cb_h as i32 + (6.0 * s).round() as i32;
+
+        hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecEncryptSave, in_body: true });
+        y += btn_h as i32 + (10.0 * s).round() as i32 + (8.0 * s).round() as i32;
+
+        // PKCS#12 Digital Signature
+        y += lbl_h + (3.0 * s).round() as i32;
+        hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecPickP12, in_body: true });
+        y += btn_h as i32 + (6.0 * s).round() as i32;
+        hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecPassphraseBox, in_body: true });
+        y += btn_h as i32 + (6.0 * s).round() as i32;
+        hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecSignSave, in_body: true });
+        y += btn_h as i32 + (10.0 * s).round() as i32 + (8.0 * s).round() as i32;
+
+        // Verification & Save Mode
+        y += lbl_h + (3.0 * s).round() as i32;
+        hits.push(InspBox { x: ix, y, w: iw, h: sm_h, hit: InspectorHit::SecVerifySigs, in_body: true });
+        y += sm_h as i32 + (6.0 * s).round() as i32;
+        if st.verify_summary.is_some() {
+            y += (44.0 * s).round() as i32 + (6.0 * s).round() as i32;
+        }
+        hits.push(InspBox { x: ix, y, w: iw, h: cb_h, hit: InspectorHit::SecToggleIncremental, in_body: true });
+        y += cb_h as i32 + (8.0 * s).round() as i32;
+        hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecFlattenUnlock, in_body: true });
+        y += btn_h as i32 + (6.0 * s).round() as i32;
+
+        // Footer: Protect PDF (AES-128)...
+        hits.push(InspBox { x: ix, y: fy_btn, w: iw, h: btn_h, hit: InspectorHit::SecEncryptSave, in_body: false });
+        *y_out = y;
+    }
+
+    #[inline(never)]
+    fn draw_inspector_export(
+        &self,
+        st: &ExportInspectorState,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        theme: &UiTheme,
+        m: InspDrawMetrics,
+        mut y: i32,
+    ) {
+        let InspDrawMetrics { s, ix, iw, gap, rad, sec_sz, body_sz, hint_sz, btn_h, lbl_h, ct, cb, .. } = m;
+        let theme = *theme;
+        let is_hov = |h: InspectorHit| self.is_inspector_hovered(h);
+        let card_w = (iw.saturating_sub(gap as u32)) / 2;
+        let card_h = (42.0 * s).round().max(34.0) as u32;
+        for (i, eng) in ExportEngine::ALL.iter().enumerate() {
+            let col = (i % 2) as i32;
+            let row = (i / 2) as i32;
+            let cx = ix + col * (card_w as i32 + gap);
+            let cy = y + row * (card_h as i32 + gap);
+            let cw = if col == 1 { iw.saturating_sub(card_w + gap as u32) } else { card_w };
+            if cy + card_h as i32 > ct && cy < cb {
+                let active = st.engine == *eng;
+                let hov = is_hov(InspectorHit::ExportEngine(*eng));
+                let bg = if active {
+                    theme.accent_soft_bg
+                } else if hov {
+                    theme.hover_bg
+                } else {
+                    theme.surface_bg
+                };
+                let border = if active { theme.accent } else { theme.border_subtle };
+                fill_rounded_rect(buffer, buf_w, buf_h, cx, cy, cw, card_h, rad, bg);
+                stroke_rounded_rect(buffer, buf_w, buf_h, cx, cy, cw, card_h, rad, border);
+                draw_text_clipped(
+                    buffer, buf_w, buf_h, cx + (8.0 * s).round() as i32,
+                    cy + (7.0 * s).round() as i32, cx + cw as i32 - 4,
+                    eng.label(), sec_sz, if active { theme.accent } else { theme.text_primary }, true,
+                );
+                draw_text_clipped(
+                    buffer, buf_w, buf_h, cx + (8.0 * s).round() as i32,
+                    cy + (23.0 * s).round() as i32, cx + cw as i32 - 4,
+                    eng.ext(), hint_sz, theme.text_muted, false,
                 );
             }
-            InspectorPanel::Ocr(st) => {
-                let running = self.ocr_job.is_some();
-                if running {
-                    draw_outline_button(
-                        buffer, buf_w, buf_h, ix, fy_btn, iw, btn_h, "Cancel OCR", body_sz,
-                        false, is_hov(InspectorHit::Ocr(OcrHit::CancelJob)), true, false,
-                        theme, rad, f.footer_y, f.footer_y + f.footer_h as i32,
+        }
+        y += 3 * (card_h as i32 + gap) + (3.0 * s).round() as i32;
+        if y >= ct && y < cb {
+            fill_rect_clipped(buffer, buf_w, buf_h, ix, y, iw, 1, theme.divider);
+        }
+        y += (7.0 * s).round() as i32;
+
+        match st.engine {
+            ExportEngine::Excel => {
+                if y + lbl_h > ct && y < cb {
+                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Table Detection Engine", sec_sz, theme.text_primary, true);
+                }
+                y += lbl_h + (3.0 * s).round() as i32;
+                let mw = (iw.saturating_sub((gap * 2) as u32)) / 3;
+                for (i, (mode, lbl)) in [
+                    (crate::export::ExcelExportMode::AutoHybrid, "Auto"),
+                    (crate::export::ExcelExportMode::Lattice, "Lattice"),
+                    (crate::export::ExcelExportMode::Stream, "Stream"),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let w = if i == 2 { iw.saturating_sub((mw + gap as u32) * 2) } else { mw };
+                    draw_seg_button(
+                        buffer, buf_w, buf_h, ix + (i as i32) * (mw as i32 + gap), y, w, btn_h,
+                        lbl, body_sz, st.excel_opts.mode == *mode,
+                        is_hov(InspectorHit::ExcelMode(*mode)), theme, rad, ct, cb,
                     );
-                } else {
-                    let lbl = format!("Run OCR ({} DPI)", st.dpi);
-                    let ready = st.selected_engine_ready();
-                    if ready {
-                        draw_seg_button(
-                            buffer, buf_w, buf_h, ix, fy_btn, iw, btn_h, &lbl, body_sz,
-                            true, is_hov(InspectorHit::Ocr(OcrHit::RunNow)), theme, rad,
-                            f.footer_y, f.footer_y + f.footer_h as i32,
+                }
+                y += btn_h as i32 + (8.0 * s).round() as i32;
+                let box_h = (48.0 * s).round() as u32;
+                if y + box_h as i32 > ct && y < cb {
+                    fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, box_h, rad, theme.surface_bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, box_h, rad, theme.border_subtle);
+                    let helper = match st.excel_opts.mode {
+                        crate::export::ExcelExportMode::AutoHybrid => {
+                            "Auto: detects ruled vector tables first, then falls back to whitespace columns."
+                        }
+                        crate::export::ExcelExportMode::Lattice => {
+                            "Lattice: detects explicit ruling lines and bordered grid cells."
+                        }
+                        crate::export::ExcelExportMode::Stream => {
+                            "Stream: infers columns from whitespace alignment on borderless tables."
+                        }
+                    };
+                    let lines = wrap_lines(helper, iw as f32 - 14.0 * s, hint_sz, false, 3);
+                    for (li, ln) in lines.iter().enumerate() {
+                        draw_text_clipped(
+                            buffer, buf_w, buf_h, ix + (7.0 * s).round() as i32,
+                            y + (7.0 * s).round() as i32 + (li as i32) * (13.0 * s).round() as i32,
+                            ix + iw as i32 - 6, ln, hint_sz, theme.text_secondary, false,
                         );
+                    }
+                }
+                y += box_h as i32 + (10.0 * s).round() as i32;
+                if y + lbl_h > ct && y < cb {
+                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Multi-Table Worksheet Layout", sec_sz, theme.text_primary, true);
+                }
+                y += lbl_h + (3.0 * s).round() as i32;
+                let lw = (iw.saturating_sub(gap as u32)) / 2;
+                draw_seg_button(
+                    buffer, buf_w, buf_h, ix, y, lw, btn_h, "One Sheet", body_sz,
+                    st.excel_opts.layout == crate::export::ExcelTableLayout::StackOnOneSheet,
+                    is_hov(InspectorHit::ExcelLayout(crate::export::ExcelTableLayout::StackOnOneSheet)),
+                    theme, rad, ct, cb,
+                );
+                draw_seg_button(
+                    buffer, buf_w, buf_h, ix + lw as i32 + gap, y, iw.saturating_sub(lw + gap as u32), btn_h,
+                    "Sheet / Table", body_sz,
+                    st.excel_opts.layout == crate::export::ExcelTableLayout::SeparateSheets,
+                    is_hov(InspectorHit::ExcelLayout(crate::export::ExcelTableLayout::SeparateSheets)),
+                    theme, rad, ct, cb,
+                );
+                y += btn_h as i32 + (10.0 * s).round() as i32;
+                let chk_h = (28.0 * s).round() as u32;
+                draw_checkbox_row(
+                    buffer, buf_w, buf_h, ix, y, iw, chk_h,
+                    "Normalize comma-decimal", st.excel_opts.normalize_comma_decimals,
+                    is_hov(InspectorHit::ExcelCommaDecimals), body_sz, theme, s, ct, cb,
+                );
+            }
+            ExportEngine::Images => {
+                if y + lbl_h > ct && y < cb {
+                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Format", sec_sz, theme.text_primary, true);
+                }
+                y += lbl_h + (3.0 * s).round() as i32;
+                let fw = (iw.saturating_sub(gap as u32)) / 2;
+                draw_seg_button(
+                    buffer, buf_w, buf_h, ix, y, fw, btn_h, "PNG", body_sz,
+                    st.images.format == ImageExportFormat::Png,
+                    is_hov(InspectorHit::ImageFormat(ImageExportFormat::Png)), theme, rad, ct, cb,
+                );
+                draw_seg_button(
+                    buffer, buf_w, buf_h, ix + fw as i32 + gap, y, iw.saturating_sub(fw + gap as u32), btn_h,
+                    "JPG", body_sz,
+                    st.images.format == ImageExportFormat::Jpeg,
+                    is_hov(InspectorHit::ImageFormat(ImageExportFormat::Jpeg)), theme, rad, ct, cb,
+                );
+                y += btn_h as i32 + (10.0 * s).round() as i32;
+
+                if y + lbl_h > ct && y < cb {
+                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "DPI Resolution", sec_sz, theme.text_primary, true);
+                }
+                y += lbl_h + (3.0 * s).round() as i32;
+                let dw = (iw.saturating_sub((gap * 2) as u32)) / 3;
+                for (i, dpi) in [150u32, 200u32, 300u32].iter().enumerate() {
+                    let w = if i == 2 { iw.saturating_sub((dw + gap as u32) * 2) } else { dw };
+                    let lbl = format!("{dpi}");
+                    draw_seg_button(
+                        buffer, buf_w, buf_h, ix + (i as i32) * (dw as i32 + gap), y, w, btn_h,
+                        &lbl, body_sz, st.images.dpi == *dpi,
+                        is_hov(InspectorHit::ImageDpi(*dpi)), theme, rad, ct, cb,
+                    );
+                }
+                y += btn_h as i32 + (10.0 * s).round() as i32;
+
+                if y + lbl_h > ct && y < cb {
+                    draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Page Scope", sec_sz, theme.text_primary, true);
+                }
+                y += lbl_h + (3.0 * s).round() as i32;
+                let sw = (iw.saturating_sub((gap * 2) as u32)) / 3;
+                for (i, (sc, lbl)) in [
+                    (ExportImageScope::Current, "Current"),
+                    (ExportImageScope::All, "All"),
+                    (ExportImageScope::Custom, "Range"),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let w = if i == 2 { iw.saturating_sub((sw + gap as u32) * 2) } else { sw };
+                    draw_seg_button(
+                        buffer, buf_w, buf_h, ix + (i as i32) * (sw as i32 + gap), y, w, btn_h,
+                        lbl, body_sz, st.images.scope == *sc,
+                        is_hov(InspectorHit::ImageScope(*sc)), theme, rad, ct, cb,
+                    );
+                }
+                y += btn_h as i32 + (8.0 * s).round() as i32;
+
+                if st.images.scope == ExportImageScope::Custom && y + btn_h as i32 > ct && y < cb {
+                    let border = if st.images.editing_range { theme.accent } else { theme.border_subtle };
+                    fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, theme.surface_bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, border);
+                    let disp = if st.images.custom_range.is_empty() && !st.images.editing_range {
+                        "e.g. 1-3, 5".to_string()
+                    } else if st.images.editing_range {
+                        format!("{}|", st.images.custom_range)
                     } else {
-                        draw_outline_button(
-                            buffer, buf_w, buf_h, ix, fy_btn, iw, btn_h, &lbl, body_sz,
-                            false, false, false, true, theme, rad,
-                            f.footer_y, f.footer_y + f.footer_h as i32,
+                        st.images.custom_range.clone()
+                    };
+                    let fg = if st.images.custom_range.is_empty() && !st.images.editing_range {
+                        theme.text_muted
+                    } else {
+                        theme.text_primary
+                    };
+                    draw_text_vcenter(buffer, buf_w, buf_h, ix + 8, y, btn_h, ix + iw as i32 - 6, &disp, body_sz, fg, false);
+                    let err = st.images.resolved_pages(self.view.current_page_index, self.total_pages()).err();
+                    if let Some(msg) = err {
+                        draw_text_clipped(buffer, buf_w, buf_h, ix, y + btn_h as i32 + 3, ix + iw as i32, &msg, hint_sz, theme.danger, false);
+                    }
+                }
+            }
+            _ => {
+                let box_h = (52.0 * s).round() as u32;
+                if y + box_h as i32 > ct && y < cb {
+                    fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, box_h, rad, theme.surface_bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, box_h, rad, theme.border_subtle);
+                    let msg = "Offline pure-Rust conversion preserving structure and vector layout.";
+                    let lines = wrap_lines(msg, iw as f32 - 14.0 * s, hint_sz, false, 3);
+                    for (li, ln) in lines.iter().enumerate() {
+                        draw_text_clipped(
+                            buffer, buf_w, buf_h, ix + (7.0 * s).round() as i32,
+                            y + (8.0 * s).round() as i32 + (li as i32) * (13.0 * s).round() as i32,
+                            ix + iw as i32 - 6, ln, hint_sz, theme.text_secondary, false,
                         );
                     }
                 }
             }
-            InspectorPanel::Optimize(st) => {
-                let half_w = (iw.saturating_sub(gap as u32)) / 2;
-                let prev_lbl = if st.previewing { "Preview ON" } else { "Preview Page" };
+        }
+    }
+
+    #[inline(never)]
+    fn draw_inspector_ocr(
+        &self,
+        st: &OcrModalState,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        theme: &UiTheme,
+        m: InspDrawMetrics,
+        mut y: i32,
+    ) {
+        let InspDrawMetrics { s, ix, iw, gap, rad, sec_sz, body_sz, hint_sz, btn_h, sm_h, lbl_h, ct, cb, .. } = m;
+        let theme = *theme;
+        let is_hov = |h: InspectorHit| self.is_inspector_hovered(h);
+        let ready = st.selected_engine_ready();
+        let ban_h = (32.0 * s).round() as u32;
+        let mini_w = (48.0 * s).round() as u32;
+        if y + ban_h as i32 > ct && y < cb {
+            let bg = if ready {
+                if self.ui_theme_mode == super::theme::UiThemeMode::Dark { 0x0013_2A1F } else { 0x00DC_FCE7 }
+            } else if self.ui_theme_mode == super::theme::UiThemeMode::Dark {
+                0x0033_220F
+            } else {
+                0x00FE_F3C7
+            };
+            let fg = if ready {
+                if self.ui_theme_mode == super::theme::UiThemeMode::Dark { 0x004A_DE80 } else { 0x0016_6534 }
+            } else if self.ui_theme_mode == super::theme::UiThemeMode::Dark {
+                0x00FB_BF24
+            } else {
+                0x0092_400E
+            };
+            fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, ban_h, rad, bg);
+            let status_txt = if ready { "● Tesseract Ready" } else { "● Tesseract Missing" };
+            draw_text_vcenter(buffer, buf_w, buf_h, ix + 8, y, ban_h, ix + iw as i32 - mini_w as i32 - 8, status_txt, hint_sz, fg, true);
+            draw_outline_button(
+                buffer, buf_w, buf_h,
+                ix + iw as i32 - mini_w as i32 - (4.0 * s).round() as i32,
+                y + ((ban_h.saturating_sub(sm_h)) / 2) as i32,
+                mini_w, sm_h, "Folder", hint_sz, false,
+                is_hov(InspectorHit::Ocr(OcrHit::OpenOcrFolder)), false, false, theme, 4.0 * s, ct, cb,
+            );
+        }
+        y += ban_h as i32 + (6.0 * s).round() as i32;
+        let util_w = (iw.saturating_sub(gap as u32)) / 2;
+        draw_outline_button(
+            buffer, buf_w, buf_h, ix, y, util_w, sm_h, "Refresh", hint_sz, false,
+            is_hov(InspectorHit::Ocr(OcrHit::RefreshSidecars)), false, false, theme, rad, ct, cb,
+        );
+        draw_outline_button(
+            buffer, buf_w, buf_h, ix + util_w as i32 + gap, y, iw.saturating_sub(util_w + gap as u32), sm_h,
+            if st.show_setup_guide { "Hide Setup" } else { "Setup Guide" }, hint_sz, st.show_setup_guide,
+            is_hov(InspectorHit::Ocr(OcrHit::ToggleSetupGuide)), false, false, theme, rad, ct, cb,
+        );
+        y += sm_h as i32 + (8.0 * s).round() as i32;
+
+        if st.show_setup_guide {
+            let gh = (78.0 * s).round() as u32;
+            if y + gh as i32 > ct && y < cb {
+                fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, gh, rad, theme.surface_bg);
+                stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, gh, rad, theme.border_subtle);
+                let lines = [
+                    "Place portable tesseract inside:",
+                    "ocr/tesseract/ (with tessdata/)",
+                    "Add eng.traineddata / ben.traineddata",
+                    "then click Refresh above.",
+                ];
+                for (i, ln) in lines.iter().enumerate() {
+                    draw_text_clipped(
+                        buffer, buf_w, buf_h, ix + 8,
+                        y + (8.0 * s).round() as i32 + (i as i32) * (16.0 * s).round() as i32,
+                        ix + iw as i32 - 6, ln, hint_sz, theme.text_secondary, false,
+                    );
+                }
+            }
+            y += gh as i32 + (8.0 * s).round() as i32;
+        }
+
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Workflow Mode", sec_sz, theme.text_primary, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        let mw = (iw.saturating_sub(gap as u32)) / 2;
+        draw_seg_button(
+            buffer, buf_w, buf_h, ix, y, mw, btn_h, "Searchable PDF", hint_sz,
+            st.mode == OcrMode::SearchablePdf,
+            is_hov(InspectorHit::Ocr(OcrHit::Mode(OcrMode::SearchablePdf))), theme, rad, ct, cb,
+        );
+        draw_seg_button(
+            buffer, buf_w, buf_h, ix + mw as i32 + gap, y, iw.saturating_sub(mw + gap as u32), btn_h,
+            "Extract Tables", hint_sz,
+            st.mode == OcrMode::ExtractMarkdown,
+            is_hov(InspectorHit::Ocr(OcrHit::Mode(OcrMode::ExtractMarkdown))), theme, rad, ct, cb,
+        );
+        y += btn_h as i32 + (10.0 * s).round() as i32;
+
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Page Scope", sec_sz, theme.text_primary, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        let scw = (iw.saturating_sub(gap as u32)) / 2;
+        let sc_defs = [
+            (OcrHit::Scope(OcrScope::Current), "Current", st.snip_region.is_none() && st.scope == OcrScope::Current),
+            (OcrHit::Scope(OcrScope::All), "All", st.snip_region.is_none() && st.scope == OcrScope::All),
+            (OcrHit::Scope(OcrScope::Custom), "Range", st.snip_region.is_none() && st.scope == OcrScope::Custom),
+            (OcrHit::StartSnip, "Snip Region", st.snip_region.is_some()),
+        ];
+        for (i, (oh, lbl, active)) in sc_defs.iter().enumerate() {
+            let col = (i % 2) as i32;
+            let row = (i / 2) as i32;
+            let w = if col == 1 { iw.saturating_sub(scw + gap as u32) } else { scw };
+            draw_outline_button(
+                buffer, buf_w, buf_h, ix + col * (scw as i32 + gap), y + row * (btn_h as i32 + gap),
+                w, btn_h, lbl, body_sz, *active, is_hov(InspectorHit::Ocr(*oh)), false, false, theme, rad, ct, cb,
+            );
+        }
+        y += 2 * (btn_h as i32 + gap) + (4.0 * s).round() as i32;
+
+        if let Some(snip) = st.snip_region {
+            let sh = (28.0 * s).round() as u32;
+            let clr_w = (50.0 * s).round() as u32;
+            if y + sh as i32 > ct && y < cb {
+                fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, sh, rad, theme.accent_soft_bg);
+                let txt = format!("Snip on Page {}", snip.page_index + 1);
+                draw_text_vcenter(buffer, buf_w, buf_h, ix + 8, y, sh, ix + iw as i32 - clr_w as i32 - 6, &txt, hint_sz, theme.accent, true);
                 draw_outline_button(
-                    buffer, buf_w, buf_h, ix, fy_btn, half_w, btn_h, prev_lbl, hint_sz,
-                    st.previewing, is_hov(InspectorHit::OptTogglePreview), false, false,
+                    buffer, buf_w, buf_h, ix + iw as i32 - clr_w as i32 - (4.0 * s).round() as i32,
+                    y + 2, clr_w, sm_h, "Clear", hint_sz, false,
+                    is_hov(InspectorHit::Ocr(OcrHit::ClearSnip)), false, false, theme, 4.0 * s, ct, cb,
+                );
+            }
+            y += sh as i32 + (6.0 * s).round() as i32;
+        } else if st.scope == OcrScope::Custom {
+            if y + btn_h as i32 > ct && y < cb {
+                let focused = st.focus == OcrFieldFocus::CustomRange;
+                fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, theme.surface_bg);
+                stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, if focused { theme.accent } else { theme.border_subtle });
+                let disp = if st.custom_range.is_empty() && !focused {
+                    "e.g. 1-3, 5".to_string()
+                } else if focused {
+                    format!("{}|", st.custom_range)
+                } else {
+                    st.custom_range.clone()
+                };
+                let fg = if st.custom_range.is_empty() && !focused { theme.text_muted } else { theme.text_primary };
+                draw_text_vcenter(buffer, buf_w, buf_h, ix + 8, y, btn_h, ix + iw as i32 - 6, &disp, body_sz, fg, false);
+            }
+            y += btn_h as i32 + (8.0 * s).round() as i32;
+        }
+
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Languages", sec_sz, theme.text_primary, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        let lw = (iw.saturating_sub((gap * 2) as u32)) / 3;
+        for (i, (pr, lbl, code)) in [
+            (OcrLangPreset::Eng, "eng", "eng"),
+            (OcrLangPreset::Ben, "ben", "ben"),
+            (OcrLangPreset::EngBen, "eng+ben", "eng+ben"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let w = if i == 2 { iw.saturating_sub((lw + gap as u32) * 2) } else { lw };
+            draw_seg_button(
+                buffer, buf_w, buf_h, ix + (i as i32) * (lw as i32 + gap), y, w, sm_h,
+                lbl, hint_sz, st.lang_input == *code,
+                is_hov(InspectorHit::Ocr(OcrHit::LangPreset(*pr))), theme, rad, ct, cb,
+            );
+        }
+        y += sm_h as i32 + (5.0 * s).round() as i32;
+        if y + btn_h as i32 > ct && y < cb {
+            let focused = st.focus == OcrFieldFocus::Language;
+            fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, theme.surface_bg);
+            stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, if focused { theme.accent } else { theme.border_subtle });
+            let disp = if focused { format!("{}|", st.lang_input) } else { st.lang_input.clone() };
+            draw_text_vcenter(buffer, buf_w, buf_h, ix + 8, y, btn_h, ix + iw as i32 - 6, &disp, body_sz, theme.text_primary, false);
+        }
+        y += btn_h as i32 + (8.0 * s).round() as i32;
+
+        let dpi_lbl = format!("Resolution: {} DPI  (click to cycle)", st.dpi);
+        draw_outline_button(
+            buffer, buf_w, buf_h, ix, y, iw, sm_h, &dpi_lbl, hint_sz, false,
+            is_hov(InspectorHit::Ocr(OcrHit::CycleDpi)), false, false, theme, rad, ct, cb,
+        );
+        y += sm_h as i32 + (10.0 * s).round() as i32;
+
+        let out_lbl = if st.mode == OcrMode::SearchablePdf { "PDF Output" } else { "Extract Output" };
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, out_lbl, sec_sz, theme.text_primary, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        if st.mode == OcrMode::SearchablePdf {
+            let ow = (iw.saturating_sub(gap as u32)) / 2;
+            draw_seg_button(
+                buffer, buf_w, buf_h, ix, y, ow, btn_h, "Save New", hint_sz,
+                st.pdf_output == OcrPdfOutput::SaveAsNew,
+                is_hov(InspectorHit::Ocr(OcrHit::PdfOutput(OcrPdfOutput::SaveAsNew))), theme, rad, ct, cb,
+            );
+            draw_seg_button(
+                buffer, buf_w, buf_h, ix + ow as i32 + gap, y, iw.saturating_sub(ow + gap as u32), btn_h,
+                "Update Current", hint_sz,
+                st.pdf_output == OcrPdfOutput::UpdateCurrent,
+                is_hov(InspectorHit::Ocr(OcrHit::PdfOutput(OcrPdfOutput::UpdateCurrent))), theme, rad, ct, cb,
+            );
+            y += btn_h as i32 + (8.0 * s).round() as i32;
+        } else {
+            let ow = (iw.saturating_sub(gap as u32)) / 2;
+            let outs = [
+                (OcrMdOutput::OpenInTab, "Open in Tab"),
+                (OcrMdOutput::SaveMd, "Save .md"),
+                (OcrMdOutput::ExportDocx, "Export .docx"),
+                (OcrMdOutput::ExportXlsx, "Export .xlsx"),
+                (OcrMdOutput::CopyClipboard, "Copy Clipboard"),
+            ];
+            for (i, (out, lbl)) in outs.iter().enumerate() {
+                let col = (i % 2) as i32;
+                let row = (i / 2) as i32;
+                let w = if i == 4 { iw } else if col == 1 { iw.saturating_sub(ow + gap as u32) } else { ow };
+                let ox = if i == 4 { ix } else { ix + col * (ow as i32 + gap) };
+                draw_seg_button(
+                    buffer, buf_w, buf_h, ox, y + row * (sm_h as i32 + gap), w, sm_h,
+                    lbl, hint_sz, st.md_output == *out,
+                    is_hov(InspectorHit::Ocr(OcrHit::MdOutput(*out))), theme, rad, ct, cb,
+                );
+            }
+            y += 3 * (sm_h as i32 + gap) + (4.0 * s).round() as i32;
+        }
+
+        if let Some(ref job) = self.ocr_job {
+            if y + (40.0 * s).round() as i32 > ct && y < cb {
+                let total = job.pages.len().max(1);
+                let done = job.next_idx.min(total);
+                let frac = done as f32 / total as f32;
+                let txt = format!("{}  ({done}/{total}, {}s)", job.status_line, job.started_at.elapsed().as_secs());
+                draw_text_clipped(buffer, buf_w, buf_h, ix, y + 4, ix + iw as i32, &txt, hint_sz, theme.text_secondary, false);
+                let bar_y = y + (22.0 * s).round() as i32;
+                let bar_h = (7.0 * s).round().max(5.0) as u32;
+                fill_rounded_rect(buffer, buf_w, buf_h, ix, bar_y, iw, bar_h, 3.0 * s, theme.border_subtle);
+                let fw = ((iw as f32) * frac).round().max(if done > 0 { 4.0 } else { 0.0 }) as u32;
+                if fw > 0 {
+                    fill_rounded_rect(buffer, buf_w, buf_h, ix, bar_y, fw.min(iw), bar_h, 3.0 * s, theme.accent);
+                }
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn draw_inspector_optimize(
+        &self,
+        st: &OptimizeInspectorState,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        theme: &UiTheme,
+        m: InspDrawMetrics,
+        mut y: i32,
+    ) {
+        let InspDrawMetrics { s, ix, iw, gap, rad, sec_sz, body_sz, hint_sz, btn_h, sm_h, lbl_h, ct, cb, .. } = m;
+        let theme = *theme;
+        let is_hov = |h: InspectorHit| self.is_inspector_hovered(h);
+        let pw = (iw.saturating_sub((gap * 2) as u32)) / 3;
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Quality Preset", sec_sz, theme.text_primary, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        for (i, (pr, lbl)) in [
+            (OptimizePreset::Smaller, "150 dpi"),
+            (OptimizePreset::Balanced, "200 dpi"),
+            (OptimizePreset::Print, "300 dpi"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let w = if i == 2 { iw.saturating_sub((pw + gap as u32) * 2) } else { pw };
+            draw_seg_button(
+                buffer, buf_w, buf_h, ix + (i as i32) * (pw as i32 + gap), y, w, btn_h,
+                lbl, body_sz, st.preset == *pr, is_hov(InspectorHit::OptPreset(i as u8)), theme, rad, ct, cb,
+            );
+        }
+        y += btn_h as i32 + (10.0 * s).round() as i32;
+
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Color Mode", sec_sz, theme.text_primary, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        for (i, (cm, lbl)) in [
+            (ColorMode::Color, "Color"),
+            (ColorMode::Gray, "Gray"),
+            (ColorMode::BlackWhite, "1-Bit"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let w = if i == 2 { iw.saturating_sub((pw + gap as u32) * 2) } else { pw };
+            draw_seg_button(
+                buffer, buf_w, buf_h, ix + (i as i32) * (pw as i32 + gap), y, w, btn_h,
+                lbl, body_sz, st.mode == *cm, is_hov(InspectorHit::OptColor(i as u8)), theme, rad, ct, cb,
+            );
+        }
+        y += btn_h as i32 + (6.0 * s).round() as i32;
+
+        if st.mode == ColorMode::BlackWhite {
+            let wh = (32.0 * s).round() as u32;
+            if y + wh as i32 > ct && y < cb {
+                let bg = if self.ui_theme_mode == super::theme::UiThemeMode::Dark { 0x0033_220F } else { 0x00FE_F3C7 };
+                let fg = if self.ui_theme_mode == super::theme::UiThemeMode::Dark { 0x00FB_BF24 } else { 0x0092_400E };
+                fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, wh, 4.0 * s, bg);
+                let lines = wrap_lines("1-Bit B/W can make signatures look jagged.", iw as f32 - 12.0 * s, hint_sz, false, 2);
+                for (li, ln) in lines.iter().enumerate() {
+                    draw_text_clipped(buffer, buf_w, buf_h, ix + 6, y + 4 + (li as i32) * (12.0 * s).round() as i32, ix + iw as i32 - 4, ln, hint_sz, fg, false);
+                }
+            }
+            y += wh as i32 + (6.0 * s).round() as i32;
+        }
+
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Scan Mode", sec_sz, theme.text_primary, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        for (i, (sm, lbl)) in [
+            (ScanOptimizeMode::AutoMrc, "Smart MRC"),
+            (ScanOptimizeMode::BlackWhiteOnly, "B&W"),
+            (ScanOptimizeMode::Off, "Photo"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let w = if i == 2 { iw.saturating_sub((pw + gap as u32) * 2) } else { pw };
+            draw_seg_button(
+                buffer, buf_w, buf_h, ix + (i as i32) * (pw as i32 + gap), y, w, btn_h,
+                lbl, hint_sz, st.scan_mode == *sm, is_hov(InspectorHit::OptScanMode(i as u8)), theme, rad, ct, cb,
+            );
+        }
+        y += btn_h as i32 + (10.0 * s).round() as i32;
+
+        let grain_lbl = match st.grain_despeckle {
+            0 => "Background Grain: Off",
+            1 => "Background Grain: Light",
+            2 => "Background Grain: Medium",
+            _ => "Background Grain: Strong",
+        };
+        draw_outline_button(
+            buffer, buf_w, buf_h, ix, y, iw, sm_h, grain_lbl, hint_sz, false,
+            is_hov(InspectorHit::OptCycleGrain), false, false, theme, rad, ct, cb,
+        );
+        y += sm_h as i32 + (8.0 * s).round() as i32;
+
+        let chk_h = (25.0 * s).round() as u32;
+        draw_checkbox_row(
+            buffer, buf_w, buf_h, ix, y, iw, chk_h,
+            "Strip Unused Font Hinting", st.strip_font_hinting,
+            is_hov(InspectorHit::OptToggleFonts), body_sz, theme, s, ct, cb,
+        );
+        y += chk_h as i32 + 2;
+        draw_checkbox_row(
+            buffer, buf_w, buf_h, ix, y, iw, chk_h,
+            "Clean Scan Borders", st.clean_scans,
+            is_hov(InspectorHit::OptToggleClean), body_sz, theme, s, ct, cb,
+        );
+        y += chk_h as i32 + (10.0 * s).round() as i32;
+
+        draw_outline_button(
+            buffer, buf_w, buf_h, ix, y, iw, btn_h, "Batch Optimize Folder...", body_sz, false,
+            is_hov(InspectorHit::OptBatchFolder), false, false, theme, rad, ct, cb,
+        );
+        y += btn_h as i32 + (8.0 * s).round() as i32;
+
+        if let Some(ref active) = self.optimize_job {
+            if y + (40.0 * s).round() as i32 > ct && y < cb {
+                let proc = active.job.processed();
+                let tot = active.job.total().max(1);
+                let frac = proc as f32 / tot as f32;
+                let msg = format!("Optimizing image {proc} / {tot}...");
+                draw_text_clipped(buffer, buf_w, buf_h, ix, y + 4, ix + iw as i32, &msg, hint_sz, theme.text_secondary, false);
+                let bar_y = y + (22.0 * s).round() as i32;
+                let bar_h = (7.0 * s).round().max(5.0) as u32;
+                fill_rounded_rect(buffer, buf_w, buf_h, ix, bar_y, iw, bar_h, 3.0 * s, theme.border_subtle);
+                let fw = ((iw as f32) * frac).round().max(if proc > 0 { 4.0 } else { 0.0 }) as u32;
+                if fw > 0 {
+                    fill_rounded_rect(buffer, buf_w, buf_h, ix, bar_y, fw.min(iw), bar_h, 3.0 * s, theme.accent);
+                }
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn draw_inspector_object_edit(
+        &self,
+        st: &ObjectEditInspectorState,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        theme: &UiTheme,
+        m: InspDrawMetrics,
+        mut y: i32,
+    ) {
+        let InspDrawMetrics { s, ix, iw, gap, rad, sec_sz, body_sz, hint_sz, sm_h, lbl_h, ct, cb, .. } = m;
+        let theme = *theme;
+        let is_hov = |h: InspectorHit| self.is_inspector_hovered(h);
+        let (obj_count, sel_entry, extra_count) = match self.object_editor.as_ref() {
+            Some(oe) => (
+                oe.entries.len(),
+                oe.selected.and_then(|p| oe.entries.get(p)),
+                oe.selected_extra.len(),
+            ),
+            None => (0, None, 0),
+        };
+        let is_text = sel_entry.is_some_and(|e| e.kind == PageObjKind::Text);
+        let has_sel = sel_entry.is_some();
+
+        let card_h = (38.0 * s).round() as u32;
+        if y + card_h as i32 > ct && y < cb {
+            fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, card_h, rad, theme.surface_bg);
+            stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, card_h, rad, theme.border_subtle);
+            let line1 = format!("Page {}  ·  {obj_count} object(s)", self.view.current_page_index + 1);
+            let line2 = if extra_count > 0 {
+                format!("{} objects selected (Shift+Click)", extra_count + usize::from(has_sel))
+            } else if let Some(e) = sel_entry {
+                format!("Selected: {}", e.kind.short_label())
+            } else {
+                "Click any object on the page".to_string()
+            };
+            draw_text_clipped(buffer, buf_w, buf_h, ix + 8, y + 5, ix + iw as i32 - 6, &line1, hint_sz, theme.text_primary, true);
+            draw_text_clipped(buffer, buf_w, buf_h, ix + 8, y + 20, ix + iw as i32 - 6, &line2, hint_sz, theme.text_muted, false);
+        }
+        y += card_h as i32 + (10.0 * s).round() as i32;
+
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Selected Block Text", sec_sz, if is_text { theme.text_primary } else { theme.text_muted }, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        let tb_h = (60.0 * s).round() as u32;
+        if y + tb_h as i32 > ct && y < cb {
+            let border = if st.editing_text { theme.accent } else { theme.border_subtle };
+            fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, tb_h, rad, theme.surface_bg);
+            stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, tb_h, rad, border);
+            let disp = if !is_text {
+                "Select a text block to edit".to_string()
+            } else if st.editing_text {
+                format!("{}|", st.text_input)
+            } else if st.text_input.is_empty() {
+                "Click to edit text...".to_string()
+            } else {
+                st.text_input.clone()
+            };
+            let fg = if !is_text || (st.text_input.is_empty() && !st.editing_text) {
+                theme.text_muted
+            } else {
+                theme.text_primary
+            };
+            let lines = wrap_lines(&disp, iw as f32 - 14.0 * s, hint_sz, false, 3);
+            for (li, ln) in lines.iter().enumerate() {
+                draw_text_clipped(
+                    buffer, buf_w, buf_h, ix + 7,
+                    y + 7 + (li as i32) * (15.0 * s).round() as i32,
+                    ix + iw as i32 - 6, ln, hint_sz, fg, false,
+                );
+            }
+        }
+        y += tb_h as i32 + (10.0 * s).round() as i32;
+
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Font Family", sec_sz, if is_text { theme.text_primary } else { theme.text_muted }, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        let fw = (iw.saturating_sub((gap * 2) as u32)) / 3;
+        for (i, lbl) in ["Helvetica", "Times", "Courier"].iter().enumerate() {
+            let w = if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw };
+            draw_seg_button(
+                buffer, buf_w, buf_h, ix + (i as i32) * (fw as i32 + gap), y, w, sm_h,
+                lbl, hint_sz, is_text && st.font_idx == i,
+                is_hov(InspectorHit::ObjFont(i)), theme, rad, ct, cb,
+            );
+        }
+        y += sm_h as i32 + (9.0 * s).round() as i32;
+
+        // Size stepper row
+        let step_sz = (24.0 * s).round() as u32;
+        let val_w = (44.0 * s).round() as u32;
+        let plus_x = ix + iw as i32 - step_sz as i32;
+        let minus_x = plus_x - val_w as i32 - step_sz as i32;
+        if y + sm_h as i32 > ct && y < cb {
+            draw_text_vcenter(buffer, buf_w, buf_h, ix, y, sm_h, minus_x - 4, "Size (pt)", sec_sz, if is_text { theme.text_primary } else { theme.text_muted }, true);
+            draw_outline_button(buffer, buf_w, buf_h, minus_x, y, step_sz, sm_h, "-", body_sz, false, is_hov(InspectorHit::ObjSizeDown), false, !is_text, theme, 4.0 * s, ct, cb);
+            let sz_lbl = format!("{:.0}", st.font_size_pt);
+            let tw = measure_text(&sz_lbl, body_sz, false);
+            draw_text_vcenter(buffer, buf_w, buf_h, minus_x + step_sz as i32 + ((val_w as f32 - tw) * 0.5).max(0.0).round() as i32, y, sm_h, plus_x, &sz_lbl, body_sz, theme.text_primary, false);
+            draw_outline_button(buffer, buf_w, buf_h, plus_x, y, step_sz, sm_h, "+", body_sz, false, is_hov(InspectorHit::ObjSizeUp), false, !is_text, theme, 4.0 * s, ct, cb);
+        }
+        y += sm_h as i32 + (9.0 * s).round() as i32;
+
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Text Color (8)", sec_sz, if is_text { theme.text_primary } else { theme.text_muted }, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        let sw_gap = (3.0 * s).round() as i32;
+        let sw_w = (iw.saturating_sub((sw_gap * 7) as u32)) / 8;
+        let sw_h = (20.0 * s).round() as u32;
+        if y + sw_h as i32 > ct && y < cb {
+            for (i, (_, (r, g, b))) in OBJECT_TEXT_COLORS.iter().enumerate() {
+                let col_rgb = ((*r as u32) << 16) | ((*g as u32) << 8) | (*b as u32);
+                let sx = ix + (i as i32) * (sw_w as i32 + sw_gap);
+                fill_rounded_rect(buffer, buf_w, buf_h, sx, y, sw_w, sw_h, 3.0 * s, col_rgb);
+                let bcol = if is_text && st.color_idx == i { theme.accent } else { theme.border_subtle };
+                stroke_rounded_rect(buffer, buf_w, buf_h, sx, y, sw_w, sw_h, 3.0 * s, bcol);
+            }
+        }
+        y += sw_h as i32 + (7.0 * s).round() as i32;
+        if y >= ct && y < cb {
+            fill_rect_clipped(buffer, buf_w, buf_h, ix, y, iw, 1, theme.divider);
+        }
+        y += (7.0 * s).round() as i32;
+
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Object Actions & Z-Order", sec_sz, theme.text_primary, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        let aw = (iw.saturating_sub(gap as u32)) / 2;
+        let acts = [
+            (InspectorHit::ObjCopy, "Copy", !has_sel),
+            (InspectorHit::ObjDuplicate, "Duplicate", !has_sel),
+            (InspectorHit::ObjPaste, "Paste", self.object_clipboard.is_none()),
+            (InspectorHit::ObjBringFront, "Bring Front", !has_sel),
+        ];
+        for (i, (hit, lbl, dim)) in acts.iter().enumerate() {
+            let col = (i % 2) as i32;
+            let row = (i / 2) as i32;
+            let w = if col == 1 { iw.saturating_sub(aw + gap as u32) } else { aw };
+            draw_outline_button(
+                buffer, buf_w, buf_h, ix + col * (aw as i32 + gap), y + row * (sm_h as i32 + gap),
+                w, sm_h, lbl, hint_sz, false, is_hov(*hit), false, *dim, theme, rad, ct, cb,
+            );
+        }
+        y += 2 * (sm_h as i32 + gap) + (2.0 * s).round() as i32;
+        draw_outline_button(
+            buffer, buf_w, buf_h, ix, y, iw, sm_h, "Insert Image...", hint_sz, false,
+            is_hov(InspectorHit::ObjInsertImage), false, false, theme, rad, ct, cb,
+        );
+        y += sm_h as i32 + (10.0 * s).round() as i32;
+
+        let can_align = usize::from(has_sel) + extra_count >= 2;
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Multi-Select Align", sec_sz, if can_align { theme.text_primary } else { theme.text_muted }, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        let agap = (3.0 * s).round() as i32;
+        let al_w = (iw.saturating_sub((agap * 5) as u32)) / 6;
+        let aligns = [
+            (AlignKind::Left, "L"),
+            (AlignKind::CenterH, "C"),
+            (AlignKind::Right, "R"),
+            (AlignKind::Top, "T"),
+            (AlignKind::MiddleV, "M"),
+            (AlignKind::Bottom, "B"),
+        ];
+        for (i, (ak, lbl)) in aligns.iter().enumerate() {
+            let w = if i == 5 { iw.saturating_sub((al_w + agap as u32) * 5) } else { al_w };
+            draw_outline_button(
+                buffer, buf_w, buf_h, ix + (i as i32) * (al_w as i32 + agap), y, w, sm_h,
+                lbl, hint_sz, false, is_hov(InspectorHit::ObjAlign(*ak)), false, !can_align,
+                theme, 4.0 * s, ct, cb,
+            );
+        }
+    }
+
+    #[inline(never)]
+    fn draw_inspector_watermark(
+        &self,
+        st: &WatermarkInspectorState,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        theme: &UiTheme,
+        m: InspDrawMetrics,
+        mut y: i32,
+    ) {
+        let InspDrawMetrics { s, ix, iw, gap, rad, sec_sz, body_sz, hint_sz, btn_h, sm_h, lbl_h, ct, cb, .. } = m;
+        let theme = *theme;
+        let is_hov = |h: InspectorHit| self.is_inspector_hovered(h);
+        // Watermark Text
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Watermark Text", sec_sz, theme.text_primary, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        if y + btn_h as i32 > ct && y < cb {
+            let focused = st.focus == WatermarkFocus::Text;
+            fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, theme.surface_bg);
+            stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, if focused { theme.accent } else { theme.border_subtle });
+            let disp = if focused {
+                format!("{}|", st.cfg.text)
+            } else if st.cfg.text.is_empty() {
+                "CONFIDENTIAL".to_string()
+            } else {
+                st.cfg.text.clone()
+            };
+            let fg = if st.cfg.text.is_empty() && !focused { theme.text_muted } else { theme.text_primary };
+            draw_text_vcenter(buffer, buf_w, buf_h, ix + 7, y, btn_h, ix + iw as i32 - 6, &disp, body_sz, fg, false);
+        }
+        y += btn_h as i32 + (9.0 * s).round() as i32;
+
+        // Font Family
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Font Family", sec_sz, theme.text_primary, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        let fw = (iw.saturating_sub((gap * 2) as u32)) / 3;
+        for (i, lbl) in ["Helvetica", "Times", "Courier"].iter().enumerate() {
+            let w = if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw };
+            draw_seg_button(
+                buffer, buf_w, buf_h, ix + (i as i32) * (fw as i32 + gap), y, w, sm_h,
+                lbl, hint_sz, st.font_idx == i, is_hov(InspectorHit::WmFont(i)), theme, rad, ct, cb,
+            );
+        }
+        y += sm_h as i32 + (9.0 * s).round() as i32;
+
+        // Font Size stepper
+        let step_sz = (24.0 * s).round() as u32;
+        let val_w = (46.0 * s).round() as u32;
+        let plus_x = ix + iw as i32 - step_sz as i32;
+        let minus_x = plus_x - val_w as i32 - step_sz as i32;
+        if y + sm_h as i32 > ct && y < cb {
+            draw_text_vcenter(buffer, buf_w, buf_h, ix, y, sm_h, minus_x - 4, "Font Size", sec_sz, theme.text_primary, true);
+            draw_outline_button(buffer, buf_w, buf_h, minus_x, y, step_sz, sm_h, "-", body_sz, false, is_hov(InspectorHit::WmSizeDown), false, false, theme, 4.0 * s, ct, cb);
+            let lbl = format!("{:.0} pt", st.cfg.font_size);
+            let tw = measure_text(&lbl, hint_sz, false);
+            draw_text_vcenter(buffer, buf_w, buf_h, minus_x + step_sz as i32 + ((val_w as f32 - tw) * 0.5).max(0.0).round() as i32, y, sm_h, plus_x, &lbl, hint_sz, theme.text_primary, false);
+            draw_outline_button(buffer, buf_w, buf_h, plus_x, y, step_sz, sm_h, "+", body_sz, false, is_hov(InspectorHit::WmSizeUp), false, false, theme, 4.0 * s, ct, cb);
+        }
+        y += sm_h as i32 + (8.0 * s).round() as i32;
+
+        // Opacity stepper + presets
+        if y + sm_h as i32 > ct && y < cb {
+            draw_text_vcenter(buffer, buf_w, buf_h, ix, y, sm_h, minus_x - 4, "Opacity", sec_sz, theme.text_primary, true);
+            draw_outline_button(buffer, buf_w, buf_h, minus_x, y, step_sz, sm_h, "-", body_sz, false, is_hov(InspectorHit::WmOpacityDown), false, false, theme, 4.0 * s, ct, cb);
+            let lbl = format!("{}%", st.cfg.opacity_pct);
+            let tw = measure_text(&lbl, hint_sz, false);
+            draw_text_vcenter(buffer, buf_w, buf_h, minus_x + step_sz as i32 + ((val_w as f32 - tw) * 0.5).max(0.0).round() as i32, y, sm_h, plus_x, &lbl, hint_sz, theme.text_primary, false);
+            draw_outline_button(buffer, buf_w, buf_h, plus_x, y, step_sz, sm_h, "+", body_sz, false, is_hov(InspectorHit::WmOpacityUp), false, false, theme, 4.0 * s, ct, cb);
+        }
+        y += sm_h as i32 + (4.0 * s).round() as i32;
+        for (i, (pct, lbl)) in [(15u8, "15%"), (30u8, "30%"), (50u8, "50%")].iter().enumerate() {
+            let w = if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw };
+            draw_outline_button(
+                buffer, buf_w, buf_h, ix + (i as i32) * (fw as i32 + gap), y, w, sm_h,
+                lbl, hint_sz, st.cfg.opacity_pct == *pct, is_hov(InspectorHit::WmOpacityPreset(*pct)),
+                false, false, theme, 4.0 * s, ct, cb,
+            );
+        }
+        y += sm_h as i32 + (9.0 * s).round() as i32;
+
+        // Rotation stepper + presets
+        if y + sm_h as i32 > ct && y < cb {
+            draw_text_vcenter(buffer, buf_w, buf_h, ix, y, sm_h, minus_x - 4, "Rotation", sec_sz, theme.text_primary, true);
+            draw_outline_button(buffer, buf_w, buf_h, minus_x, y, step_sz, sm_h, "-", body_sz, false, is_hov(InspectorHit::WmAngleDown), false, false, theme, 4.0 * s, ct, cb);
+            let lbl = format!("{:.0}°", st.cfg.rotation_deg);
+            let tw = measure_text(&lbl, hint_sz, false);
+            draw_text_vcenter(buffer, buf_w, buf_h, minus_x + step_sz as i32 + ((val_w as f32 - tw) * 0.5).max(0.0).round() as i32, y, sm_h, plus_x, &lbl, hint_sz, theme.text_primary, false);
+            draw_outline_button(buffer, buf_w, buf_h, plus_x, y, step_sz, sm_h, "+", body_sz, false, is_hov(InspectorHit::WmAngleUp), false, false, theme, 4.0 * s, ct, cb);
+        }
+        y += sm_h as i32 + (4.0 * s).round() as i32;
+        for (i, (deg, lbl)) in [(-45i32, "-45°"), (0i32, "0°"), (45i32, "45°")].iter().enumerate() {
+            let w = if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw };
+            draw_outline_button(
+                buffer, buf_w, buf_h, ix + (i as i32) * (fw as i32 + gap), y, w, sm_h,
+                lbl, hint_sz, (st.cfg.rotation_deg - *deg as f32).abs() < 0.5,
+                is_hov(InspectorHit::WmAnglePreset(*deg)), false, false, theme, 4.0 * s, ct, cb,
+            );
+        }
+        y += sm_h as i32 + (9.0 * s).round() as i32;
+
+        // 6 color swatches
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Color", sec_sz, theme.text_primary, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        let sw_gap = (4.0 * s).round() as i32;
+        let sw_w = (iw.saturating_sub((sw_gap * 5) as u32)) / 6;
+        let sw_h = (20.0 * s).round() as u32;
+        if y + sw_h as i32 > ct && y < cb {
+            for (i, &(_, (r, g, b))) in WM_COLORS.iter().enumerate() {
+                let col_rgb = ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
+                let sx = ix + (i as i32) * (sw_w as i32 + sw_gap);
+                let w = if i == 5 { iw.saturating_sub((sw_w + sw_gap as u32) * 5) } else { sw_w };
+                fill_rounded_rect(buffer, buf_w, buf_h, sx, y, w, sw_h, 3.0 * s, col_rgb);
+                let bcol = if st.cfg.color_rgb == (r, g, b) { theme.accent } else { theme.border_subtle };
+                stroke_rounded_rect(buffer, buf_w, buf_h, sx, y, w, sw_h, 3.0 * s, bcol);
+            }
+        }
+        y += sw_h as i32 + (9.0 * s).round() as i32;
+
+        // Placement
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Placement", sec_sz, theme.text_primary, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        let p_idx = match st.cfg.placement {
+            WatermarkPlacement::Centered => 0u8,
+            WatermarkPlacement::Tiled { .. } => 1,
+            WatermarkPlacement::Custom { .. } => 2,
+        };
+        for (i, lbl) in ["Centered", "Tiled", "Custom"].iter().enumerate() {
+            let w = if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw };
+            draw_seg_button(
+                buffer, buf_w, buf_h, ix + (i as i32) * (fw as i32 + gap), y, w, sm_h,
+                lbl, hint_sz, p_idx == i as u8, is_hov(InspectorHit::WmPlacement(i as u8)),
+                theme, rad, ct, cb,
+            );
+        }
+        y += sm_h as i32 + (9.0 * s).round() as i32;
+
+        // Page Scope
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Page Scope", sec_sz, theme.text_primary, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        let hw = (iw.saturating_sub(gap as u32)) / 2;
+        let rw = iw.saturating_sub(hw + gap as u32);
+        draw_seg_button(buffer, buf_w, buf_h, ix, y, hw, sm_h, "All Pages", hint_sz, st.all_pages, is_hov(InspectorHit::WmScopeAll), theme, rad, ct, cb);
+        draw_seg_button(buffer, buf_w, buf_h, ix + hw as i32 + gap, y, rw, sm_h, "Range", hint_sz, !st.all_pages, is_hov(InspectorHit::WmScopeCustom), theme, rad, ct, cb);
+        y += sm_h as i32 + (6.0 * s).round() as i32;
+
+        if !st.all_pages {
+            if y + btn_h as i32 > ct && y < cb {
+                let focused = st.focus == WatermarkFocus::CustomRange;
+                fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, theme.surface_bg);
+                stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, if focused { theme.accent } else { theme.border_subtle });
+                let disp = if focused {
+                    format!("{}|", st.custom_range)
+                } else if st.custom_range.is_empty() {
+                    "e.g. 1-3, 5".to_string()
+                } else {
+                    st.custom_range.clone()
+                };
+                let fg = if st.custom_range.is_empty() && !focused { theme.text_muted } else { theme.text_primary };
+                draw_text_vcenter(buffer, buf_w, buf_h, ix + 7, y, btn_h, ix + iw as i32 - 6, &disp, body_sz, fg, false);
+            }
+            y += btn_h as i32 + (6.0 * s).round() as i32;
+        }
+
+        if let Some(ref msg) = st.status_msg {
+            let msg_h = (34.0 * s).round() as u32;
+            if y + msg_h as i32 > ct && y < cb {
+                fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, msg_h, rad, theme.danger_soft_bg);
+                stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, msg_h, rad, theme.danger);
+                let lines = wrap_lines(msg, iw as f32 - 14.0 * s, hint_sz, false, 2);
+                for (li, ln) in lines.iter().enumerate() {
+                    draw_text_clipped(buffer, buf_w, buf_h, ix + 7, y + 4 + (li as i32) * (13.0 * s).round() as i32, ix + iw as i32 - 6, ln, hint_sz, theme.danger, false);
+                }
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn draw_inspector_deskew(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        theme: &UiTheme,
+        m: InspDrawMetrics,
+        mut y: i32,
+    ) {
+        let InspDrawMetrics { s, ix, iw, gap, rad, title_sz, sec_sz, body_sz, hint_sz, btn_h, sm_h, lbl_h, ct, cb } = m;
+        let theme = *theme;
+        let is_hov = |h: InspectorHit| self.is_inspector_hovered(h);
+        let (angle_deg, angle_input, scope, range_input, focus, show_grid, draw_guideline) =
+            match self.deskew_bar.as_ref() {
+                Some(d) => (
+                    d.angle_deg,
+                    d.angle_input.as_str(),
+                    d.scope,
+                    d.range_input.as_str(),
+                    d.focus,
+                    d.show_grid,
+                    d.draw_guideline,
+                ),
+                None => (0.0, "0.0", DeskewScope::CurrentPage, "", DeskewTextFocus::None, true, false),
+            };
+
+        // Angle readout card
+        let card_h = (44.0 * s).round() as u32;
+        if y + card_h as i32 > ct && y < cb {
+            let focused = focus == DeskewTextFocus::Angle;
+            fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, card_h, rad, theme.surface_bg);
+            stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, card_h, rad, if focused { theme.accent } else { theme.border_subtle });
+            draw_text_clipped(buffer, buf_w, buf_h, ix + 8, y + 5, ix + iw as i32 - 6, "Rotation Angle (click to type)", hint_sz, theme.text_muted, false);
+            let val_str = if focused {
+                format!("{angle_input}°|")
+            } else {
+                format!("Angle: {:+.1}°", angle_deg)
+            };
+            draw_text_clipped(buffer, buf_w, buf_h, ix + 8, y + 22, ix + iw as i32 - 6, &val_str, title_sz, theme.accent, true);
+        }
+        y += card_h as i32 + (8.0 * s).round() as i32;
+
+        // Fine / coarse step row
+        let q_w = (iw.saturating_sub((gap * 3) as u32)) / 4;
+        for (i, (tenths, lbl)) in [(-10i16, "-1°"), (-1, "-0.1°"), (1, "+0.1°"), (10, "+1°")].iter().enumerate() {
+            let w = if i == 3 { iw.saturating_sub((q_w + gap as u32) * 3) } else { q_w };
+            draw_outline_button(
+                buffer, buf_w, buf_h, ix + (i as i32) * (q_w as i32 + gap), y, w, sm_h,
+                lbl, hint_sz, false, is_hov(InspectorHit::DeskewStep(*tenths)), false, false,
+                theme, 4.0 * s, ct, cb,
+            );
+        }
+        y += sm_h as i32 + (8.0 * s).round() as i32;
+
+        // Visual angle gauge (-15..+15)
+        let gauge_h = (18.0 * s).round() as u32;
+        if y + gauge_h as i32 > ct && y < cb {
+            let track_h = (6.0 * s).round().max(4.0) as u32;
+            let track_y = y + ((gauge_h.saturating_sub(track_h)) / 2) as i32;
+            fill_rounded_rect(buffer, buf_w, buf_h, ix, track_y, iw, track_h, 3.0 * s, theme.surface_bg);
+            stroke_rounded_rect(buffer, buf_w, buf_h, ix, track_y, iw, track_h, 3.0 * s, theme.border_subtle);
+            let mid_x = ix + (iw / 2) as i32;
+            fill_rect_clipped(buffer, buf_w, buf_h, mid_x, y + 2, 1, gauge_h.saturating_sub(4), theme.border_subtle);
+            let norm = (angle_deg.clamp(-15.0, 15.0) + 15.0) / 30.0;
+            let knob_w = (8.0 * s).round().max(6.0) as u32;
+            let kx = ix + ((iw.saturating_sub(knob_w) as f32) * norm).round() as i32;
+            fill_rounded_rect(buffer, buf_w, buf_h, kx, y + 1, knob_w, gauge_h.saturating_sub(2), 3.0 * s, theme.accent);
+        }
+        y += gauge_h as i32 + (10.0 * s).round() as i32;
+
+        let cb_h = (22.0 * s).round() as u32;
+        draw_checkbox_row(buffer, buf_w, buf_h, ix, y, iw, cb_h, "Show Alignment Grid", show_grid, is_hov(InspectorHit::DeskewToggleGrid), body_sz, theme, s, ct, cb);
+        y += cb_h as i32 + (4.0 * s).round() as i32;
+        draw_checkbox_row(buffer, buf_w, buf_h, ix, y, iw, cb_h, "Draw Guideline Mode", draw_guideline, is_hov(InspectorHit::DeskewToggleGuideline), body_sz, theme, s, ct, cb);
+        y += cb_h as i32 + (2.0 * s).round() as i32;
+        let hint_h = (28.0 * s).round() as u32;
+        if y + hint_h as i32 > ct && y < cb {
+            let lines = wrap_lines("Drag a line along a tilted text baseline or table edge on the page.", iw as f32 - 4.0 * s, hint_sz, false, 2);
+            for (li, ln) in lines.iter().enumerate() {
+                draw_text_clipped(buffer, buf_w, buf_h, ix, y + (li as i32) * (13.0 * s).round() as i32, ix + iw as i32, ln, hint_sz, theme.text_muted, false);
+            }
+        }
+        y += hint_h as i32 + (8.0 * s).round() as i32;
+
+        if y >= ct && y < cb {
+            fill_rect_clipped(buffer, buf_w, buf_h, ix, y, iw, 1, theme.divider);
+        }
+        y += (10.0 * s).round() as i32;
+
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Page Scope", sec_sz, theme.text_primary, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        let hw = (iw.saturating_sub(gap as u32)) / 2;
+        let rw = iw.saturating_sub(hw + gap as u32);
+        draw_seg_button(buffer, buf_w, buf_h, ix, y, hw, sm_h, "Current Page", hint_sz, scope == DeskewScope::CurrentPage, is_hov(InspectorHit::DeskewScopeCurrent), theme, rad, ct, cb);
+        draw_seg_button(buffer, buf_w, buf_h, ix + hw as i32 + gap, y, rw, sm_h, "Page Range", hint_sz, scope == DeskewScope::PageRange, is_hov(InspectorHit::DeskewScopeRange), theme, rad, ct, cb);
+        y += sm_h as i32 + (6.0 * s).round() as i32;
+
+        if scope == DeskewScope::PageRange {
+            if y + btn_h as i32 > ct && y < cb {
+                let focused = focus == DeskewTextFocus::Range;
+                fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, theme.surface_bg);
+                stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, if focused { theme.accent } else { theme.border_subtle });
+                let disp = if focused {
+                    format!("{range_input}|")
+                } else if range_input.is_empty() {
+                    "e.g. 1-3, 5".to_string()
+                } else {
+                    range_input.to_string()
+                };
+                let fg = if range_input.is_empty() && !focused { theme.text_muted } else { theme.text_primary };
+                draw_text_vcenter(buffer, buf_w, buf_h, ix + 7, y, btn_h, ix + iw as i32 - 6, &disp, body_sz, fg, false);
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn draw_inspector_stamps(
+        &self,
+        st: &StampsInspectorState,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        theme: &UiTheme,
+        m: InspDrawMetrics,
+        mut y: i32,
+    ) {
+        let InspDrawMetrics { s, ix, iw, gap, rad, sec_sz, hint_sz, btn_h, sm_h, lbl_h, ct, cb, .. } = m;
+        let theme = *theme;
+        let is_hov = |h: InspectorHit| self.is_inspector_hovered(h);
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Preset Stamps", sec_sz, theme.text_primary, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        let stamp_rgb = STAMP_COLORS[st.stamp_color_idx % STAMP_COLORS.len()].1;
+        let stamp_col = ((stamp_rgb.0 as u32) << 16) | ((stamp_rgb.1 as u32) << 8) | (stamp_rgb.2 as u32);
+        let hw = (iw.saturating_sub(gap as u32)) / 2;
+        let rw = iw.saturating_sub(hw + gap as u32);
+        for (i, label) in PRESET_STAMPS.iter().enumerate() {
+            let col = (i % 2) as i32;
+            let row = (i / 2) as i32;
+            let bx = ix + col * (hw as i32 + gap);
+            let by = y + row * (sm_h as i32 + gap);
+            let bw = if col == 1 { rw } else { hw };
+            if by + sm_h as i32 > ct && by < cb {
+                let hov = is_hov(InspectorHit::StampPreset(i));
+                fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, sm_h, 4.0 * s, if hov { theme.hover_bg } else { theme.surface_bg });
+                stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, sm_h, 4.0 * s, stamp_col);
+                let tw = measure_text(label, hint_sz, true);
+                let tx = bx + ((bw as f32 - tw) * 0.5).max(3.0).round() as i32;
+                draw_text_vcenter(buffer, buf_w, buf_h, tx, by, sm_h, bx + bw as i32 - 3, label, hint_sz, stamp_col, true);
+            }
+        }
+        let preset_rows = PRESET_STAMPS.len().div_ceil(2) as i32;
+        y += preset_rows * (sm_h as i32 + gap) + (4.0 * s).round() as i32;
+
+        // 5 stamp colors
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Stamp Color", sec_sz, theme.text_primary, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        let sw_gap = (4.0 * s).round() as i32;
+        let sw_w = (iw.saturating_sub((sw_gap * 4) as u32)) / 5;
+        let sw_h = (20.0 * s).round() as u32;
+        if y + sw_h as i32 > ct && y < cb {
+            for (i, &(_, (r, g, b))) in STAMP_COLORS.iter().enumerate() {
+                let c = ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
+                let sx = ix + (i as i32) * (sw_w as i32 + sw_gap);
+                let w = if i == 4 { iw.saturating_sub((sw_w + sw_gap as u32) * 4) } else { sw_w };
+                fill_rounded_rect(buffer, buf_w, buf_h, sx, y, w, sw_h, 3.0 * s, c);
+                stroke_rounded_rect(buffer, buf_w, buf_h, sx, y, w, sw_h, 3.0 * s, if st.stamp_color_idx == i { theme.accent } else { theme.border_subtle });
+            }
+        }
+        y += sw_h as i32 + (8.0 * s).round() as i32;
+
+        // Border style
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Border Style", sec_sz, theme.text_primary, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        let fw = (iw.saturating_sub((gap * 2) as u32)) / 3;
+        for (i, (bs, lbl)) in [
+            (StampBorderStyle::Boxed, "Boxed"),
+            (StampBorderStyle::Double, "Double"),
+            (StampBorderStyle::Plain, "Plain"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let w = if i == 2 { iw.saturating_sub((fw + gap as u32) * 2) } else { fw };
+            draw_seg_button(
+                buffer, buf_w, buf_h, ix + (i as i32) * (fw as i32 + gap), y, w, sm_h,
+                lbl, hint_sz, st.stamp_border == *bs, is_hov(InspectorHit::StampBorder(*bs)),
+                theme, rad, ct, cb,
+            );
+        }
+        y += sm_h as i32 + (10.0 * s).round() as i32;
+
+        if y >= ct && y < cb {
+            fill_rect_clipped(buffer, buf_w, buf_h, ix, y, iw, 1, theme.divider);
+        }
+        y += (8.0 * s).round() as i32;
+
+        // Saved Signatures
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Saved Signatures", sec_sz, theme.text_primary, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        if st.saved_signatures.is_empty() {
+            let eh = (22.0 * s).round() as u32;
+            if y + eh as i32 > ct && y < cb {
+                draw_text_vcenter(buffer, buf_w, buf_h, ix, y, eh, ix + iw as i32, "No saved signatures yet", hint_sz, theme.text_muted, false);
+            }
+            y += eh as i32 + (6.0 * s).round() as i32;
+        } else {
+            for (i, (name, _)) in st.saved_signatures.iter().enumerate() {
+                draw_outline_button(
+                    buffer, buf_w, buf_h, ix, y, iw, sm_h, name, hint_sz, false,
+                    is_hov(InspectorHit::StampPlaceSavedSig(i)), false, false, theme, 4.0 * s, ct, cb,
+                );
+                y += sm_h as i32 + (4.0 * s).round() as i32;
+            }
+            y += (4.0 * s).round() as i32;
+        }
+
+        // Saved Stamps (if any)
+        if !st.saved_stamps.is_empty() {
+            if y + lbl_h > ct && y < cb {
+                draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Saved Stamps", sec_sz, theme.text_primary, true);
+            }
+            y += lbl_h + (3.0 * s).round() as i32;
+            for (i, (name, _)) in st.saved_stamps.iter().enumerate() {
+                draw_outline_button(
+                    buffer, buf_w, buf_h, ix, y, iw, sm_h, name, hint_sz, false,
+                    is_hov(InspectorHit::StampPlaceSavedStamp(i)), false, false, theme, 4.0 * s, ct, cb,
+                );
+                y += sm_h as i32 + (4.0 * s).round() as i32;
+            }
+            y += (4.0 * s).round() as i32;
+        }
+
+        // Full-size centered Signature Drawing Pad button (Decision 6)
+        draw_outline_button(
+            buffer, buf_w, buf_h, ix, y, iw, btn_h, "Draw Signature / Manage Library...",
+            hint_sz, true, is_hov(InspectorHit::StampOpenPadModal), false, false, theme, rad, ct, cb,
+        );
+    }
+
+    #[inline(never)]
+    fn draw_inspector_security(
+        &self,
+        st: &SecurityInspectorState,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        theme: &UiTheme,
+        m: InspDrawMetrics,
+        mut y: i32,
+    ) {
+        let InspDrawMetrics { s, ix, iw, rad, sec_sz, body_sz, hint_sz, btn_h, sm_h, lbl_h, ct, cb, .. } = m;
+        let theme = *theme;
+        let is_hov = |h: InspectorHit| self.is_inspector_hovered(h);
+        // AES-128 Encryption
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "AES-128 Password Protection", sec_sz, theme.text_primary, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        if y + btn_h as i32 > ct && y < cb {
+            let focused = st.focus == SecurityFieldFocus::Password;
+            fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, theme.surface_bg);
+            stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, if focused { theme.accent } else { theme.border_subtle });
+            let masked: String = std::iter::repeat_n('•', st.password_input.chars().count()).collect();
+            let disp = if focused {
+                format!("{masked}|")
+            } else if masked.is_empty() {
+                "Enter open password...".to_string()
+            } else {
+                masked
+            };
+            let fg = if st.password_input.is_empty() && !focused { theme.text_muted } else { theme.text_primary };
+            draw_text_vcenter(buffer, buf_w, buf_h, ix + 7, y, btn_h, ix + iw as i32 - 6, &disp, body_sz, fg, false);
+        }
+        y += btn_h as i32 + (7.0 * s).round() as i32;
+
+        let cb_h = (22.0 * s).round() as u32;
+        draw_checkbox_row(buffer, buf_w, buf_h, ix, y, iw, cb_h, "Allow Printing", st.allow_print, is_hov(InspectorHit::SecTogglePrint), body_sz, theme, s, ct, cb);
+        y += cb_h as i32 + (2.0 * s).round() as i32;
+        draw_checkbox_row(buffer, buf_w, buf_h, ix, y, iw, cb_h, "Allow Copying", st.allow_copy, is_hov(InspectorHit::SecToggleCopy), body_sz, theme, s, ct, cb);
+        y += cb_h as i32 + (2.0 * s).round() as i32;
+        draw_checkbox_row(buffer, buf_w, buf_h, ix, y, iw, cb_h, "Allow Modifying", st.allow_modify, is_hov(InspectorHit::SecToggleModify), body_sz, theme, s, ct, cb);
+        y += cb_h as i32 + (6.0 * s).round() as i32;
+
+        draw_outline_button(
+            buffer, buf_w, buf_h, ix, y, iw, btn_h, "Protect & Save Copy...", hint_sz,
+            false, is_hov(InspectorHit::SecEncryptSave), false, false, theme, rad, ct, cb,
+        );
+        y += btn_h as i32 + (10.0 * s).round() as i32;
+
+        if y >= ct && y < cb {
+            fill_rect_clipped(buffer, buf_w, buf_h, ix, y, iw, 1, theme.divider);
+        }
+        y += (8.0 * s).round() as i32;
+
+        // Digital Signature (PKCS#12)
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Digital Signature (PKCS#12)", sec_sz, theme.text_primary, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        let cert_lbl = st
+            .p12_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .map(|n| format!("Cert: {n}"))
+            .unwrap_or_else(|| "Choose .pfx / .p12 Certificate...".to_string());
+        draw_outline_button(
+            buffer, buf_w, buf_h, ix, y, iw, btn_h, &cert_lbl, hint_sz,
+            st.p12_path.is_some(), is_hov(InspectorHit::SecPickP12), false, false, theme, rad, ct, cb,
+        );
+        y += btn_h as i32 + (6.0 * s).round() as i32;
+
+        if y + btn_h as i32 > ct && y < cb {
+            let focused = st.focus == SecurityFieldFocus::Passphrase;
+            fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, theme.surface_bg);
+            stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, if focused { theme.accent } else { theme.border_subtle });
+            let masked: String = std::iter::repeat_n('•', st.passphrase_input.chars().count()).collect();
+            let disp = if focused {
+                format!("{masked}|")
+            } else if masked.is_empty() {
+                "Certificate passphrase...".to_string()
+            } else {
+                masked
+            };
+            let fg = if st.passphrase_input.is_empty() && !focused { theme.text_muted } else { theme.text_primary };
+            draw_text_vcenter(buffer, buf_w, buf_h, ix + 7, y, btn_h, ix + iw as i32 - 6, &disp, body_sz, fg, false);
+        }
+        y += btn_h as i32 + (6.0 * s).round() as i32;
+
+        draw_outline_button(
+            buffer, buf_w, buf_h, ix, y, iw, btn_h, "Sign & Save Copy...", hint_sz,
+            false, is_hov(InspectorHit::SecSignSave), false, false, theme, rad, ct, cb,
+        );
+        y += btn_h as i32 + (10.0 * s).round() as i32;
+
+        if y >= ct && y < cb {
+            fill_rect_clipped(buffer, buf_w, buf_h, ix, y, iw, 1, theme.divider);
+        }
+        y += (8.0 * s).round() as i32;
+
+        // Verification & Save Mode
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Verification & Save Mode", sec_sz, theme.text_primary, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        draw_outline_button(
+            buffer, buf_w, buf_h, ix, y, iw, sm_h, "Verify Digital Signatures", hint_sz,
+            false, is_hov(InspectorHit::SecVerifySigs), false, false, theme, rad, ct, cb,
+        );
+        y += sm_h as i32 + (6.0 * s).round() as i32;
+
+        if let Some(ref sum) = st.verify_summary {
+            let sh = (44.0 * s).round() as u32;
+            if y + sh as i32 > ct && y < cb {
+                fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, sh, rad, theme.surface_bg);
+                stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, sh, rad, theme.border_subtle);
+                let lines = wrap_lines(sum, iw as f32 - 14.0 * s, hint_sz, false, 3);
+                for (li, ln) in lines.iter().enumerate() {
+                    draw_text_clipped(buffer, buf_w, buf_h, ix + 7, y + 4 + (li as i32) * (13.0 * s).round() as i32, ix + iw as i32 - 6, ln, hint_sz, theme.text_secondary, false);
+                }
+            }
+            y += sh as i32 + (6.0 * s).round() as i32;
+        }
+
+        draw_checkbox_row(buffer, buf_w, buf_h, ix, y, iw, cb_h, "Incremental Save (keep sigs)", self.save_incremental, is_hov(InspectorHit::SecToggleIncremental), hint_sz, theme, s, ct, cb);
+        y += cb_h as i32 + (8.0 * s).round() as i32;
+
+        draw_outline_button(
+            buffer, buf_w, buf_h, ix, y, iw, btn_h, "Flatten & Unlock PDF", hint_sz,
+            false, is_hov(InspectorHit::SecFlattenUnlock), true, false, theme, rad, ct, cb,
+        );
+    }
+
+    #[inline(never)]
+    fn draw_inspector_footer(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        f: &InspectorFrame,
+        theme: &UiTheme,
+        m: InspDrawMetrics,
+        fy_btn: i32,
+    ) {
+        let InspDrawMetrics { ix, iw, gap, rad, body_sz, hint_sz, btn_h, .. } = m;
+        let theme = *theme;
+        let is_hov = |h: InspectorHit| self.is_inspector_hovered(h);
+    match &self.inspector_panel {
+        InspectorPanel::None => {}
+        InspectorPanel::Export(st) => {
+            draw_seg_button(
+                buffer, buf_w, buf_h, ix, fy_btn, iw, btn_h, st.engine.cta_label(), body_sz,
+                true, is_hov(InspectorHit::ExportRun), theme, rad, f.footer_y, f.footer_y + f.footer_h as i32,
+            );
+        }
+        InspectorPanel::Ocr(st) => {
+            let running = self.ocr_job.is_some();
+            if running {
+                draw_outline_button(
+                    buffer, buf_w, buf_h, ix, fy_btn, iw, btn_h, "Cancel OCR", body_sz,
+                    false, is_hov(InspectorHit::Ocr(OcrHit::CancelJob)), true, false,
                     theme, rad, f.footer_y, f.footer_y + f.footer_h as i32,
                 );
-                let rw = iw.saturating_sub(half_w + gap as u32);
-                if self.optimize_job.is_some() {
-                    draw_outline_button(
-                        buffer, buf_w, buf_h, ix + half_w as i32 + gap, fy_btn, rw, btn_h,
-                        "Cancel", body_sz, false, is_hov(InspectorHit::OptCancelJob), true, false,
-                        theme, rad, f.footer_y, f.footer_y + f.footer_h as i32,
-                    );
-                } else {
+            } else {
+                let lbl = format!("Run OCR ({} DPI)", st.dpi);
+                let ready = st.selected_engine_ready();
+                if ready {
                     draw_seg_button(
-                        buffer, buf_w, buf_h, ix + half_w as i32 + gap, fy_btn, rw, btn_h,
-                        "Optimize", body_sz, true, is_hov(InspectorHit::OptRun), theme, rad,
-                        f.footer_y, f.footer_y + f.footer_h as i32,
-                    );
-                }
-            }
-            InspectorPanel::ObjectEdit(_) => {
-                let (has_sel, text_sel) = self.object_editor.as_ref().map_or((false, false), |oe| {
-                    let e = oe.selected.and_then(|p| oe.entries.get(p));
-                    (e.is_some(), e.is_some_and(|x| x.kind == PageObjKind::Text))
-                });
-                let half_w = (iw.saturating_sub(gap as u32)) / 2;
-                let rw = iw.saturating_sub(half_w + gap as u32);
-                if text_sel {
-                    draw_seg_button(
-                        buffer, buf_w, buf_h, ix, fy_btn, half_w, btn_h, "Replace", body_sz,
-                        true, is_hov(InspectorHit::ObjReplaceText), theme, rad,
+                        buffer, buf_w, buf_h, ix, fy_btn, iw, btn_h, &lbl, body_sz,
+                        true, is_hov(InspectorHit::Ocr(OcrHit::RunNow)), theme, rad,
                         f.footer_y, f.footer_y + f.footer_h as i32,
                     );
                 } else {
                     draw_outline_button(
-                        buffer, buf_w, buf_h, ix, fy_btn, half_w, btn_h, "Done (Esc)", hint_sz,
-                        false, is_hov(InspectorHit::ObjDone), false, false, theme, rad,
-                        f.footer_y, f.footer_y + f.footer_h as i32,
-                    );
-                }
-                draw_outline_button(
-                    buffer, buf_w, buf_h, ix + half_w as i32 + gap, fy_btn, rw, btn_h, "Delete", body_sz,
-                    false, is_hov(InspectorHit::ObjDelete), true, !has_sel, theme, rad,
-                    f.footer_y, f.footer_y + f.footer_h as i32,
-                );
-            }
-            InspectorPanel::Watermark(_) => {
-                let half_w = (iw.saturating_sub(gap as u32)) / 2;
-                let rw = iw.saturating_sub(half_w + gap as u32);
-                draw_outline_button(
-                    buffer, buf_w, buf_h, ix, fy_btn, half_w, btn_h, "Reset", body_sz,
-                    false, is_hov(InspectorHit::WmReset), false, false, theme, rad,
-                    f.footer_y, f.footer_y + f.footer_h as i32,
-                );
-                draw_seg_button(
-                    buffer, buf_w, buf_h, ix + half_w as i32 + gap, fy_btn, rw, btn_h, "Apply", body_sz,
-                    true, is_hov(InspectorHit::WmApply), theme, rad,
-                    f.footer_y, f.footer_y + f.footer_h as i32,
-                );
-            }
-            InspectorPanel::Deskew => {
-                let half_w = (iw.saturating_sub(gap as u32)) / 2;
-                let rw = iw.saturating_sub(half_w + gap as u32);
-                draw_outline_button(
-                    buffer, buf_w, buf_h, ix, fy_btn, half_w, btn_h, "Reset", body_sz,
-                    false, is_hov(InspectorHit::DeskewReset), false, false, theme, rad,
-                    f.footer_y, f.footer_y + f.footer_h as i32,
-                );
-                draw_seg_button(
-                    buffer, buf_w, buf_h, ix + half_w as i32 + gap, fy_btn, rw, btn_h, "Apply Deskew", hint_sz,
-                    true, is_hov(InspectorHit::DeskewApply), theme, rad,
-                    f.footer_y, f.footer_y + f.footer_h as i32,
-                );
-            }
-            InspectorPanel::Stamps(_) => {
-                if self.mouse_mode == MouseMode::StampImage {
-                    draw_outline_button(
-                        buffer, buf_w, buf_h, ix, fy_btn, iw, btn_h, "Cancel Placement", body_sz,
-                        false, is_hov(InspectorHit::StampCancelPlace), true, false, theme, rad,
-                        f.footer_y, f.footer_y + f.footer_h as i32,
-                    );
-                } else {
-                    draw_outline_button(
-                        buffer, buf_w, buf_h, ix, fy_btn, iw, btn_h, "Refresh Library", body_sz,
-                        false, is_hov(InspectorHit::StampRefresh), false, false, theme, rad,
+                        buffer, buf_w, buf_h, ix, fy_btn, iw, btn_h, &lbl, body_sz,
+                        false, false, false, true, theme, rad,
                         f.footer_y, f.footer_y + f.footer_h as i32,
                     );
                 }
             }
-            InspectorPanel::Security(_) => {
+        }
+        InspectorPanel::Optimize(st) => {
+            let half_w = (iw.saturating_sub(gap as u32)) / 2;
+            let prev_lbl = if st.previewing { "Preview ON" } else { "Preview Page" };
+            draw_outline_button(
+                buffer, buf_w, buf_h, ix, fy_btn, half_w, btn_h, prev_lbl, hint_sz,
+                st.previewing, is_hov(InspectorHit::OptTogglePreview), false, false,
+                theme, rad, f.footer_y, f.footer_y + f.footer_h as i32,
+            );
+            let rw = iw.saturating_sub(half_w + gap as u32);
+            if self.optimize_job.is_some() {
+                draw_outline_button(
+                    buffer, buf_w, buf_h, ix + half_w as i32 + gap, fy_btn, rw, btn_h,
+                    "Cancel", body_sz, false, is_hov(InspectorHit::OptCancelJob), true, false,
+                    theme, rad, f.footer_y, f.footer_y + f.footer_h as i32,
+                );
+            } else {
                 draw_seg_button(
-                    buffer, buf_w, buf_h, ix, fy_btn, iw, btn_h, "Protect PDF (AES-128)...", hint_sz,
-                    true, is_hov(InspectorHit::SecEncryptSave), theme, rad,
+                    buffer, buf_w, buf_h, ix + half_w as i32 + gap, fy_btn, rw, btn_h,
+                    "Optimize", body_sz, true, is_hov(InspectorHit::OptRun), theme, rad,
                     f.footer_y, f.footer_y + f.footer_h as i32,
                 );
             }
         }
+        InspectorPanel::ObjectEdit(_) => {
+            let (has_sel, text_sel) = self.object_editor.as_ref().map_or((false, false), |oe| {
+                let e = oe.selected.and_then(|p| oe.entries.get(p));
+                (e.is_some(), e.is_some_and(|x| x.kind == PageObjKind::Text))
+            });
+            let half_w = (iw.saturating_sub(gap as u32)) / 2;
+            let rw = iw.saturating_sub(half_w + gap as u32);
+            if text_sel {
+                draw_seg_button(
+                    buffer, buf_w, buf_h, ix, fy_btn, half_w, btn_h, "Replace", body_sz,
+                    true, is_hov(InspectorHit::ObjReplaceText), theme, rad,
+                    f.footer_y, f.footer_y + f.footer_h as i32,
+                );
+            } else {
+                draw_outline_button(
+                    buffer, buf_w, buf_h, ix, fy_btn, half_w, btn_h, "Done (Esc)", hint_sz,
+                    false, is_hov(InspectorHit::ObjDone), false, false, theme, rad,
+                    f.footer_y, f.footer_y + f.footer_h as i32,
+                );
+            }
+            draw_outline_button(
+                buffer, buf_w, buf_h, ix + half_w as i32 + gap, fy_btn, rw, btn_h, "Delete", body_sz,
+                false, is_hov(InspectorHit::ObjDelete), true, !has_sel, theme, rad,
+                f.footer_y, f.footer_y + f.footer_h as i32,
+            );
+        }
+        InspectorPanel::Watermark(_) => {
+            let half_w = (iw.saturating_sub(gap as u32)) / 2;
+            let rw = iw.saturating_sub(half_w + gap as u32);
+            draw_outline_button(
+                buffer, buf_w, buf_h, ix, fy_btn, half_w, btn_h, "Reset", body_sz,
+                false, is_hov(InspectorHit::WmReset), false, false, theme, rad,
+                f.footer_y, f.footer_y + f.footer_h as i32,
+            );
+            draw_seg_button(
+                buffer, buf_w, buf_h, ix + half_w as i32 + gap, fy_btn, rw, btn_h, "Apply", body_sz,
+                true, is_hov(InspectorHit::WmApply), theme, rad,
+                f.footer_y, f.footer_y + f.footer_h as i32,
+            );
+        }
+        InspectorPanel::Deskew => {
+            let half_w = (iw.saturating_sub(gap as u32)) / 2;
+            let rw = iw.saturating_sub(half_w + gap as u32);
+            draw_outline_button(
+                buffer, buf_w, buf_h, ix, fy_btn, half_w, btn_h, "Reset", body_sz,
+                false, is_hov(InspectorHit::DeskewReset), false, false, theme, rad,
+                f.footer_y, f.footer_y + f.footer_h as i32,
+            );
+            draw_seg_button(
+                buffer, buf_w, buf_h, ix + half_w as i32 + gap, fy_btn, rw, btn_h, "Apply Deskew", hint_sz,
+                true, is_hov(InspectorHit::DeskewApply), theme, rad,
+                f.footer_y, f.footer_y + f.footer_h as i32,
+            );
+        }
+        InspectorPanel::Stamps(_) => {
+            if self.mouse_mode == MouseMode::StampImage {
+                draw_outline_button(
+                    buffer, buf_w, buf_h, ix, fy_btn, iw, btn_h, "Cancel Placement", body_sz,
+                    false, is_hov(InspectorHit::StampCancelPlace), true, false, theme, rad,
+                    f.footer_y, f.footer_y + f.footer_h as i32,
+                );
+            } else {
+                draw_outline_button(
+                    buffer, buf_w, buf_h, ix, fy_btn, iw, btn_h, "Refresh Library", body_sz,
+                    false, is_hov(InspectorHit::StampRefresh), false, false, theme, rad,
+                    f.footer_y, f.footer_y + f.footer_h as i32,
+                );
+            }
+        }
+        InspectorPanel::Security(_) => {
+            draw_seg_button(
+                buffer, buf_w, buf_h, ix, fy_btn, iw, btn_h, "Protect PDF (AES-128)...", hint_sz,
+                true, is_hov(InspectorHit::SecEncryptSave), theme, rad,
+                f.footer_y, f.footer_y + f.footer_h as i32,
+            );
+        }
     }
+    }
+
 
     pub(super) fn hit_test_docubench_right_inspector(
         &self,
@@ -4445,6 +4714,7 @@ impl<'a> PdfViewerApp<'a> {
 
     /// Draws the live direct-on-canvas watermark preview when `InspectorPanel::Watermark` is open.
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn draw_live_watermark_canvas_preview(
         &self,
         buffer: &mut [u32],

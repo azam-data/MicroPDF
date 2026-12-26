@@ -403,6 +403,7 @@ impl<'a> PdfViewerApp<'a> {
 
     /// Renders the active non-document screen (`Today`, `QuranLanding`, or `ClassicLanding`).
     /// Returns `true` if a non-document screen was drawn, `false` when a document tab should draw.
+    #[inline(never)]
     pub(super) fn draw_active_non_doc_screen(
         &self,
         buffer: &mut [u32],
@@ -455,6 +456,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     /// Renders screen modals (`PrayerSettingsModal`, `MarkFinishedModal`, `TodoModalState`, `VaultModal`, `CommandPalette`).
+    #[inline(never)]
     pub(super) fn draw_screen_modals(
         &self,
         buffer: &mut [u32],

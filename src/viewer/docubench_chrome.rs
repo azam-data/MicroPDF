@@ -354,6 +354,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn draw_docubench_row1(
         &self,
         buffer: &mut [u32],
@@ -810,6 +811,7 @@ impl<'a> PdfViewerApp<'a> {
         ((lx, ly, left_w, left_h), (rx, ry, right_w, right_h), cat_row_h, sub_row_h, pad_v)
     }
 
+    #[inline(never)]
     pub(super) fn draw_docubench_app_menu(
         &self,
         buffer: &mut [u32],
@@ -1097,6 +1099,7 @@ impl<'a> PdfViewerApp<'a> {
         (px, py, pw, ph)
     }
 
+    #[inline(never)]
     pub(super) fn draw_ui_scale_popover(
         &self,
         buffer: &mut [u32],
@@ -1276,6 +1279,7 @@ impl<'a> PdfViewerApp<'a> {
         (mx + mw as i32 - pad - ctrl_w as i32, cy, ctrl_w, ch)
     }
 
+    #[inline(never)]
     pub(super) fn draw_preferences_modal(&self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sf: f64) {
         if !self.show_preferences_modal {
             return;

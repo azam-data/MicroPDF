@@ -515,6 +515,7 @@ impl<'a> PdfViewerApp<'a> {
         Some((mx, my, mw, mh, hits))
     }
 
+    #[inline(never)]
     pub(super) fn draw_ocr_modal(&self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sf: f64) {
         let Some(st) = self.ocr_modal.as_ref() else {
             return;

@@ -173,6 +173,7 @@ impl<'a> PdfViewerApp<'a> {
         Some((mx, my, mw, mh, hits))
     }
 
+    #[inline(never)]
     pub(super) fn draw_excel_export_modal(
         &self,
         buffer: &mut [u32],

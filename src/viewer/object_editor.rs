@@ -873,6 +873,7 @@ impl<'a> PdfViewerApp<'a> {
 
     /// 60 FPS CPU overlay renderer for `MouseMode::EditObject` (hover outline, selection box,
     /// 8 resize handles, rotation stem + knob, and live drag preview).
+    #[inline(never)]
     pub(super) fn draw_object_editor_overlay(
         &self,
         buffer: &mut [u32],

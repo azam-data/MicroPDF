@@ -431,6 +431,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn draw_combine_modal(
         &self,
         buffer: &mut [u32],

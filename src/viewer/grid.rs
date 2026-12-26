@@ -246,6 +246,7 @@ impl<'a> PdfViewerApp<'a> {
         computed.min(total.saturating_sub(1))
     }
 
+    #[inline(never)]
     pub(super) fn draw_thumbnail_grid(
         &self,
         buffer: &mut [u32],
@@ -514,6 +515,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn draw_thumb_context_menu(
         &self,
         buffer: &mut [u32],

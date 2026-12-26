@@ -404,6 +404,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn draw_start_hub(
         &self,
         buffer: &mut [u32],

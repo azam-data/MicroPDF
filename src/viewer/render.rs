@@ -1941,6 +1941,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     /// Draws a lightweight, theme-aware placeholder screen when the active tab is parsing in the background (R1).
+    #[inline(never)]
     fn draw_loading_tab_screen(
         &self,
         buffer: &mut [u32],
@@ -3032,6 +3033,7 @@ impl<'a> PdfViewerApp<'a> {
 
     /// Draws a crisp floating tooltip pill directly below hovered top-toolbar buttons
     /// or directly above hovered bottom-bar buttons.
+    #[inline(never)]
     fn draw_floating_hover_tooltip(
         &self,
         buffer: &mut [u32],

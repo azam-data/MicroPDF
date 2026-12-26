@@ -872,6 +872,7 @@ impl<'a> PdfViewerApp<'a> {
         (px, py, pw, ph, (clear_x, clear_y, clear_w, clear_h))
     }
 
+    #[inline(never)]
     pub(super) fn draw_notification_board_popover(
         &self,
         buffer: &mut [u32],
@@ -989,6 +990,7 @@ impl<'a> PdfViewerApp<'a> {
         (px, py, pw, ph, hdr_h, row_h)
     }
 
+    #[inline(never)]
     pub(super) fn draw_reading_mode_popover(
         &self,
         buffer: &mut [u32],
@@ -1117,6 +1119,7 @@ impl<'a> PdfViewerApp<'a> {
         (px, py, pw, ph, hdr_h, row_h)
     }
 
+    #[inline(never)]
     pub(super) fn draw_scroll_mode_popover(
         &self,
         buffer: &mut [u32],

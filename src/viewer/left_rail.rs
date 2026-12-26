@@ -315,6 +315,7 @@ impl<'a> PdfViewerApp<'a> {
         Some((bx, by, btn_sz, btn_sz))
     }
 
+    #[inline(never)]
     pub(super) fn draw_docubench_left_rail(
         &self,
         buffer: &mut [u32],
@@ -1141,6 +1142,7 @@ impl<'a> PdfViewerApp<'a> {
     // Unified Docubench Left Sidebar Dispatcher (Draw, Hit Test, Action, Wheel)
     // -------------------------------------------------------------------------
 
+    #[inline(never)]
     pub(super) fn draw_docubench_left_sidebar(
         &mut self,
         buffer: &mut [u32],

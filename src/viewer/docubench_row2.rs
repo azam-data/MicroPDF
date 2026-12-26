@@ -961,6 +961,7 @@ impl<'a> PdfViewerApp<'a> {
         Row2Layout { buttons, seg_box, dividers }
     }
 
+    #[inline(never)]
     pub(super) fn draw_docubench_row2(
         &self,
         buffer: &mut [u32],
@@ -1174,6 +1175,7 @@ impl<'a> PdfViewerApp<'a> {
         (px, py, pw, ph, row_h, pad_v)
     }
 
+    #[inline(never)]
     pub(super) fn draw_docubench_row2_popover(
         &self,
         buffer: &mut [u32],

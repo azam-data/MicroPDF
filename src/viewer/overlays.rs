@@ -137,6 +137,7 @@ impl<'a> PdfViewerApp<'a> {
         ((cx, cy, cw, ch), hits)
     }
 
+    #[inline(never)]
     pub(super) fn draw_welcome_screen(
         &self,
         buffer: &mut [u32],
@@ -293,6 +294,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     /// Draws the Floating Search Bar (`Ctrl/Cmd+F`) or interactive dialog card for `InputMode`.
+    #[inline(never)]
     pub(super) fn draw_active_input_overlay(
         &self,
         buffer: &mut [u32],
@@ -1654,6 +1656,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     /// Clean 2-column Help Overlay (`?` / `F1`) with styled keycaps.
+    #[inline(never)]
     pub(super) fn draw_themed_help_overlay(&self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sf: f64) {
         let theme = self.ui_theme();
         let s = sf as f32;
@@ -1737,6 +1740,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     /// Clean `Help -> About MicroPDF` modal card.
+    #[inline(never)]
     pub(super) fn draw_about_overlay(&self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sf: f64) {
         let theme = self.ui_theme();
         let s = sf as f32;
@@ -2239,6 +2243,7 @@ impl<'a> PdfViewerApp<'a> {
 
     /// Clean `Help -> Bookmark Import Format (.txt)` documentation card with live example
     /// and a one-click `Save Sample .txt...` button.
+    #[inline(never)]
     pub(super) fn draw_bookmark_format_overlay(
         &self,
         buffer: &mut [u32],

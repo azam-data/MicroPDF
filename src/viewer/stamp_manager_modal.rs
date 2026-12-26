@@ -632,6 +632,7 @@ impl<'a> PdfViewerApp<'a> {
         Some((mx, my, mw, mh, left_w, hits))
     }
 
+    #[inline(never)]
     pub(super) fn draw_stamp_manager_modal(
         &self,
         buffer: &mut [u32],

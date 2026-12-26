@@ -580,6 +580,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     /// Draws the optional alignment grid overlay, Draw Guideline vector overlay, and compact Deskew bar.
+    #[inline(never)]
     pub(super) fn draw_deskew_overlay(
         &self,
         buffer: &mut [u32],

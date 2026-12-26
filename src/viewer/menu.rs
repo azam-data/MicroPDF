@@ -252,6 +252,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn draw_menu_bar(
         &self,
         buffer: &mut [u32],
@@ -556,6 +557,7 @@ impl<'a> PdfViewerApp<'a> {
         (drop_x, drop_y, drop_w, drop_h, row_h, items)
     }
 
+    #[inline(never)]
     pub(super) fn draw_open_menu_dropdown(
         &self,
         buffer: &mut [u32],

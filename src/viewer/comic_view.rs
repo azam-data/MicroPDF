@@ -939,6 +939,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn draw_comic_view(
         &mut self,
         buffer: &mut [u32],
@@ -1299,6 +1300,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn draw_distinct_comic_sidebar(
         &mut self,
         buffer: &mut [u32],

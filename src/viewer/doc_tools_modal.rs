@@ -431,6 +431,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn draw_header_footer_modal(&mut self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sf: f64) {
         if self.header_footer_modal.is_none() {
             return;
@@ -1325,6 +1326,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn draw_page_number_modal(&mut self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sf: f64) {
         if self.page_number_modal.is_none() {
             return;
