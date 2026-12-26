@@ -20,6 +20,8 @@ pub(super) enum PaletteAction {
     OpenQuran,
     LockVault,
     UnlockVault,
+    NewMarkdown,
+    NewLatex,
 }
 
 #[derive(Clone, Debug)]
@@ -191,7 +193,21 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
 
-        // 3. Docubench quick actions (skin picker, Preferences, navigation, Vault stealth)
+        // 3. Docubench quick actions (new files, skin picker, Preferences, navigation, Vault stealth)
+        all_entries.push(PaletteEntry {
+            category: "File",
+            label: "New Markdown (.md)...".to_string(),
+            shortcut: String::new(),
+            enabled: true,
+            action: PaletteAction::NewMarkdown,
+        });
+        all_entries.push(PaletteEntry {
+            category: "File",
+            label: "New LaTeX (.tex)...".to_string(),
+            shortcut: String::new(),
+            enabled: true,
+            action: PaletteAction::NewLatex,
+        });
         all_entries.push(PaletteEntry {
             category: "Prefs",
             label: "Open Preferences...".to_string(),
@@ -320,6 +336,12 @@ impl<'a> PdfViewerApp<'a> {
             }
             PaletteAction::UnlockVault => {
                 self.open_vault_password_modal();
+            }
+            PaletteAction::NewMarkdown => {
+                self.pending_dialog = Some(super::state::PendingDialog::NewMarkdownFile);
+            }
+            PaletteAction::NewLatex => {
+                self.pending_dialog = Some(super::state::PendingDialog::NewLatexFile);
             }
         }
         self.request_redraw();
