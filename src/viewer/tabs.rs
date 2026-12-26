@@ -1487,6 +1487,7 @@ impl<'a> PdfViewerApp<'a> {
         self.release_left_sidebar_panel_caches();
         self.left_thumbs_scroll = 0.0;
         self.left_search_scroll = 0;
+        self.close_inspector_panel();
         self.show_notifications = false;
         self.show_tab_list_popover = false;
         self.tab_context_menu = None;
@@ -1556,6 +1557,7 @@ impl<'a> PdfViewerApp<'a> {
         self.annot_context_menu = None;
         self.compare_mode = None;
         self.deskew_bar = None;
+        self.close_inspector_panel();
         self.hovered_form_field = None;
         self.last_measurement = None;
         self.file_path = PathBuf::new();
@@ -1634,6 +1636,7 @@ impl<'a> PdfViewerApp<'a> {
         self.grid.thumbnail_cache.shrink_to_fit();
         self.tab_context_menu = None;
         self.grid.context_menu = None;
+        self.close_inspector_panel();
 
         let closed_name = self.tabs[close_idx]
             .file_path

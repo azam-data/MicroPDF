@@ -139,10 +139,17 @@ impl<'a> PdfViewerApp<'a> {
             (1024, 0, MENU_BAR_HEIGHT_LOGICAL + TAB_BAR_HEIGHT_LOGICAL)
         };
 
+        let canvas_right = self.canvas_right_px(
+            win_w,
+            self.window
+                .as_ref()
+                .map(|w| self.effective_scale_factor(w.scale_factor()))
+                .unwrap_or(1.0),
+        );
         let target_idx = self.grid_drop_target_index(
             self.cursor_pos.0,
             self.cursor_pos.1,
-            win_w,
+            canvas_right,
             sidebar_w,
             top_bars_h,
         );
@@ -508,6 +515,18 @@ impl<'a> PdfViewerApp<'a> {
                     self.outline.bookmark_scroll_y -= 1;
                     self.request_redraw();
                 }
+                return;
+            }
+            let canvas_right = self.canvas_right_px(sz.width, sf);
+            let top_bars_h = self.top_bars_height_px(sf);
+            let status_bar_h = self.status_bar_height_px(sf);
+            let content_bot = sz.height.saturating_sub(status_bar_h);
+            if self.inspector_width_px(sf) > 0
+                && (self.cursor_pos.0 as u32) >= canvas_right
+                && (self.cursor_pos.1 as i32) >= top_bars_h as i32
+                && (self.cursor_pos.1 as i32) < content_bot as i32
+                && self.scroll_docubench_right_inspector(dy, sz.width, sz.height, top_bars_h, status_bar_h, sf)
+            {
                 return;
             }
         }
@@ -1200,6 +1219,25 @@ impl<'a> PdfViewerApp<'a> {
                         SidebarHit::BookmarkRow { index, on_delete: false } => UiHit::SidebarRow(index),
                     });
                 }
+            } else if new_hover.is_none()
+                && self.inspector_width_px(sf) > 0
+                && (position.x as u32) >= self.canvas_right_px(win_w, sf)
+                && (position.y as i32) >= top_bars_h as i32
+                && (position.y as i32) < win_h.saturating_sub(status_bar_h) as i32
+            {
+                if let Some(ih) = self.hit_test_docubench_right_inspector(
+                    position.x,
+                    position.y,
+                    win_w,
+                    win_h,
+                    top_bars_h,
+                    status_bar_h,
+                    sf,
+                ) {
+                    if ih != super::inspector::InspectorHit::Inside {
+                        new_hover = Some(UiHit::Inspector(ih));
+                    }
+                }
             } else if new_hover.is_none() && self.active_screen() == super::screen::ActiveScreen::Today {
                 if let Some(hh) = self.hit_test_today_page(position.x, position.y, win_w, win_h, top_bars_h, status_bar_h, sf) {
                     new_hover = Some(UiHit::Home(hh));
@@ -1333,7 +1371,12 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         if self.mouse_mode == MouseMode::EditObject && self.view.view_mode.is_page_view() {
-            if self.handle_object_editor_move(position.x, position.y) {
+            let over_inspector = self.inspector_width_px(sf) > 0
+                && (position.x as u32) >= self.canvas_right_px(win_w, sf)
+                && (position.y as i32) >= top_bars_h as i32
+                && (position.y as i32) < win_h.saturating_sub(status_bar_h) as i32;
+            let dragging_obj = self.object_editor.as_ref().is_some_and(|oe| oe.drag.is_some());
+            if (dragging_obj || !over_inspector) && self.handle_object_editor_move(position.x, position.y) {
                 self.request_redraw();
             }
             return;
@@ -1383,6 +1426,16 @@ impl<'a> PdfViewerApp<'a> {
             if self.deskew_bar.as_ref().is_some_and(|d| d.guide_start.is_some() && d.guide_end.is_none()) {
                 self.request_redraw();
             }
+        } else if self.inspector_width_px(sf) > 0
+            && (position.x as u32) >= self.canvas_right_px(win_w, sf)
+            && (position.y as i32) >= top_bars_h as i32
+            && (position.y as i32) < win_h.saturating_sub(status_bar_h) as i32
+        {
+            // Keep cursor inside the docked right inspector free from canvas hover effects.
+            if self.grid.hovered_thumb.is_some() {
+                self.grid.hovered_thumb = None;
+                self.request_redraw();
+            }
         } else if self.compare_mode.is_none() && self.view.view_mode.is_page_view() && new_hover.is_none() {
             let dx_p = position.x - self.last_hover_probe_pos.0;
             let dy_p = position.y - self.last_hover_probe_pos.1;
@@ -1421,7 +1474,7 @@ impl<'a> PdfViewerApp<'a> {
             }
         } else if self.view.view_mode == ViewMode::ThumbnailGrid {
             let new_hover_thumb = self
-                .hit_test_thumbnail(position.x, position.y, win_w, sidebar_w, top_bars_h)
+                .hit_test_thumbnail(position.x, position.y, self.canvas_right_px(win_w, sf), sidebar_w, top_bars_h)
                 .map(|(idx, _)| idx);
             if new_hover_thumb != self.grid.hovered_thumb {
                 self.grid.hovered_thumb = new_hover_thumb;
@@ -1500,6 +1553,7 @@ impl<'a> PdfViewerApp<'a> {
         if self.handle_mouse_blocking_modals(state, button, ctx)
             || self.handle_mouse_popovers_and_menus(state, button, ctx)
             || self.handle_mouse_window_chrome(state, button, ctx)
+            || self.handle_mouse_right_inspector(state, button, ctx)
             || self.handle_mouse_scrollbars_and_modes(state, button, ctx)
             || self.handle_mouse_left_sidebar(state, button, ctx)
             || self.handle_mouse_grid_and_comic(state, button, ctx)
@@ -1508,6 +1562,46 @@ impl<'a> PdfViewerApp<'a> {
         }
 
         self.handle_mouse_pdf_canvas(state, button, ctx);
+    }
+
+    fn handle_mouse_right_inspector(&mut self, state: ElementState, button: MouseButton, ctx: MouseInputCtx) -> bool {
+        let MouseInputCtx {
+            win_w,
+            win_h,
+            scale_factor,
+            top_bars_h,
+            status_bar_h,
+            ..
+        } = ctx;
+        if self.inspector_width_px(scale_factor) == 0 {
+            return false;
+        }
+        let canvas_right = self.canvas_right_px(win_w, scale_factor);
+        let content_bot = win_h.saturating_sub(status_bar_h);
+        let inside = (self.cursor_pos.0 as u32) >= canvas_right
+            && (self.cursor_pos.1 as i32) >= top_bars_h as i32
+            && (self.cursor_pos.1 as i32) < content_bot as i32;
+        if !inside {
+            if state == ElementState::Pressed && self.is_inspector_text_focused() {
+                self.blur_inspector_text_focus();
+                self.request_redraw();
+            }
+            return false;
+        }
+        if state == ElementState::Pressed && button == MouseButton::Left {
+            if let Some(hit) = self.hit_test_docubench_right_inspector(
+                self.cursor_pos.0,
+                self.cursor_pos.1,
+                win_w,
+                win_h,
+                top_bars_h,
+                status_bar_h,
+                scale_factor,
+            ) {
+                self.execute_inspector_hit(hit);
+            }
+        }
+        true
     }
 
     fn handle_mouse_drag_releases(&mut self, state: ElementState, button: MouseButton) -> bool {
@@ -2992,6 +3086,7 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             let on_canvas = self.cursor_pos.0 >= sidebar_w as f64
+                && self.cursor_pos.0 < self.canvas_right_px(win_w, scale_factor) as f64
                 && self.cursor_pos.1 >= (top_bars_h + self.deskew_bar_height_px(scale_factor)) as f64
                 && self.cursor_pos.1 < win_h.saturating_sub(status_bar_h) as f64;
             if button == MouseButton::Left
@@ -3461,7 +3556,7 @@ impl<'a> PdfViewerApp<'a> {
                         if let Some((clicked_idx, badge_hit)) = self.hit_test_thumbnail(
                             self.cursor_pos.0,
                             self.cursor_pos.1,
-                            win_w,
+                            self.canvas_right_px(win_w, scale_factor),
                             sidebar_w,
                             top_bars_h,
                         ) {
@@ -3528,7 +3623,7 @@ impl<'a> PdfViewerApp<'a> {
                             let dist = ((cx - sx).powi(2) + (cy - sy).powi(2)).sqrt();
                             if dist > 10.0 {
                                 let dst_idx = self.grid_drop_target_index(
-                                    cx, cy, win_w, sidebar_w, top_bars_h,
+                                    cx, cy, self.canvas_right_px(win_w, scale_factor), sidebar_w, top_bars_h,
                                 );
                                 if dst_idx != src_idx {
                                     self.push_undo_snapshot();
@@ -3598,7 +3693,7 @@ impl<'a> PdfViewerApp<'a> {
                 if let Some((clicked_idx, _)) = self.hit_test_thumbnail(
                     self.cursor_pos.0,
                     self.cursor_pos.1,
-                    win_w,
+                    self.canvas_right_px(win_w, scale_factor),
                     sidebar_w,
                     top_bars_h,
                 ) {
