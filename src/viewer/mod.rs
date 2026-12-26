@@ -6197,6 +6197,39 @@ By probing image headers during layout and decoding visible figures into a bound
         }
         app.set_ui_skin(UiSkin::Docubench);
 
+        // 6. Audit checks: Command Palette starter docs, Row2 Layers/Bookmark active state, Help->Skin cleanup
+        app.open_command_palette();
+        let pal_labels: Vec<String> = app
+            .command_palette
+            .as_ref()
+            .map(|p| p.all_entries.iter().map(|e| e.label.clone()).collect())
+            .unwrap_or_default();
+        assert!(pal_labels.iter().any(|l| l == "New Markdown (.md)..."));
+        assert!(pal_labels.iter().any(|l| l == "New LaTeX (.tex)..."));
+        app.command_palette = None;
+
+        app.switch_to_tab(pdf_idx);
+        app.pdf_mode = super::state::PdfWorkspaceMode::Read;
+        app.open_left_sidebar_panel(LeftSidebarPanel::Bookmarks);
+        let lay_read = app.compute_docubench_row2_layout(w, 30, 32, 1.0);
+        assert!(lay_read.buttons.iter().any(|b| {
+            b.action == super::docubench_row2::Row2Action::Bookmark && b.active
+        }));
+
+        app.pdf_mode = super::state::PdfWorkspaceMode::Tools;
+        app.open_left_sidebar_panel(LeftSidebarPanel::Layers);
+        let lay_tools = app.compute_docubench_row2_layout(w, 30, 32, 1.0);
+        assert!(lay_tools.buttons.iter().any(|b| {
+            b.action == super::docubench_row2::Row2Action::Layers && b.active
+        }));
+
+        app.open_export_inspector(ExportEngine::Excel);
+        assert!(app.inspector_panel.is_open());
+        app.execute_menu_item(MenuCategory::Help, 3);
+        assert_eq!(app.ui_skin, UiSkin::Distinct);
+        assert!(!app.inspector_panel.is_open());
+        app.set_ui_skin(UiSkin::Docubench);
+
         let _ = std::fs::remove_dir_all(&tmp_dir);
         Ok(())
     }

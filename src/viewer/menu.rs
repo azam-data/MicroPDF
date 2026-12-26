@@ -1417,8 +1417,8 @@ impl<'a> PdfViewerApp<'a> {
                 self.user_guide_modal = None;
             }
             (MenuCategory::Help, 3) => {
-                self.ui_skin = self.ui_skin.toggle();
-                self.save_session_to_ini();
+                let next = self.ui_skin.toggle();
+                self.set_ui_skin(next);
                 self.status_notice = Some(format!("UI Skin: {}", self.ui_skin.label()));
             }
             (MenuCategory::Help, 4) => {

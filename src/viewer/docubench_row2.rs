@@ -550,6 +550,10 @@ impl<'a> PdfViewerApp<'a> {
                             .active(matches!(self.input_mode, InputMode::SearchText { .. }))
                             .dimmed(!has_doc),
                         BtnSpec::ic_txt(Row2Action::Bookmark, UiIcon::Sidebar, "Bookmark")
+                            .active(
+                                self.show_bookmarks
+                                    && self.left_sidebar_panel == super::left_rail::LeftSidebarPanel::Bookmarks,
+                            )
                             .dimmed(!has_doc),
                         BtnSpec::txt(Row2Action::Measure, "Measure")
                             .active(self.mouse_mode == MouseMode::Measure)
@@ -698,8 +702,14 @@ impl<'a> PdfViewerApp<'a> {
                             ))
                             .dimmed(!has_doc),
                         BtnSpec::ic_txt(Row2Action::Layers, UiIcon::Layers, "Layers")
+                            .active(
+                                self.show_bookmarks
+                                    && self.left_sidebar_panel == super::left_rail::LeftSidebarPanel::Layers,
+                            )
                             .dimmed(!has_doc),
-                        BtnSpec::txt(Row2Action::Properties, "Properties").dimmed(!has_doc),
+                        BtnSpec::txt(Row2Action::Properties, "Properties")
+                            .active(self.doc_props_modal.is_some())
+                            .dimmed(!has_doc),
                         BtnSpec::txt(Row2Action::Flatten, "Flatten").dimmed(!has_doc),
                     ],
                 };

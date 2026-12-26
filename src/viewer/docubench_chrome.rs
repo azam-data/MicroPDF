@@ -768,6 +768,9 @@ impl<'a> PdfViewerApp<'a> {
             if cat == MenuCategory::View && idx == 19 {
                 label = "Preferences...".to_string();
             }
+            if cat == MenuCategory::Help && idx == 3 {
+                label = "UI Skin & Preferences...".to_string();
+            }
             out.push((idx, label));
         }
         out
