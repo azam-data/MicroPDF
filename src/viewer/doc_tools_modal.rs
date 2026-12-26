@@ -431,6 +431,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn draw_header_footer_modal(&mut self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sf: f64) {
         if self.header_footer_modal.is_none() {
             return;
@@ -503,17 +504,15 @@ impl<'a> PdfViewerApp<'a> {
                 .unwrap_or(true);
             if page_in_scope {
                 let px_per_pt = rw as f32 / p_pts.0;
-                let band_h = ((m.profile.margin_pt + m.profile.font_size + 14.0).clamp(55.0, 96.0)
+                let band_h = ((m.profile.margin_pt + m.profile.font_size + 6.0).clamp(18.0, 96.0)
                     * px_per_pt)
                     .round()
-                    .max(10.0) as u32;
+                    .max(8.0) as u32;
                 if m.replace_existing && m.profile.has_header() {
-                    fill_rect_clipped(buffer, buf_w, buf_h, sx + 1, sy + 1, rw.saturating_sub(2), band_h.min(rh), 0x00FF_FFFF);
                     fill_rect_clipped(buffer, buf_w, buf_h, sx + 4, sy + band_h as i32, rw.saturating_sub(8), 1, 0x00BF_DBFE);
                 }
                 if m.replace_existing && m.profile.has_footer() {
                     let fy = sy + rh as i32 - band_h as i32;
-                    fill_rect_clipped(buffer, buf_w, buf_h, sx + 1, fy.max(sy), rw.saturating_sub(2), band_h.min(rh), 0x00FF_FFFF);
                     fill_rect_clipped(buffer, buf_w, buf_h, sx + 4, fy.max(sy), rw.saturating_sub(8), 1, 0x00BF_DBFE);
                 }
 
@@ -1325,6 +1324,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn draw_page_number_modal(&mut self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sf: f64) {
         if self.page_number_modal.is_none() {
             return;

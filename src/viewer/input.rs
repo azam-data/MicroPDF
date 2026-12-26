@@ -2377,6 +2377,82 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    pub(super) fn create_new_markdown_file_dialog(&mut self) {
+        if let Some(mut path) = rfd::FileDialog::new()
+            .set_title("New Markdown Document (.md)")
+            .set_file_name("untitled.md")
+            .add_filter("Markdown Document", &["md", "markdown"])
+            .save_file()
+        {
+            if path.extension().is_none() {
+                path.set_extension("md");
+            }
+            if let Err(e) = self.create_and_open_starter_document(path, false) {
+                self.status_notice = Some(format!("ERROR creating Markdown file: {e}"));
+                self.request_redraw();
+            }
+        }
+    }
+
+    pub(super) fn create_new_latex_file_dialog(&mut self) {
+        if let Some(mut path) = rfd::FileDialog::new()
+            .set_title("New LaTeX Document (.tex)")
+            .set_file_name("untitled.tex")
+            .add_filter("LaTeX Document", &["tex"])
+            .save_file()
+        {
+            if path.extension().is_none() {
+                path.set_extension("tex");
+            }
+            if let Err(e) = self.create_and_open_starter_document(path, true) {
+                self.status_notice = Some(format!("ERROR creating LaTeX file: {e}"));
+                self.request_redraw();
+            }
+        }
+    }
+
+    pub(super) fn create_and_open_starter_document(
+        &mut self,
+        path: PathBuf,
+        is_latex: bool,
+    ) -> anyhow::Result<()> {
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Untitled");
+        let starter = if is_latex {
+            format!(
+                "\\documentclass{{article}}\n\\usepackage{{amsmath,amssymb}}\n\\title{{{stem}}}\n\\begin{{document}}\n\\maketitle\n\n\\section{{Introduction}}\nWrite your LaTeX content here.\n\n\\end{{document}}\n"
+            )
+        } else {
+            format!(
+                "# {stem}\n\nStart writing Markdown here.\n\n## Notes\n\n- Offline live preview in Split view\n- Press `Ctrl+S` to save changes\n"
+            )
+        };
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        std::fs::write(&path, starter)?;
+        let fname = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(if is_latex { "untitled.tex" } else { "untitled.md" })
+            .to_string();
+        self.open_document_in_new_tab(path)?;
+        self.md_editor_mode = super::text_editor::MdEditorMode::Split;
+        self.ensure_md_editor_initialized();
+        self.md_layout = None;
+        self.status_notice = Some(format!(
+            "Created '{fname}' in Split view (Ctrl+S to save)"
+        ));
+        self.update_title_bar();
+        self.request_redraw();
+        Ok(())
+    }
+
     fn handle_markdown_editor_key(&mut self, key: &winit::keyboard::Key, text: Option<&str>) -> bool {
         use winit::keyboard::{Key, NamedKey};
         self.ensure_md_editor_initialized();
@@ -3206,7 +3282,10 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     fn export_pages_as_images_dir_dialog(&mut self) {
-        let Some(st) = self.export_images_modal.clone() else {
+        let Some(st) = self.export_images_modal.clone().or_else(|| match &self.inspector_panel {
+            super::inspector::InspectorPanel::Export(ex) => Some(ex.images.clone()),
+            _ => None,
+        }) else {
             return;
         };
         let Ok(pages) = st.resolved_pages(self.view.current_page_index, self.total_pages()) else {
@@ -3315,6 +3394,14 @@ impl<'a> PdfViewerApp<'a> {
     /// Opens the interactive Optimize dialog (`Tools -> Optimize...`).
     pub(super) fn open_optimize_prompt(&mut self) {
         if self.doc.is_none() {
+            return;
+        }
+        if self.ui_skin.is_docubench() {
+            self.input_mode = InputMode::Normal;
+            self.status_notice = None;
+            self.open_inspector_panel(super::inspector::InspectorPanel::Optimize(
+                super::inspector::OptimizeInspectorState::default(),
+            ));
             return;
         }
         self.input_mode = InputMode::OptimizePrompt {
@@ -3767,7 +3854,7 @@ impl<'a> PdfViewerApp<'a> {
                 let sz = w.inner_size();
                 let sf = self.effective_scale_factor(w.scale_factor());
                 (
-                    sz.width.max(1),
+                    self.canvas_right_px(sz.width.max(1), sf),
                     sz.height.max(1),
                     self.sidebar_width_px(sf).min(sz.width.saturating_sub(64)),
                     self.top_bars_height_px(sf).min(sz.height.saturating_sub(32)),
@@ -5004,6 +5091,10 @@ impl<'a> PdfViewerApp<'a> {
             self.handle_stamp_manager_key(&logical_key, text);
             return;
         }
+        // 0a9. Focused text field inside Docubench Right Inspector
+        if self.handle_inspector_key(&logical_key, text) {
+            return;
+        }
         // 0b. Print Preview modal takes top keyboard priority
         if self.print_preview.is_some() {
             self.handle_print_preview_key(logical_key, text);
@@ -5400,9 +5491,16 @@ impl<'a> PdfViewerApp<'a> {
             }
             return;
         }
-        if self.show_customize_toolbar || self.show_about_overlay || self.show_bookmark_format_overlay {
+        if self.show_customize_toolbar
+            || self.show_preferences_modal
+            || self.show_about_overlay
+            || self.show_bookmark_format_overlay
+        {
             if matches!(logical_key, Key::Named(NamedKey::Escape)) {
                 self.show_customize_toolbar = false;
+                self.show_preferences_modal = false;
+                self.prefs_skin_dropdown_open = false;
+                self.prefs_startup_dropdown_open = false;
                 self.show_about_overlay = false;
                 self.show_bookmark_format_overlay = false;
                 self.request_redraw();
@@ -6245,13 +6343,7 @@ impl<'a> PdfViewerApp<'a> {
                         self.copy_selected_text_to_clipboard();
                     } else if s.eq_ignore_ascii_case("f") {
                         if self.active_screen() == super::screen::ActiveScreen::Document {
-                            self.input_mode = InputMode::SearchText {
-                                query_input: self.search.query.clone(),
-                            };
-                            self.search.bar_focused = true;
-                            self.status_notice = None;
-                            self.update_title_bar();
-                            self.request_redraw();
+                            self.open_find_ui();
                         }
                     } else if s.eq_ignore_ascii_case("g") {
                         if self.active_screen() == super::screen::ActiveScreen::Document {
@@ -6299,17 +6391,21 @@ impl<'a> PdfViewerApp<'a> {
                             };
                             self.rotate_page_clockwise(target_page);
                         }
-                    } else if s.eq_ignore_ascii_case("k") && (self.shift_pressed || s == "K") {
-                        if self.active_screen() == super::screen::ActiveScreen::Document
-                            && self.doc.is_some()
-                            && !self.is_comic_tab()
-                        {
-                            let target_page = if self.view.view_mode == ViewMode::ThumbnailGrid {
-                                self.grid.hovered_thumb.unwrap_or(self.view.current_page_index)
-                            } else {
-                                self.view.current_page_index
-                            };
-                            self.convert_page_to_bw_in_place(target_page);
+                    } else if s.eq_ignore_ascii_case("k") {
+                        if self.shift_pressed || s == "K" {
+                            if self.active_screen() == super::screen::ActiveScreen::Document
+                                && self.doc.is_some()
+                                && !self.is_comic_tab()
+                            {
+                                let target_page = if self.view.view_mode == ViewMode::ThumbnailGrid {
+                                    self.grid.hovered_thumb.unwrap_or(self.view.current_page_index)
+                                } else {
+                                    self.view.current_page_index
+                                };
+                                self.convert_page_to_bw_in_place(target_page);
+                            }
+                        } else if !self.alt_pressed {
+                            self.open_command_palette();
                         }
                     } else if s.eq_ignore_ascii_case("i") && (self.shift_pressed || s == "I") {
                         if self.active_screen() == super::screen::ActiveScreen::Document
@@ -6556,7 +6652,17 @@ impl<'a> PdfViewerApp<'a> {
                 self.toggle_fullscreen();
             }
             Key::Named(NamedKey::Escape) => {
-                if self.open_menu.is_some() {
+                if self.app_menu_open {
+                    self.app_menu_open = false;
+                    self.request_redraw();
+                } else if self.show_ui_scale_popover {
+                    self.show_ui_scale_popover = false;
+                    self.ui_scale_skin_dropdown_open = false;
+                    self.request_redraw();
+                } else if self.active_row2_popover.is_some() {
+                    self.active_row2_popover = None;
+                    self.request_redraw();
+                } else if self.open_menu.is_some() {
                     self.open_menu = None;
                     self.request_redraw();
                 } else if self.tab_context_menu.is_some() {
@@ -6635,6 +6741,17 @@ impl<'a> PdfViewerApp<'a> {
                     self.cancel_or_close_batch_optimize();
                 } else if self.optimize_job.is_some() {
                     self.cancel_optimize_job();
+                } else if self.ocr_job.is_some()
+                    && matches!(self.inspector_panel, super::inspector::InspectorPanel::Ocr(_))
+                {
+                    if let Some(job) = self.ocr_job.take() {
+                        job.request_cancel();
+                        drop(job);
+                        self.status_notice = Some("OCR cancelled".to_string());
+                        self.request_redraw();
+                    }
+                } else if self.inspector_panel.is_open() {
+                    self.close_inspector_panel();
                 } else if self.print_job.is_some() {
                     self.cancel_print_job();
                 } else if self.is_presentation || self.is_fullscreen {
@@ -7429,6 +7546,8 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                 PendingDialog::SaveBookmarkSampleTxt => self.save_bookmark_sample_txt_dialog(),
                 PendingDialog::SaveUserGuideTxt => self.save_user_guide_txt_dialog(),
                 PendingDialog::AddFavoriteFile => self.add_favorite_file_dialog(),
+                PendingDialog::NewMarkdownFile => self.create_new_markdown_file_dialog(),
+                PendingDialog::NewLatexFile => self.create_new_latex_file_dialog(),
             }
         }
     }

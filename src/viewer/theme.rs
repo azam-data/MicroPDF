@@ -396,19 +396,32 @@ impl UiThemeMode {
 }
 
 /// Visual chrome skin mode. `Classic` preserves the original flat/crisp MicroPDF look;
-/// `Distinct` enables the Phase 1–4 editorial/magazine UI skin.
+/// `Distinct` enables the editorial/magazine UI skin with legacy 2-row chrome;
+/// `Docubench` (default) enables the 5-zone adaptive document-processor shell with Distinct palettes.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum UiSkin {
     Classic,
-    #[default]
     Distinct,
+    #[default]
+    Docubench,
 }
 
 impl UiSkin {
+    pub const ALL: [UiSkin; 3] = [UiSkin::Docubench, UiSkin::Distinct, UiSkin::Classic];
+
+    pub fn is_docubench(self) -> bool {
+        self == UiSkin::Docubench
+    }
+
+    pub fn uses_distinct_style(self) -> bool {
+        matches!(self, UiSkin::Distinct | UiSkin::Docubench)
+    }
+
     pub fn toggle(self) -> Self {
         match self {
-            UiSkin::Classic => UiSkin::Distinct,
+            UiSkin::Docubench => UiSkin::Distinct,
             UiSkin::Distinct => UiSkin::Classic,
+            UiSkin::Classic => UiSkin::Docubench,
         }
     }
 
@@ -416,6 +429,7 @@ impl UiSkin {
         match self {
             UiSkin::Classic => "Classic",
             UiSkin::Distinct => "Distinct",
+            UiSkin::Docubench => "Docubench",
         }
     }
 
@@ -423,14 +437,18 @@ impl UiSkin {
         match self {
             UiSkin::Classic => "classic",
             UiSkin::Distinct => "distinct",
+            UiSkin::Docubench => "docubench",
         }
     }
 
     pub fn from_ini_str(s: &str) -> Self {
-        if s.trim().eq_ignore_ascii_case("classic") {
+        let trimmed = s.trim();
+        if trimmed.eq_ignore_ascii_case("classic") {
             UiSkin::Classic
-        } else {
+        } else if trimmed.eq_ignore_ascii_case("distinct") {
             UiSkin::Distinct
+        } else {
+            UiSkin::Docubench
         }
     }
 }

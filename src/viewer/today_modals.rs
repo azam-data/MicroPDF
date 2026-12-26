@@ -68,6 +68,7 @@ impl<'a> PdfViewerApp<'a> {
         ((mx, my, mw, mh), hits)
     }
 
+    #[inline(never)]
     pub(super) fn draw_prayer_modal(&self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sf: f64) {
         let Some(ref pm) = self.today.prayer_modal else {
             return;
@@ -288,6 +289,7 @@ impl<'a> PdfViewerApp<'a> {
         ((mx, my, mw, mh), hits)
     }
 
+    #[inline(never)]
     pub(super) fn draw_mark_finished_modal(&self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sf: f64) {
         let Some(ref mf) = self.today.mark_finished_modal else {
             return;
@@ -798,6 +800,7 @@ impl<'a> PdfViewerApp<'a> {
         ((mx, my, mw, mh), hits, title_rect, deadline_rect, custom_days_rect, task_note_rect, ending_note_rect)
     }
 
+    #[inline(never)]
     pub(super) fn draw_todo_modal(&self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sf: f64) {
         let Some(ref tm) = self.today.todo_modal else {
             return;

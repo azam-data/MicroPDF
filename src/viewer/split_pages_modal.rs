@@ -157,6 +157,7 @@ impl<'a> PdfViewerApp<'a> {
         Some((mx, my, mw, mh, hits))
     }
 
+    #[inline(never)]
     pub(super) fn draw_split_pages_modal(
         &self,
         buffer: &mut [u32],

@@ -54,17 +54,26 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
-    pub(super) fn init_vault_on_startup(&mut self, _no_cli_doc: bool) {
+    pub(super) fn init_vault_on_startup(&mut self, no_cli_doc: bool) {
         if self.custom_session_ini_path.is_some() {
             return;
         }
-        // Always start cleanly on the Classic Landing Page with Today hidden.
-        // The user opens Today (via Help -> Open Today View / Password...) or switches
-        // Landing Page (via Help -> Landing Page: Classic / Quran) explicitly when desired.
         self.vault.unlocked = false;
         self.vault.stealth_hidden = true;
         self.showing_today_tab = false;
-        self.landing_page_mode = LandingPageMode::Classic;
+        self.showing_quran_tab = false;
+        self.vault_unlock_target_quran = false;
+        if !self.ui_skin.is_docubench() {
+            self.landing_page_mode = LandingPageMode::Classic;
+            return;
+        }
+        if no_cli_doc
+            && matches!(self.startup_view, StartupView::Today | StartupView::Quran)
+            && self.resolve_existing_vault_path().is_some()
+        {
+            self.vault_unlock_target_quran = self.startup_view == StartupView::Quran;
+            self.open_vault_password_modal();
+        }
     }
 
     pub(super) fn save_vault(&mut self) -> bool {
@@ -107,7 +116,9 @@ impl<'a> PdfViewerApp<'a> {
         self.vault.stealth_hidden = true;
         self.vault.save_error = None;
         self.showing_today_tab = false;
+        self.showing_quran_tab = false;
         self.showing_landing_tab = false;
+        self.vault_unlock_target_quran = false;
         self.today.reset_on_lock();
         self.quran.release_surahs();
         self.request_redraw();
@@ -185,8 +196,16 @@ impl<'a> PdfViewerApp<'a> {
                     let stay_in_book = self.vault.pending_finished_epub.is_some();
                     if stay_in_book {
                         self.apply_pending_finished_epub();
+                    } else if self.vault_unlock_target_quran {
+                        self.vault_unlock_target_quran = false;
+                        self.showing_quran_tab = true;
+                        self.showing_today_tab = false;
+                        self.showing_landing_tab = false;
+                        self.ensure_quran_loaded();
+                        self.status_notice = Some("Encrypted personal vault created".to_string());
                     } else {
                         self.showing_today_tab = true;
+                        self.showing_quran_tab = false;
                         self.showing_landing_tab = false;
                         self.status_notice = Some("Encrypted Today vault created".to_string());
                     }
@@ -226,8 +245,15 @@ impl<'a> PdfViewerApp<'a> {
                     let stay_in_book = self.vault.pending_finished_epub.is_some();
                     if stay_in_book {
                         self.apply_pending_finished_epub();
+                    } else if self.vault_unlock_target_quran {
+                        self.vault_unlock_target_quran = false;
+                        self.showing_quran_tab = true;
+                        self.showing_today_tab = false;
+                        self.showing_landing_tab = false;
+                        self.ensure_quran_loaded();
                     } else {
                         self.showing_today_tab = true;
+                        self.showing_quran_tab = false;
                         self.showing_landing_tab = false;
                     }
                     self.vault.modal = None;
@@ -239,10 +265,16 @@ impl<'a> PdfViewerApp<'a> {
                 self.vault.unlocked = false;
                 self.vault.stealth_hidden = true;
                 self.showing_today_tab = false;
-                if self.vault.stealth_on_wrong_pw {
-                    // Opt-in Stealth Mode: silently close without error message.
+                self.showing_quran_tab = false;
+                if self.vault.stealth_on_wrong_pw
+                    || (self.ui_skin.is_docubench()
+                        && self.startup_view != StartupView::StartHub
+                        && !self.has_any_document())
+                {
+                    // Stealth Mode / startup fallback: silently close without error message.
                     // Preserve `pending_finished_epub` so the user can retry later.
                     self.vault.modal = None;
+                    self.vault_unlock_target_quran = false;
                 } else if let Some(ref mut m) = self.vault.modal {
                     m.field1.clear();
                     m.status_msg = Some("Incorrect password. Please try again.".to_string());
@@ -380,6 +412,7 @@ impl<'a> PdfViewerApp<'a> {
         ((mx, my, mw, mh), hits)
     }
 
+    #[inline(never)]
     pub(super) fn draw_vault_modal(&self, buffer: &mut [u32], buf_w: u32, buf_h: u32, sf: f64) {
         let Some(ref modal) = self.vault.modal else {
             return;

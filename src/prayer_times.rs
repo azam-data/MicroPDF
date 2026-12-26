@@ -100,6 +100,7 @@ pub fn format_tz_offset(tz_offset_min: i32) -> String {
 }
 
 /// Converts a Unix timestamp (seconds) adjusted by `tz_offset_min` to `(year, month, day, hour, minute)`.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn unix_to_civil(unix_secs: i64, tz_offset_min: i32) -> (i32, u8, u8, u8, u8) {
     let local_secs = unix_secs + (tz_offset_min as i64) * 60;
     let days = local_secs.div_euclid(86_400);
@@ -121,6 +122,7 @@ pub fn unix_to_civil(unix_secs: i64, tz_offset_min: i32) -> (i32, u8, u8, u8, u8
     (year, m, d, hour, min)
 }
 
+#[cfg_attr(target_os = "windows", allow(dead_code))]
 pub fn now_civil_hms(tz_offset_min: i32) -> (i32, u8, u8, u8, u8, u8) {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)

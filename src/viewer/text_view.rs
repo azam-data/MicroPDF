@@ -101,7 +101,8 @@ impl<'a> PdfViewerApp<'a> {
         sf: f64,
     ) -> (i32, i32, u32, u32, Vec<TvBox>) {
         let s = sf as f32;
-        let content_w = buf_w.saturating_sub(sidebar_w);
+        let canvas_right = self.canvas_right_px(buf_w, sf);
+        let content_w = canvas_right.saturating_sub(sidebar_w);
         let col_w = ((760.0 * s).round() as u32).min(content_w.saturating_sub((32.0 * s).round() as u32).max(240));
         let col_x = sidebar_w as i32 + ((content_w.saturating_sub(col_w)) / 2) as i32;
         let bar_y = top_bars_h as i32 + (12.0 * s).round() as i32;
@@ -128,6 +129,7 @@ impl<'a> PdfViewerApp<'a> {
         (col_x, bar_y, col_w, bar_h, hits)
     }
 
+    #[inline(never)]
     pub(super) fn draw_text_view(
         &mut self,
         buffer: &mut [u32],

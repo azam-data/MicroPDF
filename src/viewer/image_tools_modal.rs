@@ -243,6 +243,7 @@ impl<'a> PdfViewerApp<'a> {
         Some((mx, my, mw, mh, hits, visible_rows))
     }
 
+    #[inline(never)]
     pub(super) fn draw_create_pdf_images_modal(
         &self,
         buffer: &mut [u32],
@@ -537,6 +538,10 @@ impl<'a> PdfViewerApp<'a> {
             self.request_redraw();
             return;
         }
+        if self.ui_skin.is_docubench() {
+            self.open_export_inspector(super::inspector::ExportEngine::Images);
+            return;
+        }
         self.close_all_popovers();
         self.export_images_modal = Some(ExportImagesModalState::new());
         self.request_redraw();
@@ -633,6 +638,7 @@ impl<'a> PdfViewerApp<'a> {
         Some((mx, my, mw, mh, hits))
     }
 
+    #[inline(never)]
     pub(super) fn draw_export_images_modal(
         &self,
         buffer: &mut [u32],

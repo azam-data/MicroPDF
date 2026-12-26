@@ -233,6 +233,7 @@ impl<'a> PdfViewerApp<'a> {
         Some((sx, sy))
     }
 
+    #[inline(never)]
     pub(super) fn draw_measure_overlay(
         &self,
         buffer: &mut [u32],

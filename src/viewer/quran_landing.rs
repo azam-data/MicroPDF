@@ -548,7 +548,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn drop_quran_if_unused(&mut self) {
-        if !self.is_showing_landing_page() || !self.should_show_quran_landing() {
+        if self.active_screen() != super::screen::ActiveScreen::QuranLanding {
             if !self.quran.surahs.is_empty() {
                 self.quran.surahs.clear();
                 self.quran.surahs.shrink_to_fit();
@@ -1018,72 +1018,82 @@ impl<'a> PdfViewerApp<'a> {
         let split_w = (10.0 * s).round() as i32;
         let gap = (8.0 * s).round() as i32;
 
-        // Left sidebar split into 2 cards (Drop Zone + Recent Files)
-        let left_w = (self.quran.sidebar_w * s)
-            .clamp(190.0 * s, (avail_w as f32 * 0.44).max(200.0 * s))
-            .round() as u32;
-        let drop_h = ((avail_h as i32 - gap) as f32 * 0.48).round().max(175.0 * s) as u32;
-        let recent_y = cy + drop_h as i32 + gap;
-        let recent_h = avail_h.saturating_sub(drop_h + gap as u32);
-        let left_drop_rect = (cx, cy, left_w, drop_h);
-        let left_recent_rect = (cx, recent_y, left_w, recent_h);
-        let sidebar_splitter_rect = (cx + left_w as i32, cy, split_w as u32, avail_h);
-
-        let rx = cx + left_w as i32 + split_w;
-        let rw = avail_w.saturating_sub(left_w + split_w as u32).max(280);
+        // Left sidebar split into 2 cards (Drop Zone + Recent Files) — omitted in Docubench for 100% width
+        let show_left_sidebar = !self.ui_skin.is_docubench();
+        let (left_drop_rect, left_recent_rect, sidebar_splitter_rect, rx, rw) = if show_left_sidebar {
+            let left_w = (self.quran.sidebar_w * s)
+                .clamp(190.0 * s, (avail_w as f32 * 0.44).max(200.0 * s))
+                .round() as u32;
+            let drop_h = ((avail_h as i32 - gap) as f32 * 0.48).round().max(175.0 * s) as u32;
+            let recent_y = cy + drop_h as i32 + gap;
+            let recent_h = avail_h.saturating_sub(drop_h + gap as u32);
+            (
+                (cx, cy, left_w, drop_h),
+                (cx, recent_y, left_w, recent_h),
+                (cx + left_w as i32, cy, split_w as u32, avail_h),
+                cx + left_w as i32 + split_w,
+                avail_w.saturating_sub(left_w + split_w as u32).max(280),
+            )
+        } else {
+            ((0, 0, 0, 0), (0, 0, 0, 0), (0, 0, 0, 0), cx, avail_w)
+        };
         let right_workspace = (rx, cy, rw, avail_h);
 
         let mut hits = Vec::new();
-        hits.push(QuranHitBox {
-            x: sidebar_splitter_rect.0,
-            y: sidebar_splitter_rect.1,
-            w: sidebar_splitter_rect.2,
-            h: sidebar_splitter_rect.3,
-            hit: UiHit::Quran(QuranHit::DragSplitter(QuranSplitter::Sidebar)),
-        });
-
-        // Left Drop Card buttons (full-width stacked)
-        let l_pad = (14.0 * s).round() as i32;
-        let btn_w = left_w.saturating_sub((l_pad * 2) as u32).max(80);
-        let btn_h = (30.0 * s).round() as u32;
-        let btn_gap = (7.0 * s).round() as i32;
-        let fav_btn_y = cy + drop_h as i32 - l_pad - btn_h as i32;
-        let open_btn_y = fav_btn_y - btn_gap - btn_h as i32;
-        hits.push(QuranHitBox {
-            x: cx + l_pad,
-            y: open_btn_y,
-            w: btn_w,
-            h: btn_h,
-            hit: UiHit::Overlay(OverlayHit::WelcomeOpen),
-        });
-        hits.push(QuranHitBox {
-            x: cx + l_pad,
-            y: fav_btn_y,
-            w: btn_w,
-            h: btn_h,
-            hit: UiHit::Overlay(OverlayHit::WelcomeFavorites),
-        });
-
-        // Left Recent Files refresh icon + rows
-        let ref_sz = (18.0 * s).round() as u32;
-        hits.push(QuranHitBox {
-            x: cx + left_w as i32 - (10.0 * s).round() as i32 - ref_sz as i32,
-            y: recent_y + (6.0 * s).round() as i32,
-            w: ref_sz,
-            h: ref_sz,
-            hit: UiHit::Quran(QuranHit::RefreshRecent),
-        });
-        let rec_list_y = recent_y + (34.0 * s).round() as i32;
-        let rec_row_h = (34.0 * s).round() as i32;
-        let max_rec = ((recent_h as i32 - (40.0 * s).round() as i32) / rec_row_h).clamp(1, 10) as usize;
-        for i in 0..self.recent_files.len().min(max_rec) {
+        if show_left_sidebar {
+            let (_, _, left_w, drop_h) = left_drop_rect;
+            let (_, recent_y, _, recent_h) = left_recent_rect;
             hits.push(QuranHitBox {
-                x: cx + (8.0 * s).round() as i32,
-                y: rec_list_y + (i as i32) * rec_row_h,
-                w: left_w.saturating_sub((16.0 * s).round() as u32),
-                h: (rec_row_h - 3) as u32,
-                hit: UiHit::Overlay(OverlayHit::WelcomeRecent(i)),
+                x: sidebar_splitter_rect.0,
+                y: sidebar_splitter_rect.1,
+                w: sidebar_splitter_rect.2,
+                h: sidebar_splitter_rect.3,
+                hit: UiHit::Quran(QuranHit::DragSplitter(QuranSplitter::Sidebar)),
             });
+
+            // Left Drop Card buttons (full-width stacked)
+            let l_pad = (14.0 * s).round() as i32;
+            let btn_w = left_w.saturating_sub((l_pad * 2) as u32).max(80);
+            let btn_h = (30.0 * s).round() as u32;
+            let btn_gap = (7.0 * s).round() as i32;
+            let fav_btn_y = cy + drop_h as i32 - l_pad - btn_h as i32;
+            let open_btn_y = fav_btn_y - btn_gap - btn_h as i32;
+            hits.push(QuranHitBox {
+                x: cx + l_pad,
+                y: open_btn_y,
+                w: btn_w,
+                h: btn_h,
+                hit: UiHit::Overlay(OverlayHit::WelcomeOpen),
+            });
+            hits.push(QuranHitBox {
+                x: cx + l_pad,
+                y: fav_btn_y,
+                w: btn_w,
+                h: btn_h,
+                hit: UiHit::Overlay(OverlayHit::WelcomeFavorites),
+            });
+
+            // Left Recent Files refresh icon + rows
+            let ref_sz = (18.0 * s).round() as u32;
+            hits.push(QuranHitBox {
+                x: cx + left_w as i32 - (10.0 * s).round() as i32 - ref_sz as i32,
+                y: recent_y + (6.0 * s).round() as i32,
+                w: ref_sz,
+                h: ref_sz,
+                hit: UiHit::Quran(QuranHit::RefreshRecent),
+            });
+            let rec_list_y = recent_y + (34.0 * s).round() as i32;
+            let rec_row_h = (34.0 * s).round() as i32;
+            let max_rec = ((recent_h as i32 - (40.0 * s).round() as i32) / rec_row_h).clamp(1, 10) as usize;
+            for i in 0..self.recent_files.len().min(max_rec) {
+                hits.push(QuranHitBox {
+                    x: cx + (8.0 * s).round() as i32,
+                    y: rec_list_y + (i as i32) * rec_row_h,
+                    w: left_w.saturating_sub((16.0 * s).round() as u32),
+                    h: (rec_row_h - 3) as u32,
+                    hit: UiHit::Overlay(OverlayHit::WelcomeRecent(i)),
+                });
+            }
         }
 
         // Right Row 1: Unified Single-Line Top Control Bar (uniform 28px control height)
@@ -1124,8 +1134,13 @@ impl<'a> PdfViewerApp<'a> {
         }
         let right_controls_left_edge = r_cur - (8.0 * s).round() as i32;
 
-        // Left-aligned controls: Surah dropdown + Ayah nav/Bookmark group + Today's Pick pill
+        // Left-aligned controls: optional `← Today` toggle (when vault unlocked) + Surah dropdown + Ayah nav/Bookmark group + Today's Pick pill
         let mut l_cur = rx + inner_pad;
+        if self.vault.unlocked {
+            let today_w = (74.0 * s).round() as u32;
+            hits.push(QuranHitBox { x: l_cur, y: ctrl_y, w: today_w, h: ctrl_h, hit: UiHit::Quran(QuranHit::BackToToday) });
+            l_cur += today_w as i32 + (8.0 * s).round() as i32;
+        }
         let dd_w = ((right_controls_left_edge - l_cur) as f32 * 0.46)
             .clamp(150.0 * s, 240.0 * s)
             .round() as u32;
@@ -1662,6 +1677,15 @@ impl<'a> PdfViewerApp<'a> {
                 self.quran.tj_scroll = 0.0;
                 self.quran.show_library = false;
             }
+            QuranHit::BackToToday => {
+                if self.vault.unlocked {
+                    self.showing_quran_tab = false;
+                    self.showing_today_tab = true;
+                    self.showing_landing_tab = false;
+                    self.drop_quran_if_unused();
+                    self.update_title_bar();
+                }
+            }
             QuranHit::ToggleArabic => {
                 self.quran.show_arabic = !self.quran.show_arabic;
                 if !self.quran.show_arabic && !self.quran.show_trans && !self.quran.show_tafsir {
@@ -2121,6 +2145,9 @@ impl<'a> PdfViewerApp<'a> {
         // =====================================================================
         // 1. LEFT SIDEBAR (2 separate cards: Drop Zone + Recent Files)
         // =====================================================================
+        if lay.left_drop_rect.2 == 0 {
+            return;
+        }
         let (dx, dy, dw, dh) = lay.left_drop_rect;
         fill_rounded_rect(buffer, buf_w, buf_h, dx, dy, dw, dh, 8.0, pal.card);
         stroke_rounded_rect(buffer, buf_w, buf_h, dx, dy, dw, dh, 8.0, pal.border);
@@ -2255,6 +2282,16 @@ impl<'a> PdfViewerApp<'a> {
         stroke_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, 8.0, pal.border);
 
         let ctrl_text_y_off = (7.0 * s).round() as i32;
+
+        // Compact `← Today` toggle pill (when Vault is unlocked)
+        if let Some(b) = lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::BackToToday)) {
+            let hov = self.hovered_widget == Some(b.hit);
+            fill_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 6.0, pal.accent_soft);
+            stroke_rounded_rect(buffer, buf_w, buf_h, b.x, b.y, b.w, b.h, 6.0, if hov { pal.accent } else { pal.border });
+            let ic_sz = (11.0 * s).round() as u32;
+            draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronLeft, b.x + (7.0 * s).round() as i32, b.y + ((b.h.saturating_sub(ic_sz)) / 2) as i32, ic_sz, pal.accent);
+            draw_text_clipped(buffer, buf_w, buf_h, b.x + (21.0 * s).round() as i32, b.y + ctrl_text_y_off, b.x + b.w as i32 - (6.0 * s).round() as i32, "Today", small_sz, pal.accent, true);
+        }
 
         // Surah Dropdown
         if let Some(b) = lay.hits.iter().find(|h| h.hit == UiHit::Quran(QuranHit::SurahDropdown)) {
@@ -3295,6 +3332,7 @@ mod tests {
             return;
         };
         let mut app = PdfViewerApp::new(&engine, None).expect("app");
+        app.ui_skin = crate::viewer::theme::UiSkin::Distinct;
         app.landing_page_mode = LandingPageMode::QuranAmpara;
         app.vault.stealth_hidden = false;
         app.quran.active_surah = 108;
@@ -3326,6 +3364,7 @@ mod tests {
         std::fs::create_dir_all(&tmp_dir).unwrap();
         let tmp_ini = tmp_dir.join("micropdf.ini");
         let mut app = PdfViewerApp::new(&engine, None).expect("app");
+        app.ui_skin = crate::viewer::theme::UiSkin::Distinct;
         app.custom_session_ini_path = Some(tmp_ini.clone());
         app.quran.pane_slots = [QuranPaneKind::Arabic, QuranPaneKind::Translation, QuranPaneKind::Tafsir];
         app.landing_page_mode = LandingPageMode::QuranAmpara;

@@ -4,7 +4,7 @@ use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use super::book_ui::EpubBookData;
 use super::state::*;
-use super::theme::{DocKind, UiSkin};
+use super::theme::DocKind;
 use super::render::fill_rect_clipped;
 
 impl<'a> PdfViewerApp<'a> {
@@ -76,7 +76,7 @@ impl<'a> PdfViewerApp<'a> {
         self.page_turn_anim = None;
         if self.active_doc_kind() == DocKind::Epub {
             self.load_epub_book_data();
-            if self.ui_skin == UiSkin::Distinct {
+            if self.ui_skin.uses_distinct_style() {
                 let _ = self.epub_prefs.font_choice.resolve_font_family();
             } else {
                 super::ui_draw::set_custom_os_font(None);
@@ -161,6 +161,7 @@ impl<'a> PdfViewerApp<'a> {
         open_in_new_tab: bool,
     ) -> Result<OpenOutcome> {
         self.showing_today_tab = false;
+        self.showing_quran_tab = false;
         self.showing_landing_tab = false;
         self.drop_quran_if_unused();
         let res = if open_in_new_tab && !self.tabs.is_empty() {
@@ -789,7 +790,7 @@ impl<'a> PdfViewerApp<'a> {
         self.outline.bookmarks = loaded_bookmarks.clone();
         self.outline.selected_bookmark = if self.outline.bookmarks.is_empty() { None } else { Some(0) };
         self.outline.bookmark_scroll_y = 0;
-        let initial_mode = if self.ui_skin == UiSkin::Distinct && !is_epub && !is_word {
+        let initial_mode = if self.ui_skin.uses_distinct_style() && !is_epub && !is_word {
             super::text_editor::MdEditorMode::Split
         } else {
             super::text_editor::MdEditorMode::Preview
@@ -1443,8 +1444,9 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn switch_to_tab(&mut self, target_idx: usize) {
-        let was_special = self.showing_today_tab || self.showing_landing_tab;
+        let was_special = self.showing_today_tab || self.showing_quran_tab || self.showing_landing_tab;
         self.showing_today_tab = false;
+        self.showing_quran_tab = false;
         self.showing_landing_tab = false;
         self.drop_quran_if_unused();
         if target_idx >= self.tabs.len() || (target_idx == self.active_tab && !was_special) {
@@ -1481,6 +1483,11 @@ impl<'a> PdfViewerApp<'a> {
         self.open_menu = None;
         self.show_reading_mode_popover = false;
         self.show_scroll_mode_popover = false;
+        self.active_row2_popover = None;
+        self.release_left_sidebar_panel_caches();
+        self.left_thumbs_scroll = 0.0;
+        self.left_search_scroll = 0;
+        self.close_inspector_panel();
         self.show_notifications = false;
         self.show_tab_list_popover = false;
         self.tab_context_menu = None;
@@ -1550,6 +1557,7 @@ impl<'a> PdfViewerApp<'a> {
         self.annot_context_menu = None;
         self.compare_mode = None;
         self.deskew_bar = None;
+        self.close_inspector_panel();
         self.hovered_form_field = None;
         self.last_measurement = None;
         self.file_path = PathBuf::new();
@@ -1628,6 +1636,7 @@ impl<'a> PdfViewerApp<'a> {
         self.grid.thumbnail_cache.shrink_to_fit();
         self.tab_context_menu = None;
         self.grid.context_menu = None;
+        self.close_inspector_panel();
 
         let closed_name = self.tabs[close_idx]
             .file_path
@@ -1869,6 +1878,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn draw_tab_bar(
         &self,
         buffer: &mut [u32],
@@ -1976,7 +1986,7 @@ impl<'a> PdfViewerApp<'a> {
         let mut cur_x = strip_x;
         for vis_pos in vis_start..vis_end {
             let idx = if vis_tabs.is_empty() { 0 } else { vis_tabs[vis_pos] };
-            let is_active = !self.showing_today_tab && !self.showing_landing_tab && idx == self.active_tab;
+            let is_active = !self.showing_today_tab && !self.showing_quran_tab && !self.showing_landing_tab && idx == self.active_tab;
             let is_tab_hov = matches!(
                 self.hovered_widget,
                 Some(UiHit::Tab(i)) | Some(UiHit::TabFavorite(i)) | Some(UiHit::TabClose(i)) if i == idx
@@ -2281,6 +2291,7 @@ impl<'a> PdfViewerApp<'a> {
         (px, py, pw, ph, hdr_h, row_h, foot_h, vis_rows)
     }
 
+    #[inline(never)]
     pub(super) fn draw_tab_list_popover(
         &self,
         buffer: &mut [u32],
@@ -2499,6 +2510,7 @@ impl<'a> PdfViewerApp<'a> {
         Some((tab_idx, x, y, mw, mh, row_h))
     }
 
+    #[inline(never)]
     pub(super) fn draw_tab_context_menu(
         &self,
         buffer: &mut [u32],
@@ -2661,6 +2673,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn draw_format_drawer_rail(
         &self,
         buffer: &mut [u32],

@@ -176,6 +176,11 @@ impl<'a> PdfViewerApp<'a> {
         self.status_notice = Some(format!(
             "Edit Page Objects ({count} object(s) on page) — Click to select, Drag/Resize/Rotate, Dbl-click text to edit, Del to remove, Esc to exit"
         ));
+        if self.ui_skin.is_docubench() {
+            self.pdf_mode = PdfWorkspaceMode::Edit;
+            self.open_inspector_panel(super::inspector::InspectorPanel::ObjectEdit(Default::default()));
+            self.sync_object_edit_inspector_selection();
+        }
         self.update_title_bar();
         self.request_redraw();
     }
@@ -207,6 +212,7 @@ impl<'a> PdfViewerApp<'a> {
             drag: None,
             last_click: None,
         });
+        self.sync_object_edit_inspector_selection();
     }
 
     /// Exits `MouseMode::EditObject` and drops all cached object bounds (0 bytes idle RAM).
@@ -215,6 +221,11 @@ impl<'a> PdfViewerApp<'a> {
         self.pending_insert_image_path = None;
         if matches!(self.mouse_mode, MouseMode::EditObject | MouseMode::InsertImage) {
             self.mouse_mode = MouseMode::Select;
+        }
+        if matches!(self.inspector_panel, super::inspector::InspectorPanel::ObjectEdit(_)) {
+            self.inspector_panel = super::inspector::InspectorPanel::None;
+            self.inspector_scroll_y = 0.0;
+            self.invalidate_page_caches();
         }
         self.update_title_bar();
         self.request_redraw();
@@ -466,6 +477,7 @@ impl<'a> PdfViewerApp<'a> {
         if let Some((p_idx, obj_idx, initial_text)) = open_text_edit {
             self.open_styled_text_object_prompt(p_idx, obj_idx, initial_text);
         }
+        self.sync_object_edit_inspector_selection();
         self.update_title_bar();
         self.request_redraw();
         true
@@ -861,6 +873,7 @@ impl<'a> PdfViewerApp<'a> {
 
     /// 60 FPS CPU overlay renderer for `MouseMode::EditObject` (hover outline, selection box,
     /// 8 resize handles, rotation stem + knob, and live drag preview).
+    #[inline(never)]
     pub(super) fn draw_object_editor_overlay(
         &self,
         buffer: &mut [u32],
@@ -964,7 +977,8 @@ impl<'a> PdfViewerApp<'a> {
                     };
                     let pw = measure_text(&pill_txt, lbl_sz, true).ceil() as u32 + (14.0 * s) as u32;
                     let ph = (20.0 * s).round() as u32;
-                    let px = sx.clamp(8, (buf_w as i32 - pw as i32 - 8).max(8));
+                    let canvas_right = self.canvas_right_px(buf_w, sf);
+                    let px = sx.clamp(8, (canvas_right as i32 - pw as i32 - 8).max(8));
                     let py = (ry - ph as i32 - (6.0 * s) as i32).max(8);
                     fill_rounded_rect(buffer, buf_w, buf_h, px, py, pw, ph, 5.0, theme.surface_bg);
                     stroke_rounded_rect(buffer, buf_w, buf_h, px, py, pw, ph, 5.0, theme.accent);

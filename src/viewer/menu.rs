@@ -145,7 +145,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
-    fn draw_window_controls(
+    pub(super) fn draw_window_controls(
         &self,
         buffer: &mut [u32],
         buf_w: u32,
@@ -252,6 +252,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn draw_menu_bar(
         &self,
         buffer: &mut [u32],
@@ -420,13 +421,13 @@ impl<'a> PdfViewerApp<'a> {
             }
         } else if cat == MenuCategory::Help {
             if let Some(slot) = list.get_mut(3) {
-                *slot = format!("UI Skin: Classic / Distinct ({})", self.ui_skin.label());
+                *slot = format!("UI Skin: Docubench / Distinct / Classic ({})", self.ui_skin.label());
             }
         }
         list
     }
 
-    fn menu_item_checked(&self, cat: MenuCategory, idx: usize) -> bool {
+    pub(super) fn menu_item_checked(&self, cat: MenuCategory, idx: usize) -> bool {
         if !self.menu_item_enabled(cat, idx) {
             return false;
         }
@@ -498,7 +499,7 @@ impl<'a> PdfViewerApp<'a> {
             (MenuCategory::Edit, 22) => self.mouse_mode == MouseMode::AddLink,
             (MenuCategory::Edit, 24) => self.mouse_mode == MouseMode::AddFormText,
             (MenuCategory::Edit, 25) => self.mouse_mode == MouseMode::AddFormCheckbox,
-            (MenuCategory::Help, 3) => self.ui_skin == super::theme::UiSkin::Distinct,
+            (MenuCategory::Help, 3) => self.ui_skin.uses_distinct_style(),
             (MenuCategory::Help, 4) => self.should_show_quran_landing(),
             (MenuCategory::Help, 6) => self.show_bottom_bar_in_home_and_quran,
             _ => false,
@@ -556,6 +557,7 @@ impl<'a> PdfViewerApp<'a> {
         (drop_x, drop_y, drop_w, drop_h, row_h, items)
     }
 
+    #[inline(never)]
     pub(super) fn draw_open_menu_dropdown(
         &self,
         buffer: &mut [u32],
@@ -832,21 +834,37 @@ impl<'a> PdfViewerApp<'a> {
             }
             (MenuCategory::File, 13) => {
                 if self.doc.is_some() {
-                    self.input_mode = InputMode::EncryptPdfPrompt {
-                        password_input: String::new(),
-                        allow_print: true,
-                        allow_copy: false,
-                        allow_modify: false,
-                    };
-                    self.status_notice = Some(
-                        "Protect PDF (AES-128): type open password, F2/F3/F4 toggle Print/Copy/Edit, Enter saves copy"
-                            .to_string(),
-                    );
+                    if self.ui_skin.is_docubench() {
+                        self.open_inspector_panel(super::inspector::InspectorPanel::Security(
+                            super::inspector::SecurityInspectorState {
+                                focus: super::inspector::SecurityFieldFocus::Password,
+                                ..Default::default()
+                            },
+                        ));
+                    } else {
+                        self.input_mode = InputMode::EncryptPdfPrompt {
+                            password_input: String::new(),
+                            allow_print: true,
+                            allow_copy: false,
+                            allow_modify: false,
+                        };
+                        self.status_notice = Some(
+                            "Protect PDF (AES-128): type open password, F2/F3/F4 toggle Print/Copy/Edit, Enter saves copy"
+                                .to_string(),
+                        );
+                    }
                 }
             }
             (MenuCategory::File, 14) => {
                 if self.doc.is_some() {
-                    if let Some(p12_path) = rfd::FileDialog::new()
+                    if self.ui_skin.is_docubench() {
+                        self.open_inspector_panel(super::inspector::InspectorPanel::Security(
+                            super::inspector::SecurityInspectorState {
+                                focus: super::inspector::SecurityFieldFocus::Passphrase,
+                                ..Default::default()
+                            },
+                        ));
+                    } else if let Some(p12_path) = rfd::FileDialog::new()
                         .set_title("Choose PKCS#12 Signing Certificate (.pfx / .p12)")
                         .add_filter("PKCS#12 Certificate", &["p12", "pfx"])
                         .pick_file()
@@ -1041,7 +1059,11 @@ impl<'a> PdfViewerApp<'a> {
                 });
             }
             (MenuCategory::View, 19) => {
-                self.show_customize_toolbar = true;
+                if self.ui_skin.is_docubench() {
+                    self.show_preferences_modal = true;
+                } else {
+                    self.show_customize_toolbar = true;
+                }
             }
             (MenuCategory::View, 20) => {
                 self.adjust_ui_scale(0.10);
@@ -1067,10 +1089,8 @@ impl<'a> PdfViewerApp<'a> {
             (MenuCategory::Edit, 1) => self.perform_redo(),
             (MenuCategory::Edit, 2) => self.copy_selected_text_to_clipboard(),
             (MenuCategory::Edit, 3) => {
-                self.input_mode = InputMode::SearchText {
-                    query_input: self.search.query.clone(),
-                };
-                self.search.bar_focused = true;
+                self.open_find_ui();
+                return;
             }
             (MenuCategory::Edit, 4) => {
                 self.mouse_mode = MouseMode::Select;
@@ -1314,38 +1334,7 @@ impl<'a> PdfViewerApp<'a> {
                 return;
             }
             (MenuCategory::Tools, 12) => {
-                if let Some(doc) = self.doc.as_ref() {
-                    let title = self
-                        .file_path
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("Document.pdf");
-                    let md = crate::engine::PdfEngine::export_annotations_markdown(doc, title);
-                    let default_name = format!(
-                        "{}_annotations.md",
-                        self.file_path
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("document")
-                    );
-                    if let Some(out_path) = rfd::FileDialog::new()
-                        .set_file_name(&default_name)
-                        .add_filter("Markdown", &["md"])
-                        .save_file()
-                    {
-                        match crate::engine::PdfEngine::write_atomic(&out_path, md.as_bytes()) {
-                            Ok(()) => {
-                                self.status_notice = Some(format!(
-                                    "Exported Annotations Summary to '{}'",
-                                    out_path.display()
-                                ));
-                            }
-                            Err(e) => {
-                                self.status_notice = Some(format!("Export summary error: {e}"));
-                            }
-                        }
-                    }
-                }
+                self.export_annotations_summary_dialog();
             }
 
             // Export menu
@@ -1430,8 +1419,8 @@ impl<'a> PdfViewerApp<'a> {
                 self.user_guide_modal = None;
             }
             (MenuCategory::Help, 3) => {
-                self.ui_skin = self.ui_skin.toggle();
-                self.save_session_to_ini();
+                let next = self.ui_skin.toggle();
+                self.set_ui_skin(next);
                 self.status_notice = Some(format!("UI Skin: {}", self.ui_skin.label()));
             }
             (MenuCategory::Help, 4) => {

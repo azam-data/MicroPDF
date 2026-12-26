@@ -314,6 +314,7 @@ impl<'a> PdfViewerApp<'a> {
         ((mx, my, mw, mh), list_rect, hits)
     }
 
+    #[inline(never)]
     pub(super) fn draw_favorites_modal(
         &self,
         buffer: &mut [u32],

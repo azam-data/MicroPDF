@@ -136,6 +136,7 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    #[inline(never)]
     pub(super) fn draw_markdown_export_modal(
         &self,
         buffer: &mut [u32],

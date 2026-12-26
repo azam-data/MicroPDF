@@ -72,6 +72,11 @@ Whenever you modify any file below, update the corresponding chapter in `src/vie
 | Redaction, Document Properties & Privacy Scrubber, Flatten/Unlock, Optimize (`engine.rs`, `doc_props_modal.rs`, `optimize.rs`) | **Chapter 9** (*Privacy & Shrinking PDF Size*) | `README.md` |
 | Search (`Aa`/`W`/`▲▼`), Side-by-Side Compare + Visual Diff, Ruler Measure Tool (`overlays.rs`, `compare_mode.rs`, `measure.rs`) | **Chapter 10** (*Compare, Measure & Quick Troubleshooting*) | `overlays.rs` Shortcuts |
 | Word `.docx` Reader & Navigation Pane, Comic `.cbz` Studio, Thumbnails, RTL Manga, Spreads & WebP (`docx_reader.rs`, `comic.rs`, `comic_view.rs`, `book_ui.rs`) | **Chapter 1** (*Welcome & Opening Files*) & **Chapter 11** (*Word & Comic Readers*) | `overlays.rs` Shortcuts & `README.md` |
+| Docubench Row 1 Chrome, Cascading `≡` App Menu, `UI 100%` Popover, 3-Way Skin Picker & `Preferences` Modal (`docubench_chrome.rs`) | **Chapters 1, 2, 3, 12** (*Welcome, Reading, Tabs, Today & Quran*) | `overlays.rs` Shortcuts & `README.md` |
+| Docubench Contextual Row 2 Mode Strips & Quick Utilities (`docubench_row2.rs`) | **Chapters 2, 4, 5, 8, 9, 11** (*Read/Annotate/Edit/Pages/Tools + 5 Non-PDF Formats*) | `overlays.rs` Shortcuts & `README.md` |
+| Docubench `34px` Left Rail & 5-Panel Drawer (`left_rail.rs`: Thumbnails, Bookmarks, Layers, Annotations, Search) | **Chapters 2, 4, 5, 6, 10** (*Layers, Annotations, Thumbnails, Bookmarks, `Ctrl+F` Search*) | `overlays.rs` Shortcuts & `README.md` |
+| Docubench `280px` Right Contextual Inspector (`inspector.rs`: Export, OCR, Optimize, ObjectEdit, Watermark, Deskew, Stamps, Security) | **Chapters 4, 5, 8, 9** (*Object Edit, Deskew, Export/OCR/Stamps/Watermark, Optimize/Security*) | `overlays.rs` Shortcuts & `README.md` |
+| Docubench Power Start Hub & Upfront `New Markdown (.md)` / `New LaTeX (.tex)` Creation (`start_hub.rs`) | **Chapters 1, 3, 8** (*Start Hub, Restore Chip, Split Authoring*) | `overlays.rs` Shortcuts & `README.md` |
 | Any top menu rename (`MenuCategory::items()` in `src/viewer/state.rs`) | Search `user_guide.rs` for the old menu label and update every match | `docs/USER_GUIDE_FRAMEWORK.md` & `README.md` |
 
 ---
