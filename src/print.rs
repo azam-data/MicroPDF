@@ -527,6 +527,7 @@ pub fn compute_effective_crop_box(
 /// flattened one-page copy instead; `doc` itself is never modified. The page is closed before
 /// returning. Returns the placement used.
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn render_page_in_horizontal_strips<F>(
     engine: &PdfEngine,
     doc: &PdfDocument,
@@ -1548,6 +1549,7 @@ impl<'e> PagedPrintJob<'e> {
     /// `page_indices` are 0-based pages of `source`, sent `loop_copies` times (collated).
     /// `reported_copies` is what the user asked for (the driver may make the copies itself).
     #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(
         engine: &'e PdfEngine,
         source: &PdfDocument,
