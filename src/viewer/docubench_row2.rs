@@ -79,6 +79,7 @@ pub(super) enum Row2Action {
     Grid,
     // PDF Tools mode
     Ocr,
+    DataScrape,
     Optimize,
     Watermark,
     SignProtectMenu,
@@ -682,6 +683,12 @@ impl<'a> PdfViewerApp<'a> {
                                 self.ocr_modal.is_some()
                                     || matches!(self.inspector_panel, super::inspector::InspectorPanel::Ocr(_)),
                             )
+                            .dimmed(!has_doc),
+                        BtnSpec::txt(Row2Action::DataScrape, "Data Scrape")
+                            .active(matches!(
+                                self.inspector_panel,
+                                super::inspector::InspectorPanel::Scrape(_)
+                            ))
                             .dimmed(!has_doc),
                         BtnSpec::txt(Row2Action::Optimize, "Optimize")
                             .active(
@@ -1524,6 +1531,19 @@ impl<'a> PdfViewerApp<'a> {
                         self.close_inspector_panel();
                     } else {
                         self.open_ocr_modal();
+                    }
+                    self.request_redraw();
+                }
+            }
+            Row2Action::DataScrape => {
+                if self.doc.is_some() {
+                    if matches!(
+                        self.inspector_panel,
+                        super::inspector::InspectorPanel::Scrape(_)
+                    ) {
+                        self.close_inspector_panel();
+                    } else {
+                        self.open_scrape_inspector();
                     }
                     self.request_redraw();
                 }

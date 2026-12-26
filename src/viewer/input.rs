@@ -7548,6 +7548,56 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                 PendingDialog::AddFavoriteFile => self.add_favorite_file_dialog(),
                 PendingDialog::NewMarkdownFile => self.create_new_markdown_file_dialog(),
                 PendingDialog::NewLatexFile => self.create_new_latex_file_dialog(),
+                PendingDialog::ImportScrapeBook => {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .set_title("Import Recipe Book (.json)")
+                        .add_filter("MicroPDF Recipe Book", &["json"])
+                        .pick_file()
+                    {
+                        self.import_scrape_book_from_path(&path);
+                    }
+                }
+                PendingDialog::ExportScrapeBook => {
+                    let default_name = match &self.inspector_panel {
+                        super::inspector::InspectorPanel::Scrape(st) => {
+                            crate::scrape::sanitize_recipe_filename(&st.book.name)
+                        }
+                        _ => "recipe_book.json".to_string(),
+                    };
+                    if let Some(path) = rfd::FileDialog::new()
+                        .set_title("Export Recipe Book (.json)")
+                        .add_filter("MicroPDF Recipe Book", &["json"])
+                        .set_file_name(&default_name)
+                        .save_file()
+                    {
+                        self.export_scrape_book_to_path(&path);
+                    }
+                }
+                PendingDialog::ScrapeBatchPdfs => {
+                    if let Some(paths) = rfd::FileDialog::new()
+                        .set_title("Select PDFs to Run Recipe Book On")
+                        .add_filter("PDF Documents", &["pdf"])
+                        .pick_files()
+                    {
+                        self.run_scrape_on_batch_pdfs(paths);
+                    }
+                }
+                PendingDialog::ExportScrapeXlsx => {
+                    let default_name = match &self.inspector_panel {
+                        super::inspector::InspectorPanel::Scrape(st) => {
+                            format!("{}.xlsx", crate::scrape::sanitize_recipe_filename(&st.book.name).trim_end_matches(".json"))
+                        }
+                        _ => "data_scrape.xlsx".to_string(),
+                    };
+                    if let Some(path) = rfd::FileDialog::new()
+                        .set_title("Export Scraped Data to Excel (.xlsx)")
+                        .add_filter("Excel Workbook", &["xlsx"])
+                        .set_file_name(&default_name)
+                        .save_file()
+                    {
+                        self.export_scrape_xlsx_to_path(&path);
+                    }
+                }
             }
         }
     }

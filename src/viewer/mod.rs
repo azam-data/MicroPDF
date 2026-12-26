@@ -31,6 +31,7 @@ mod pointer_events;
 mod print_preview;
 mod quran_landing;
 pub(crate) mod render;
+mod scrape_inspector;
 mod screen;
 mod split_pages_modal;
 mod stamp_manager_modal;
@@ -6392,6 +6393,113 @@ By probing image headers during layout and decoding visible figures into a bound
         app.handle_print_preview_click(PrintPreviewHit::PaperDropdownToggle);
         app.draw_print_preview_modal(&mut fb, w, h, 1.0);
         app.close_print_preview();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn test_data_scrape_inspector_e2e() -> Result<()> {
+        use super::docubench_row2::Row2Action;
+        use super::inspector::{InspectorHit, InspectorPanel};
+        use super::scrape_inspector::{ScrapeCaptureTarget, ScrapeHit, ScrapeScreen};
+        use super::state::PdfWorkspaceMode;
+        use super::theme::{UiSkin, UiThemeMode};
+        use crate::scrape::ScrapeTableLayout;
+
+        let engine = PdfEngine::new()?;
+        let mut app = PdfViewerApp::new(&engine, None)?;
+        app.ui_skin = UiSkin::Docubench;
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "micropdf_scrape_e2e_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir)?;
+        let pdf_path = tmp_dir.join("invoice.pdf");
+        engine.create_sample_pdf(&pdf_path, 2)?;
+        app.open_document_in_new_tab(pdf_path)?;
+        app.showing_today_tab = false;
+        app.showing_quran_tab = false;
+        app.pdf_mode = PdfWorkspaceMode::Tools;
+
+        // 1. Open Data Scrape inspector via Row 2 button & verify toggle closed on second click
+        app.execute_docubench_row2_action(Row2Action::DataScrape, 1.0);
+        assert!(matches!(app.inspector_panel, InspectorPanel::Scrape(_)));
+        app.execute_docubench_row2_action(Row2Action::DataScrape, 1.0);
+        assert!(!app.inspector_panel.is_open());
+
+        // Re-open and point recipes_dir to isolated temp folder
+        app.execute_docubench_row2_action(Row2Action::DataScrape, 1.0);
+        if let InspectorPanel::Scrape(ref mut st) = app.inspector_panel {
+            st.recipes_dir = tmp_dir.join("recipes");
+            st.book.name = "Invoice Recipes".to_string();
+        }
+
+        // 2. Create a new recipe -> enters RecipeEditor with Attr 1 Name capture active
+        app.execute_inspector_hit(InspectorHit::Scrape(ScrapeHit::NewRecipe));
+        if let InspectorPanel::Scrape(ref st) = app.inspector_panel {
+            assert!(matches!(st.screen, ScrapeScreen::RecipeEditor { recipe_idx: 0 }));
+            assert_eq!(
+                st.capture_target,
+                ScrapeCaptureTarget::AttrName { attr_idx: 0, append_part: false }
+            );
+        } else {
+            panic!("expected Scrape inspector");
+        }
+
+        // 3. Simulate live PDF capture (Attr 1 Name -> auto-advances to Attr 1 Value -> auto-advances to Attr 2 Name)
+        app.selected_text = "Sample".to_string();
+        app.selected_text_page = Some(0);
+        assert!(app.capture_scrape_selection(0, Some([40.0, 700.0, 140.0, 730.0])));
+        if let InspectorPanel::Scrape(ref st) = app.inspector_panel {
+            assert_eq!(
+                st.capture_target,
+                ScrapeCaptureTarget::AttrValue { attr_idx: 0, append_part: false }
+            );
+        }
+        // Add a second part to Attr 1 Name ("Sample-2026")
+        app.execute_inspector_hit(InspectorHit::Scrape(ScrapeHit::AddAttrNamePart(0)));
+        app.selected_text = "2026".to_string();
+        assert!(app.capture_scrape_selection(0, Some([150.0, 700.0, 210.0, 730.0])));
+        if let InspectorPanel::Scrape(ref st) = app.inspector_panel {
+            assert_eq!(
+                st.book.recipes[0].attributes[0].name_field.sample_display(),
+                "Sample-2026"
+            );
+        }
+        // Capture Attr 1 Value
+        app.selected_text = "Page 1".to_string();
+        assert!(app.capture_scrape_selection(0, Some([40.0, 660.0, 160.0, 690.0])));
+
+        // 4. Render frame in Light and Dark themes (exercises inspector + live canvas highlights)
+        let w = 1366u32;
+        let h = 768u32;
+        let mut fb = vec![0u32; (w * h) as usize];
+        app.ui_theme_mode = UiThemeMode::Light;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+        app.ui_theme_mode = UiThemeMode::Dark;
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        // 5. Save Recipe Book, Run on current PDF, toggle Vertical layout, and export .xlsx
+        app.execute_inspector_hit(InspectorHit::Scrape(ScrapeHit::SaveBook));
+        app.execute_inspector_hit(InspectorHit::Scrape(ScrapeHit::RunCurrentPdf));
+        if let InspectorPanel::Scrape(ref st) = app.inspector_panel {
+            assert_eq!(st.screen, ScrapeScreen::RunPreview);
+            assert!(st.last_run.is_some());
+        }
+        app.execute_inspector_hit(InspectorHit::Scrape(ScrapeHit::PreviewLayout(ScrapeTableLayout::Vertical)));
+        app.render_frame_into_buffer(&mut fb, w, h, 1.0);
+
+        let xlsx_path = tmp_dir.join("scraped_out.xlsx");
+        app.export_scrape_xlsx_to_path(&xlsx_path);
+        let xlsx_bytes = std::fs::read(&xlsx_path)?;
+        assert!(xlsx_bytes.starts_with(b"PK\x03\x04"), "Exported .xlsx must be a valid ZIP archive");
+
+        // Close inspector drops to 0 idle RAM
+        app.close_inspector_panel();
+        assert!(!app.inspector_panel.is_open());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
         Ok(())

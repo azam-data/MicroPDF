@@ -2517,6 +2517,10 @@ pub(super) enum PendingDialog {
     AddFavoriteFile,
     NewMarkdownFile,
     NewLatexFile,
+    ImportScrapeBook,
+    ExportScrapeBook,
+    ScrapeBatchPdfs,
+    ExportScrapeXlsx,
 }
 
 /// On-demand secondary editor window for Markdown / LaTeX tabs (0 bytes when closed).
