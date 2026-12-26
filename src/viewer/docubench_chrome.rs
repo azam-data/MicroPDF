@@ -10,7 +10,7 @@
 
 use super::render::{blend_rect_rgba, fill_rect_clipped};
 use super::screen::ActiveScreen;
-use super::state::{MenuCategory, PdfViewerApp, StartupView, UiHit, WindowControlAction};
+use super::state::{MenuCategory, PdfViewerApp, StartHubHeroSize, StartupView, UiHit, WindowControlAction};
 use super::theme::{UiSkin, UiThemeMode};
 use super::ui_draw::*;
 
@@ -126,6 +126,7 @@ pub(super) enum PreferencesHit {
     ScaleReset,
     StartupDropdownToggle,
     StartupOption(StartupView),
+    StartHubHero(StartHubHeroSize),
     ToggleBottomBarTodayQuran,
     ToggleIncrementalSave,
     ToggleEncryptConfig,
@@ -210,12 +211,10 @@ impl<'a> PdfViewerApp<'a> {
         let (today_tab, quran_tab, left_sep_x) = if self.vault.unlocked {
             let pw = (64.0 * s).round() as u32;
             let t = (lx, tab_y, pw, tab_h);
-            lx += pw as i32 + (3.0 * s).round() as i32;
-            let q = (lx, tab_y, pw, tab_h);
             lx += pw as i32 + (5.0 * s).round() as i32;
             let sep = lx;
             lx += (6.0 * s).round() as i32;
-            (Some(t), Some(q), Some(sep))
+            (Some(t), None, Some(sep))
         } else {
             (None, None, None)
         };
@@ -244,19 +243,9 @@ impl<'a> PdfViewerApp<'a> {
             None
         };
 
-        let cmd_w = if buf_w as f32 >= 820.0 * s {
-            (156.0 * s).round() as u32
-        } else {
-            (34.0 * s).round() as u32
-        };
-        let cmd_btn = if rx - cmd_w as i32 > lx + 70 {
-            rx -= cmd_w as i32;
-            let r = (rx, btn_y, cmd_w, btn_h);
-            rx -= (8.0 * s).round() as i32;
-            Some(r)
-        } else {
-            None
-        };
+        // `Search & Tools (Ctrl+K)` pill is intentionally hidden in Row 1 to avoid confusion
+        // with document search; `Ctrl+K` / `Ctrl+Shift+P` and `≡ -> Search & Tools...` remain active.
+        let cmd_btn: Option<(i32, i32, u32, u32)> = None;
 
         // Reserve optional `N ▾` overflow list button when tabs > 1
         let list_btn = if self.tabs.len() > 1 {
@@ -422,7 +411,7 @@ impl<'a> PdfViewerApp<'a> {
             draw_text_vcenter(buf, buf_w, buf_h, rect.0 + (19.0 * s).round() as i32, rect.1, rect.3, rect.0 + rect.2 as i32 - 4, label, font_sz, fg, active);
         };
         if let Some(t) = lay.today_tab {
-            draw_pinned(buffer, t, "Today", theme.accent, screen == ActiveScreen::Today, DocubenchRow1Hit::TodayTab);
+            draw_pinned(buffer, t, "Today", theme.accent, matches!(screen, ActiveScreen::Today | ActiveScreen::QuranLanding), DocubenchRow1Hit::TodayTab);
         }
         if let Some(q) = lay.quran_tab {
             draw_pinned(buffer, q, "Quran", 0x000D_9488, screen == ActiveScreen::QuranLanding, DocubenchRow1Hit::QuranTab);
@@ -1269,7 +1258,7 @@ impl<'a> PdfViewerApp<'a> {
     fn preferences_modal_rect(buf_w: u32, buf_h: u32, sf: f64) -> (i32, i32, u32, u32) {
         let s = sf as f32;
         let mw = ((500.0 * s).round() as u32).min(buf_w.saturating_sub(28));
-        let mh = ((448.0 * s).round() as u32).min(buf_h.saturating_sub(28));
+        let mh = ((488.0 * s).round() as u32).min(buf_h.saturating_sub(28));
         (((buf_w.saturating_sub(mw)) / 2) as i32, ((buf_h.saturating_sub(mh)) / 2) as i32, mw, mh)
     }
 
@@ -1383,7 +1372,21 @@ impl<'a> PdfViewerApp<'a> {
         draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronDown, st_r.0 + st_r.2 as i32 - 18, st_r.1 + ((st_r.3.saturating_sub(10)) / 2) as i32, 10, theme.text_muted);
         ry += row_h as i32;
 
-        // Row 4: Bottom Bar in Today & Quran
+        // Row 4: Start Hub Banner Height
+        draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, ry, row_h, mx + mw as i32 - pad - ctrl_w as i32 - 8, "Start Hub Banner", lbl_sz, theme.text_primary, false);
+        let hb_r = Self::prefs_row_control_rect(mx, mw, ry, row_h, ctrl_w, pad);
+        let hb_seg_w = (hb_r.2.saturating_sub(4)) / 3;
+        for (i, sz) in StartHubHeroSize::ALL.iter().enumerate() {
+            let sr = (hb_r.0 + (i as u32 * (hb_seg_w + 2)) as i32, hb_r.1, hb_seg_w, hb_r.3);
+            let act = self.start_hub_hero_size == *sz;
+            fill_rounded_rect(buffer, buf_w, buf_h, sr.0, sr.1, sr.2, sr.3, 4.0, if act { theme.accent } else { theme.surface_elevated });
+            stroke_rounded_rect(buffer, buf_w, buf_h, sr.0, sr.1, sr.2, sr.3, 4.0, if act { theme.accent } else { theme.border_subtle });
+            let tw = measure_text(sz.label(), btn_sz, act);
+            draw_text_vcenter(buffer, buf_w, buf_h, sr.0 + ((sr.2 as f32 - tw) * 0.5).round() as i32, sr.1, sr.3, sr.0 + sr.2 as i32, sz.label(), btn_sz, if act { theme.text_on_accent } else { theme.text_primary }, act);
+        }
+        ry += row_h as i32;
+
+        // Row 5: Bottom Bar in Today & Quran
         draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, ry, row_h, mx + mw as i32 - pad - 56, "Bottom Bar in Today & Quran", lbl_sz, theme.text_primary, false);
         draw_toggle(buffer, self.show_bottom_bar_in_home_and_quran, self.hovered_widget == Some(UiHit::PreferencesModal(PreferencesHit::ToggleBottomBarTodayQuran)), ry);
         ry += row_h as i32;
@@ -1545,18 +1548,25 @@ impl<'a> PdfViewerApp<'a> {
         if pt_in(ix, iy, st_r) {
             return Some(PreferencesHit::StartupDropdownToggle);
         }
+        let hb_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * 4, row_h, ctrl_w, pad);
+        let hb_seg_w = (hb_r.2.saturating_sub(4)) / 3;
+        for (i, sz) in StartHubHeroSize::ALL.iter().enumerate() {
+            if pt_in(ix, iy, (hb_r.0 + (i as u32 * (hb_seg_w + 2)) as i32, hb_r.1, hb_seg_w, hb_r.3)) {
+                return Some(PreferencesHit::StartHubHero(*sz));
+            }
+        }
         let tg_w = (54.0 * s).round() as u32;
         for (row_i, hit) in [
-            (4, PreferencesHit::ToggleBottomBarTodayQuran),
-            (5, PreferencesHit::ToggleIncrementalSave),
-            (6, PreferencesHit::ToggleEncryptConfig),
+            (5, PreferencesHit::ToggleBottomBarTodayQuran),
+            (6, PreferencesHit::ToggleIncrementalSave),
+            (7, PreferencesHit::ToggleEncryptConfig),
         ] {
             let rr = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * row_i, row_h, tg_w, pad);
             if pt_in(ix, iy, rr) {
                 return Some(hit);
             }
         }
-        let sp_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * 7, row_h, ctrl_w, pad);
+        let sp_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * 8, row_h, ctrl_w, pad);
         let seg_w = (sp_r.2.saturating_sub(6)) / 4;
         for (i, ms) in [0u64, 250, 450, 750].iter().enumerate() {
             if pt_in(ix, iy, (sp_r.0 + (i as u32 * (seg_w + 2)) as i32, sp_r.1, seg_w, sp_r.3)) {
@@ -1601,6 +1611,12 @@ impl<'a> PdfViewerApp<'a> {
                 self.startup_view = sv;
                 self.save_session_to_ini();
                 self.status_notice = Some(format!("Startup Workspace: {}", sv.label()));
+                self.request_redraw();
+            }
+            PreferencesHit::StartHubHero(sz) => {
+                self.start_hub_hero_size = sz;
+                self.save_session_to_ini();
+                self.status_notice = Some(format!("Start Hub Banner: {}", sz.label()));
                 self.request_redraw();
             }
             PreferencesHit::ToggleBottomBarTodayQuran => {

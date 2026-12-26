@@ -930,15 +930,25 @@ impl<'a> PdfViewerApp<'a> {
             cx += div_pad;
         }
 
-        // 3. Lay out center contextual controls, clipping cleanly before `right_min_x`.
+        // 3. Center-align contextual ribbon controls cleanly inside `[cx, center_limit]`.
+        let left_start = cx;
         let center_limit = right_min_x - (4.0 * s).round() as i32;
+        let avail_w = (center_limit - left_start).max(0) as u32;
+        let mut fitting: Vec<(BtnSpec, u32)> = Vec::with_capacity(center_specs.len());
+        let mut used_w = 0u32;
         for spec in center_specs {
             let bw = measure_btn_width(&spec, font_sz, icon_sz, s);
-            if cx + bw as i32 > center_limit {
+            let step = if fitting.is_empty() { bw } else { gap as u32 + bw };
+            if used_w + step > avail_w {
                 break;
             }
+            used_w += step;
+            fitting.push((spec, bw));
+        }
+        let mut center_x = left_start + ((avail_w.saturating_sub(used_w)) / 2) as i32;
+        for (spec, bw) in fitting {
             buttons.push(Row2Btn {
-                x: cx,
+                x: center_x,
                 y: btn_y,
                 w: bw,
                 h: btn_h,
@@ -954,7 +964,7 @@ impl<'a> PdfViewerApp<'a> {
                 swatch_rgb: spec.swatch_rgb,
                 in_segmented: false,
             });
-            cx += bw as i32 + gap;
+            center_x += bw as i32 + gap;
         }
 
         buttons.extend(right_placed);
@@ -1328,7 +1338,11 @@ impl<'a> PdfViewerApp<'a> {
                 self.request_redraw();
             }
             Row2Action::Search | Row2Action::EpubSearch | Row2Action::WordSearch => {
-                self.open_find_ui();
+                if self.uses_docubench_search_sidebar() {
+                    self.toggle_or_switch_left_rail_panel(super::left_rail::LeftSidebarPanel::Search);
+                } else {
+                    self.open_find_ui();
+                }
             }
             Row2Action::Bookmark => {
                 if self.doc.is_some() {
@@ -1403,7 +1417,16 @@ impl<'a> PdfViewerApp<'a> {
             Row2Action::ColorMenu => self.toggle_row2_popover(Row2Popover::Color),
             Row2Action::StrokeMenu => self.toggle_row2_popover(Row2Popover::Stroke),
             Row2Action::EditObjects => {
-                self.enter_edit_objects_from_row2();
+                if self.ui_skin.is_docubench()
+                    && matches!(
+                        self.inspector_panel,
+                        super::inspector::InspectorPanel::ObjectEdit(_)
+                    )
+                {
+                    self.close_inspector_panel();
+                } else {
+                    self.enter_edit_objects_from_row2();
+                }
             }
             Row2Action::Whiteout => {
                 if self.doc.is_some() {
@@ -1427,7 +1450,16 @@ impl<'a> PdfViewerApp<'a> {
             }
             Row2Action::Stamp => {
                 if self.doc.is_some() {
-                    self.open_stamp_manager_modal();
+                    if self.ui_skin.is_docubench()
+                        && matches!(
+                            self.inspector_panel,
+                            super::inspector::InspectorPanel::Stamps(_)
+                        )
+                    {
+                        self.close_inspector_panel();
+                    } else {
+                        self.open_stamp_manager_modal();
+                    }
                     self.request_redraw();
                 }
             }
@@ -1454,7 +1486,16 @@ impl<'a> PdfViewerApp<'a> {
             }
             Row2Action::Deskew => {
                 if self.doc.is_some() {
-                    self.open_deskew_bar();
+                    if self.ui_skin.is_docubench()
+                        && matches!(
+                            self.inspector_panel,
+                            super::inspector::InspectorPanel::Deskew
+                        )
+                    {
+                        self.close_inspector_panel();
+                    } else {
+                        self.open_deskew_bar();
+                    }
                     self.request_redraw();
                 }
             }
@@ -1477,19 +1518,43 @@ impl<'a> PdfViewerApp<'a> {
             }
             Row2Action::Ocr => {
                 if self.doc.is_some() {
-                    self.open_ocr_modal();
+                    if self.ui_skin.is_docubench()
+                        && matches!(self.inspector_panel, super::inspector::InspectorPanel::Ocr(_))
+                    {
+                        self.close_inspector_panel();
+                    } else {
+                        self.open_ocr_modal();
+                    }
                     self.request_redraw();
                 }
             }
             Row2Action::Optimize => {
                 if self.doc.is_some() {
-                    self.open_optimize_prompt();
+                    if self.ui_skin.is_docubench()
+                        && matches!(
+                            self.inspector_panel,
+                            super::inspector::InspectorPanel::Optimize(_)
+                        )
+                    {
+                        self.close_inspector_panel();
+                    } else {
+                        self.open_optimize_prompt();
+                    }
                     self.request_redraw();
                 }
             }
             Row2Action::Watermark => {
                 if self.doc.is_some() {
-                    self.open_watermark_modal();
+                    if self.ui_skin.is_docubench()
+                        && matches!(
+                            self.inspector_panel,
+                            super::inspector::InspectorPanel::Watermark(_)
+                        )
+                    {
+                        self.close_inspector_panel();
+                    } else {
+                        self.open_watermark_modal();
+                    }
                     self.request_redraw();
                 }
             }
@@ -1510,7 +1575,11 @@ impl<'a> PdfViewerApp<'a> {
             }
             Row2Action::Layers => {
                 if self.doc.is_some() {
-                    self.open_pdf_layers_modal();
+                    if self.ui_skin.is_docubench() {
+                        self.toggle_or_switch_left_rail_panel(super::left_rail::LeftSidebarPanel::Layers);
+                    } else {
+                        self.open_pdf_layers_modal();
+                    }
                     self.request_redraw();
                 }
             }

@@ -39,6 +39,12 @@ pub(super) struct CachedPreviewSheet {
     pub(super) pixels: Vec<u32>,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum PrintDropdown {
+    Printer,
+    PaperSize,
+}
+
 pub(super) struct PrintPreviewState {
     pub(super) printers: Vec<String>,
     pub(super) selected_printer: usize,
@@ -56,6 +62,7 @@ pub(super) struct PrintPreviewState {
     pub(super) resolved_pages: Vec<u16>,
     pub(super) range_error: Option<String>,
     pub(super) cached_sheet: Option<CachedPreviewSheet>,
+    pub(super) open_dropdown: Option<PrintDropdown>,
 }
 
 impl PrintPreviewState {
@@ -81,6 +88,7 @@ impl PrintPreviewState {
             resolved_pages: Vec::new(),
             range_error: None,
             cached_sheet: None,
+            open_dropdown: None,
         };
         st.recompute_pages(total_pages, current_page);
         st
@@ -148,8 +156,8 @@ pub(super) enum ManualDuplexHit {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum PrintPreviewHit {
-    PrinterPrev,
-    PrinterNext,
+    PrinterDropdownToggle,
+    PrinterOption(usize),
     ScopeAll,
     ScopeCurrent,
     ScopeCustom,
@@ -162,8 +170,8 @@ pub(super) enum PrintPreviewHit {
     ToggleCollate,
     AnnotationsInclude,
     AnnotationsHide,
-    PaperPrev,
-    PaperNext,
+    PaperDropdownToggle,
+    PaperOption(usize),
     OrientAuto,
     OrientPortrait,
     OrientLandscape,
@@ -212,6 +220,8 @@ struct PreviewLayout {
     panel_x: i32,
     panel_w: u32,
     hits: Vec<RectHit>,
+    dropdown_rect: Option<(i32, i32, u32, u32)>,
+    dropdown_hits: Vec<RectHit>,
 }
 
 impl<'a> PdfViewerApp<'a> {
@@ -282,11 +292,10 @@ impl<'a> PdfViewerApp<'a> {
         // Right panel controls (top-down)
         let mut cy = my + (38.0 * s).round() as i32;
 
-        // 1. Printer selector row
+        // 1. Printer dropdown trigger row
         cy += lbl_h;
-        let p_arrow = (24.0 * s).round() as u32;
-        hits.push(RectHit { x: ix, y: cy, w: p_arrow, h: row_h, hit: PrintPreviewHit::PrinterPrev });
-        hits.push(RectHit { x: ix + iw as i32 - p_arrow as i32, y: cy, w: p_arrow, h: row_h, hit: PrintPreviewHit::PrinterNext });
+        let printer_rect = (ix, cy, iw, row_h);
+        hits.push(RectHit { x: ix, y: cy, w: iw, h: row_h, hit: PrintPreviewHit::PrinterDropdownToggle });
         cy += row_h as i32 + sec_gap;
 
         // 2. Pages scope (All / Current / Custom)
@@ -320,10 +329,10 @@ impl<'a> PdfViewerApp<'a> {
         hits.push(RectHit { x: ix + half_row as i32 + gap, y: cy, w: iw.saturating_sub(half_row + gap as u32), h: row_h, hit: PrintPreviewHit::ToggleManualDuplex });
         cy += row_h as i32 + sec_gap;
 
-        // 4. Paper Size (< A4 / Letter / Legal / A5 / A3 / B5 / Executive / Tabloid / Statement / Auto >)
+        // 4. Paper Size dropdown trigger (10 standard sizes + Auto)
         cy += lbl_h;
-        hits.push(RectHit { x: ix, y: cy, w: p_arrow, h: row_h, hit: PrintPreviewHit::PaperPrev });
-        hits.push(RectHit { x: ix + iw as i32 - p_arrow as i32, y: cy, w: p_arrow, h: row_h, hit: PrintPreviewHit::PaperNext });
+        let paper_rect = (ix, cy, iw, row_h);
+        hits.push(RectHit { x: ix, y: cy, w: iw, h: row_h, hit: PrintPreviewHit::PaperDropdownToggle });
         cy += row_h as i32 + sec_gap;
 
         // 5. Orientation (Auto / Portrait / Landscape)
@@ -388,7 +397,60 @@ impl<'a> PdfViewerApp<'a> {
         hits.push(RectHit { x: ix + print_w as i32 + gap, y: by, w: sys_w, h: btn_h, hit: PrintPreviewHit::SystemDialog });
         hits.push(RectHit { x: ix + iw as i32 - cancel_w as i32, y: by, w: cancel_w, h: btn_h, hit: PrintPreviewHit::Cancel });
 
-        PreviewLayout { mx, my, mw, mh, left_w, panel_x, panel_w, hits }
+        let mut dropdown_rect = None;
+        let mut dropdown_hits = Vec::new();
+        if let Some(pp) = self.print_preview.as_ref() {
+            if let Some(open_dd) = pp.open_dropdown {
+                let opt_h = (25.0 * s).round().max(18.0) as u32;
+                let pad_y = (4.0 * s).round().max(2.0) as i32;
+                let pad_x = (3.0 * s).round().max(2.0) as i32;
+                let (anchor, count) = match open_dd {
+                    PrintDropdown::Printer => (printer_rect, pp.printers.len().max(1)),
+                    PrintDropdown::PaperSize => (paper_rect, PrintPaperSize::ALL.len()),
+                };
+                let max_vis = ((mh.saturating_sub((24.0 * s).round() as u32)) / opt_h.max(1)).max(1) as usize;
+                let vis_count = count.min(max_vis);
+                let menu_h = (vis_count as u32) * opt_h + (pad_y as u32) * 2;
+                let gap_dd = (3.0 * s).round() as i32;
+                let max_bottom = my + mh as i32 - (8.0 * s).round() as i32;
+                let mut menu_y = anchor.1 + anchor.3 as i32 + gap_dd;
+                if menu_y + menu_h as i32 > max_bottom {
+                    let above_y = anchor.1 - gap_dd - menu_h as i32;
+                    if above_y >= my + (6.0 * s).round() as i32 {
+                        menu_y = above_y;
+                    } else {
+                        menu_y = (max_bottom - menu_h as i32).max(my + (6.0 * s).round() as i32);
+                    }
+                }
+                dropdown_rect = Some((anchor.0, menu_y, anchor.2, menu_h));
+                match open_dd {
+                    PrintDropdown::Printer => {
+                        for i in 0..pp.printers.len().min(vis_count) {
+                            dropdown_hits.push(RectHit {
+                                x: anchor.0 + pad_x,
+                                y: menu_y + pad_y + (i as i32) * opt_h as i32,
+                                w: anchor.2.saturating_sub((pad_x * 2) as u32),
+                                h: opt_h,
+                                hit: PrintPreviewHit::PrinterOption(i),
+                            });
+                        }
+                    }
+                    PrintDropdown::PaperSize => {
+                        for i in 0..PrintPaperSize::ALL.len().min(vis_count) {
+                            dropdown_hits.push(RectHit {
+                                x: anchor.0 + pad_x,
+                                y: menu_y + pad_y + (i as i32) * opt_h as i32,
+                                w: anchor.2.saturating_sub((pad_x * 2) as u32),
+                                h: opt_h,
+                                hit: PrintPreviewHit::PaperOption(i),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        PreviewLayout { mx, my, mw, mh, left_w, panel_x, panel_w, hits, dropdown_rect, dropdown_hits }
     }
 
     fn find_hit(layout: &PreviewLayout, hit: PrintPreviewHit) -> Option<RectHit> {
@@ -813,21 +875,24 @@ impl<'a> PdfViewerApp<'a> {
             draw_text_vcenter(buffer, buf_w, buf_h, r.x + ((r.w as f32 - tw) * 0.5).round() as i32, r.y, r.h, r.x + r.w as i32 - 2, &clipped, body_sz, fg, active);
         };
 
-        // 1. Printer
-        if let (Some(lp), Some(rp)) = (
-            Self::find_hit(&layout, PrintPreviewHit::PrinterPrev),
-            Self::find_hit(&layout, PrintPreviewHit::PrinterNext),
-        ) {
-            draw_text(buffer, buf_w, buf_h, ix, lp.y - lbl_h, "Printer", lbl_sz, theme.text_muted, true);
-            let full_w = (rp.x + rp.w as i32 - lp.x) as u32;
-            fill_rounded_rect(buffer, buf_w, buf_h, lp.x, lp.y, full_w, lp.h, pill_rad, theme.surface_bg);
-            stroke_rounded_rect(buffer, buf_w, buf_h, lp.x, lp.y, full_w, lp.h, pill_rad, theme.input_border);
-            draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronLeft, lp.x + ((lp.w.saturating_sub(ic_sz)) / 2) as i32, lp.y + ((lp.h.saturating_sub(ic_sz)) / 2) as i32, ic_sz, theme.text_secondary);
-            draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronRight, rp.x + ((rp.w.saturating_sub(ic_sz)) / 2) as i32, rp.y + ((rp.h.saturating_sub(ic_sz)) / 2) as i32, ic_sz, theme.text_secondary);
+        // 1. Printer dropdown
+        if let Some(r) = Self::find_hit(&layout, PrintPreviewHit::PrinterDropdownToggle) {
+            draw_text(buffer, buf_w, buf_h, ix, r.y - lbl_h, "Printer", lbl_sz, theme.text_muted, true);
+            let is_open = pp.open_dropdown == Some(PrintDropdown::Printer);
+            let hov = self.hovered_widget == Some(UiHit::PrintPreview(r.hit));
+            let bg = if is_open || hov { theme.hover_bg } else { theme.surface_bg };
+            let bd = if is_open { theme.accent } else { theme.input_border };
+            fill_rounded_rect(buffer, buf_w, buf_h, r.x, r.y, r.w, r.h, pill_rad, bg);
+            stroke_rounded_rect(buffer, buf_w, buf_h, r.x, r.y, r.w, r.h, pill_rad, bd);
+            let chev_pad = (8.0 * s).round() as i32;
+            let chev_x = r.x + r.w as i32 - ic_sz as i32 - chev_pad;
+            let chev_y = r.y + ((r.h.saturating_sub(ic_sz)) / 2) as i32;
+            draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronDown, chev_x, chev_y, ic_sz, if is_open { theme.accent } else { theme.text_secondary });
             let pname = pp.printers.get(pp.selected_printer).map(String::as_str).unwrap_or("No printer detected");
-            let max_pw = (rp.x - (lp.x + lp.w as i32) - 8).max(20) as f32;
+            let text_x = r.x + (8.0 * s).round() as i32;
+            let max_pw = (chev_x - text_x - 6).max(20) as f32;
             let p_trunc = truncate_ellipsis(pname, max_pw, body_sz, false);
-            draw_text_vcenter(buffer, buf_w, buf_h, lp.x + lp.w as i32 + 4, lp.y, lp.h, rp.x - 4, &p_trunc, body_sz, theme.text_primary, false);
+            draw_text_vcenter(buffer, buf_w, buf_h, text_x, r.y, r.h, chev_x - 4, &p_trunc, body_sz, theme.text_primary, false);
         }
 
         // 2. Pages
@@ -901,22 +966,23 @@ impl<'a> PdfViewerApp<'a> {
             draw_pill(buffer, r, if pp.manual_duplex { "✓ Simplex 2-Sided" } else { "Simplex 2-Sided" }, pp.manual_duplex);
         }
 
-        // 4. Paper Size (< 10 standard sizes + Auto >)
-        if let (Some(lp), Some(rp)) = (
-            Self::find_hit(&layout, PrintPreviewHit::PaperPrev),
-            Self::find_hit(&layout, PrintPreviewHit::PaperNext),
-        ) {
-            draw_text(buffer, buf_w, buf_h, ix, lp.y - lbl_h, "Paper Size", lbl_sz, theme.text_muted, true);
-            let full_w = (rp.x + rp.w as i32 - lp.x) as u32;
-            fill_rounded_rect(buffer, buf_w, buf_h, lp.x, lp.y, full_w, lp.h, pill_rad, theme.surface_bg);
-            stroke_rounded_rect(buffer, buf_w, buf_h, lp.x, lp.y, full_w, lp.h, pill_rad, theme.input_border);
-            draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronLeft, lp.x + ((lp.w.saturating_sub(ic_sz)) / 2) as i32, lp.y + ((lp.h.saturating_sub(ic_sz)) / 2) as i32, ic_sz, theme.text_secondary);
-            draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronRight, rp.x + ((rp.w.saturating_sub(ic_sz)) / 2) as i32, rp.y + ((rp.h.saturating_sub(ic_sz)) / 2) as i32, ic_sz, theme.text_secondary);
-            let max_pw = (rp.x - (lp.x + lp.w as i32) - 8).max(20) as f32;
+        // 4. Paper Size dropdown (10 standard sizes + Auto)
+        if let Some(r) = Self::find_hit(&layout, PrintPreviewHit::PaperDropdownToggle) {
+            draw_text(buffer, buf_w, buf_h, ix, r.y - lbl_h, "Paper Size", lbl_sz, theme.text_muted, true);
+            let is_open = pp.open_dropdown == Some(PrintDropdown::PaperSize);
+            let hov = self.hovered_widget == Some(UiHit::PrintPreview(r.hit));
+            let bg = if is_open || hov { theme.hover_bg } else { theme.surface_bg };
+            let bd = if is_open { theme.accent } else { theme.input_border };
+            fill_rounded_rect(buffer, buf_w, buf_h, r.x, r.y, r.w, r.h, pill_rad, bg);
+            stroke_rounded_rect(buffer, buf_w, buf_h, r.x, r.y, r.w, r.h, pill_rad, bd);
+            let chev_pad = (8.0 * s).round() as i32;
+            let chev_x = r.x + r.w as i32 - ic_sz as i32 - chev_pad;
+            let chev_y = r.y + ((r.h.saturating_sub(ic_sz)) / 2) as i32;
+            draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronDown, chev_x, chev_y, ic_sz, if is_open { theme.accent } else { theme.text_secondary });
+            let text_x = r.x + (8.0 * s).round() as i32;
+            let max_pw = (chev_x - text_x - 6).max(20) as f32;
             let p_trunc = truncate_ellipsis(pp.paper.label(), max_pw, body_sz, false);
-            let tw = measure_text(&p_trunc, body_sz, false);
-            let cx = lp.x + lp.w as i32 + (((rp.x - (lp.x + lp.w as i32)) as f32 - tw) * 0.5).round().max(4.0) as i32;
-            draw_text_vcenter(buffer, buf_w, buf_h, cx, lp.y, lp.h, rp.x - 4, &p_trunc, body_sz, theme.text_primary, false);
+            draw_text_vcenter(buffer, buf_w, buf_h, text_x, r.y, r.h, chev_x - 4, &p_trunc, body_sz, theme.text_primary, false);
         }
 
         // 5. Orientation
@@ -1019,6 +1085,51 @@ impl<'a> PdfViewerApp<'a> {
         if let Some(r) = Self::find_hit(&layout, PrintPreviewHit::Cancel) {
             draw_pill(buffer, r, "Cancel", false);
         }
+
+        // Open dropdown popup overlay (drawn last so it floats cleanly above controls)
+        if let (Some(open_dd), Some((dx, dy, dw, dh))) = (pp.open_dropdown, layout.dropdown_rect) {
+            let dd_rad = (6.0 * s).clamp(4.0, 10.0);
+            draw_soft_shadow(
+                buffer, buf_w, buf_h, dx, dy, dw, dh, dd_rad,
+                (10.0 * s).round() as i32, (4.0 * s).round() as i32, theme.shadow_rgb, theme.shadow_max_alpha,
+            );
+            fill_rounded_rect(buffer, buf_w, buf_h, dx, dy, dw, dh, dd_rad, theme.surface_bg);
+            stroke_rounded_rect(buffer, buf_w, buf_h, dx, dy, dw, dh, dd_rad, theme.accent);
+            if open_dd == PrintDropdown::Printer && pp.printers.is_empty() {
+                draw_text_vcenter(
+                    buffer, buf_w, buf_h,
+                    dx + (10.0 * s).round() as i32, dy, dh, dx + dw as i32 - 6,
+                    "No printer detected", body_sz, theme.text_muted, false,
+                );
+            } else {
+                let item_rad = (4.0 * s).clamp(3.0, 6.0);
+                for opt_r in &layout.dropdown_hits {
+                    let (label, active) = match opt_r.hit {
+                        PrintPreviewHit::PrinterOption(i) => (
+                            pp.printers.get(i).map(String::as_str).unwrap_or(""),
+                            i == pp.selected_printer,
+                        ),
+                        PrintPreviewHit::PaperOption(i) => {
+                            let p_opt = PrintPaperSize::ALL.get(i).copied().unwrap_or(PrintPaperSize::A4);
+                            (p_opt.label(), p_opt == pp.paper)
+                        }
+                        _ => ("", false),
+                    };
+                    let hov = self.hovered_widget == Some(UiHit::PrintPreview(opt_r.hit));
+                    if active {
+                        fill_rounded_rect(buffer, buf_w, buf_h, opt_r.x, opt_r.y, opt_r.w, opt_r.h, item_rad, theme.accent_soft_bg);
+                    } else if hov {
+                        fill_rounded_rect(buffer, buf_w, buf_h, opt_r.x, opt_r.y, opt_r.w, opt_r.h, item_rad, theme.hover_bg);
+                    }
+                    let fg = if active { theme.accent_soft_fg } else { theme.text_primary };
+                    let text_x = opt_r.x + (8.0 * s).round() as i32;
+                    let max_w = (opt_r.w as f32 - (16.0 * s)).max(24.0);
+                    let display = if active { format!("✓ {}", label) } else { label.to_string() };
+                    let trunc = truncate_ellipsis(&display, max_w, body_sz, active);
+                    draw_text_vcenter(buffer, buf_w, buf_h, text_x, opt_r.y, opt_r.h, opt_r.x + opt_r.w as i32 - 4, &trunc, body_sz, fg, active);
+                }
+            }
+        }
     }
 
     pub(super) fn hit_test_print_preview(
@@ -1035,6 +1146,17 @@ impl<'a> PdfViewerApp<'a> {
         let iy = my.round() as i32;
         if ix < layout.mx || ix >= layout.mx + layout.mw as i32 || iy < layout.my || iy >= layout.my + layout.mh as i32 {
             return None;
+        }
+        // Check open dropdown menu items first so they take priority over controls underneath.
+        for r in &layout.dropdown_hits {
+            if r.contains(ix, iy) {
+                return Some(r.hit);
+            }
+        }
+        if let Some((dx, dy, dw, dh)) = layout.dropdown_rect {
+            if ix >= dx && ix < dx + dw as i32 && iy >= dy && iy < dy + dh as i32 {
+                return Some(PrintPreviewHit::InsideModal);
+            }
         }
         for r in &layout.hits {
             if r.contains(ix, iy) {
@@ -1061,156 +1183,173 @@ impl<'a> PdfViewerApp<'a> {
                 self.execute_windows_system_print_dialog();
                 return;
             }
-            PrintPreviewHit::InsideModal => return,
+            PrintPreviewHit::InsideModal => {
+                if let Some(pp) = self.print_preview.as_mut() {
+                    if pp.open_dropdown.take().is_some() {
+                        self.request_redraw();
+                    }
+                }
+                return;
+            }
             _ => {}
         }
 
         if let Some(pp) = self.print_preview.as_mut() {
             match hit {
-                PrintPreviewHit::PrinterPrev => {
-                    if !pp.printers.is_empty() {
-                        pp.selected_printer = if pp.selected_printer == 0 {
-                            pp.printers.len() - 1
-                        } else {
-                            pp.selected_printer - 1
-                        };
+                PrintPreviewHit::PrinterDropdownToggle => {
+                    pp.open_dropdown = if pp.open_dropdown == Some(PrintDropdown::Printer) {
+                        None
+                    } else {
+                        Some(PrintDropdown::Printer)
+                    };
+                }
+                PrintPreviewHit::PrinterOption(idx) => {
+                    if idx < pp.printers.len() {
+                        pp.selected_printer = idx;
+                    }
+                    pp.open_dropdown = None;
+                }
+                PrintPreviewHit::PaperDropdownToggle => {
+                    pp.open_dropdown = if pp.open_dropdown == Some(PrintDropdown::PaperSize) {
+                        None
+                    } else {
+                        Some(PrintDropdown::PaperSize)
+                    };
+                }
+                PrintPreviewHit::PaperOption(idx) => {
+                    if let Some(&paper) = PrintPaperSize::ALL.get(idx) {
+                        pp.paper = paper;
+                        pp.cached_sheet = None;
+                    }
+                    pp.open_dropdown = None;
+                }
+                _ => {
+                    pp.open_dropdown = None;
+                    match hit {
+                        PrintPreviewHit::ScopeAll => {
+                            pp.page_scope = PrintPageScope::All;
+                            pp.recompute_pages(total, cur);
+                        }
+                        PrintPreviewHit::ScopeCurrent => {
+                            pp.page_scope = PrintPageScope::Current;
+                            pp.recompute_pages(total, cur);
+                        }
+                        PrintPreviewHit::ScopeCustom => {
+                            pp.page_scope = PrintPageScope::Custom;
+                            pp.recompute_pages(total, cur);
+                        }
+                        PrintPreviewHit::ParityAll => {
+                            pp.parity = PageParity::All;
+                            pp.recompute_pages(total, cur);
+                        }
+                        PrintPreviewHit::ParityOdd => {
+                            pp.parity = PageParity::Odd;
+                            pp.recompute_pages(total, cur);
+                        }
+                        PrintPreviewHit::ParityEven => {
+                            pp.parity = PageParity::Even;
+                            pp.recompute_pages(total, cur);
+                        }
+                        PrintPreviewHit::ToggleReverse => {
+                            pp.reverse = !pp.reverse;
+                            pp.recompute_pages(total, cur);
+                        }
+                        PrintPreviewHit::CopiesMinus => {
+                            pp.copies = pp.copies.saturating_sub(1).max(1);
+                        }
+                        PrintPreviewHit::CopiesPlus => {
+                            pp.copies = (pp.copies + 1).min(99);
+                        }
+                        PrintPreviewHit::ToggleCollate => {
+                            pp.render_opts.collate = !pp.render_opts.collate;
+                        }
+                        PrintPreviewHit::OrientAuto => {
+                            pp.render_opts.orientation = PrintOrientation::Auto;
+                            pp.cached_sheet = None;
+                        }
+                        PrintPreviewHit::OrientPortrait => {
+                            pp.render_opts.orientation = PrintOrientation::Portrait;
+                            pp.cached_sheet = None;
+                        }
+                        PrintPreviewHit::OrientLandscape => {
+                            pp.render_opts.orientation = PrintOrientation::Landscape;
+                            pp.cached_sheet = None;
+                        }
+                        PrintPreviewHit::DuplexOff => {
+                            pp.manual_duplex = false;
+                            pp.duplex = DuplexMode::Off;
+                        }
+                        PrintPreviewHit::DuplexLong => {
+                            pp.manual_duplex = false;
+                            pp.duplex = DuplexMode::LongEdge;
+                        }
+                        PrintPreviewHit::DuplexShort => {
+                            pp.manual_duplex = false;
+                            pp.duplex = DuplexMode::ShortEdge;
+                        }
+                        PrintPreviewHit::ToggleBooklet => {
+                            pp.render_opts.booklet = !pp.render_opts.booklet;
+                            if pp.render_opts.booklet && !pp.manual_duplex && pp.duplex == DuplexMode::Off {
+                                pp.duplex = DuplexMode::ShortEdge;
+                            }
+                            pp.sheet_pos = 0;
+                            pp.cached_sheet = None;
+                        }
+                        PrintPreviewHit::ToggleManualDuplex => {
+                            pp.manual_duplex = !pp.manual_duplex;
+                            if pp.manual_duplex {
+                                pp.duplex = DuplexMode::Off;
+                            }
+                        }
+                        PrintPreviewHit::ScaleFit => {
+                            pp.render_opts.fit_to_page = true;
+                            pp.cached_sheet = None;
+                        }
+                        PrintPreviewHit::ScaleActual => {
+                            pp.render_opts.fit_to_page = false;
+                            pp.cached_sheet = None;
+                        }
+                        PrintPreviewHit::ColorColor => {
+                            pp.render_opts.grayscale = false;
+                            pp.cached_sheet = None;
+                        }
+                        PrintPreviewHit::ColorGray => {
+                            pp.render_opts.grayscale = true;
+                            pp.cached_sheet = None;
+                        }
+                        PrintPreviewHit::AnnotationsInclude => {
+                            pp.render_opts.include_annotations = true;
+                            pp.cached_sheet = None;
+                        }
+                        PrintPreviewHit::AnnotationsHide => {
+                            pp.render_opts.include_annotations = false;
+                            pp.cached_sheet = None;
+                        }
+                        PrintPreviewHit::ToggleAutoTrim => {
+                            pp.render_opts.auto_trim_margins = !pp.render_opts.auto_trim_margins;
+                            pp.cached_sheet = None;
+                        }
+                        PrintPreviewHit::ZoomMinus => {
+                            pp.render_opts.zoom_percent = pp.render_opts.zoom_percent.saturating_sub(5).max(100);
+                            pp.cached_sheet = None;
+                        }
+                        PrintPreviewHit::ZoomPlus => {
+                            pp.render_opts.zoom_percent = (pp.render_opts.zoom_percent + 5).min(200);
+                            pp.cached_sheet = None;
+                        }
+                        PrintPreviewHit::PrevSheet => {
+                            if pp.sheet_pos > 0 {
+                                pp.sheet_pos -= 1;
+                            }
+                        }
+                        PrintPreviewHit::NextSheet => {
+                            if pp.sheet_pos + 1 < pp.sheet_count() {
+                                pp.sheet_pos += 1;
+                            }
+                        }
+                        _ => {}
                     }
                 }
-                PrintPreviewHit::PrinterNext => {
-                    if !pp.printers.is_empty() {
-                        pp.selected_printer = (pp.selected_printer + 1) % pp.printers.len();
-                    }
-                }
-                PrintPreviewHit::ScopeAll => {
-                    pp.page_scope = PrintPageScope::All;
-                    pp.recompute_pages(total, cur);
-                }
-                PrintPreviewHit::ScopeCurrent => {
-                    pp.page_scope = PrintPageScope::Current;
-                    pp.recompute_pages(total, cur);
-                }
-                PrintPreviewHit::ScopeCustom => {
-                    pp.page_scope = PrintPageScope::Custom;
-                    pp.recompute_pages(total, cur);
-                }
-                PrintPreviewHit::ParityAll => {
-                    pp.parity = PageParity::All;
-                    pp.recompute_pages(total, cur);
-                }
-                PrintPreviewHit::ParityOdd => {
-                    pp.parity = PageParity::Odd;
-                    pp.recompute_pages(total, cur);
-                }
-                PrintPreviewHit::ParityEven => {
-                    pp.parity = PageParity::Even;
-                    pp.recompute_pages(total, cur);
-                }
-                PrintPreviewHit::ToggleReverse => {
-                    pp.reverse = !pp.reverse;
-                    pp.recompute_pages(total, cur);
-                }
-                PrintPreviewHit::CopiesMinus => {
-                    pp.copies = pp.copies.saturating_sub(1).max(1);
-                }
-                PrintPreviewHit::CopiesPlus => {
-                    pp.copies = (pp.copies + 1).min(99);
-                }
-                PrintPreviewHit::ToggleCollate => {
-                    pp.render_opts.collate = !pp.render_opts.collate;
-                }
-                PrintPreviewHit::PaperPrev => {
-                    pp.paper = pp.paper.prev();
-                    pp.cached_sheet = None;
-                }
-                PrintPreviewHit::PaperNext => {
-                    pp.paper = pp.paper.next();
-                    pp.cached_sheet = None;
-                }
-                PrintPreviewHit::OrientAuto => {
-                    pp.render_opts.orientation = PrintOrientation::Auto;
-                    pp.cached_sheet = None;
-                }
-                PrintPreviewHit::OrientPortrait => {
-                    pp.render_opts.orientation = PrintOrientation::Portrait;
-                    pp.cached_sheet = None;
-                }
-                PrintPreviewHit::OrientLandscape => {
-                    pp.render_opts.orientation = PrintOrientation::Landscape;
-                    pp.cached_sheet = None;
-                }
-                PrintPreviewHit::DuplexOff => {
-                    pp.manual_duplex = false;
-                    pp.duplex = DuplexMode::Off;
-                }
-                PrintPreviewHit::DuplexLong => {
-                    pp.manual_duplex = false;
-                    pp.duplex = DuplexMode::LongEdge;
-                }
-                PrintPreviewHit::DuplexShort => {
-                    pp.manual_duplex = false;
-                    pp.duplex = DuplexMode::ShortEdge;
-                }
-                PrintPreviewHit::ToggleBooklet => {
-                    pp.render_opts.booklet = !pp.render_opts.booklet;
-                    if pp.render_opts.booklet && !pp.manual_duplex && pp.duplex == DuplexMode::Off {
-                        pp.duplex = DuplexMode::ShortEdge;
-                    }
-                    pp.sheet_pos = 0;
-                    pp.cached_sheet = None;
-                }
-                PrintPreviewHit::ToggleManualDuplex => {
-                    pp.manual_duplex = !pp.manual_duplex;
-                    if pp.manual_duplex {
-                        pp.duplex = DuplexMode::Off;
-                    }
-                }
-                PrintPreviewHit::ScaleFit => {
-                    pp.render_opts.fit_to_page = true;
-                    pp.cached_sheet = None;
-                }
-                PrintPreviewHit::ScaleActual => {
-                    pp.render_opts.fit_to_page = false;
-                    pp.cached_sheet = None;
-                }
-                PrintPreviewHit::ColorColor => {
-                    pp.render_opts.grayscale = false;
-                    pp.cached_sheet = None;
-                }
-                PrintPreviewHit::ColorGray => {
-                    pp.render_opts.grayscale = true;
-                    pp.cached_sheet = None;
-                }
-                PrintPreviewHit::AnnotationsInclude => {
-                    pp.render_opts.include_annotations = true;
-                    pp.cached_sheet = None;
-                }
-                PrintPreviewHit::AnnotationsHide => {
-                    pp.render_opts.include_annotations = false;
-                    pp.cached_sheet = None;
-                }
-                PrintPreviewHit::ToggleAutoTrim => {
-                    pp.render_opts.auto_trim_margins = !pp.render_opts.auto_trim_margins;
-                    pp.cached_sheet = None;
-                }
-                PrintPreviewHit::ZoomMinus => {
-                    pp.render_opts.zoom_percent = pp.render_opts.zoom_percent.saturating_sub(5).max(100);
-                    pp.cached_sheet = None;
-                }
-                PrintPreviewHit::ZoomPlus => {
-                    pp.render_opts.zoom_percent = (pp.render_opts.zoom_percent + 5).min(200);
-                    pp.cached_sheet = None;
-                }
-                PrintPreviewHit::PrevSheet => {
-                    if pp.sheet_pos > 0 {
-                        pp.sheet_pos -= 1;
-                    }
-                }
-                PrintPreviewHit::NextSheet => {
-                    if pp.sheet_pos + 1 < pp.sheet_count() {
-                        pp.sheet_pos += 1;
-                    }
-                }
-                _ => {}
             }
         }
         self.request_redraw();
@@ -1241,6 +1380,12 @@ impl<'a> PdfViewerApp<'a> {
         }
         match logical_key {
             Key::Named(NamedKey::Escape) => {
+                if let Some(pp) = self.print_preview.as_mut() {
+                    if pp.open_dropdown.take().is_some() {
+                        self.request_redraw();
+                        return;
+                    }
+                }
                 self.close_print_preview();
             }
             Key::Named(NamedKey::Enter) => {

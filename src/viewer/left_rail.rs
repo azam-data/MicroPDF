@@ -277,11 +277,22 @@ impl<'a> PdfViewerApp<'a> {
         self.request_redraw();
     }
 
+    pub(super) fn close_docubench_search_session(&mut self) {
+        self.search.bar_focused = false;
+        self.search.incremental = None;
+        self.search.matches.clear();
+        self.search.current_match = 0;
+        self.md_search_matches.clear();
+        if matches!(self.input_mode, InputMode::SearchText { .. }) {
+            self.input_mode = InputMode::Normal;
+        }
+    }
+
     pub(super) fn toggle_or_switch_left_rail_panel(&mut self, panel: LeftSidebarPanel) {
         if self.show_bookmarks && self.effective_left_panel() == panel {
             self.show_bookmarks = false;
             if panel == LeftSidebarPanel::Search {
-                self.search.bar_focused = false;
+                self.close_docubench_search_session();
             }
             self.release_left_sidebar_panel_caches();
             self.invalidate_page_caches();
@@ -1377,9 +1388,10 @@ impl<'a> PdfViewerApp<'a> {
     pub(super) fn execute_left_sidebar_hit(&mut self, hit: LeftSidebarHit) {
         match hit {
             LeftSidebarHit::ClosePanel => {
+                let was_search = self.effective_left_panel() == LeftSidebarPanel::Search;
                 self.show_bookmarks = false;
-                if self.effective_left_panel() == LeftSidebarPanel::Search {
-                    self.search.bar_focused = false;
+                if was_search {
+                    self.close_docubench_search_session();
                 }
                 self.release_left_sidebar_panel_caches();
                 self.invalidate_page_caches();

@@ -2317,15 +2317,28 @@ impl PdfEngine {
     }
 
     /// Clears `zone` using a configurable `band_height` in PDF points (55pt default, up to 96pt
-    /// when larger user margins are configured).
+    /// when larger user margins are configured), including an opaque whiteout rectangle for scans.
     pub fn clear_margin_zone_with_height(
         page: &mut PdfPage,
         zone: MarginZone,
         band_height: f32,
     ) -> Result<usize> {
+        Self::clear_margin_zone_with_opts(page, zone, band_height, true)
+    }
+
+    /// Clears `zone` using `band_height` in PDF points.
+    /// When `paint_whiteout` is `false`, only vector text/path objects strictly inside the margin
+    /// band are removed and NO opaque white rectangle is painted, keeping the page background
+    /// completely transparent behind stamped headers, footers, and page numbers.
+    pub fn clear_margin_zone_with_opts(
+        page: &mut PdfPage,
+        zone: MarginZone,
+        band_height: f32,
+        paint_whiteout: bool,
+    ) -> Result<usize> {
         let page_w = page.width().value;
         let page_h = page.height().value;
-        let band_height = band_height.clamp(24.0, (page_h * 0.35).max(24.0));
+        let band_height = band_height.clamp(16.0, (page_h * 0.35).max(16.0));
 
         let (zone_bottom, zone_left, zone_top, zone_right) = match zone {
             MarginZone::Header => ((page_h - band_height).max(0.0), 0.0, page_h, page_w),
@@ -2348,10 +2361,16 @@ impl PdfEngine {
         let obj_count = page.objects().len();
         for i in 0..obj_count {
             if let Ok(obj) = page.objects().get(i) {
-                let is_text_or_path = matches!(
-                    obj.object_type(),
-                    PdfPageObjectType::Text | PdfPageObjectType::Path
-                );
+                let is_text_or_path = if paint_whiteout {
+                    matches!(
+                        obj.object_type(),
+                        PdfPageObjectType::Text | PdfPageObjectType::Path
+                    )
+                } else {
+                    // Transparent mode: only remove vector text objects inside the tight margin band
+                    // so decorative borders/lines near the page edges are never deleted.
+                    matches!(obj.object_type(), PdfPageObjectType::Text)
+                };
                 if is_text_or_path {
                     if let Ok(b) = obj.bounds() {
                         let b_bottom = b.bottom().value.min(b.top().value);
@@ -2372,6 +2391,10 @@ impl PdfEngine {
             }
         }
 
+        if to_remove.is_empty() && !paint_whiteout {
+            return Ok(0);
+        }
+
         let prev_strategy = page.content_regeneration_strategy();
         page.set_content_regeneration_strategy(PdfPageContentRegenerationStrategy::Manual);
 
@@ -2386,12 +2409,16 @@ impl PdfEngine {
             }
         }
 
-        // 2. Place an opaque white rectangle over the margin band so flattened/scanned text is also cleanly erased
-        let white_rect = PdfRect::new_from_values(zone_bottom, zone_left, zone_top, zone_right);
-        let rect_res = page
-            .objects_mut()
-            .create_path_object_rect(white_rect, None, None, Some(PdfColor::WHITE))
-            .context("Failed to create whiteout margin rectangle");
+        // 2. Optionally place an opaque white rectangle over the margin band (explicit Clear only)
+        let rect_res = if paint_whiteout {
+            let white_rect = PdfRect::new_from_values(zone_bottom, zone_left, zone_top, zone_right);
+            page.objects_mut()
+                .create_path_object_rect(white_rect, None, None, Some(PdfColor::WHITE))
+                .map(|_| ())
+                .context("Failed to create whiteout margin rectangle")
+        } else {
+            Ok(())
+        };
 
         let regen_res = page.regenerate_content();
         page.set_content_regeneration_strategy(prev_strategy);
@@ -3629,7 +3656,7 @@ impl PdfEngine {
         let has_hdr = profile.has_header();
         let has_ftr = profile.has_footer();
 
-        let clear_h = (edge_y + font_sz + 14.0).clamp(55.0, 96.0);
+        let clear_h = (edge_y + font_sz + 6.0).clamp(18.0, 96.0);
         for &idx in page_indices {
             if idx >= total_pages {
                 continue;
@@ -3637,10 +3664,10 @@ impl PdfEngine {
             if replace_existing {
                 let mut page = doc.pages_mut().get(idx)?;
                 if has_hdr {
-                    Self::clear_margin_zone_with_height(&mut page, MarginZone::Header, clear_h)?;
+                    Self::clear_margin_zone_with_opts(&mut page, MarginZone::Header, clear_h, false)?;
                 }
                 if has_ftr {
-                    Self::clear_margin_zone_with_height(&mut page, MarginZone::Footer, clear_h)?;
+                    Self::clear_margin_zone_with_opts(&mut page, MarginZone::Footer, clear_h, false)?;
                 }
             }
 
@@ -3697,7 +3724,8 @@ impl PdfEngine {
     }
 
     /// Stamps formatted Page Numbers across the document using `PageNumberConfig`, clearing
-    /// any existing page numbers in the target zone first (never touching skipped front pages).
+    /// any existing vector page numbers in the tight target band first (transparent background,
+    /// never painting an opaque white box and never touching skipped front pages).
     pub fn apply_page_numbers_full(
         doc: &mut PdfDocument,
         cfg: &PageNumberConfig,
@@ -3711,7 +3739,7 @@ impl PdfEngine {
         let edge_y = cfg.margin_pt.clamp(12.0, 72.0);
         let side_x = 36.0_f32;
         let color = cfg.color.pdf_color();
-        let clear_h = (edge_y + font_sz + 14.0).clamp(55.0, 96.0);
+        let clear_h = (edge_y + font_sz + 6.0).clamp(18.0, 96.0);
         let clear_zone = if cfg.position == MarginPosition::FooterCenter {
             MarginZone::PageNumber
         } else {
@@ -3726,7 +3754,7 @@ impl PdfEngine {
             };
             {
                 let mut page = doc.pages_mut().get(idx)?;
-                Self::clear_margin_zone_with_height(&mut page, clear_zone, clear_h)?;
+                Self::clear_margin_zone_with_opts(&mut page, clear_zone, clear_h, false)?;
             }
             let (pw, ph) = {
                 let page = doc.pages().get(idx)?;

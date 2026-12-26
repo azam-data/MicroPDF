@@ -51,6 +51,7 @@ impl HubRect {
 
 pub(super) struct StartHubLayout {
     pub(super) hero: (i32, i32, u32, u32),
+    pub(super) hero_split_x: i32,
     pub(super) badge: (i32, i32, u32, u32),
     pub(super) hero_text_x: i32,
     pub(super) hero_text_y: i32,
@@ -69,59 +70,41 @@ pub(super) struct StartHubLayout {
 
 struct WorkflowSpec {
     title: &'static str,
-    badge: &'static str,
     desc: &'static str,
-    kind: DocKind,
 }
 
 const WORKFLOWS: [WorkflowSpec; 8] = [
     WorkflowSpec {
         title: "OCR & Table Extract",
-        badge: "OCR",
         desc: "Make scans searchable or extract tables (eng + ben).",
-        kind: DocKind::Pdf,
     },
     WorkflowSpec {
         title: "Smart MRC Optimize",
-        badge: "-78%",
         desc: "Compress scanned PDFs cleanly with 3-layer MRC.",
-        kind: DocKind::LaTeX,
     },
     WorkflowSpec {
         title: "Export Excel / Word",
-        badge: "6 Eng",
         desc: "Hybrid Lattice/Stream Excel, DOCX, MD, TEX, PNG.",
-        kind: DocKind::Word,
     },
     WorkflowSpec {
         title: "Edit, Redact & Forms",
-        badge: "Edit",
         desc: "Edit PDF text inline, whiteout, redact & forms.",
-        kind: DocKind::Comic,
     },
     WorkflowSpec {
         title: "Combine & Split",
-        badge: "Pages",
         desc: "Rotate, deskew, split ranges or merge PDFs.",
-        kind: DocKind::Pdf,
     },
     WorkflowSpec {
         title: "Sign & Protect",
-        badge: "AES",
         desc: "PKCS#12 .pfx signatures & AES-128 encryption.",
-        kind: DocKind::Markdown,
     },
     WorkflowSpec {
         title: "Markdown & LaTeX",
-        badge: "TEX",
         desc: "Instant Split-view authoring with live preview.",
-        kind: DocKind::LaTeX,
     },
     WorkflowSpec {
         title: "EPUB & Comic Reader",
-        badge: "EPUB",
         desc: "Warm paper books, TOC & RTL manga spreads.",
-        kind: DocKind::Epub,
     },
 ];
 
@@ -207,101 +190,81 @@ impl<'a> PdfViewerApp<'a> {
         let mut y = top_bars_h as i32 + pad_outer_y;
         let mut hits = Vec::with_capacity(32);
 
-        // Hero Dropzone Bar
-        let btn_sz = (10.5 * s).clamp(9.0, 17.0);
-        let btn_h = (30.0 * s).round().max(24.0) as u32;
-        let btn_gap = (6.0 * s).round() as i32;
-        let h_pad_x = (16.0 * s).round() as i32;
-        let badge_sz = (42.0 * s).round().max(32.0) as u32;
+        // Hero Dropzone Bar: 60% dropzone (left) | 40% action buttons (right), height from Preferences (default 2.5x)
+        let hero_h = (self.start_hub_hero_size.logical_height() * s).round().max(80.0) as u32;
+        let hero = (content_x, y, content_w, hero_h);
+        let left_w = ((content_w as f32) * 0.60).round() as u32;
+        let hero_split_x = content_x + left_w as i32;
+        let right_w = content_w.saturating_sub(left_w);
 
-        let restore_cnt = restore_tab_count(self);
-        let open_w = (measure_text("Open Document (O)", btn_sz, true) + 20.0 * s).ceil() as u32;
-        let md_w = (measure_text("New Markdown (.md)", btn_sz, false) + 18.0 * s).ceil() as u32;
-        let tex_w = (measure_text("New LaTeX (.tex)", btn_sz, false) + 18.0 * s).ceil() as u32;
-        let fav_w = (measure_text("Favorites", btn_sz, false) + 18.0 * s).ceil() as u32;
-        let (restore_lbl_w, dismiss_w) = if let Some(n) = restore_cnt {
-            let lbl = format!("Restore {n} tab{}", if n == 1 { "" } else { "s" });
-            (
-                (measure_text(&lbl, btn_sz, true) + 12.0 * s).ceil() as u32,
-                (18.0 * s).round().max(16.0) as u32,
-            )
-        } else {
-            (0, 0)
+        let h_pad_x = (18.0 * s).round() as i32;
+        let badge_sz = match self.start_hub_hero_size {
+            super::state::StartHubHeroSize::Tall => (52.0 * s).round().max(38.0) as u32,
+            super::state::StartHubHeroSize::Standard => (46.0 * s).round().max(34.0) as u32,
+            super::state::StartHubHeroSize::Compact => (42.0 * s).round().max(32.0) as u32,
         };
-        let chip_w = if restore_cnt.is_some() {
-            restore_lbl_w + dismiss_w + (6.0 * s).round() as u32
+        let badge_y = y + ((hero_h.saturating_sub(badge_sz)) / 2) as i32;
+        let badge = (content_x + h_pad_x, badge_y, badge_sz, badge_sz);
+        let hero_text_x = badge.0 + badge.2 as i32 + (14.0 * s).round() as i32;
+        let hero_text_y = y + ((hero_h as i32 - (40.0 * s).round() as i32) / 2);
+        let hero_text_right = hero_split_x - (14.0 * s).round() as i32;
+
+        // Right 40% panel: 2x2 large buttons filling the space (+ optional Restore chip row below)
+        let restore_cnt = restore_tab_count(self);
+        let r_pad_x = (16.0 * s).round() as i32;
+        let r_pad_y = match self.start_hub_hero_size {
+            super::state::StartHubHeroSize::Compact => (10.0 * s).round() as i32,
+            _ => (14.0 * s).round() as i32,
+        };
+        let btn_gap = (8.0 * s).round() as i32;
+        let r_inner_x = hero_split_x + r_pad_x;
+        let r_inner_w = right_w.saturating_sub((r_pad_x * 2) as u32).max(120);
+        let r_inner_y = y + r_pad_y;
+        let r_inner_h = hero_h.saturating_sub((r_pad_y * 2) as u32).max(48);
+
+        let restore_h = if restore_cnt.is_some() {
+            match self.start_hub_hero_size {
+                super::state::StartHubHeroSize::Compact => (20.0 * s).round().max(18.0) as u32,
+                _ => (28.0 * s).round().max(22.0) as u32,
+            }
         } else {
             0
         };
-        let total_btns_w = open_w
-            + md_w
-            + tex_w
-            + fav_w
-            + chip_w
-            + (btn_gap as u32) * if restore_cnt.is_some() { 4 } else { 3 };
+        let grid_h = if restore_cnt.is_some() {
+            r_inner_h.saturating_sub(restore_h + btn_gap as u32)
+        } else {
+            r_inner_h
+        };
+        let row_h = (grid_h.saturating_sub(btn_gap as u32)) / 2;
+        let row1_h = grid_h.saturating_sub(row_h + btn_gap as u32);
+        let col_w = (r_inner_w.saturating_sub(btn_gap as u32)) / 2;
+        let col1_w = r_inner_w.saturating_sub(col_w + btn_gap as u32);
 
-        let stacked_hero = content_w < total_btns_w + (380.0 * s).round() as u32;
-        let hero_h = if stacked_hero {
-            (116.0 * s).round() as u32
-        } else {
-            (86.0 * s).round() as u32
-        };
-        let hero = (content_x, y, content_w, hero_h);
-        let badge_y = if stacked_hero {
-            y + (16.0 * s).round() as i32
-        } else {
-            y + ((hero_h.saturating_sub(badge_sz)) / 2) as i32
-        };
-        let badge = (content_x + h_pad_x, badge_y, badge_sz, badge_sz);
-        let hero_text_x = badge.0 + badge.2 as i32 + (12.0 * s).round() as i32;
-        let hero_text_y = badge_y + (2.0 * s).round() as i32;
-
-        let btns_y = if stacked_hero {
-            y + hero_h as i32 - btn_h as i32 - (14.0 * s).round() as i32
-        } else {
-            y + ((hero_h.saturating_sub(btn_h)) / 2) as i32
-        };
-        let mut bx = if stacked_hero {
-            content_x + h_pad_x
-        } else {
-            content_x + content_w as i32 - h_pad_x - total_btns_w as i32
-        };
-        let hero_text_right = if stacked_hero {
-            content_x + content_w as i32 - h_pad_x
-        } else {
-            bx - (12.0 * s).round() as i32
-        };
-
-        let open_r = HubRect { x: bx, y: btns_y, w: open_w, h: btn_h, hit: StartHubHit::OpenFile };
+        let open_r = HubRect { x: r_inner_x, y: r_inner_y, w: col_w, h: row_h, hit: StartHubHit::OpenFile };
+        let md_r = HubRect { x: r_inner_x + col_w as i32 + btn_gap, y: r_inner_y, w: col1_w, h: row_h, hit: StartHubHit::NewMarkdown };
+        let tex_r = HubRect { x: r_inner_x, y: r_inner_y + row_h as i32 + btn_gap, w: col_w, h: row1_h, hit: StartHubHit::NewLatex };
+        let fav_r = HubRect { x: r_inner_x + col_w as i32 + btn_gap, y: r_inner_y + row_h as i32 + btn_gap, w: col1_w, h: row1_h, hit: StartHubHit::Favorites };
         hits.push(open_r);
-        bx += open_w as i32 + btn_gap;
-
-        let md_r = HubRect { x: bx, y: btns_y, w: md_w, h: btn_h, hit: StartHubHit::NewMarkdown };
         hits.push(md_r);
-        bx += md_w as i32 + btn_gap;
-
-        let tex_r = HubRect { x: bx, y: btns_y, w: tex_w, h: btn_h, hit: StartHubHit::NewLatex };
         hits.push(tex_r);
-        bx += tex_w as i32 + btn_gap;
-
-        let fav_r = HubRect { x: bx, y: btns_y, w: fav_w, h: btn_h, hit: StartHubHit::Favorites };
         hits.push(fav_r);
-        bx += fav_w as i32 + btn_gap;
 
         let restore_chip = if restore_cnt.is_some() {
-            let chip_r = (bx, btns_y, chip_w, btn_h);
+            let cy = r_inner_y + grid_h as i32 + btn_gap;
+            let dismiss_w = (26.0 * s).round().max(20.0) as u32;
+            let chip_r = (r_inner_x, cy, r_inner_w, restore_h);
             hits.push(HubRect {
-                x: bx,
-                y: btns_y,
-                w: restore_lbl_w + (2.0 * s).round() as u32,
-                h: btn_h,
+                x: r_inner_x,
+                y: cy,
+                w: r_inner_w.saturating_sub(dismiss_w),
+                h: restore_h,
                 hit: StartHubHit::RestoreTabs,
             });
             hits.push(HubRect {
-                x: bx + chip_w as i32 - dismiss_w as i32 - (2.0 * s).round() as i32,
-                y: btns_y,
-                w: dismiss_w + (2.0 * s).round() as u32,
-                h: btn_h,
+                x: r_inner_x + r_inner_w as i32 - dismiss_w as i32,
+                y: cy,
+                w: dismiss_w,
+                h: restore_h,
                 hit: StartHubHit::DismissRestore,
             });
             Some(chip_r)
@@ -309,15 +272,15 @@ impl<'a> PdfViewerApp<'a> {
             None
         };
 
-        y += hero_h as i32 + (20.0 * s).round() as i32;
+        y += hero_h as i32 + (16.0 * s).round() as i32;
 
         // Quick Workflows (2x4 grid)
         let wf_hdr_y = y;
-        y += (20.0 * s).round() as i32;
+        y += (18.0 * s).round() as i32;
         let wf_gap = (10.0 * s).round() as i32;
         let wf_cols = 4i32;
         let wf_w = (content_w.saturating_sub((wf_gap * (wf_cols - 1)) as u32)) / wf_cols as u32;
-        let wf_h = (72.0 * s).round() as u32;
+        let wf_h = (68.0 * s).round() as u32;
         let mut wf_cards = Vec::with_capacity(WORKFLOWS.len());
         for i in 0..WORKFLOWS.len() {
             let col = (i as i32) % wf_cols;
@@ -337,16 +300,16 @@ impl<'a> PdfViewerApp<'a> {
             wf_cards.push(hr);
             hits.push(hr);
         }
-        y += 2 * (wf_h as i32) + wf_gap + (20.0 * s).round() as i32;
+        y += 2 * (wf_h as i32) + wf_gap + (16.0 * s).round() as i32;
 
         // Recent Documents (2-col grid, up to 8 files)
         let rec_hdr_y = y;
-        y += (20.0 * s).round() as i32;
+        y += (18.0 * s).round() as i32;
         let rec_gap_x = (10.0 * s).round() as i32;
         let rec_gap_y = (8.0 * s).round() as i32;
         let rec_cols = 2i32;
         let rec_w = (content_w.saturating_sub(rec_gap_x as u32)) / 2;
-        let rec_h = (52.0 * s).round() as u32;
+        let rec_h = (50.0 * s).round() as u32;
         let pin_sz = (28.0 * s).round().max(24.0) as u32;
         let rec_count = self.recent_files.len().min(MAX_HUB_RECENTS);
         let mut rec_rows = Vec::with_capacity(rec_count);
@@ -387,6 +350,7 @@ impl<'a> PdfViewerApp<'a> {
 
         StartHubLayout {
             hero,
+            hero_split_x,
             badge,
             hero_text_x,
             hero_text_y,
@@ -423,28 +387,45 @@ impl<'a> PdfViewerApp<'a> {
         let lay = self.compute_start_hub_layout(buf_w, buf_h, top_bars_h, status_bar_h, sf);
         let rad = (8.0 * s).clamp(5.0, 12.0);
         let sm_rad = (6.0 * s).clamp(4.0, 9.0);
-        let btn_rad = (4.5 * s).clamp(3.0, 7.0);
-        let h1_sz = (14.0 * s).clamp(11.5, 24.0);
-        let sub_sz = (10.8 * s).clamp(9.0, 18.0);
+        let btn_rad = (6.0 * s).clamp(4.0, 9.0);
+        let h1_sz = (15.0 * s).clamp(12.0, 26.0);
+        let sub_sz = (11.0 * s).clamp(9.0, 18.0);
         let sec_sz = (11.0 * s).clamp(9.5, 19.0);
         let card_t_sz = (11.6 * s).clamp(10.0, 20.0);
         let card_d_sz = (10.0 * s).clamp(8.5, 17.0);
         let badge_sz = (9.5 * s).clamp(8.0, 15.0);
-        let btn_sz = (10.5 * s).clamp(9.0, 17.0);
+        let btn_sz = match self.start_hub_hero_size {
+            super::state::StartHubHeroSize::Tall => (12.5 * s).clamp(10.0, 20.0),
+            super::state::StartHubHeroSize::Standard => (11.5 * s).clamp(9.5, 18.0),
+            super::state::StartHubHeroSize::Compact => (10.5 * s).clamp(9.0, 17.0),
+        };
+        let restore_sz = (10.5 * s).clamp(9.0, 16.0);
         let is_hov = |h: StartHubHit| self.hovered_widget == Some(UiHit::StartHub(h));
 
-        // 1. Hero Dropzone Bar
+        // 1. Hero Dropzone Bar (60% dropzone | 40% action buttons)
         let (hx, hy, hw, hh) = lay.hero;
         fill_rounded_rect(buffer, buf_w, buf_h, hx, hy, hw, hh, rad, theme.surface_bg);
         draw_dashed_rect(buffer, buf_w, buf_h, hx, hy, hw, hh, 5, 4, theme.border_subtle);
+        let div_pad = (14.0 * s).round() as i32;
+        fill_rect_clipped(
+            buffer,
+            buf_w,
+            buf_h,
+            lay.hero_split_x,
+            hy + div_pad,
+            1,
+            hh.saturating_sub((div_pad * 2) as u32),
+            theme.divider,
+        );
 
         let (bx, by, bw, bh) = lay.badge;
         fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, rad, theme.accent_soft_bg);
-        let mp_w = measure_text("µP", (14.5 * s).clamp(12.0, 24.0), true);
+        let mp_sz = (16.0 * s).clamp(12.5, 26.0);
+        let mp_w = measure_text("µP", mp_sz, true);
         draw_text_vcenter(
             buffer, buf_w, buf_h,
             bx + ((bw as f32 - mp_w) * 0.5).round() as i32,
-            by, bh, bx + bw as i32, "µP", (14.5 * s).clamp(12.0, 24.0), theme.accent, true,
+            by, bh, bx + bw as i32, "µP", mp_sz, theme.accent, true,
         );
 
         let hl = "Drop PDF, EPUB, Word, Comic, Markdown, or LaTeX files here";
@@ -454,11 +435,11 @@ impl<'a> PdfViewerApp<'a> {
         );
         let sub = "100% offline CPU-rendered Rust engine · Zero GPU · UiSkin::Docubench";
         draw_text_clipped(
-            buffer, buf_w, buf_h, lay.hero_text_x, lay.hero_text_y + (21.0 * s).round() as i32,
+            buffer, buf_w, buf_h, lay.hero_text_x, lay.hero_text_y + (23.0 * s).round() as i32,
             lay.hero_text_right, sub, sub_sz, theme.text_muted, false,
         );
 
-        // Hero action buttons
+        // Hero action buttons (2x2 filling right 40%)
         let draw_btn = |buf: &mut [u32], r: &HubRect, label: &str, primary: bool, hov: bool| {
             let bg = if primary {
                 if hov { theme.accent_hover } else { theme.accent }
@@ -471,11 +452,13 @@ impl<'a> PdfViewerApp<'a> {
             let fg = if primary { theme.text_on_accent } else { theme.text_primary };
             fill_rounded_rect(buf, buf_w, buf_h, r.x, r.y, r.w, r.h, btn_rad, bg);
             stroke_rounded_rect(buf, buf_w, buf_h, r.x, r.y, r.w, r.h, btn_rad, bd);
-            let tw = measure_text(label, btn_sz, primary);
+            let max_lw = (r.w as f32 - 12.0 * s).max(20.0);
+            let clipped = truncate_ellipsis(label, max_lw, btn_sz, primary);
+            let tw = measure_text(&clipped, btn_sz, primary);
             draw_text_vcenter(
                 buf, buf_w, buf_h,
-                r.x + ((r.w as f32 - tw) * 0.5).max(4.0).round() as i32,
-                r.y, r.h, r.x + r.w as i32 - 3, label, btn_sz, fg, primary,
+                r.x + ((r.w as f32 - tw) * 0.5).max(6.0).round() as i32,
+                r.y, r.h, r.x + r.w as i32 - 4, &clipped, btn_sz, fg, primary,
             );
         };
         for hr in &lay.hits {
@@ -492,25 +475,25 @@ impl<'a> PdfViewerApp<'a> {
             stroke_rounded_rect(buffer, buf_w, buf_h, cx, cy, cw, ch, btn_rad, theme.accent);
             let lbl = format!("Restore {n} tab{}", if n == 1 { "" } else { "s" });
             if let Some(rr) = lay.hits.iter().find(|h| h.hit == StartHubHit::RestoreTabs) {
-                let lw = measure_text(&lbl, btn_sz, true);
+                let lw = measure_text(&lbl, restore_sz, true);
                 draw_text_vcenter(
                     buffer, buf_w, buf_h,
                     rr.x + ((rr.w as f32 - lw) * 0.5).max(4.0).round() as i32,
-                    rr.y, rr.h, rr.x + rr.w as i32, &lbl, btn_sz, theme.accent_soft_fg, true,
+                    rr.y, rr.h, rr.x + rr.w as i32, &lbl, restore_sz, theme.accent_soft_fg, true,
                 );
             }
             if let Some(dr) = lay.hits.iter().find(|h| h.hit == StartHubHit::DismissRestore) {
-                let xw = measure_text("×", btn_sz, true);
+                let xw = measure_text("×", restore_sz, true);
                 let col = if is_hov(StartHubHit::DismissRestore) { theme.danger } else { theme.accent_soft_fg };
                 draw_text_vcenter(
                     buffer, buf_w, buf_h,
                     dr.x + ((dr.w as f32 - xw) * 0.5).round() as i32,
-                    dr.y, dr.h, dr.x + dr.w as i32, "×", btn_sz, col, true,
+                    dr.y, dr.h, dr.x + dr.w as i32, "×", restore_sz, col, true,
                 );
             }
         }
 
-        // 2. Quick Workflows (2x4)
+        // 2. Quick Workflows (2x4, clean cards without pill badges)
         draw_text_clipped(
             buffer, buf_w, buf_h, lay.content_x, lay.wf_hdr_y, lay.content_x + lay.content_w as i32,
             "QUICK WORKFLOWS", sec_sz, theme.text_muted, true,
@@ -530,18 +513,10 @@ impl<'a> PdfViewerApp<'a> {
             stroke_rounded_rect(buffer, buf_w, buf_h, hr.x, hr.y, hr.w, hr.h, sm_rad, if hov { theme.accent } else { theme.border_subtle });
 
             let pad = (11.0 * s).round() as i32;
-            let (bbg, bfg, _) = dock_badge_colors(wf.kind, mode);
-            let bw = (measure_text(wf.badge, badge_sz, true) + 12.0 * s).ceil() as u32;
-            let bh = (18.0 * s).round().max(15.0) as u32;
-            let bx = hr.x + hr.w as i32 - pad - bw as i32;
-            let by = hr.y + (11.0 * s).round() as i32;
-            fill_rounded_rect(buffer, buf_w, buf_h, bx, by, bw, bh, 4.0 * s, bbg);
-            let tw = measure_text(wf.badge, badge_sz, true);
-            draw_text_vcenter(buffer, buf_w, buf_h, bx + ((bw as f32 - tw) * 0.5).round() as i32, by, bh, bx + bw as i32, wf.badge, badge_sz, bfg, true);
-
-            draw_text_clipped(buffer, buf_w, buf_h, hr.x + pad, by + (1.0 * s).round() as i32, bx - 6, wf.title, card_t_sz, theme.text_primary, true);
+            let ty = hr.y + (11.0 * s).round() as i32;
+            draw_text_clipped(buffer, buf_w, buf_h, hr.x + pad, ty, hr.x + hr.w as i32 - pad, wf.title, card_t_sz, theme.text_primary, true);
             draw_text_wrapped_2(
-                buffer, buf_w, buf_h, hr.x + pad, by + (24.0 * s).round() as i32,
+                buffer, buf_w, buf_h, hr.x + pad, ty + (21.0 * s).round() as i32,
                 hr.w.saturating_sub((pad * 2) as u32) as f32, wf.desc, card_d_sz, theme.text_muted, s,
             );
         }

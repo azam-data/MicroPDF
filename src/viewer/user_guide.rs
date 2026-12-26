@@ -46,7 +46,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Or on the Start Hub click 'Open Document (O)' (or 'Favorites' for your starred folders), 'New Markdown (.md)', or 'New LaTeX (.tex)' — each New button asks where to save the file first and opens it directly in Split view (code left, live preview right).",
+                text: "Or on the Start Hub click 'Open Document (O)', 'New Markdown (.md)', 'New LaTeX (.tex)', or 'Favorites' in the right-hand action panel beside the drop area — each New button asks where to save the file first and opens it directly in Split view (code left, live preview right). You can adjust the Start Hub Banner height (1x, 1.5x, or 2.5x) anytime in '≡ -> Preferences'.",
             },
             GuideBlock::Step {
                 number: 3,
@@ -415,7 +415,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 3,
-                text: "Want to replace old headers/footers cleanly? Check 'Update / Clear Existing'. Want to reuse a layout on future PDFs? Click 'Save' under Style Profiles (and use '<' / '>' to load saved profiles anytime).",
+                text: "Headers, footers, and page numbers are stamped with a transparent background so your page artwork, borders, and slide titles stay visible behind them. Want to replace old headers/footers cleanly? Check 'Update / Clear Existing'. Want to reuse a layout on future PDFs? Click 'Save' under Style Profiles (and use '<' / '>' to load saved profiles anytime).",
             },
             GuideBlock::Heading("Adding Smart Page Numbers (Roman + Arabic + Skip Covers)"),
             GuideBlock::Step {
@@ -464,7 +464,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Pick your Printer, Copies, Page Range (All, Current, or Custom like '1-4, 7'), and choose from 10 Paper Sizes (A4, Letter, Legal, A3, A5, B4, B5, Executive, Tabloid, Statement).",
+                text: "Use the Printer and Paper Size dropdown menus (10 standard sizes: A4, Letter, Legal, A5, A3, B5, Executive, Tabloid, Statement, plus Auto), set Copies, and pick Page Range (All, Current, or Custom like '1-4, 7').",
             },
             GuideBlock::Step {
                 number: 3,
@@ -774,11 +774,11 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
         blocks: &[
             GuideBlock::Heading("1. Strict Stealth Vault & Pinned Today Tab"),
             GuideBlock::Paragraph(
-                "For privacy, MicroPDF opens cleanly on the Start Hub with both Today and Quran tabs hidden on Row 1 until you unlock your Vault (unless you set Startup View to Today or Quran in Preferences, which prompts for your password and quietly falls back to Start Hub if cancelled). Your private workspace stays encrypted inside micropdf_vault.enc next to micropdf.ini.",
+                "For privacy, MicroPDF opens cleanly on the Start Hub with the Today tab hidden on Row 1 until you unlock your Vault (unless you set Startup View to Today or Quran in Preferences, which prompts for your password and quietly falls back to Start Hub if cancelled). Your private workspace stays encrypted inside micropdf_vault.enc next to micropdf.ini.",
             ),
             GuideBlock::Step {
                 number: 1,
-                text: "Whenever you want to open Today or Quran, click '≡ -> Unlock Personal / Vault...' (or Help -> Open Today View / Password...). Create a password of at least 6 characters on first use — forgotten passwords cannot be recovered. Once unlocked, both Today and Quran tabs appear pinned on Row 1, and '≡' offers one-click Lock / Stealth mode.",
+                text: "Whenever you want to open Today or Quran, click '≡ -> Unlock Personal / Vault...' (or Help -> Open Today View / Password...). Create a password of at least 6 characters on first use — forgotten passwords cannot be recovered. Once unlocked, the Today tab appears pinned on Row 1 (with a compact 'Quran' toggle inside Today), and '≡' offers one-click Lock / Stealth mode.",
             },
             GuideBlock::Step {
                 number: 2,

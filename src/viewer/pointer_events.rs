@@ -2465,7 +2465,19 @@ impl<'a> PdfViewerApp<'a> {
                             scale_factor,
                         ) == Some(super::bottom_bar::BottomBarAction::AaTypography)
                     });
-                if !clicking_aa {
+                let clicking_aa_row2 = self.ui_skin.is_docubench()
+                    && matches!(
+                        self.hit_test_docubench_row2(
+                            self.cursor_pos.0,
+                            self.cursor_pos.1,
+                            win_w,
+                            menu_bar_h,
+                            tab_bar_h,
+                            scale_factor,
+                        ),
+                        Some(super::docubench_row2::Row2Action::EpubAa | super::docubench_row2::Row2Action::WordAa)
+                    );
+                if !clicking_aa && !clicking_aa_row2 {
                     self.show_aa_popover = false;
                     self.epub_font_dropdown.close();
                     self.aa_margins_submenu = false;

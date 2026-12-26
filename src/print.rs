@@ -223,11 +223,13 @@ impl PrintPaperSize {
         Self::Auto,
     ];
 
+    #[cfg(test)]
     pub fn prev(self) -> Self {
         let idx = Self::ALL.iter().position(|&p| p == self).unwrap_or(0);
         Self::ALL[(idx + Self::ALL.len() - 1) % Self::ALL.len()]
     }
 
+    #[cfg(test)]
     pub fn next(self) -> Self {
         let idx = Self::ALL.iter().position(|&p| p == self).unwrap_or(0);
         Self::ALL[(idx + 1) % Self::ALL.len()]

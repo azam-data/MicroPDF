@@ -6233,6 +6233,169 @@ By probing image headers during layout and decoding visible figures into a bound
         let _ = std::fs::remove_dir_all(&tmp_dir);
         Ok(())
     }
+
+    #[test]
+    fn test_docubench_user_feedback_refinements() -> Result<()> {
+        use super::docubench_chrome::{DocubenchRow1Hit, PreferencesHit};
+        use super::docubench_row2::Row2Action;
+        use super::inspector::InspectorPanel;
+        use super::left_rail::{LeftSidebarHit, LeftSidebarPanel};
+        use super::print_preview::{PrintDropdown, PrintPreviewHit, PrintPreviewState};
+        use super::state::{
+            InputMode, PdfWorkspaceMode, SessionConfig, StartHubHeroSize,
+        };
+        use super::theme::UiSkin;
+        use crate::print::PrintPaperSize;
+
+        let engine = PdfEngine::new()?;
+        let mut app = PdfViewerApp::new(&engine, None)?;
+        app.ui_skin = UiSkin::Docubench;
+        let w = 1366u32;
+        let h = 768u32;
+
+        // 1. Start Hub: default Tall (2.5x), 60/40 hero split, Preferences toggle & INI roundtrip
+        assert_eq!(app.start_hub_hero_size, StartHubHeroSize::Tall);
+        let hub_tall = app.compute_start_hub_layout(w, h, 30, 26, 1.0);
+        assert_eq!(hub_tall.hero.3, 215);
+        let left_ratio = (hub_tall.hero_split_x - hub_tall.hero.0) as f32 / hub_tall.hero.2 as f32;
+        assert!((left_ratio - 0.60).abs() < 0.02, "hero split should be ~60/40, got {left_ratio}");
+
+        app.execute_preferences_hit(PreferencesHit::StartHubHero(StartHubHeroSize::Standard));
+        assert_eq!(app.start_hub_hero_size, StartHubHeroSize::Standard);
+        assert_eq!(app.compute_start_hub_layout(w, h, 30, 26, 1.0).hero.3, 130);
+        app.execute_preferences_hit(PreferencesHit::StartHubHero(StartHubHeroSize::Compact));
+        assert_eq!(app.start_hub_hero_size, StartHubHeroSize::Compact);
+        assert_eq!(app.compute_start_hub_layout(w, h, 30, 26, 1.0).hero.3, 86);
+        app.execute_preferences_hit(PreferencesHit::StartHubHero(StartHubHeroSize::Tall));
+
+        let mut cfg = SessionConfig::default();
+        cfg.start_hub_hero_size = StartHubHeroSize::Standard;
+        let ini = PdfViewerApp::serialize_session_ini(&cfg);
+        let parsed = PdfViewerApp::parse_session_ini(&ini);
+        assert_eq!(parsed.start_hub_hero_size, StartHubHeroSize::Standard);
+
+        // 2. Row 1: no separate Quran tab (even when unlocked) & no Command Palette pill
+        app.vault.unlocked = true;
+        app.vault.stealth_hidden = false;
+        for x in (0..w).step_by(8) {
+            let hit = app.hit_test_docubench_row1(x as f64, 15.0, w, 30, 1.0);
+            assert_ne!(hit, Some(DocubenchRow1Hit::QuranTab), "Separate Quran tab must be removed from Row 1");
+            assert_ne!(hit, Some(DocubenchRow1Hit::CommandPalette), "Search & Tools pill must be hidden from Row 1");
+        }
+
+        // Open a sample PDF tab for Row 2, Search, Print Preview, and Header/Footer tests
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "micropdf_refinements_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir)?;
+        let pdf_path = tmp_dir.join("sample.pdf");
+        engine.create_sample_pdf(&pdf_path, 2)?;
+        app.open_document_in_new_tab(pdf_path)?;
+        app.showing_today_tab = false;
+        app.showing_quran_tab = false;
+
+        // 3. Search close: closing Search sidebar resets InputMode::Normal & suppresses top-right popup
+        app.open_find_ui();
+        assert!(app.show_bookmarks);
+        assert_eq!(app.effective_left_panel(), LeftSidebarPanel::Search);
+        assert!(matches!(app.input_mode, InputMode::SearchText { .. }));
+        assert!(
+            app.hit_test_active_input_overlay(w as f64 - 40.0, 70.0, w, h, 1.0).is_none(),
+            "Docubench must never hit-test legacy floating search popup"
+        );
+        app.execute_left_sidebar_hit(LeftSidebarHit::ClosePanel);
+        assert!(!app.show_bookmarks);
+        assert!(
+            matches!(app.input_mode, InputMode::Normal),
+            "Closing Search sidebar must exit InputMode::SearchText"
+        );
+        assert!(!app.search.bar_focused);
+
+        // 4. Row 2: center-aligned ribbon commands + second-click toggles side panels & inspectors closed
+        app.pdf_mode = PdfWorkspaceMode::Read;
+        let r2 = app.compute_docubench_row2_layout(w, 30, 32, 1.0);
+        let search_btn = r2.buttons.iter().find(|b| b.action == Row2Action::Search).expect("Row 2 Search");
+        assert!(
+            search_btn.x > 250,
+            "Row 2 center commands should be centered, not flush left (got x={})",
+            search_btn.x
+        );
+        app.execute_docubench_row2_action(Row2Action::Search, 1.0);
+        assert!(app.show_bookmarks && app.effective_left_panel() == LeftSidebarPanel::Search);
+        app.execute_docubench_row2_action(Row2Action::Search, 1.0);
+        assert!(!app.show_bookmarks, "Second click on Row 2 Search must close Search panel");
+        assert!(matches!(app.input_mode, InputMode::Normal));
+
+        app.pdf_mode = PdfWorkspaceMode::Tools;
+        app.execute_docubench_row2_action(Row2Action::Layers, 1.0);
+        assert!(app.show_bookmarks && app.effective_left_panel() == LeftSidebarPanel::Layers);
+        app.execute_docubench_row2_action(Row2Action::Layers, 1.0);
+        assert!(!app.show_bookmarks, "Second click on Row 2 Layers must close Layers panel");
+
+        app.execute_docubench_row2_action(Row2Action::Optimize, 1.0);
+        assert!(matches!(app.inspector_panel, InspectorPanel::Optimize(_)));
+        app.execute_docubench_row2_action(Row2Action::Optimize, 1.0);
+        assert!(!app.inspector_panel.is_open(), "Second click on Row 2 Optimize must close inspector");
+
+        app.execute_docubench_row2_action(Row2Action::Ocr, 1.0);
+        assert!(matches!(app.inspector_panel, InspectorPanel::Ocr(_)));
+        app.execute_docubench_row2_action(Row2Action::Ocr, 1.0);
+        assert!(!app.inspector_panel.is_open(), "Second click on Row 2 OCR must close inspector");
+
+        app.execute_docubench_row2_action(Row2Action::Watermark, 1.0);
+        assert!(matches!(app.inspector_panel, InspectorPanel::Watermark(_)));
+        app.execute_docubench_row2_action(Row2Action::Watermark, 1.0);
+        assert!(!app.inspector_panel.is_open(), "Second click on Row 2 Watermark must close inspector");
+
+        // 5. EPUB Typography (Aa) Row 2 toggle open & closed
+        assert!(!app.show_aa_popover);
+        app.execute_docubench_row2_action(Row2Action::EpubAa, 1.0);
+        assert!(app.show_aa_popover, "First click on Row 2 Typography must open Aa popover");
+        app.execute_docubench_row2_action(Row2Action::EpubAa, 1.0);
+        assert!(!app.show_aa_popover, "Second click on Row 2 Typography must close Aa popover");
+
+        // 6. Print Preview Printer & Paper Size dropdowns
+        app.print_preview = Some(PrintPreviewState::new(
+            vec!["HP LaserJet".to_string(), "Canon Inkjet".to_string()],
+            0,
+            app.total_pages(),
+            0,
+        ));
+        app.handle_print_preview_click(PrintPreviewHit::PrinterDropdownToggle);
+        assert_eq!(
+            app.print_preview.as_ref().and_then(|p| p.open_dropdown),
+            Some(PrintDropdown::Printer)
+        );
+        app.handle_print_preview_click(PrintPreviewHit::PrinterOption(1));
+        assert_eq!(app.print_preview.as_ref().map(|p| p.selected_printer), Some(1));
+        assert_eq!(app.print_preview.as_ref().and_then(|p| p.open_dropdown), None);
+
+        app.handle_print_preview_click(PrintPreviewHit::PaperDropdownToggle);
+        assert_eq!(
+            app.print_preview.as_ref().and_then(|p| p.open_dropdown),
+            Some(PrintDropdown::PaperSize)
+        );
+        // Pressing Escape closes the open dropdown first without closing Print Preview
+        app.handle_print_preview_key(winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape), None);
+        assert!(app.print_preview.is_some());
+        assert_eq!(app.print_preview.as_ref().and_then(|p| p.open_dropdown), None);
+
+        app.handle_print_preview_click(PrintPreviewHit::PaperDropdownToggle);
+        app.handle_print_preview_click(PrintPreviewHit::PaperOption(1));
+        assert_eq!(app.print_preview.as_ref().map(|p| p.paper), Some(PrintPaperSize::Letter));
+        assert_eq!(app.print_preview.as_ref().and_then(|p| p.open_dropdown), None);
+
+        // Render Print Preview with dropdown open to ensure no panic/OOB
+        let mut fb = vec![0u32; (w * h) as usize];
+        app.handle_print_preview_click(PrintPreviewHit::PaperDropdownToggle);
+        app.draw_print_preview_modal(&mut fb, w, h, 1.0);
+        app.close_print_preview();
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        Ok(())
+    }
 }
 
 

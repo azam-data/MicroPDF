@@ -316,12 +316,8 @@ impl<'a> PdfViewerApp<'a> {
             {
                 // Rendered inline inside the Welcome card
             }
-            InputMode::SearchText { .. }
-                if self.uses_docubench_search_sidebar()
-                    && self.show_bookmarks
-                    && self.left_sidebar_panel == super::left_rail::LeftSidebarPanel::Search =>
-            {
-                // Rendered inside the Docubench Left Search Sidebar
+            InputMode::SearchText { .. } if self.uses_docubench_search_sidebar() => {
+                // Docubench uses the Left Search Sidebar exclusively (never floating top-right bar)
             }
             InputMode::SearchText { query_input } => {
                 let ((px, py, pw, ph), hits) = self.layout_floating_search(buf_w, top_bars_h, sf);
@@ -1612,13 +1608,7 @@ impl<'a> PdfViewerApp<'a> {
             {
                 None
             }
-            InputMode::SearchText { .. }
-                if self.uses_docubench_search_sidebar()
-                    && self.show_bookmarks
-                    && self.left_sidebar_panel == super::left_rail::LeftSidebarPanel::Search =>
-            {
-                None
-            }
+            InputMode::SearchText { .. } if self.uses_docubench_search_sidebar() => None,
             InputMode::SearchText { .. } => {
                 let ((px, py, pw, ph), hits) = self.layout_floating_search(buf_w, top_bars_h, sf);
                 if ix < px || ix >= px + pw as i32 || iy < py || iy >= py + ph as i32 {

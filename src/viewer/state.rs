@@ -820,6 +820,7 @@ pub(super) struct SessionConfig {
     pub(super) favorites: crate::favorites::FavoritesTree,
     pub(super) landing_page_mode: LandingPageMode,
     pub(super) startup_view: StartupView,
+    pub(super) start_hub_hero_size: StartHubHeroSize,
     pub(super) show_bottom_bar_in_home_and_quran: bool,
     pub(super) vault_setup_dismissed: bool,
     pub(super) vault_stealth_on_wrong_pw: bool,
@@ -853,6 +854,7 @@ impl Default for SessionConfig {
             favorites: crate::favorites::FavoritesTree::default(),
             landing_page_mode: LandingPageMode::Classic,
             startup_view: StartupView::StartHub,
+            start_hub_hero_size: StartHubHeroSize::Tall,
             show_bottom_bar_in_home_and_quran: false,
             vault_setup_dismissed: false,
             vault_stealth_on_wrong_pw: false,
@@ -1261,6 +1263,53 @@ impl StartupView {
             Self::StartHub => "Start Hub",
             Self::Today => "Today (Vault)",
             Self::Quran => "Quran (Vault)",
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub(super) enum StartHubHeroSize {
+    Compact,
+    Standard,
+    #[default]
+    Tall,
+}
+
+impl StartHubHeroSize {
+    pub(super) const ALL: [Self; 3] = [Self::Compact, Self::Standard, Self::Tall];
+
+    pub(super) fn to_ini_str(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Standard => "standard",
+            Self::Tall => "tall",
+        }
+    }
+
+    pub(super) fn from_ini_str(s: &str) -> Self {
+        let t = s.trim();
+        if t.eq_ignore_ascii_case("compact") {
+            Self::Compact
+        } else if t.eq_ignore_ascii_case("standard") {
+            Self::Standard
+        } else {
+            Self::Tall
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Compact => "1×",
+            Self::Standard => "1.5×",
+            Self::Tall => "2.5×",
+        }
+    }
+
+    pub(super) fn logical_height(self) -> f32 {
+        match self {
+            Self::Compact => 86.0,
+            Self::Standard => 130.0,
+            Self::Tall => 215.0,
         }
     }
 }
@@ -2760,6 +2809,7 @@ pub struct PdfViewerApp<'a> {
     // --- Pinned Today Tab, Encrypted Vault & Dual Landing Page (A1 sub-states) ---
     pub(super) landing_page_mode: LandingPageMode,
     pub(super) startup_view: StartupView,
+    pub(super) start_hub_hero_size: StartHubHeroSize,
     pub(super) show_bottom_bar_in_home_and_quran: bool,
     pub(super) last_titlebar_click: Option<std::time::Instant>,
     pub(super) showing_today_tab: bool,
@@ -3222,6 +3272,7 @@ impl<'a> PdfViewerApp<'a> {
             spare_pixel_buf: Vec::new(),
             landing_page_mode: LandingPageMode::Classic,
             startup_view: StartupView::StartHub,
+            start_hub_hero_size: StartHubHeroSize::Tall,
             show_bottom_bar_in_home_and_quran: false,
             last_titlebar_click: None,
             showing_today_tab: false,
@@ -3439,6 +3490,7 @@ impl<'a> PdfViewerApp<'a> {
         out.push_str(&format!("encrypt_config={}\n", if cfg.encrypt_config { 1 } else { 0 }));
         out.push_str(&format!("landing_page={}\n", cfg.landing_page_mode.to_ini_str()));
         out.push_str(&format!("startup_view={}\n", cfg.startup_view.to_ini_str()));
+        out.push_str(&format!("start_hub_hero_size={}\n", cfg.start_hub_hero_size.to_ini_str()));
         out.push_str(&format!(
             "bottom_bar_in_home_quran={}\n",
             if cfg.show_bottom_bar_in_home_and_quran { 1 } else { 0 }
@@ -3566,6 +3618,8 @@ impl<'a> PdfViewerApp<'a> {
                 cfg.landing_page_mode = LandingPageMode::from_ini_str(val);
             } else if let Some(val) = line.strip_prefix("startup_view=") {
                 cfg.startup_view = StartupView::from_ini_str(val);
+            } else if let Some(val) = line.strip_prefix("start_hub_hero_size=") {
+                cfg.start_hub_hero_size = StartHubHeroSize::from_ini_str(val);
             } else if let Some(val) = line.strip_prefix("bottom_bar_in_home_quran=") {
                 cfg.show_bottom_bar_in_home_and_quran = matches!(val.trim(), "1" | "true" | "yes" | "on");
             } else if let Some(val) = line.strip_prefix("quran_slots=") {
@@ -3923,6 +3977,7 @@ impl<'a> PdfViewerApp<'a> {
             favorites: self.favorites.clone(),
             landing_page_mode: self.landing_page_mode,
             startup_view: self.startup_view,
+            start_hub_hero_size: self.start_hub_hero_size,
             show_bottom_bar_in_home_and_quran: self.show_bottom_bar_in_home_and_quran,
             vault_setup_dismissed: self.vault.setup_dismissed,
             vault_stealth_on_wrong_pw: self.vault.stealth_on_wrong_pw,
@@ -4067,6 +4122,7 @@ impl<'a> PdfViewerApp<'a> {
         self.encrypt_config = was_encrypted || cfg.encrypt_config;
         self.landing_page_mode = cfg.landing_page_mode;
         self.startup_view = cfg.startup_view;
+        self.start_hub_hero_size = cfg.start_hub_hero_size;
         self.show_bottom_bar_in_home_and_quran = cfg.show_bottom_bar_in_home_and_quran;
         self.quran.pane_slots = cfg.quran_pane_slots;
         self.vault.setup_dismissed = cfg.vault_setup_dismissed;
