@@ -22,6 +22,7 @@ pub(super) enum PaletteAction {
     UnlockVault,
     NewMarkdown,
     NewLatex,
+    DataScrape,
 }
 
 #[derive(Clone, Debug)]
@@ -209,6 +210,13 @@ impl<'a> PdfViewerApp<'a> {
             action: PaletteAction::NewLatex,
         });
         all_entries.push(PaletteEntry {
+            category: "Tools",
+            label: "Data Scrape (Recipe Book)...".to_string(),
+            shortcut: String::new(),
+            enabled: self.doc.is_some(),
+            action: PaletteAction::DataScrape,
+        });
+        all_entries.push(PaletteEntry {
             category: "Prefs",
             label: "Open Preferences...".to_string(),
             shortcut: String::new(),
@@ -342,6 +350,9 @@ impl<'a> PdfViewerApp<'a> {
             }
             PaletteAction::NewLatex => {
                 self.pending_dialog = Some(super::state::PendingDialog::NewLatexFile);
+            }
+            PaletteAction::DataScrape => {
+                self.open_scrape_inspector();
             }
         }
         self.request_redraw();

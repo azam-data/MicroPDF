@@ -1589,10 +1589,14 @@ impl<'a> PdfViewerApp<'a> {
             if sx2 > sx1 && sy2 > sy1 {
                 let (ar, ag, ab) = self.annotation_color.rgb();
                 let ann_col = self.annotation_color.u32_rgb();
-                let (fill_rgba, border_col) = match self.mouse_mode {
-                    MouseMode::Highlight => ((ar as u32, ag as u32, ab as u32, 105), ann_col),
-                    MouseMode::Underline | MouseMode::Strikethrough => ((ar as u32, ag as u32, ab as u32, 65), ann_col),
-                    _ => ((33, 150, 243, 95), 0x001E88E5),
+                let (fill_rgba, border_col) = if let Some((sf_col, sb_col)) = self.active_scrape_capture_color() {
+                    (sf_col, sb_col)
+                } else {
+                    match self.mouse_mode {
+                        MouseMode::Highlight => ((ar as u32, ag as u32, ab as u32, 105), ann_col),
+                        MouseMode::Underline | MouseMode::Strikethrough => ((ar as u32, ag as u32, ab as u32, 65), ann_col),
+                        _ => ((33, 150, 243, 95), 0x001E88E5),
+                    }
                 };
                 blend_rect_rgba(buffer, buf_w, buf_h, sx1, sy1, sx2 - sx1, sy2 - sy1, fill_rgba);
                 draw_rect_border(buffer, buf_w, buf_h, sx1, sy1, sx2 - sx1, sy2 - sy1, border_col);
@@ -2128,6 +2132,9 @@ impl<'a> PdfViewerApp<'a> {
                         self.draw_text_selection_overlays_on_page(
                             buffer, width, height, top_bars_h, status_bar_h, page_idx, draw_rect,
                         );
+                        self.draw_scrape_highlights_on_page(
+                            buffer, width, height, top_bars_h, status_bar_h, page_idx, draw_rect, scale_factor,
+                        );
                     }
                 }
             } else {
@@ -2166,6 +2173,9 @@ impl<'a> PdfViewerApp<'a> {
                     self.draw_text_selection_overlays_on_page(
                         buffer, width, height, top_bars_h, status_bar_h, cache.page_index, self.page_draw_rect,
                     );
+                    self.draw_scrape_highlights_on_page(
+                        buffer, width, height, top_bars_h, status_bar_h, cache.page_index, self.page_draw_rect, scale_factor,
+                    );
                 }
 
                 let is_magazine = self.effective_scroll_mode() == ScrollMode::MagazineBook;
@@ -2184,6 +2194,9 @@ impl<'a> PdfViewerApp<'a> {
                         );
                         self.draw_text_selection_overlays_on_page(
                             buffer, width, height, top_bars_h, status_bar_h, second_cache.page_index, second_rect,
+                        );
+                        self.draw_scrape_highlights_on_page(
+                            buffer, width, height, top_bars_h, status_bar_h, second_cache.page_index, second_rect, scale_factor,
                         );
                     }
                 }

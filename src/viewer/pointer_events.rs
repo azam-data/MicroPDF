@@ -4328,11 +4328,13 @@ impl<'a> PdfViewerApp<'a> {
                                         if self
                                             .select_word_at_pdf_point(page_idx, pt_x, pt_y)
                                         {
-                                            self.status_notice = Some(format!(
-                                                "Selected word \"{}\" ({} chars) — Ctrl/Cmd+C to copy",
-                                                self.selected_text,
-                                                self.selected_text.chars().count()
-                                            ));
+                                            if !self.capture_scrape_selection(page_idx, None) {
+                                                self.status_notice = Some(format!(
+                                                    "Selected word \"{}\" ({} chars) — Ctrl/Cmd+C to copy",
+                                                    self.selected_text,
+                                                    self.selected_text.chars().count()
+                                                ));
+                                            }
                                         } else {
                                             self.clear_text_selection();
                                         }
@@ -4365,7 +4367,12 @@ impl<'a> PdfViewerApp<'a> {
                                         let count = self.select_text_between_points(
                                             page_idx, x1, y1, x2, y2,
                                         );
-                                        if count > 0 {
+                                        if self.scrape_capture_is_active() {
+                                            let fallback_box = [x1.min(x2), y1.min(y2), x1.max(x2), y1.max(y2)];
+                                            if !self.capture_scrape_selection(page_idx, Some(fallback_box)) {
+                                                self.clear_text_selection();
+                                            }
+                                        } else if count > 0 {
                                             self.status_notice = Some(format!(
                                                 "Selected {count} character(s) on Page {} — Ctrl/Cmd+C to copy",
                                                 page_idx + 1

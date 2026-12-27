@@ -176,9 +176,9 @@ impl<'a> PdfViewerApp<'a> {
     pub(super) fn compute_start_hub_layout(
         &self,
         buf_w: u32,
-        _buf_h: u32,
+        buf_h: u32,
         top_bars_h: u32,
-        _status_bar_h: u32,
+        status_bar_h: u32,
         sf: f64,
     ) -> StartHubLayout {
         let s = sf as f32;
@@ -311,7 +311,9 @@ impl<'a> PdfViewerApp<'a> {
         let rec_w = (content_w.saturating_sub(rec_gap_x as u32)) / 2;
         let rec_h = (50.0 * s).round() as u32;
         let pin_sz = (28.0 * s).round().max(24.0) as u32;
-        let rec_count = self.recent_files.len().min(MAX_HUB_RECENTS);
+        let avail_rec_h = (buf_h.saturating_sub(status_bar_h) as i32 - y - pad_outer_y / 2).max(rec_h as i32);
+        let max_vis_rows = (((avail_rec_h + rec_gap_y) / (rec_h as i32 + rec_gap_y)).max(1) as usize).min(4);
+        let rec_count = self.recent_files.len().min(MAX_HUB_RECENTS).min(max_vis_rows * 2);
         let mut rec_rows = Vec::with_capacity(rec_count);
         for i in 0..rec_count {
             let col = (i as i32) % rec_cols;

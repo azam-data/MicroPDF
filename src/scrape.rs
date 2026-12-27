@@ -1,0 +1,2258 @@
+//! Data Scrape (Recipe Book) engine: teach MicroPDF once how to extract structured
+//! attributes & values from sentences or tables across any pages of recurring PDFs,
+//! save/export/import portable Recipe Books (`.json`), run on a single PDF or batch
+//! of PDFs, and export a styled multi-worksheet Excel (`.xlsx`) workbook.
+//!
+//! Zero new Cargo dependencies: reuses `pdfium-render`, `export.rs` hybrid table
+//! detection, and `rust_xlsxwriter`.
+
+use anyhow::{anyhow, Context, Result};
+use pdfium_render::prelude::PdfPage;
+use rust_xlsxwriter::{Color, Format, FormatAlign, Workbook};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use crate::export::{
+    extract_page_excel_tables_hybrid, extract_page_vector_segments, extract_page_word_boxes,
+    parse_excel_numeric_with_opts, ExcelExportMode, ExcelTableGrid, WordBox,
+};
+
+/// 10 distinct high-contrast attribute highlight colors: `(fill_rgba, border_rgb, badge_fg_rgb)`.
+pub const ATTR_HIGHLIGHT_PALETTE: [(u32, u32, u32); 10] = [
+    (0x58F5_9E0B, 0x00D9_7706, 0x00FF_FFFF), // 1. Amber Gold
+    (0x520E_A5E9, 0x0002_84C7, 0x00FF_FFFF), // 2. Sky Cyan
+    (0x5210_B981, 0x0005_9669, 0x00FF_FFFF), // 3. Emerald Mint
+    (0x528B_5CF6, 0x007C_3AED, 0x00FF_FFFF), // 4. Violet
+    (0x52F4_3F5E, 0x00E1_1D48, 0x00FF_FFFF), // 5. Coral Rose
+    (0x5214_B8A6, 0x000D_9488, 0x00FF_FFFF), // 6. Teal
+    (0x5263_66F1, 0x004F_46E5, 0x00FF_FFFF), // 7. Indigo
+    (0x52F9_7316, 0x00EA_580C, 0x00FF_FFFF), // 8. Orange
+    (0x52D9_46EF, 0x00C0_26D3, 0x00FF_FFFF), // 9. Fuchsia
+    (0x5284_CC16, 0x0065_A30D, 0x00FF_FFFF), // 10. Lime
+];
+
+/// Highlight color for the Recipe Data Name capture (when highlighted from PDF).
+pub const DATA_NAME_HIGHLIGHT: (u32, u32, u32) = (0x523B_82F6, 0x0025_63EB, 0x00FF_FFFF);
+
+#[inline]
+pub fn attr_highlight_color(attr_idx: usize) -> (u32, u32, u32) {
+    ATTR_HIGHLIGHT_PALETTE[attr_idx % ATTR_HIGHLIGHT_PALETTE.len()]
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum ScrapeTableLayout {
+    #[default]
+    Horizontal,
+    Vertical,
+}
+
+impl ScrapeTableLayout {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Horizontal => "horizontal",
+            Self::Vertical => "vertical",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "vertical" => Self::Vertical,
+            _ => Self::Horizontal,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Horizontal => "Horizontal",
+            Self::Vertical => "Vertical",
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum MatchMode {
+    /// Locate `prefix ... suffix` around the text (survives line/page shifts).
+    #[default]
+    AutoAnchor,
+    /// Extract `(row_index, col_index)` from the matched table (e.g. Row 3, Col 4).
+    TableRowColIndex,
+    /// Extract intersection of matching `row_header` & `col_header` in the table.
+    TableRowColHeader,
+    /// Extract value immediately following its paired attribute text on the same line/sentence.
+    AfterAttribute,
+    /// Extract whatever text falls inside `rects_norm` on `page_index`.
+    FixedRegion,
+}
+
+impl MatchMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AutoAnchor => "auto_anchor",
+            Self::TableRowColIndex => "table_row_col_index",
+            Self::TableRowColHeader => "table_row_col_header",
+            Self::AfterAttribute => "after_attribute",
+            Self::FixedRegion => "fixed_region",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "table_row_col_index" => Self::TableRowColIndex,
+            "table_row_col_header" => Self::TableRowColHeader,
+            "after_attribute" => Self::AfterAttribute,
+            "fixed_region" => Self::FixedRegion,
+            _ => Self::AutoAnchor,
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::AutoAnchor => "Auto Anchor",
+            Self::TableRowColIndex => "Table R·C",
+            Self::TableRowColHeader => "Table Header",
+            Self::AfterAttribute => "After Attr",
+            Self::FixedRegion => "Fixed Box",
+        }
+    }
+
+    pub fn cycle_next(self, has_table: bool) -> Self {
+        if has_table {
+            match self {
+                Self::TableRowColIndex => Self::TableRowColHeader,
+                Self::TableRowColHeader => Self::AutoAnchor,
+                Self::AutoAnchor => Self::AfterAttribute,
+                Self::AfterAttribute => Self::FixedRegion,
+                Self::FixedRegion => Self::TableRowColIndex,
+            }
+        } else {
+            match self {
+                Self::AutoAnchor => Self::AfterAttribute,
+                Self::AfterAttribute => Self::FixedRegion,
+                Self::FixedRegion => Self::AutoAnchor,
+                Self::TableRowColIndex | Self::TableRowColHeader => Self::AutoAnchor,
+            }
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum PageScope {
+    ExactPage,
+    #[default]
+    AnyPage,
+}
+
+impl PageScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ExactPage => "exact_page",
+            Self::AnyPage => "any_page",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "exact_page" => Self::ExactPage,
+            _ => Self::AnyPage,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableCellHint {
+    pub table_index: usize,
+    pub table_anchor: String,
+    pub row_index: usize,
+    pub col_index: usize,
+    pub row_header: String,
+    pub col_header: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldCapture {
+    pub page_index: u16,
+    /// Normalized PDF rects `[x0/W, y0/H, x1/W, y1/H]` in visual PDF-point coordinates (origin bottom-left).
+    pub rects_norm: Vec<[f32; 4]>,
+    pub sample_text: String,
+    pub prefix: String,
+    pub suffix: String,
+    pub match_mode: MatchMode,
+    pub search_scope: PageScope,
+    pub table_hint: Option<TableCellHint>,
+}
+
+impl FieldCapture {
+    pub fn is_empty(&self) -> bool {
+        self.sample_text.trim().is_empty() && self.rects_norm.is_empty()
+    }
+}
+
+/// A field composed of 1 or more captured PDF parts joined by `separator` (e.g. `"September"` + `"-"` + `"2026"` -> `"September-2026"`),
+/// or an explicit `static_text` override.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompositeField {
+    pub parts: Vec<FieldCapture>,
+    pub separator: String,
+    pub static_text: Option<String>,
+}
+
+impl Default for CompositeField {
+    fn default() -> Self {
+        Self {
+            parts: Vec::new(),
+            separator: "-".to_string(),
+            static_text: None,
+        }
+    }
+}
+
+impl CompositeField {
+    #[cfg(test)]
+    pub fn from_static(text: impl Into<String>) -> Self {
+        Self {
+            parts: Vec::new(),
+            separator: "-".to_string(),
+            static_text: Some(text.into()),
+        }
+    }
+
+    pub fn from_capture(cap: FieldCapture) -> Self {
+        Self {
+            parts: vec![cap],
+            separator: "-".to_string(),
+            static_text: None,
+        }
+    }
+
+    pub fn sample_display(&self) -> String {
+        if let Some(ref s) = self.static_text {
+            if !s.trim().is_empty() {
+                return s.trim().to_string();
+            }
+        }
+        let non_empty: Vec<&str> = self
+            .parts
+            .iter()
+            .map(|p| p.sample_text.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        non_empty.join(&self.separator)
+    }
+
+    pub fn is_configured(&self) -> bool {
+        self.static_text
+            .as_ref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || !self.parts.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct AttributeRule {
+    pub name_field: CompositeField,
+    pub value_field: CompositeField,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScrapeRecipe {
+    pub name: String,
+    /// Optional highlighted Data Name from the PDF (when set, dynamically extracts the Data Name per PDF).
+    pub name_field: Option<CompositeField>,
+    pub layout_override: Option<ScrapeTableLayout>,
+    pub attributes: Vec<AttributeRule>,
+}
+
+impl ScrapeRecipe {
+    pub fn new(name: impl Into<String>, attr_count: usize) -> Self {
+        let count = attr_count.clamp(1, 32);
+        Self {
+            name: name.into(),
+            name_field: None,
+            layout_override: None,
+            attributes: (0..count).map(|_| AttributeRule::default()).collect(),
+        }
+    }
+
+    pub fn effective_layout(&self, book_default: ScrapeTableLayout) -> ScrapeTableLayout {
+        self.layout_override.unwrap_or(book_default)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecipeBook {
+    pub name: String,
+    pub version: u32,
+    pub default_layout: ScrapeTableLayout,
+    pub recipes: Vec<ScrapeRecipe>,
+}
+
+impl RecipeBook {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            version: 1,
+            default_layout: ScrapeTableLayout::Horizontal,
+            recipes: Vec::new(),
+        }
+    }
+}
+
+// ============================================================================
+// Page Extraction Cache & Capture Builder
+// ============================================================================
+
+#[derive(Clone, Debug)]
+pub struct ScrapePageData {
+    pub page_index: u16,
+    pub page_w: f32,
+    pub page_h: f32,
+    /// Reading-order word boxes (top-to-bottom, left-to-right).
+    pub words: Vec<WordBox>,
+    /// Detected Lattice + Stream tables on this page.
+    pub tables: Vec<ExcelTableGrid>,
+    /// Space-joined reading-order page text.
+    pub full_text: String,
+}
+
+impl ScrapePageData {
+    pub fn from_words_and_tables(
+        page_index: u16,
+        page_w: f32,
+        page_h: f32,
+        mut words: Vec<WordBox>,
+        tables: Vec<ExcelTableGrid>,
+    ) -> Self {
+        // Sort words into visual reading order: top-to-bottom (higher Y first in PDF coords),
+        // grouping words on the same line (within 40% of typical line height) left-to-right.
+        words.sort_by(|a, b| {
+            let ay = (a.bottom + a.top) * 0.5;
+            let by = (b.bottom + b.top) * 0.5;
+            let tol = ((a.top - a.bottom).abs().max((b.top - b.bottom).abs()) * 0.45).max(3.0);
+            if (ay - by).abs() <= tol {
+                a.left
+                    .partial_cmp(&b.left)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            } else {
+                by.partial_cmp(&ay).unwrap_or(std::cmp::Ordering::Equal)
+            }
+        });
+
+        let mut full_text = String::new();
+        for (i, w) in words.iter().enumerate() {
+            if i > 0 {
+                let prev = &words[i - 1];
+                let prev_cy = (prev.bottom + prev.top) * 0.5;
+                let cur_cy = (w.bottom + w.top) * 0.5;
+                let tol = ((prev.top - prev.bottom)
+                    .abs()
+                    .max((w.top - w.bottom).abs())
+                    * 0.55)
+                    .max(4.0);
+                if (prev_cy - cur_cy).abs() > tol {
+                    full_text.push('\n');
+                } else {
+                    full_text.push(' ');
+                }
+            }
+            full_text.push_str(w.text.trim());
+        }
+
+        Self {
+            page_index,
+            page_w: page_w.max(1.0),
+            page_h: page_h.max(1.0),
+            words,
+            tables,
+            full_text,
+        }
+    }
+}
+
+/// Extracts reading-order words and hybrid Lattice/Stream tables from a single PDFium page.
+pub fn extract_scrape_page_data(page: &PdfPage, page_index: u16) -> ScrapePageData {
+    let page_w = page.width().value.max(1.0);
+    let page_h = page.height().value.max(1.0);
+    let words = extract_page_word_boxes(page);
+    let (h_raw, v_raw) = extract_page_vector_segments(page);
+    let tables = extract_page_excel_tables_hybrid(
+        &h_raw,
+        &v_raw,
+        &words,
+        page_index as usize + 1,
+        ExcelExportMode::AutoHybrid,
+    );
+    ScrapePageData::from_words_and_tables(page_index, page_w, page_h, words, tables)
+}
+
+fn normalize_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn table_anchor_signature(table: &ExcelTableGrid) -> String {
+    let mut parts = Vec::new();
+    if let Some(first_row) = table.rows.first() {
+        for cell in first_row.iter().take(4) {
+            let t = normalize_ws(cell);
+            if !t.is_empty() {
+                parts.push(t);
+            }
+        }
+    }
+    let joined = parts.join(" | ");
+    if joined.chars().count() > 64 {
+        joined.chars().take(64).collect()
+    } else {
+        joined
+    }
+}
+
+/// Detects whether a PDF selection rectangle lies inside a detected table and returns its cell hint.
+fn detect_table_cell_hint(
+    page_data: &ScrapePageData,
+    sel_rects_pdf: &[[f32; 4]],
+    selected_text: &str,
+) -> Option<TableCellHint> {
+    if sel_rects_pdf.is_empty() || page_data.tables.is_empty() {
+        return None;
+    }
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for r in sel_rects_pdf {
+        min_x = min_x.min(r[0].min(r[2]));
+        min_y = min_y.min(r[1].min(r[3]));
+        max_x = max_x.max(r[0].max(r[2]));
+        max_y = max_y.max(r[1].max(r[3]));
+    }
+    let cx = (min_x + max_x) * 0.5;
+    let cy = (min_y + max_y) * 0.5;
+    let needle = normalize_ws(selected_text).to_ascii_lowercase();
+
+    for (t_idx, table) in page_data.tables.iter().enumerate() {
+        let (tx0, ty0, tx1, ty1) = table.bbox;
+        let pad = 6.0;
+        if cx < tx0 - pad || cx > tx1 + pad || cy < ty0 - pad || cy > ty1 + pad {
+            continue;
+        }
+        if table.rows.is_empty() {
+            continue;
+        }
+        let n_rows = table.rows.len();
+        let n_cols = table.rows.iter().map(|r| r.len()).max().unwrap_or(0);
+        if n_cols == 0 {
+            continue;
+        }
+
+        // First try exact/substring text match inside this table, preferring the cell closest
+        // to the proportional (row, col) position of (cx, cy).
+        let est_row = if (ty1 - ty0).abs() > 1.0 {
+            (((ty1 - cy) / (ty1 - ty0)) * n_rows as f32)
+                .floor()
+                .clamp(0.0, (n_rows - 1) as f32) as usize
+        } else {
+            0
+        };
+        let est_col = if (tx1 - tx0).abs() > 1.0 {
+            (((cx - tx0) / (tx1 - tx0)) * n_cols as f32)
+                .floor()
+                .clamp(0.0, (n_cols - 1) as f32) as usize
+        } else {
+            0
+        };
+
+        let mut best: Option<(usize, usize, usize)> = None; // (row, col, dist_score)
+        if !needle.is_empty() {
+            for (r, row) in table.rows.iter().enumerate() {
+                for (c, cell) in row.iter().enumerate() {
+                    let cn = normalize_ws(cell).to_ascii_lowercase();
+                    if cn.is_empty() {
+                        continue;
+                    }
+                    let matched = cn == needle || cn.contains(&needle) || needle.contains(&cn);
+                    if matched {
+                        let dist = r.abs_diff(est_row) * 4 + c.abs_diff(est_col) * 4
+                            + if cn == needle { 0 } else { 2 };
+                        if best.is_none_or(|b| dist < b.2) {
+                            best = Some((r, c, dist));
+                        }
+                    }
+                }
+            }
+        }
+        let (row_index, col_index) = best
+            .map(|(r, c, _)| (r, c))
+            .unwrap_or((est_row, est_col));
+        let row_header = table
+            .rows
+            .get(row_index)
+            .and_then(|r| r.first())
+            .map(|s| normalize_ws(s))
+            .unwrap_or_default();
+        let col_header = table
+            .rows
+            .first()
+            .and_then(|r| r.get(col_index))
+            .map(|s| normalize_ws(s))
+            .unwrap_or_default();
+
+        return Some(TableCellHint {
+            table_index: t_idx,
+            table_anchor: table_anchor_signature(table),
+            row_index,
+            col_index,
+            row_header,
+            col_header,
+        });
+    }
+    None
+}
+
+/// Builds a `FieldCapture` from a live PDF canvas text selection or region drag.
+pub fn build_field_capture_from_selection(
+    page_data: &ScrapePageData,
+    sel_rects_pdf: &[[f32; 4]],
+    selected_text: &str,
+) -> FieldCapture {
+    let pw = page_data.page_w.max(1.0);
+    let ph = page_data.page_h.max(1.0);
+    let rects_norm: Vec<[f32; 4]> = sel_rects_pdf
+        .iter()
+        .map(|r| {
+            [
+                (r[0].min(r[2]) / pw).clamp(0.0, 1.0),
+                (r[1].min(r[3]) / ph).clamp(0.0, 1.0),
+                (r[0].max(r[2]) / pw).clamp(0.0, 1.0),
+                (r[1].max(r[3]) / ph).clamp(0.0, 1.0),
+            ]
+        })
+        .collect();
+
+    // Find overlapping words in reading order to build prefix/suffix anchors.
+    let mut hit_indices: Vec<usize> = Vec::new();
+    for (idx, w) in page_data.words.iter().enumerate() {
+        let wcx = (w.left + w.right) * 0.5;
+        let wcy = (w.bottom + w.top) * 0.5;
+        let overlaps = sel_rects_pdf.iter().any(|r| {
+            let x0 = r[0].min(r[2]) - 2.0;
+            let y0 = r[1].min(r[3]) - 2.0;
+            let x1 = r[0].max(r[2]) + 2.0;
+            let y1 = r[1].max(r[3]) + 2.0;
+            wcx >= x0 && wcx <= x1 && wcy >= y0 && wcy <= y1
+        });
+        if overlaps {
+            hit_indices.push(idx);
+        }
+    }
+
+    let sample_text = {
+        let cleaned = normalize_ws(selected_text);
+        if !cleaned.is_empty() {
+            cleaned
+        } else {
+            hit_indices
+                .iter()
+                .map(|&i| page_data.words[i].text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
+    };
+
+    let (prefix, suffix) = if let (Some(&first_i), Some(&last_i)) =
+        (hit_indices.first(), hit_indices.last())
+    {
+        let p_start = first_i.saturating_sub(4);
+        let pre_words: Vec<&str> = page_data.words[p_start..first_i]
+            .iter()
+            .filter(|w| {
+                // Prefer prefix on the same line or immediately preceding line
+                let dy = ((w.bottom + w.top) * 0.5
+                    - (page_data.words[first_i].bottom + page_data.words[first_i].top) * 0.5)
+                    .abs();
+                dy <= 26.0
+            })
+            .map(|w| w.text.as_str())
+            .collect();
+        let s_end = (last_i + 5).min(page_data.words.len());
+        let suf_words: Vec<&str> = page_data.words[(last_i + 1)..s_end]
+            .iter()
+            .filter(|w| {
+                let dy = ((w.bottom + w.top) * 0.5
+                    - (page_data.words[last_i].bottom + page_data.words[last_i].top) * 0.5)
+                    .abs();
+                dy <= 26.0
+            })
+            .map(|w| w.text.as_str())
+            .collect();
+        (pre_words.join(" "), suf_words.join(" "))
+    } else {
+        (String::new(), String::new())
+    };
+
+    let table_hint = detect_table_cell_hint(page_data, sel_rects_pdf, &sample_text);
+    let match_mode = if table_hint.is_some() {
+        MatchMode::TableRowColIndex
+    } else if !prefix.is_empty() || !suffix.is_empty() {
+        MatchMode::AutoAnchor
+    } else {
+        MatchMode::FixedRegion
+    };
+
+    FieldCapture {
+        page_index: page_data.page_index,
+        rects_norm,
+        sample_text,
+        prefix,
+        suffix,
+        match_mode,
+        search_scope: PageScope::AnyPage,
+        table_hint,
+    }
+}
+
+// ============================================================================
+// 3-Tier Hybrid + Table-Aware Extraction Engine
+// ============================================================================
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum MatchConfidence {
+    Exact,
+    Fallback,
+    Missing,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtractedField {
+    pub text: String,
+    pub confidence: MatchConfidence,
+    pub matched_page: Option<u16>,
+    pub matched_rects_norm: Vec<[f32; 4]>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtractedAttribute {
+    pub name: ExtractedField,
+    pub value: ExtractedField,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtractedRecipeRow {
+    pub source_file: String,
+    pub data_name: String,
+    pub attributes: Vec<ExtractedAttribute>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtractedRecipeResult {
+    pub recipe_name: String,
+    pub layout: ScrapeTableLayout,
+    pub rows: Vec<ExtractedRecipeRow>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScrapeRunResult {
+    pub book_name: String,
+    pub recipes: Vec<ExtractedRecipeResult>,
+}
+
+fn ordered_page_indices(pages: &[ScrapePageData], hint_page: u16, scope: PageScope) -> Vec<usize> {
+    let mut order = Vec::new();
+    if let Some(pos) = pages.iter().position(|p| p.page_index == hint_page) {
+        order.push(pos);
+    }
+    if scope == PageScope::AnyPage {
+        for i in 0..pages.len() {
+            if !order.contains(&i) {
+                order.push(i);
+            }
+        }
+    }
+    order
+}
+
+fn find_matching_table<'a>(
+    page: &'a ScrapePageData,
+    hint: &TableCellHint,
+) -> Option<&'a ExcelTableGrid> {
+    if page.tables.is_empty() {
+        return None;
+    }
+    let anchor_l = hint.table_anchor.to_ascii_lowercase();
+    if !anchor_l.is_empty() {
+        let anchor_tokens: Vec<&str> = anchor_l
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|t| t.len() >= 2)
+            .collect();
+        if !anchor_tokens.is_empty() {
+            let mut best: Option<(usize, usize)> = None;
+            for (i, t) in page.tables.iter().enumerate() {
+                let sig = table_anchor_signature(t).to_ascii_lowercase();
+                let score = anchor_tokens.iter().filter(|tok| sig.contains(**tok)).count();
+                if score > 0 && best.is_none_or(|b| score > b.1) {
+                    best = Some((i, score));
+                }
+            }
+            if let Some((best_i, _)) = best {
+                return page.tables.get(best_i);
+            }
+        }
+    }
+    page.tables.get(hint.table_index).or_else(|| page.tables.first())
+}
+
+fn table_bbox_norm(page: &ScrapePageData, table: &ExcelTableGrid) -> Vec<[f32; 4]> {
+    let (x0, y0, x1, y1) = table.bbox;
+    vec![[
+        (x0 / page.page_w).clamp(0.0, 1.0),
+        (y0 / page.page_h).clamp(0.0, 1.0),
+        (x1 / page.page_w).clamp(0.0, 1.0),
+        (y1 / page.page_h).clamp(0.0, 1.0),
+    ]]
+}
+
+fn extract_from_table_index(
+    pages: &[ScrapePageData],
+    cap: &FieldCapture,
+) -> Option<ExtractedField> {
+    let hint = cap.table_hint.as_ref()?;
+    for pi in ordered_page_indices(pages, cap.page_index, cap.search_scope) {
+        let page = &pages[pi];
+        let Some(table) = find_matching_table(page, hint) else {
+            continue;
+        };
+        if let Some(cell) = table
+            .rows
+            .get(hint.row_index)
+            .and_then(|r| r.get(hint.col_index))
+        {
+            let text = normalize_ws(cell);
+            let conf = if page.page_index == cap.page_index {
+                MatchConfidence::Exact
+            } else {
+                MatchConfidence::Fallback
+            };
+            return Some(ExtractedField {
+                text,
+                confidence: conf,
+                matched_page: Some(page.page_index),
+                matched_rects_norm: if page.page_index == cap.page_index && !cap.rects_norm.is_empty() {
+                    cap.rects_norm.clone()
+                } else {
+                    table_bbox_norm(page, table)
+                },
+            });
+        }
+    }
+    None
+}
+
+fn extract_from_table_headers(
+    pages: &[ScrapePageData],
+    cap: &FieldCapture,
+) -> Option<ExtractedField> {
+    let hint = cap.table_hint.as_ref()?;
+    let rh_l = hint.row_header.trim().to_ascii_lowercase();
+    let ch_l = hint.col_header.trim().to_ascii_lowercase();
+    for pi in ordered_page_indices(pages, cap.page_index, cap.search_scope) {
+        let page = &pages[pi];
+        let Some(table) = find_matching_table(page, hint) else {
+            continue;
+        };
+        let row_idx = if !rh_l.is_empty() {
+            table.rows.iter().position(|r| {
+                r.first()
+                    .map(|c| normalize_ws(c).to_ascii_lowercase())
+                    .is_some_and(|h| h == rh_l || h.contains(&rh_l))
+            })
+        } else {
+            Some(hint.row_index)
+        };
+        let col_idx = if !ch_l.is_empty() {
+            table.rows.first().and_then(|hdr| {
+                hdr.iter().position(|c| {
+                    let h = normalize_ws(c).to_ascii_lowercase();
+                    h == ch_l || h.contains(&ch_l)
+                })
+            })
+        } else {
+            Some(hint.col_index)
+        };
+        if let (Some(r), Some(c)) = (row_idx, col_idx) {
+            if let Some(cell) = table.rows.get(r).and_then(|row| row.get(c)) {
+                let text = normalize_ws(cell);
+                let conf = if page.page_index == cap.page_index {
+                    MatchConfidence::Exact
+                } else {
+                    MatchConfidence::Fallback
+                };
+                return Some(ExtractedField {
+                    text,
+                    confidence: conf,
+                    matched_page: Some(page.page_index),
+                    matched_rects_norm: table_bbox_norm(page, table),
+                });
+            }
+        }
+    }
+    None
+}
+
+fn find_anchor_in_line(line: &str, prefix: &str, suffix: &str) -> Option<String> {
+    let line_l = line.to_ascii_lowercase();
+    let pre_l = normalize_ws(prefix).to_ascii_lowercase();
+    let suf_l = normalize_ws(suffix).to_ascii_lowercase();
+
+    if !pre_l.is_empty() {
+        let pos = line_l.find(&pre_l)?;
+        let after_start = (pos + pre_l.len()).min(line.len());
+        let after = &line[after_start..];
+        let after_trimmed = after.trim_start_matches(|c: char| c.is_whitespace() || c == ':' || c == '-');
+        if !suf_l.is_empty() {
+            let after_l = after_trimmed.to_ascii_lowercase();
+            if let Some(end_pos) = after_l.find(&suf_l) {
+                let extracted = normalize_ws(&after_trimmed[..end_pos]);
+                if !extracted.is_empty() {
+                    return Some(extracted);
+                }
+            }
+        }
+        let extracted = normalize_ws(after_trimmed);
+        if !extracted.is_empty() {
+            return Some(extracted);
+        }
+    } else if !suf_l.is_empty() {
+        let pos = line_l.find(&suf_l)?;
+        let before = normalize_ws(&line[..pos]);
+        if !before.is_empty() {
+            return Some(before);
+        }
+    }
+    None
+}
+
+fn extract_by_auto_anchor(pages: &[ScrapePageData], cap: &FieldCapture) -> Option<ExtractedField> {
+    if cap.prefix.trim().is_empty() && cap.suffix.trim().is_empty() {
+        return None;
+    }
+    for pi in ordered_page_indices(pages, cap.page_index, cap.search_scope) {
+        let page = &pages[pi];
+        // First search line-by-line (cleanest for sentences & key-value lines).
+        for line in page.full_text.lines() {
+            if let Some(found) = find_anchor_in_line(line, &cap.prefix, &cap.suffix) {
+                let conf = if page.page_index == cap.page_index {
+                    MatchConfidence::Exact
+                } else {
+                    MatchConfidence::Fallback
+                };
+                return Some(ExtractedField {
+                    text: found,
+                    confidence: conf,
+                    matched_page: Some(page.page_index),
+                    matched_rects_norm: if page.page_index == cap.page_index {
+                        cap.rects_norm.clone()
+                    } else {
+                        Vec::new()
+                    },
+                });
+            }
+        }
+        // Fallback: search flattened page text if prefix & suffix span a wrapped line.
+        let flat = normalize_ws(&page.full_text);
+        if !cap.prefix.trim().is_empty() && !cap.suffix.trim().is_empty() {
+            if let Some(found) = find_anchor_in_line(&flat, &cap.prefix, &cap.suffix) {
+                if found.len() <= 240 {
+                    return Some(ExtractedField {
+                        text: found,
+                        confidence: MatchConfidence::Fallback,
+                        matched_page: Some(page.page_index),
+                        matched_rects_norm: Vec::new(),
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_after_attribute(
+    pages: &[ScrapePageData],
+    cap: &FieldCapture,
+    paired_attr_text: Option<&str>,
+) -> Option<ExtractedField> {
+    let attr = paired_attr_text?.trim();
+    if attr.is_empty() {
+        return None;
+    }
+    for pi in ordered_page_indices(pages, cap.page_index, cap.search_scope) {
+        let page = &pages[pi];
+        for line in page.full_text.lines() {
+            if let Some(found) = find_anchor_in_line(line, attr, &cap.suffix) {
+                let conf = if page.page_index == cap.page_index {
+                    MatchConfidence::Exact
+                } else {
+                    MatchConfidence::Fallback
+                };
+                return Some(ExtractedField {
+                    text: found,
+                    confidence: conf,
+                    matched_page: Some(page.page_index),
+                    matched_rects_norm: if page.page_index == cap.page_index {
+                        cap.rects_norm.clone()
+                    } else {
+                        Vec::new()
+                    },
+                });
+            }
+        }
+    }
+    None
+}
+
+fn extract_by_fixed_region(pages: &[ScrapePageData], cap: &FieldCapture) -> Option<ExtractedField> {
+    if cap.rects_norm.is_empty() {
+        return None;
+    }
+    let page = pages.iter().find(|p| p.page_index == cap.page_index)?;
+    let mut matched_words = Vec::new();
+    for w in &page.words {
+        let wcx = ((w.left + w.right) * 0.5) / page.page_w;
+        let wcy = ((w.bottom + w.top) * 0.5) / page.page_h;
+        let hit = cap.rects_norm.iter().any(|r| {
+            let tol_x = 0.004;
+            let tol_y = 0.004;
+            wcx >= r[0] - tol_x && wcx <= r[2] + tol_x && wcy >= r[1] - tol_y && wcy <= r[3] + tol_y
+        });
+        if hit {
+            matched_words.push(w.text.as_str());
+        }
+    }
+    let text = normalize_ws(&matched_words.join(" "));
+    if text.is_empty() {
+        return None;
+    }
+    Some(ExtractedField {
+        text,
+        confidence: if cap.match_mode == MatchMode::FixedRegion {
+            MatchConfidence::Exact
+        } else {
+            MatchConfidence::Fallback
+        },
+        matched_page: Some(page.page_index),
+        matched_rects_norm: cap.rects_norm.clone(),
+    })
+}
+
+/// Extracts a single `FieldCapture` using its primary `match_mode`, with graceful fallback.
+pub fn extract_field_capture(
+    pages: &[ScrapePageData],
+    cap: &FieldCapture,
+    paired_attr_text: Option<&str>,
+) -> ExtractedField {
+    let primary = match cap.match_mode {
+        MatchMode::TableRowColIndex => extract_from_table_index(pages, cap)
+            .or_else(|| extract_from_table_headers(pages, cap)),
+        MatchMode::TableRowColHeader => extract_from_table_headers(pages, cap)
+            .or_else(|| extract_from_table_index(pages, cap)),
+        MatchMode::AfterAttribute => extract_after_attribute(pages, cap, paired_attr_text)
+            .or_else(|| extract_by_auto_anchor(pages, cap)),
+        MatchMode::AutoAnchor => extract_by_auto_anchor(pages, cap),
+        MatchMode::FixedRegion => extract_by_fixed_region(pages, cap),
+    };
+
+    if let Some(hit) = primary {
+        return hit;
+    }
+    // Graceful fallback to FixedRegion if the primary anchor/table mode missed.
+    if cap.match_mode != MatchMode::FixedRegion {
+        if let Some(mut fb) = extract_by_fixed_region(pages, cap) {
+            fb.confidence = MatchConfidence::Fallback;
+            return fb;
+        }
+    }
+    ExtractedField {
+        text: String::new(),
+        confidence: MatchConfidence::Missing,
+        matched_page: None,
+        matched_rects_norm: Vec::new(),
+    }
+}
+
+/// Evaluates a `CompositeField` (1 or more parts joined by `separator`, or `static_text`).
+pub fn extract_composite_field(
+    pages: &[ScrapePageData],
+    field: &CompositeField,
+    paired_attr_text: Option<&str>,
+) -> ExtractedField {
+    if let Some(ref st) = field.static_text {
+        if !st.trim().is_empty() {
+            return ExtractedField {
+                text: st.trim().to_string(),
+                confidence: MatchConfidence::Exact,
+                matched_page: None,
+                matched_rects_norm: Vec::new(),
+            };
+        }
+    }
+    if field.parts.is_empty() {
+        return ExtractedField {
+            text: String::new(),
+            confidence: MatchConfidence::Missing,
+            matched_page: None,
+            matched_rects_norm: Vec::new(),
+        };
+    }
+
+    let mut texts = Vec::with_capacity(field.parts.len());
+    let mut worst = MatchConfidence::Exact;
+    let mut first_page = None;
+    let mut all_rects = Vec::new();
+
+    for part in &field.parts {
+        let res = extract_field_capture(pages, part, paired_attr_text);
+        if first_page.is_none() {
+            first_page = res.matched_page;
+        }
+        all_rects.extend(res.matched_rects_norm);
+        match res.confidence {
+            MatchConfidence::Missing => worst = MatchConfidence::Missing,
+            MatchConfidence::Fallback => {
+                if worst == MatchConfidence::Exact {
+                    worst = MatchConfidence::Fallback;
+                }
+            }
+            MatchConfidence::Exact => {}
+        }
+        if !res.text.is_empty() {
+            texts.push(res.text);
+        }
+    }
+
+    if texts.is_empty() {
+        worst = MatchConfidence::Missing;
+    } else if worst == MatchConfidence::Missing {
+        // Partial match across multi-part composite field -> Fallback
+        worst = MatchConfidence::Fallback;
+    }
+
+    ExtractedField {
+        text: texts.join(&field.separator),
+        confidence: worst,
+        matched_page: first_page,
+        matched_rects_norm: all_rects,
+    }
+}
+
+/// Runs every recipe in `book` against the extracted pages of one PDF.
+pub fn run_recipe_book_on_pages(
+    book: &RecipeBook,
+    source_file: &str,
+    pages: &[ScrapePageData],
+) -> ScrapeRunResult {
+    let mut recipes = Vec::with_capacity(book.recipes.len());
+    for recipe in &book.recipes {
+        let data_name = if let Some(ref nf) = recipe.name_field {
+            let ex = extract_composite_field(pages, nf, None);
+            if !ex.text.is_empty() {
+                ex.text
+            } else {
+                recipe.name.clone()
+            }
+        } else {
+            recipe.name.clone()
+        };
+
+        let mut attrs = Vec::with_capacity(recipe.attributes.len());
+        for (idx, rule) in recipe.attributes.iter().enumerate() {
+            let mut attr_name = extract_composite_field(pages, &rule.name_field, None);
+            if attr_name.text.is_empty() {
+                let fallback = rule.name_field.sample_display();
+                attr_name.text = if fallback.is_empty() {
+                    format!("Attribute {}", idx + 1)
+                } else {
+                    fallback
+                };
+            }
+            let attr_val =
+                extract_composite_field(pages, &rule.value_field, Some(attr_name.text.as_str()));
+            attrs.push(ExtractedAttribute {
+                name: attr_name,
+                value: attr_val,
+            });
+        }
+
+        recipes.push(ExtractedRecipeResult {
+            recipe_name: recipe.name.clone(),
+            layout: recipe.effective_layout(book.default_layout),
+            rows: vec![ExtractedRecipeRow {
+                source_file: source_file.to_string(),
+                data_name,
+                attributes: attrs,
+            }],
+        });
+    }
+
+    ScrapeRunResult {
+        book_name: book.name.clone(),
+        recipes,
+    }
+}
+
+/// Merges multiple single-PDF runs of the same `RecipeBook` into one batch `ScrapeRunResult`.
+pub fn merge_scrape_run_results(
+    book_name: &str,
+    runs: Vec<ScrapeRunResult>,
+) -> ScrapeRunResult {
+    let mut merged: Vec<ExtractedRecipeResult> = Vec::new();
+    for run in runs {
+        for (i, rec) in run.recipes.into_iter().enumerate() {
+            if let Some(dst) = merged.get_mut(i) {
+                dst.rows.extend(rec.rows);
+            } else {
+                merged.push(rec);
+            }
+        }
+    }
+    ScrapeRunResult {
+        book_name: book_name.to_string(),
+        recipes: merged,
+    }
+}
+
+// ============================================================================
+// Multi-Worksheet Styled Excel (.xlsx) Export
+// ============================================================================
+
+fn sanitize_excel_sheet_name(raw: &str, used: &mut HashSet<String>) -> String {
+    let mut clean: String = raw
+        .chars()
+        .map(|c| match c {
+            '[' | ']' | '*' | '/' | '\\' | '?' | ':' => '_',
+            _ => c,
+        })
+        .collect();
+    clean = clean.trim().trim_matches('\'').to_string();
+    if clean.is_empty() {
+        clean = "Sheet".to_string();
+    }
+    let base: String = clean.chars().take(28).collect();
+    let mut cand = base.clone();
+    let mut n = 2usize;
+    while used.contains(&cand.to_ascii_lowercase()) {
+        let suffix = format!("_{n}");
+        let prefix: String = base.chars().take(31usize.saturating_sub(suffix.len())).collect();
+        cand = format!("{prefix}{suffix}");
+        n += 1;
+    }
+    used.insert(cand.to_ascii_lowercase());
+    cand
+}
+
+fn write_smart_cell(
+    ws: &mut rust_xlsxwriter::Worksheet,
+    row: u32,
+    col: u16,
+    text: &str,
+    text_fmt: &Format,
+    num_fmt: &Format,
+) -> Result<()> {
+    if let Some((num, _style)) = parse_excel_numeric_with_opts(text, false) {
+        ws.write_number_with_format(row, col, num, num_fmt)?;
+    } else {
+        ws.write_string_with_format(row, col, text, text_fmt)?;
+    }
+    Ok(())
+}
+
+/// Exports a `ScrapeRunResult` (single PDF or batch) to a styled multi-worksheet `.xlsx` workbook.
+pub fn export_scrape_result_to_xlsx(result: &ScrapeRunResult) -> Result<Vec<u8>> {
+    let mut workbook = Workbook::new();
+    let header_fmt = Format::new()
+        .set_bold()
+        .set_font_color(Color::White)
+        .set_background_color(Color::RGB(0x1E3A5F))
+        .set_align(FormatAlign::Left);
+    let label_fmt = Format::new().set_bold().set_align(FormatAlign::Left);
+    let text_fmt = Format::new().set_align(FormatAlign::Left);
+    let num_fmt = Format::new().set_align(FormatAlign::Right);
+
+    let mut used_names = HashSet::new();
+
+    if result.recipes.is_empty() {
+        let ws = workbook.add_worksheet();
+        ws.set_name("Data Scrape")?;
+        ws.write_string(0, 0, "No recipes in Recipe Book.")?;
+        return Ok(workbook.save_to_buffer()?);
+    }
+
+    for rec in &result.recipes {
+        let ws = workbook.add_worksheet();
+        let sheet_name = sanitize_excel_sheet_name(&rec.recipe_name, &mut used_names);
+        ws.set_name(&sheet_name)?;
+        ws.set_freeze_panes(1, 0)?;
+
+        match rec.layout {
+            ScrapeTableLayout::Horizontal => {
+                // Columns: Source File | Data Name | Attr 1 | Attr 2 | ...
+                let first_attrs = rec
+                    .rows
+                    .first()
+                    .map(|r| r.attributes.as_slice())
+                    .unwrap_or(&[]);
+                let mut col_widths: Vec<usize> = vec![14, 14];
+                ws.write_string_with_format(0, 0, "Source File", &header_fmt)?;
+                ws.write_string_with_format(0, 1, "Data Name", &header_fmt)?;
+                for (ai, attr) in first_attrs.iter().enumerate() {
+                    let hdr = if attr.name.text.is_empty() {
+                        format!("Attribute {}", ai + 1)
+                    } else {
+                        attr.name.text.clone()
+                    };
+                    col_widths.push(hdr.chars().count().max(12));
+                    ws.write_string_with_format(0, (ai + 2) as u16, &hdr, &header_fmt)?;
+                }
+
+                for (ri, row) in rec.rows.iter().enumerate() {
+                    let r_u32 = (ri + 1) as u32;
+                    ws.write_string_with_format(r_u32, 0, &row.source_file, &text_fmt)?;
+                    col_widths[0] = col_widths[0].max(row.source_file.chars().count());
+                    ws.write_string_with_format(r_u32, 1, &row.data_name, &text_fmt)?;
+                    col_widths[1] = col_widths[1].max(row.data_name.chars().count());
+
+                    for (ai, attr) in row.attributes.iter().enumerate() {
+                        let c_idx = ai + 2;
+                        if c_idx >= col_widths.len() {
+                            col_widths.push(12);
+                        }
+                        col_widths[c_idx] = col_widths[c_idx].max(attr.value.text.chars().count());
+                        write_smart_cell(
+                            ws,
+                            r_u32,
+                            c_idx as u16,
+                            &attr.value.text,
+                            &text_fmt,
+                            &num_fmt,
+                        )?;
+                    }
+                }
+
+                for (ci, w) in col_widths.iter().enumerate() {
+                    ws.set_column_width(ci as u16, (*w as f64 + 4.0).clamp(12.0, 52.0))?;
+                }
+            }
+            ScrapeTableLayout::Vertical => {
+                // Rows: Attribute | Value (or Attribute | File 1 | File 2 ... for batch)
+                let multi = rec.rows.len() > 1;
+                let mut col_widths: Vec<usize> = vec![18];
+                ws.write_string_with_format(0, 0, "Attribute", &header_fmt)?;
+                if multi {
+                    for (fi, row) in rec.rows.iter().enumerate() {
+                        let hdr = format!("{} ({})", row.data_name, row.source_file);
+                        col_widths.push(hdr.chars().count().max(14));
+                        ws.write_string_with_format(0, (fi + 1) as u16, &hdr, &header_fmt)?;
+                    }
+                } else {
+                    let hdr = rec
+                        .rows
+                        .first()
+                        .map(|r| r.data_name.as_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Value");
+                    col_widths.push(hdr.chars().count().max(16));
+                    ws.write_string_with_format(0, 1, hdr, &header_fmt)?;
+                }
+
+                let attr_count = rec
+                    .rows
+                    .iter()
+                    .map(|r| r.attributes.len())
+                    .max()
+                    .unwrap_or(0);
+                for ai in 0..attr_count {
+                    let r_u32 = (ai + 1) as u32;
+                    let attr_label = rec
+                        .rows
+                        .first()
+                        .and_then(|r| r.attributes.get(ai))
+                        .map(|a| a.name.text.as_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Attribute");
+                    ws.write_string_with_format(r_u32, 0, attr_label, &label_fmt)?;
+                    col_widths[0] = col_widths[0].max(attr_label.chars().count());
+
+                    for (fi, row) in rec.rows.iter().enumerate() {
+                        let val = row
+                            .attributes
+                            .get(ai)
+                            .map(|a| a.value.text.as_str())
+                            .unwrap_or("");
+                        let c_idx = fi + 1;
+                        if c_idx >= col_widths.len() {
+                            col_widths.push(14);
+                        }
+                        col_widths[c_idx] = col_widths[c_idx].max(val.chars().count());
+                        write_smart_cell(ws, r_u32, c_idx as u16, val, &text_fmt, &num_fmt)?;
+                    }
+                }
+
+                for (ci, w) in col_widths.iter().enumerate() {
+                    ws.set_column_width(ci as u16, (*w as f64 + 4.0).clamp(14.0, 56.0))?;
+                }
+            }
+        }
+    }
+
+    Ok(workbook.save_to_buffer()?)
+}
+
+// ============================================================================
+// Portable Recipe Book Library & Zero-Dependency JSON Serialization
+// ============================================================================
+
+/// Returns the portable `micropdf_recipes/` directory next to the executable (or OS config fallback).
+pub fn default_recipes_dir() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let portable = dir.join("micropdf_recipes");
+            if portable.is_dir() || std::fs::create_dir_all(&portable).is_ok() {
+                return portable;
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        return PathBuf::from(appdata)
+            .join("MicroPDF")
+            .join("micropdf_recipes");
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("MicroPDF")
+            .join("micropdf_recipes");
+    }
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        return PathBuf::from(xdg).join("micropdf").join("micropdf_recipes");
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home)
+            .join(".config")
+            .join("micropdf")
+            .join("micropdf_recipes");
+    }
+    std::env::temp_dir().join("micropdf_recipes")
+}
+
+pub fn sanitize_recipe_filename(name: &str) -> String {
+    let mut slug: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    while slug.contains("__") {
+        slug = slug.replace("__", "_");
+    }
+    let slug = slug.trim_matches('_');
+    if slug.is_empty() {
+        "recipe_book.json".to_string()
+    } else {
+        format!("{slug}.json")
+    }
+}
+
+pub fn list_saved_recipe_books(dir: &Path) -> Vec<(PathBuf, String)> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("json") {
+            let label = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|s| recipe_book_from_json(&s).ok())
+                .map(|b| b.name)
+                .unwrap_or_else(|| {
+                    path.file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Recipe Book")
+                        .to_string()
+                });
+            out.push((path, label));
+        }
+    }
+    out.sort_by(|a, b| a.1.to_ascii_lowercase().cmp(&b.1.to_ascii_lowercase()));
+    out
+}
+
+pub fn save_recipe_book_to_dir(dir: &Path, book: &RecipeBook) -> Result<PathBuf> {
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("create recipe directory {}", dir.display()))?;
+    let path = dir.join(sanitize_recipe_filename(&book.name));
+    let json = recipe_book_to_json(book);
+    std::fs::write(&path, json).with_context(|| format!("write recipe book {}", path.display()))?;
+    Ok(path)
+}
+
+pub fn load_recipe_book_from_file(path: &Path) -> Result<RecipeBook> {
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("read recipe book {}", path.display()))?;
+    recipe_book_from_json(&raw)
+}
+
+pub fn delete_recipe_book_file(path: &Path) -> Result<()> {
+    if path.exists() {
+        std::fs::remove_file(path)
+            .with_context(|| format!("delete recipe book {}", path.display()))?;
+    }
+    Ok(())
+}
+
+// ---- JSON Serializer ----
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn push_indent(out: &mut String, level: usize) {
+    for _ in 0..level {
+        out.push_str("  ");
+    }
+}
+
+fn write_field_capture_json(out: &mut String, cap: &FieldCapture, indent: usize) {
+    out.push_str("{\n");
+    push_indent(out, indent + 1);
+    out.push_str(&format!("\"page_index\": {},\n", cap.page_index));
+
+    push_indent(out, indent + 1);
+    out.push_str("\"rects_norm\": [");
+    for (i, r) in cap.rects_norm.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&format!("[{:.5}, {:.5}, {:.5}, {:.5}]", r[0], r[1], r[2], r[3]));
+    }
+    out.push_str("],\n");
+
+    push_indent(out, indent + 1);
+    out.push_str(&format!("\"sample_text\": {},\n", json_escape(&cap.sample_text)));
+    push_indent(out, indent + 1);
+    out.push_str(&format!("\"prefix\": {},\n", json_escape(&cap.prefix)));
+    push_indent(out, indent + 1);
+    out.push_str(&format!("\"suffix\": {},\n", json_escape(&cap.suffix)));
+    push_indent(out, indent + 1);
+    out.push_str(&format!(
+        "\"match_mode\": {},\n",
+        json_escape(cap.match_mode.as_str())
+    ));
+    push_indent(out, indent + 1);
+    out.push_str(&format!(
+        "\"search_scope\": {},\n",
+        json_escape(cap.search_scope.as_str())
+    ));
+
+    push_indent(out, indent + 1);
+    if let Some(ref th) = cap.table_hint {
+        out.push_str("\"table_hint\": {\n");
+        push_indent(out, indent + 2);
+        out.push_str(&format!("\"table_index\": {},\n", th.table_index));
+        push_indent(out, indent + 2);
+        out.push_str(&format!(
+            "\"table_anchor\": {},\n",
+            json_escape(&th.table_anchor)
+        ));
+        push_indent(out, indent + 2);
+        out.push_str(&format!("\"row_index\": {},\n", th.row_index));
+        push_indent(out, indent + 2);
+        out.push_str(&format!("\"col_index\": {},\n", th.col_index));
+        push_indent(out, indent + 2);
+        out.push_str(&format!(
+            "\"row_header\": {},\n",
+            json_escape(&th.row_header)
+        ));
+        push_indent(out, indent + 2);
+        out.push_str(&format!(
+            "\"col_header\": {}\n",
+            json_escape(&th.col_header)
+        ));
+        push_indent(out, indent + 1);
+        out.push_str("}\n");
+    } else {
+        out.push_str("\"table_hint\": null\n");
+    }
+    push_indent(out, indent);
+    out.push('}');
+}
+
+fn write_composite_field_json(out: &mut String, field: &CompositeField, indent: usize) {
+    out.push_str("{\n");
+    push_indent(out, indent + 1);
+    out.push_str(&format!(
+        "\"separator\": {},\n",
+        json_escape(&field.separator)
+    ));
+    push_indent(out, indent + 1);
+    if let Some(ref st) = field.static_text {
+        out.push_str(&format!("\"static_text\": {},\n", json_escape(st)));
+    } else {
+        out.push_str("\"static_text\": null,\n");
+    }
+    push_indent(out, indent + 1);
+    out.push_str("\"parts\": [");
+    if !field.parts.is_empty() {
+        out.push('\n');
+        for (i, p) in field.parts.iter().enumerate() {
+            push_indent(out, indent + 2);
+            write_field_capture_json(out, p, indent + 2);
+            if i + 1 < field.parts.len() {
+                out.push(',');
+            }
+            out.push('\n');
+        }
+        push_indent(out, indent + 1);
+    }
+    out.push_str("]\n");
+    push_indent(out, indent);
+    out.push('}');
+}
+
+pub fn recipe_book_to_json(book: &RecipeBook) -> String {
+    let mut out = String::with_capacity(1024);
+    out.push_str("{\n");
+    out.push_str(&format!("  \"name\": {},\n", json_escape(&book.name)));
+    out.push_str(&format!("  \"version\": {},\n", book.version));
+    out.push_str(&format!(
+        "  \"default_layout\": {},\n",
+        json_escape(book.default_layout.as_str())
+    ));
+    out.push_str("  \"recipes\": [");
+    if !book.recipes.is_empty() {
+        out.push('\n');
+        for (ri, rec) in book.recipes.iter().enumerate() {
+            out.push_str("    {\n");
+            out.push_str(&format!("      \"name\": {},\n", json_escape(&rec.name)));
+            if let Some(ref nf) = rec.name_field {
+                out.push_str("      \"name_field\": ");
+                write_composite_field_json(&mut out, nf, 3);
+                out.push_str(",\n");
+            } else {
+                out.push_str("      \"name_field\": null,\n");
+            }
+            if let Some(lo) = rec.layout_override {
+                out.push_str(&format!(
+                    "      \"layout_override\": {},\n",
+                    json_escape(lo.as_str())
+                ));
+            } else {
+                out.push_str("      \"layout_override\": null,\n");
+            }
+            out.push_str("      \"attributes\": [");
+            if !rec.attributes.is_empty() {
+                out.push('\n');
+                for (ai, attr) in rec.attributes.iter().enumerate() {
+                    out.push_str("        {\n");
+                    out.push_str("          \"name_field\": ");
+                    write_composite_field_json(&mut out, &attr.name_field, 5);
+                    out.push_str(",\n");
+                    out.push_str("          \"value_field\": ");
+                    write_composite_field_json(&mut out, &attr.value_field, 5);
+                    out.push('\n');
+                    out.push_str("        }");
+                    if ai + 1 < rec.attributes.len() {
+                        out.push(',');
+                    }
+                    out.push('\n');
+                }
+                out.push_str("      ");
+            }
+            out.push_str("]\n");
+            out.push_str("    }");
+            if ri + 1 < book.recipes.len() {
+                out.push(',');
+            }
+            out.push('\n');
+        }
+        out.push_str("  ");
+    }
+    out.push_str("]\n}\n");
+    out
+}
+
+// ---- Zero-Dependency Recursive-Descent JSON Parser ----
+
+#[derive(Debug)]
+enum JsonVal {
+    Null,
+    Bool,
+    Num(f64),
+    Str(String),
+    Arr(Vec<JsonVal>),
+    Obj(Vec<(String, JsonVal)>),
+}
+
+impl JsonVal {
+    fn as_obj(&self) -> Option<&[(String, JsonVal)]> {
+        match self {
+            Self::Obj(v) => Some(v),
+            _ => None,
+        }
+    }
+    fn get(&self, key: &str) -> Option<&JsonVal> {
+        self.as_obj()?
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v)
+    }
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+    fn as_f64(&self) -> Option<f64> {
+        match self {
+            Self::Num(n) => Some(*n),
+            _ => None,
+        }
+    }
+    fn as_arr(&self) -> Option<&[JsonVal]> {
+        match self {
+            Self::Arr(a) => Some(a),
+            _ => None,
+        }
+    }
+}
+
+struct JsonParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn new(src: &'a str) -> Self {
+        Self {
+            bytes: src.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() && matches!(self.bytes[self.pos], b' ' | b'\n' | b'\r' | b'\t')
+        {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&mut self) -> Option<u8> {
+        self.skip_ws();
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn parse_val(&mut self) -> Result<JsonVal> {
+        match self.peek() {
+            Some(b'{') => self.parse_obj(),
+            Some(b'[') => self.parse_arr(),
+            Some(b'"') => Ok(JsonVal::Str(self.parse_str()?)),
+            Some(b't') => {
+                self.expect_lit(b"true")?;
+                Ok(JsonVal::Bool)
+            }
+            Some(b'f') => {
+                self.expect_lit(b"false")?;
+                Ok(JsonVal::Bool)
+            }
+            Some(b'n') => {
+                self.expect_lit(b"null")?;
+                Ok(JsonVal::Null)
+            }
+            Some(b'-' | b'0'..=b'9') => self.parse_num(),
+            other => Err(anyhow!("unexpected JSON byte: {other:?} at {}", self.pos)),
+        }
+    }
+
+    fn expect_lit(&mut self, lit: &[u8]) -> Result<()> {
+        self.skip_ws();
+        if self.bytes[self.pos..].starts_with(lit) {
+            self.pos += lit.len();
+            Ok(())
+        } else {
+            Err(anyhow!("expected JSON literal at {}", self.pos))
+        }
+    }
+
+    fn parse_str(&mut self) -> Result<String> {
+        self.skip_ws();
+        if self.bytes.get(self.pos) != Some(&b'"') {
+            return Err(anyhow!("expected '\"' at {}", self.pos));
+        }
+        self.pos += 1;
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            self.pos += 1;
+            if b == b'"' {
+                return Ok(out);
+            }
+            if b == b'\\' {
+                let esc = *self
+                    .bytes
+                    .get(self.pos)
+                    .ok_or_else(|| anyhow!("unterminated escape"))?;
+                self.pos += 1;
+                match esc {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'b' => out.push('\u{0008}'),
+                    b'f' => out.push('\u{000C}'),
+                    b'u' => {
+                        if self.pos + 4 > self.bytes.len() {
+                            return Err(anyhow!("short \\u escape"));
+                        }
+                        let hex = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4])?;
+                        let code = u32::from_str_radix(hex, 16)?;
+                        self.pos += 4;
+                        if let Some(ch) = char::from_u32(code) {
+                            out.push(ch);
+                        }
+                    }
+                    _ => out.push(esc as char),
+                }
+            } else {
+                // Handle multi-byte UTF-8 safely
+                let start = self.pos - 1;
+                let char_len = if b < 0x80 {
+                    1
+                } else if (b & 0xE0) == 0xC0 {
+                    2
+                } else if (b & 0xF0) == 0xE0 {
+                    3
+                } else {
+                    4
+                };
+                let end = (start + char_len).min(self.bytes.len());
+                self.pos = end;
+                let s = std::str::from_utf8(&self.bytes[start..end])?;
+                out.push_str(s);
+            }
+        }
+        Err(anyhow!("unterminated JSON string"))
+    }
+
+    fn parse_num(&mut self) -> Result<JsonVal> {
+        self.skip_ws();
+        let start = self.pos;
+        while self.pos < self.bytes.len()
+            && matches!(
+                self.bytes[self.pos],
+                b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'
+            )
+        {
+            self.pos += 1;
+        }
+        let s = std::str::from_utf8(&self.bytes[start..self.pos])?;
+        let n: f64 = s.parse().with_context(|| format!("invalid number '{s}'"))?;
+        Ok(JsonVal::Num(n))
+    }
+
+    fn parse_arr(&mut self) -> Result<JsonVal> {
+        self.skip_ws();
+        self.pos += 1; // '['
+        let mut items = Vec::new();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(JsonVal::Arr(items));
+        }
+        loop {
+            items.push(self.parse_val()?);
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    break;
+                }
+                other => return Err(anyhow!("expected ',' or ']' in array, got {other:?}")),
+            }
+        }
+        Ok(JsonVal::Arr(items))
+    }
+
+    fn parse_obj(&mut self) -> Result<JsonVal> {
+        self.skip_ws();
+        self.pos += 1; // '{'
+        let mut entries = Vec::new();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(JsonVal::Obj(entries));
+        }
+        loop {
+            let k = self.parse_str()?;
+            if self.peek() != Some(b':') {
+                return Err(anyhow!("expected ':' after key '{k}'"));
+            }
+            self.pos += 1;
+            let v = self.parse_val()?;
+            entries.push((k, v));
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b'}') => {
+                    self.pos += 1;
+                    break;
+                }
+                other => return Err(anyhow!("expected ',' or '}}' in object, got {other:?}")),
+            }
+        }
+        Ok(JsonVal::Obj(entries))
+    }
+}
+
+fn parse_field_capture_val(v: &JsonVal) -> Result<FieldCapture> {
+    let page_index = v
+        .get("page_index")
+        .and_then(JsonVal::as_f64)
+        .unwrap_or(0.0)
+        .max(0.0) as u16;
+    let mut rects_norm = Vec::new();
+    if let Some(arr) = v.get("rects_norm").and_then(JsonVal::as_arr) {
+        for item in arr {
+            if let Some(r) = item.as_arr() {
+                if r.len() >= 4 {
+                    rects_norm.push([
+                        r[0].as_f64().unwrap_or(0.0) as f32,
+                        r[1].as_f64().unwrap_or(0.0) as f32,
+                        r[2].as_f64().unwrap_or(0.0) as f32,
+                        r[3].as_f64().unwrap_or(0.0) as f32,
+                    ]);
+                }
+            }
+        }
+    }
+    let sample_text = v
+        .get("sample_text")
+        .and_then(JsonVal::as_str)
+        .unwrap_or("")
+        .to_string();
+    let prefix = v
+        .get("prefix")
+        .and_then(JsonVal::as_str)
+        .unwrap_or("")
+        .to_string();
+    let suffix = v
+        .get("suffix")
+        .and_then(JsonVal::as_str)
+        .unwrap_or("")
+        .to_string();
+    let match_mode = v
+        .get("match_mode")
+        .and_then(JsonVal::as_str)
+        .map(MatchMode::from_str)
+        .unwrap_or_default();
+    let search_scope = v
+        .get("search_scope")
+        .and_then(JsonVal::as_str)
+        .map(PageScope::from_str)
+        .unwrap_or_default();
+    let table_hint = v.get("table_hint").and_then(|th| {
+        if matches!(th, JsonVal::Null) {
+            return None;
+        }
+        Some(TableCellHint {
+            table_index: th.get("table_index").and_then(JsonVal::as_f64).unwrap_or(0.0) as usize,
+            table_anchor: th
+                .get("table_anchor")
+                .and_then(JsonVal::as_str)
+                .unwrap_or("")
+                .to_string(),
+            row_index: th.get("row_index").and_then(JsonVal::as_f64).unwrap_or(0.0) as usize,
+            col_index: th.get("col_index").and_then(JsonVal::as_f64).unwrap_or(0.0) as usize,
+            row_header: th
+                .get("row_header")
+                .and_then(JsonVal::as_str)
+                .unwrap_or("")
+                .to_string(),
+            col_header: th
+                .get("col_header")
+                .and_then(JsonVal::as_str)
+                .unwrap_or("")
+                .to_string(),
+        })
+    });
+
+    Ok(FieldCapture {
+        page_index,
+        rects_norm,
+        sample_text,
+        prefix,
+        suffix,
+        match_mode,
+        search_scope,
+        table_hint,
+    })
+}
+
+fn parse_composite_field_val(v: &JsonVal) -> Result<CompositeField> {
+    let separator = v
+        .get("separator")
+        .and_then(JsonVal::as_str)
+        .unwrap_or("-")
+        .to_string();
+    let static_text = v
+        .get("static_text")
+        .and_then(JsonVal::as_str)
+        .map(ToString::to_string);
+    let mut parts = Vec::new();
+    if let Some(arr) = v.get("parts").and_then(JsonVal::as_arr) {
+        for item in arr {
+            parts.push(parse_field_capture_val(item)?);
+        }
+    }
+    Ok(CompositeField {
+        parts,
+        separator,
+        static_text,
+    })
+}
+
+pub fn recipe_book_from_json(json: &str) -> Result<RecipeBook> {
+    let mut parser = JsonParser::new(json);
+    let root = parser.parse_val()?;
+    let name = root
+        .get("name")
+        .and_then(JsonVal::as_str)
+        .unwrap_or("Untitled Recipe Book")
+        .to_string();
+    let version = root
+        .get("version")
+        .and_then(JsonVal::as_f64)
+        .unwrap_or(1.0)
+        .max(1.0) as u32;
+    let default_layout = root
+        .get("default_layout")
+        .and_then(JsonVal::as_str)
+        .map(ScrapeTableLayout::from_str)
+        .unwrap_or_default();
+
+    let mut recipes = Vec::new();
+    if let Some(arr) = root.get("recipes").and_then(JsonVal::as_arr) {
+        for r_val in arr {
+            let r_name = r_val
+                .get("name")
+                .and_then(JsonVal::as_str)
+                .unwrap_or("Recipe")
+                .to_string();
+            let name_field = match r_val.get("name_field") {
+                Some(nf) if !matches!(nf, JsonVal::Null) => Some(parse_composite_field_val(nf)?),
+                _ => None,
+            };
+            let layout_override = r_val
+                .get("layout_override")
+                .and_then(JsonVal::as_str)
+                .map(ScrapeTableLayout::from_str);
+            let mut attributes = Vec::new();
+            if let Some(a_arr) = r_val.get("attributes").and_then(JsonVal::as_arr) {
+                for a_val in a_arr {
+                    let nf = a_val
+                        .get("name_field")
+                        .map(parse_composite_field_val)
+                        .transpose()?
+                        .unwrap_or_default();
+                    let vf = a_val
+                        .get("value_field")
+                        .map(parse_composite_field_val)
+                        .transpose()?
+                        .unwrap_or_default();
+                    attributes.push(AttributeRule {
+                        name_field: nf,
+                        value_field: vf,
+                    });
+                }
+            }
+            recipes.push(ScrapeRecipe {
+                name: r_name,
+                name_field,
+                layout_override,
+                attributes,
+            });
+        }
+    }
+
+    Ok(RecipeBook {
+        name,
+        version,
+        default_layout,
+        recipes,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_word(text: &str, left: f32, right: f32, bottom: f32, top: f32) -> WordBox {
+        WordBox {
+            text: text.to_string(),
+            left,
+            right,
+            bottom,
+            top,
+        }
+    }
+
+    #[test]
+    fn test_recipe_book_json_roundtrip_and_dir_storage() -> Result<()> {
+        let mut book = RecipeBook::new("Monthly Utility Report");
+        book.default_layout = ScrapeTableLayout::Vertical;
+
+        let mut rec = ScrapeRecipe::new("Meter Summary", 2);
+        rec.name_field = Some(CompositeField::from_capture(FieldCapture {
+            page_index: 0,
+            rects_norm: vec![[0.1, 0.8, 0.4, 0.85]],
+            sample_text: "Utility Statement".to_string(),
+            prefix: "Report:".to_string(),
+            suffix: "2026".to_string(),
+            match_mode: MatchMode::AutoAnchor,
+            search_scope: PageScope::AnyPage,
+            table_hint: None,
+        }));
+        // Multi-part attribute: "September" + "-" + "2026"
+        rec.attributes[0].name_field = CompositeField {
+            parts: vec![
+                FieldCapture {
+                    page_index: 1,
+                    rects_norm: vec![[0.5, 0.7, 0.65, 0.73]],
+                    sample_text: "September".to_string(),
+                    prefix: "August".to_string(),
+                    suffix: "October".to_string(),
+                    match_mode: MatchMode::TableRowColIndex,
+                    search_scope: PageScope::AnyPage,
+                    table_hint: Some(TableCellHint {
+                        table_index: 0,
+                        table_anchor: "Metric | August | September".to_string(),
+                        row_index: 0,
+                        col_index: 2,
+                        row_header: "Metric".to_string(),
+                        col_header: "September".to_string(),
+                    }),
+                },
+                FieldCapture {
+                    page_index: 1,
+                    rects_norm: vec![[0.2, 0.85, 0.3, 0.88]],
+                    sample_text: "2026".to_string(),
+                    prefix: "Year".to_string(),
+                    suffix: "".to_string(),
+                    match_mode: MatchMode::AutoAnchor,
+                    search_scope: PageScope::AnyPage,
+                    table_hint: None,
+                },
+            ],
+            separator: "-".to_string(),
+            static_text: None,
+        };
+        rec.attributes[0].value_field = CompositeField::from_capture(FieldCapture {
+            page_index: 1,
+            rects_norm: vec![[0.5, 0.6, 0.65, 0.63]],
+            sample_text: "1,420.50".to_string(),
+            prefix: "Usage".to_string(),
+            suffix: "kWh".to_string(),
+            match_mode: MatchMode::TableRowColIndex,
+            search_scope: PageScope::AnyPage,
+            table_hint: Some(TableCellHint {
+                table_index: 0,
+                table_anchor: "Metric | August | September".to_string(),
+                row_index: 2,
+                col_index: 2,
+                row_header: "Usage".to_string(),
+                col_header: "September".to_string(),
+            }),
+        });
+        book.recipes.push(rec);
+
+        let json = recipe_book_to_json(&book);
+        let parsed = recipe_book_from_json(&json)?;
+        assert_eq!(parsed.name, book.name);
+        assert_eq!(parsed.default_layout, ScrapeTableLayout::Vertical);
+        assert_eq!(parsed.recipes.len(), 1);
+        assert_eq!(parsed.recipes[0].attributes[0].name_field.parts.len(), 2);
+        assert_eq!(
+            parsed.recipes[0].attributes[0].name_field.sample_display(),
+            "September-2026"
+        );
+
+        let tmp = std::env::temp_dir().join(format!("micropdf_scrape_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let saved_path = save_recipe_book_to_dir(&tmp, &book)?;
+        let listed = list_saved_recipe_books(&tmp);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].1, "Monthly Utility Report");
+        let loaded = load_recipe_book_from_file(&saved_path)?;
+        assert_eq!(loaded.name, "Monthly Utility Report");
+        delete_recipe_book_file(&saved_path)?;
+        assert!(list_saved_recipe_books(&tmp).is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn test_scrape_sentence_table_multipart_batch_and_xlsx_export() -> Result<()> {
+        // Teach on PDF #1 (2 pages: sentence on page 0, table on page 1)
+        let p0_teach = ScrapePageData::from_words_and_tables(
+            0,
+            600.0,
+            800.0,
+            vec![
+                mk_word("Account", 50.0, 100.0, 700.0, 714.0),
+                mk_word("Name:", 105.0, 145.0, 700.0, 714.0),
+                mk_word("Acme", 150.0, 190.0, 700.0, 714.0),
+                mk_word("Corp", 195.0, 230.0, 700.0, 714.0),
+                mk_word("Status:", 240.0, 290.0, 700.0, 714.0),
+                mk_word("Active", 295.0, 340.0, 700.0, 714.0),
+            ],
+            Vec::new(),
+        );
+        let table_teach = ExcelTableGrid {
+            rows: vec![
+                vec!["Item".into(), "July".into(), "August".into(), "September".into()],
+                vec!["Power".into(), "100".into(), "110".into(), "125.50".into()],
+                vec!["Water".into(), "40".into(), "42".into(), "48.25".into()],
+            ],
+            merges: Vec::new(),
+            page_num: 2,
+            is_lattice: true,
+            bbox: (50.0, 500.0, 550.0, 650.0),
+        };
+        let p1_teach = ScrapePageData::from_words_and_tables(
+            1,
+            600.0,
+            800.0,
+            vec![
+                mk_word("Fiscal", 50.0, 90.0, 700.0, 714.0),
+                mk_word("Year", 95.0, 130.0, 700.0, 714.0),
+                mk_word("2026", 135.0, 170.0, 700.0, 714.0),
+                mk_word("Summary", 175.0, 230.0, 700.0, 714.0),
+            ],
+            vec![table_teach],
+        );
+
+        // Build captures using the live selection builder
+        let cap_company = build_field_capture_from_selection(
+            &p0_teach,
+            &[[148.0, 698.0, 232.0, 716.0]],
+            "Acme Corp",
+        );
+        let cap_month = build_field_capture_from_selection(
+            &p1_teach,
+            &[[440.0, 610.0, 540.0, 645.0]],
+            "September",
+        );
+        let cap_year = build_field_capture_from_selection(
+            &p1_teach,
+            &[[133.0, 698.0, 172.0, 716.0]],
+            "2026",
+        );
+        let cap_water_val = build_field_capture_from_selection(
+            &p1_teach,
+            &[[440.0, 505.0, 540.0, 545.0]],
+            "48.25",
+        );
+        assert_eq!(cap_water_val.match_mode, MatchMode::TableRowColIndex);
+        assert_eq!(cap_water_val.table_hint.as_ref().map(|h| (h.row_index, h.col_index)), Some((2, 3)));
+
+        let mut book = RecipeBook::new("Monthly Utilities");
+        let mut rec = ScrapeRecipe::new("Billing", 2);
+        rec.attributes[0].name_field = CompositeField::from_static("Company");
+        rec.attributes[0].value_field = CompositeField::from_capture(cap_company);
+        rec.attributes[1].name_field = CompositeField {
+            parts: vec![cap_month, cap_year],
+            separator: "-".to_string(),
+            static_text: None,
+        };
+        rec.attributes[1].value_field = CompositeField::from_capture(cap_water_val);
+        book.recipes.push(rec);
+
+        // Run on PDF #2 where the month changed to "October", year is "2027", company is "Beta Labs",
+        // and the sentence shifted to a different Y position!
+        let p0_new = ScrapePageData::from_words_and_tables(
+            0,
+            600.0,
+            800.0,
+            vec![
+                mk_word("Account", 50.0, 100.0, 620.0, 634.0),
+                mk_word("Name:", 105.0, 145.0, 620.0, 634.0),
+                mk_word("Beta", 150.0, 185.0, 620.0, 634.0),
+                mk_word("Labs", 190.0, 225.0, 620.0, 634.0),
+                mk_word("Status:", 235.0, 285.0, 620.0, 634.0),
+                mk_word("Active", 290.0, 335.0, 620.0, 634.0),
+            ],
+            Vec::new(),
+        );
+        let table_new = ExcelTableGrid {
+            rows: vec![
+                vec!["Item".into(), "August".into(), "September".into(), "October".into()],
+                vec!["Power".into(), "110".into(), "125.50".into(), "131.00".into()],
+                vec!["Water".into(), "42".into(), "48.25".into(), "53.75".into()],
+            ],
+            merges: Vec::new(),
+            page_num: 2,
+            is_lattice: true,
+            bbox: (50.0, 480.0, 550.0, 630.0),
+        };
+        let p1_new = ScrapePageData::from_words_and_tables(
+            1,
+            600.0,
+            800.0,
+            vec![
+                mk_word("Fiscal", 50.0, 90.0, 680.0, 694.0),
+                mk_word("Year", 95.0, 130.0, 680.0, 694.0),
+                mk_word("2027", 135.0, 170.0, 680.0, 694.0),
+                mk_word("Summary", 175.0, 230.0, 680.0, 694.0),
+            ],
+            vec![table_new],
+        );
+
+        let run1 = run_recipe_book_on_pages(&book, "sep_2026.pdf", &[p0_teach, p1_teach]);
+        let run2 = run_recipe_book_on_pages(&book, "oct_2027.pdf", &[p0_new, p1_new]);
+
+        assert_eq!(run1.recipes[0].rows[0].attributes[0].value.text, "Acme Corp");
+        assert_eq!(run1.recipes[0].rows[0].attributes[1].name.text, "September-2026");
+        assert_eq!(run1.recipes[0].rows[0].attributes[1].value.text, "48.25");
+
+        assert_eq!(run2.recipes[0].rows[0].attributes[0].value.text, "Beta Labs");
+        assert_eq!(run2.recipes[0].rows[0].attributes[1].name.text, "October-2027");
+        assert_eq!(run2.recipes[0].rows[0].attributes[1].value.text, "53.75");
+
+        // Merge into batch run and export both Horizontal and Vertical .xlsx
+        let mut merged = merge_scrape_run_results(&book.name, vec![run1, run2]);
+        let xlsx_h = export_scrape_result_to_xlsx(&merged)?;
+        assert!(xlsx_h.starts_with(b"PK\x03\x04"), "Horizontal XLSX must be valid ZIP");
+
+        merged.recipes[0].layout = ScrapeTableLayout::Vertical;
+        let xlsx_v = export_scrape_result_to_xlsx(&merged)?;
+        assert!(xlsx_v.starts_with(b"PK\x03\x04"), "Vertical XLSX must be valid ZIP");
+        Ok(())
+    }
+}

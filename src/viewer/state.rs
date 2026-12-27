@@ -222,6 +222,7 @@ impl MenuCategory {
                 "OCR — Recognize Text...",
                 "Snip & OCR Region...",
                 "Export Annotations Summary (.md)...",
+                "Data Scrape (Recipe Book)...",
             ],
             MenuCategory::Export => &[
                 "Export as Word (.docx)...",
@@ -2517,6 +2518,10 @@ pub(super) enum PendingDialog {
     AddFavoriteFile,
     NewMarkdownFile,
     NewLatexFile,
+    ImportScrapeBook,
+    ExportScrapeBook,
+    ScrapeBatchPdfs,
+    ExportScrapeXlsx,
 }
 
 /// On-demand secondary editor window for Markdown / LaTeX tabs (0 bytes when closed).

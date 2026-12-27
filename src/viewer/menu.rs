@@ -1336,6 +1336,10 @@ impl<'a> PdfViewerApp<'a> {
             (MenuCategory::Tools, 12) => {
                 self.export_annotations_summary_dialog();
             }
+            (MenuCategory::Tools, 13) => {
+                self.open_scrape_inspector();
+                return;
+            }
 
             // Export menu
             (MenuCategory::Export, 0) => {

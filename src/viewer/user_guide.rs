@@ -578,6 +578,27 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
                 number: 5,
                 text: "Need another language (Arabic, Hindi, French, German, CJK, etc.)? Click 'Languages' and 'Open ocr/ Folder' inside the OCR inspector, drop any *.traineddata file into ocr/tessdata/, and click 'Refresh'.",
             },
+            GuideBlock::Heading("Data Scrape (Recipe Book) — Teach Once, Extract to Excel"),
+            GuideBlock::Step {
+                number: 1,
+                text: "Open any recurring PDF (such as a monthly statement, invoice, or report) and click Tools -> Data Scrape on Row 2 (or press Ctrl+K and type 'Data Scrape') to open the Data Scrape Right Inspector.",
+            },
+            GuideBlock::Step {
+                number: 2,
+                text: "Pick an existing saved Recipe Book with '<' / '>' (saved portably inside micropdf_recipes/ next to MicroPDF), or click '+ New' to start a fresh Recipe Book. You can also click 'Save', 'Import', or 'Export' (.json) anytime to share or back up a Recipe Book.",
+            },
+            GuideBlock::Step {
+                number: 3,
+                text: "Click '+ New Recipe' to add a worksheet table. Type a Data Name — or click 'Highlight Data Name on PDF' to pick it straight from the page. Then drag-select each Attribute Name and its Value on any PDF page (sentences or table cells); every attribute uses its own highlight color on the live page.",
+            },
+            GuideBlock::Step {
+                number: 4,
+                text: "Need a multi-part attribute name (for example, 'September' from a column header plus '2026' from the table title)? Click '+Part' beside that attribute to highlight additional parts and click the separator button ('-', ' ', ' / ', '_') to combine them into 'September-2026'. For table cells, click the match mode pill to switch between Table R·C (exact row/column), Table Header, Auto Anchor, After Attr, or Fixed Box.",
+            },
+            GuideBlock::Step {
+                number: 5,
+                text: "Click 'Run Current PDF' to preview all extracted values (green = exact match, amber = shifted page/fallback, red = not found; click any row to jump to that page) or 'Batch PDFs...' to scrape multiple PDFs at once. Toggle Horizontal or Vertical layout, then click 'Export Excel (.xlsx)...' to save a styled workbook with one worksheet per Recipe.",
+            },
             GuideBlock::Tip(
                 "Editor shortcuts also work automatically: Ctrl+B (Bold), Ctrl+I (Italic), Ctrl+Shift+D (Duplicate line), Alt+Up/Down (Move line), Ctrl+/ (Toggle comment), Ctrl+Z (Undo), and Ctrl+S (Save). For the cleanest handwritten signature stamp, use a PNG image with a transparent background!",
             ),
@@ -847,7 +868,11 @@ pub(super) enum UserGuideHit {
 pub(super) fn format_full_user_guide_txt() -> String {
     let mut out = String::with_capacity(16 * 1024);
     out.push_str("========================================================================\n");
-    out.push_str("                MicroPDF v1.9.2 — Step-by-Step User Guide\n");
+    out.push_str(concat!(
+        "                MicroPDF v",
+        env!("CARGO_PKG_VERSION"),
+        " — Step-by-Step User Guide\n"
+    ));
     out.push_str("========================================================================\n\n");
     out.push_str("Table of Contents:\n");
     for ch in USER_GUIDE_CHAPTERS {

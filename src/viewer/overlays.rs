@@ -1667,7 +1667,17 @@ impl<'a> PdfViewerApp<'a> {
         let body_sz = (11.5 * s).clamp(10.0, 24.0);
         let key_sz = (10.5 * s).clamp(9.0, 22.0);
 
-        draw_text(buffer, buf_w, buf_h, cx + pad, cy + (14.0 * s).round() as i32, "Keyboard & Mouse Shortcuts — MicroPDF v1.9.6", title_sz, theme.text_primary, true);
+        draw_text(
+            buffer,
+            buf_w,
+            buf_h,
+            cx + pad,
+            cy + (14.0 * s).round() as i32,
+            concat!("Keyboard & Mouse Shortcuts — MicroPDF v", env!("CARGO_PKG_VERSION")),
+            title_sz,
+            theme.text_primary,
+            true,
+        );
         let close_hint = "Esc or Click to close";
         let chw = measure_text(close_hint, key_sz, false);
         draw_text(buffer, buf_w, buf_h, cx + cw as i32 - pad - chw.ceil() as i32, cy + (17.0 * s).round() as i32, close_hint, key_sz, theme.text_muted, false);
@@ -1692,16 +1702,16 @@ impl<'a> PdfViewerApp<'a> {
         let right_items: &[(&str, &str)] = &[
             ("O / S / W", "Open PDF/DOCX/CBZ/EPUB/MD/TEX / Save / Watermark"),
             ("Ctrl+D / ★", "Favorites Menu & Tab ★ Star / Close Tab (Ctrl+W)"),
-            ("Ctrl+P", "Print Preview (or Export Word/EPUB/MD/LaTeX to PDF)"),
-            ("Ctrl+K / +Sh+P", "Command Palette: Fuzzy-Search Commands & Open Tabs"),
+            ("Ctrl+P", "Print Preview (Printer & Paper dropdowns; Export to PDF)"),
+            ("Ctrl+K / +Sh+P", "Command Palette: Fuzzy-Search Commands, Data Scrape & Tabs"),
             ("Ctrl+Z / Y", "Undo (Ctrl+Z) / Redo (Ctrl+Y or Ctrl+Shift+Z)"),
             ("Ctrl+B/I/D", "Editor: Bold / Italic / Dup (Shift+D) / Comment (/)"),
             ("Pop Out ↗", "Detach .md/.tex Editor Window (Dock Back restores Split)"),
-            ("Drag Text", "Highlight/Underline/Select; Shapes (Shift=45° Line); Whiteout"),
+            ("Drag Text", "Highlight/Underline/Select/Data Scrape; Shapes; Whiteout"),
             ("Arrows/Pg", "Quran: ← Today toggle, Scroll Card, L/R Ayah, [T/L/R] Swap"),
             ("Shift+M / X", "Combine PDFs / Split & Extract Pages"),
             ("N / H / P", "Page # (Modal) / Header & Footer (Modal) / Stamps Inspector"),
-            ("Ctrl+Shift+O", "Optimize / Compress PDF (Right Inspector in Docubench)"),
+            ("Ctrl+Shift+O", "Optimize PDF / Tools -> Data Scrape (Recipe Book to Excel)"),
             ("Ctrl+R / Shift+Del", "Rotate 90° (Ctrl+R) / Delete Page (Shift+Delete)"),
             ("Ctrl+Shift+I/K", "Insert Blank Page (Ctrl+Shift+I) / Page B&W (Ctrl+Shift+K)"),
             ("≡ / UI 100%", "App Menu, Preferences, 3-Way Skin (Docubench/Distinct/Classic)"),

@@ -275,6 +275,7 @@ pub(super) enum InspectorPanel {
     Deskew,
     Stamps(StampsInspectorState),
     Security(SecurityInspectorState),
+    Scrape(Box<super::scrape_inspector::ScrapeInspectorState>),
 }
 
 impl InspectorPanel {
@@ -293,6 +294,7 @@ impl InspectorPanel {
             Self::Deskew => "Deskew Page (Matrix)",
             Self::Stamps(_) => "Stamps & Signatures",
             Self::Security(_) => "Sign & Protect (AES-128)",
+            Self::Scrape(_) => "Data Scrape (Recipe Book)",
         }
     }
 }
@@ -388,16 +390,18 @@ pub(super) enum InspectorHit {
     SecVerifySigs,
     SecToggleIncremental,
     SecFlattenUnlock,
+    // Data Scrape (Recipe Book)
+    Scrape(super::scrape_inspector::ScrapeHit),
 }
 
 #[derive(Copy, Clone)]
-struct InspBox {
-    x: i32,
-    y: i32,
-    w: u32,
-    h: u32,
-    hit: InspectorHit,
-    in_body: bool,
+pub(super) struct InspBox {
+    pub(super) x: i32,
+    pub(super) y: i32,
+    pub(super) w: u32,
+    pub(super) h: u32,
+    pub(super) hit: InspectorHit,
+    pub(super) in_body: bool,
 }
 
 impl InspBox {
@@ -648,40 +652,42 @@ fn draw_checkbox_row(
 
 
 #[derive(Copy, Clone)]
-struct InspLayoutMetrics {
-    s: f32,
-    ix: i32,
-    iw: u32,
-    gap: i32,
-    btn_h: u32,
-    sm_h: u32,
-    lbl_h: i32,
-    fy_btn: i32,
+pub(super) struct InspLayoutMetrics {
+    pub(super) s: f32,
+    pub(super) ix: i32,
+    pub(super) iw: u32,
+    pub(super) gap: i32,
+    pub(super) btn_h: u32,
+    pub(super) sm_h: u32,
+    pub(super) lbl_h: i32,
+    pub(super) fy_btn: i32,
 }
 
 #[derive(Copy, Clone)]
-struct InspDrawMetrics {
-    s: f32,
-    ix: i32,
-    iw: u32,
-    gap: i32,
-    rad: f32,
-    title_sz: f32,
-    sec_sz: f32,
-    body_sz: f32,
-    hint_sz: f32,
-    btn_h: u32,
-    sm_h: u32,
-    lbl_h: i32,
-    ct: i32,
-    cb: i32,
+pub(super) struct InspDrawMetrics {
+    pub(super) s: f32,
+    pub(super) ix: i32,
+    pub(super) iw: u32,
+    pub(super) gap: i32,
+    pub(super) rad: f32,
+    pub(super) title_sz: f32,
+    pub(super) sec_sz: f32,
+    pub(super) body_sz: f32,
+    pub(super) hint_sz: f32,
+    pub(super) btn_h: u32,
+    pub(super) sm_h: u32,
+    pub(super) lbl_h: i32,
+    pub(super) ct: i32,
+    pub(super) cb: i32,
 }
 
 impl<'a> PdfViewerApp<'a> {
     /// Width of the docked right contextual inspector in physical pixels (`0` when closed,
     /// in Classic/Distinct skins, fullscreen/presentation, or non-PDF screens).
     pub(super) fn inspector_width_px(&self, scale_factor: f64) -> u32 {
-        if !self.ui_skin.is_docubench()
+        let allowed_in_skin = self.ui_skin.is_docubench()
+            || matches!(self.inspector_panel, InspectorPanel::Scrape(_));
+        if !allowed_in_skin
             || self.is_fullscreen
             || self.is_presentation
             || self.active_screen() != ActiveScreen::Document
@@ -718,6 +724,7 @@ impl<'a> PdfViewerApp<'a> {
                 .as_ref()
                 .is_some_and(|d| d.focus != DeskewTextFocus::None),
             InspectorPanel::Security(st) => st.focus != SecurityFieldFocus::None,
+            InspectorPanel::Scrape(st) => st.text_focus != super::scrape_inspector::ScrapeTextFocus::None,
             InspectorPanel::Optimize(_) | InspectorPanel::Stamps(_) | InspectorPanel::None => false,
         }
     }
@@ -735,6 +742,7 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             InspectorPanel::Security(st) => st.focus = SecurityFieldFocus::None,
+            InspectorPanel::Scrape(st) => st.text_focus = super::scrape_inspector::ScrapeTextFocus::None,
             InspectorPanel::Optimize(_) | InspectorPanel::Stamps(_) | InspectorPanel::None => {}
         }
     }
@@ -925,6 +933,7 @@ impl<'a> PdfViewerApp<'a> {
             InspectorPanel::Deskew => self.layout_inspector_deskew(m, &mut y, &mut hits),
             InspectorPanel::Stamps(st) => self.layout_inspector_stamps(st, m, &mut y, &mut hits),
             InspectorPanel::Security(st) => self.layout_inspector_security(st, m, &mut y, &mut hits),
+            InspectorPanel::Scrape(st) => self.layout_inspector_scrape(st, m, &mut y, &mut hits),
         }
 
         let content_h = (y + scroll - (body_top + pad)).max(0) as u32 + (pad as u32);
@@ -994,6 +1003,7 @@ impl<'a> PdfViewerApp<'a> {
             InspectorPanel::Deskew => self.draw_inspector_deskew(buffer, buf_w, buf_h, &theme, m, y),
             InspectorPanel::Stamps(st) => self.draw_inspector_stamps(st, buffer, buf_w, buf_h, &theme, m, y),
             InspectorPanel::Security(st) => self.draw_inspector_security(st, buffer, buf_w, buf_h, &theme, m, y),
+            InspectorPanel::Scrape(st) => self.draw_inspector_scrape(st, buffer, buf_w, buf_h, &theme, m, y),
         }
 
         // Fixed header (paints cleanly over any scrolled body overflow)
@@ -3567,6 +3577,9 @@ impl<'a> PdfViewerApp<'a> {
                 f.footer_y, f.footer_y + f.footer_h as i32,
             );
         }
+        InspectorPanel::Scrape(st) => {
+            self.draw_inspector_footer_scrape(st, buffer, buf_w, buf_h, &theme, m, fy_btn);
+        }
     }
     }
 
@@ -3632,6 +3645,9 @@ impl<'a> PdfViewerApp<'a> {
             InspectorHit::Inside => {
                 self.blur_inspector_text_focus();
                 self.request_redraw();
+            }
+            InspectorHit::Scrape(sh) => {
+                self.execute_scrape_hit(sh);
             }
             // === Export ===
             InspectorHit::ExportEngine(eng) => {
@@ -4709,6 +4725,7 @@ impl<'a> PdfViewerApp<'a> {
                 }
                 true
             }
+            InspectorPanel::Scrape(_) => self.handle_scrape_key(key, text),
         }
     }
 
