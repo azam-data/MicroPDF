@@ -346,7 +346,7 @@ impl<'a> PdfViewerApp<'a> {
         match cat {
             MenuCategory::File => match idx {
                 0 | 1 | 2 | 11 => true,
-                3 | 4 | 6 | 7 | 12 | 13 | 14 | 15 => is_pdf,
+                3 | 4 | 6 | 7 | 12 | 13 | 14 | 15 | 16 => is_pdf,
                 5 => is_pdf || is_md_tex,
                 8 | 9 | 10 => !self.tabs.is_empty(),
                 _ => !self.recent_files.is_empty(),
@@ -866,26 +866,25 @@ impl<'a> PdfViewerApp<'a> {
                         let sigs = crate::pdf_security::inspect_pdf_signatures(&bytes);
                         if sigs.is_empty() {
                             self.status_notice = Some(
-                                "Signature Details: No signature dictionaries found in this PDF".to_string(),
+                                "Digital Signatures: No signature dictionaries found in this PDF".to_string(),
                             );
                         } else {
                             let summary: Vec<String> = sigs
                                 .iter()
                                 .map(|s| {
-                                    let status = if s.byte_range_ok && s.covers_whole_file {
-                                        "Covers Whole File (crypto unverified)"
-                                    } else if s.byte_range_ok {
-                                        "Modified After Signing"
-                                    } else {
-                                        "Incomplete ByteRange"
-                                    };
+                                    let status = s.crypto_status.status_label(s.covers_whole_file);
                                     let rsn = if s.reason.is_empty() { String::new() } else { format!(" — {}", s.reason) };
                                     let dt = if s.date.is_empty() { String::new() } else { format!(" · {}", s.date) };
                                     format!("{} [{} | {}{}{}]", s.signer_name, status, s.sub_filter, rsn, dt)
                                 })
                                 .collect();
+                            let valid_count = sigs
+                                .iter()
+                                .filter(|s| s.byte_range_ok && s.crypto_status.is_crypto_valid())
+                                .count();
                             self.status_notice = Some(format!(
-                                "Signature Details ({}): {}",
+                                "Signatures ({}/{} valid): {}",
+                                valid_count,
                                 sigs.len(),
                                 summary.join("; ")
                             ));
@@ -901,6 +900,29 @@ impl<'a> PdfViewerApp<'a> {
                 } else {
                     "Save Mode: Full Rewrite (compact file size)".to_string()
                 });
+            }
+            (MenuCategory::File, 16) => {
+                if self.doc.is_some() {
+                    if self.ui_skin.is_docubench() {
+                        self.pdf_mode = PdfWorkspaceMode::Tools;
+                        self.open_inspector_panel(super::inspector::InspectorPanel::Security(
+                            super::inspector::SecurityInspectorState::default(),
+                        ));
+                    } else if let Some(p12_path) = rfd::FileDialog::new()
+                        .set_title("Choose PKCS#12 Signing Certificate (.pfx / .p12)")
+                        .add_filter("PKCS#12 Certificate", &["p12", "pfx"])
+                        .pick_file()
+                    {
+                        self.input_mode = InputMode::SignPdfPassphrasePrompt {
+                            p12_path,
+                            passphrase_input: String::new(),
+                        };
+                        self.status_notice = Some(
+                            "Sign PDF (.pfx/.p12): enter certificate passphrase and press Enter to save signed copy"
+                                .to_string(),
+                        );
+                    }
+                }
             }
             (MenuCategory::File, idx) if idx >= MenuCategory::File.items().len() => {
                 let recent_idx = idx - MenuCategory::File.items().len();
