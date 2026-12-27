@@ -1206,8 +1206,14 @@ impl<'a> PdfViewerApp<'a> {
             }
             ScrapeHit::SaveBook => {
                 if let InspectorPanel::Scrape(ref mut st) = self.inspector_panel {
+                    let prev_path = st.active_book_path.clone();
                     match save_recipe_book_to_dir(&st.recipes_dir, &st.book) {
                         Ok(path) => {
+                            if let Some(old) = prev_path {
+                                if old != path {
+                                    let _ = delete_recipe_book_file(&old);
+                                }
+                            }
                             st.active_book_path = Some(path.clone());
                             st.refresh_library();
                             self.status_notice = Some(format!("Saved Recipe Book \"{}\"", st.book.name));
@@ -1487,6 +1493,15 @@ impl<'a> PdfViewerApp<'a> {
             }
             Key::Named(NamedKey::Delete) => {
                 buf.clear();
+            }
+            Key::Character(c) if self.cmd_or_ctrl_pressed && c.eq_ignore_ascii_case("v") => {
+                if let Ok(clip) = Self::read_text_from_os_clipboard() {
+                    for ch in clip.chars() {
+                        if !ch.is_control() && buf.chars().count() < 64 {
+                            buf.push(ch);
+                        }
+                    }
+                }
             }
             _ if !self.cmd_or_ctrl_pressed && !self.alt_pressed => {
                 if let Some(t) = text {

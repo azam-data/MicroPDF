@@ -222,6 +222,7 @@ impl MenuCategory {
                 "OCR — Recognize Text...",
                 "Snip & OCR Region...",
                 "Export Annotations Summary (.md)...",
+                "Data Scrape (Recipe Book)...",
             ],
             MenuCategory::Export => &[
                 "Export as Word (.docx)...",

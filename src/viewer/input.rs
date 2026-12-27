@@ -6750,6 +6750,12 @@ impl<'a> PdfViewerApp<'a> {
                         self.status_notice = Some("OCR cancelled".to_string());
                         self.request_redraw();
                     }
+                } else if self.scrape_capture_is_active() {
+                    if let super::inspector::InspectorPanel::Scrape(ref mut st) = self.inspector_panel {
+                        st.capture_target = super::scrape_inspector::ScrapeCaptureTarget::None;
+                    }
+                    self.status_notice = Some("Stopped Data Scrape capture (press Esc again to close panel)".to_string());
+                    self.request_redraw();
                 } else if self.inspector_panel.is_open() {
                     self.close_inspector_panel();
                 } else if self.print_job.is_some() {

@@ -868,7 +868,11 @@ pub(super) enum UserGuideHit {
 pub(super) fn format_full_user_guide_txt() -> String {
     let mut out = String::with_capacity(16 * 1024);
     out.push_str("========================================================================\n");
-    out.push_str("                MicroPDF v1.9.2 — Step-by-Step User Guide\n");
+    out.push_str(concat!(
+        "                MicroPDF v",
+        env!("CARGO_PKG_VERSION"),
+        " — Step-by-Step User Guide\n"
+    ));
     out.push_str("========================================================================\n\n");
     out.push_str("Table of Contents:\n");
     for ch in USER_GUIDE_CHAPTERS {

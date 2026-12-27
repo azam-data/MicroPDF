@@ -685,7 +685,9 @@ impl<'a> PdfViewerApp<'a> {
     /// Width of the docked right contextual inspector in physical pixels (`0` when closed,
     /// in Classic/Distinct skins, fullscreen/presentation, or non-PDF screens).
     pub(super) fn inspector_width_px(&self, scale_factor: f64) -> u32 {
-        if !self.ui_skin.is_docubench()
+        let allowed_in_skin = self.ui_skin.is_docubench()
+            || matches!(self.inspector_panel, InspectorPanel::Scrape(_));
+        if !allowed_in_skin
             || self.is_fullscreen
             || self.is_presentation
             || self.active_screen() != ActiveScreen::Document

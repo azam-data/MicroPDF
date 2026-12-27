@@ -3225,7 +3225,11 @@ mod tests {
         }
 
         let txt = format_full_user_guide_txt();
-        assert!(txt.contains("MicroPDF v1.9.2 — Step-by-Step User Guide"));
+        assert!(txt.contains(concat!(
+            "MicroPDF v",
+            env!("CARGO_PKG_VERSION"),
+            " — Step-by-Step User Guide"
+        )));
         assert!(txt.contains("CHAPTER 1:"));
         assert!(txt.contains("CHAPTER 10:"));
         assert!(txt.contains("CHAPTER 11:"));
