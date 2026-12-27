@@ -39,6 +39,8 @@ jobs:
           if (-not $dll) { throw "pdfium.dll not found in archive" }
           New-Item -ItemType Directory -Force -Path pdfium_dir | Out-Null
           Copy-Item $dll.FullName -Destination "pdfium_dir/pdfium.dll"
+          $lic = Get-ChildItem -Path pdfium_tmp -Recurse -Filter "LICENSE" | Select-Object -First 1
+          if ($lic) { Copy-Item $lic.FullName -Destination "pdfium_dir/PDFIUM_LICENSE.txt" }
 
       - name: Cache static PNG-only Tesseract (Windows x64)
         id: cache-static-tess
@@ -151,6 +153,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target/release/micro_pdf.exe" -Destination "$stage/micro_pdf.exe"
           Copy-Item "pdfium_dir/pdfium.dll" -Destination "$stage/pdfium.dll"
+          if (Test-Path "pdfium_dir/PDFIUM_LICENSE.txt") { Copy-Item "pdfium_dir/PDFIUM_LICENSE.txt" -Destination "$stage/PDFIUM_LICENSE.txt" }
           Copy-Item "ocr_dir" -Destination "$stage/ocr" -Recurse -Force
           Copy-Item "LICENSE" -Destination "$stage/LICENSE"
           Copy-Item "THIRD_PARTY_NOTICES.md" -Destination "$stage/THIRD_PARTY_NOTICES.md"

@@ -4665,10 +4665,21 @@ impl<'a> PdfViewerApp<'a> {
                                         ) {
                                             Ok(removed) => {
                                                 self.history.redacted = true;
+                                                let extra_warn = doc
+                                                    .save_to_bytes()
+                                                    .ok()
+                                                    .map(|b| PdfEngine::inspect_pdf_embedded_files_and_scripts(&b))
+                                                    .filter(|&(ef, js)| ef > 0 || js > 0)
+                                                    .map(|(ef, js)| {
+                                                        format!(
+                                                            " WARNING: PDF also contains {ef} embedded file(s) and {js} script(s) — inspect before sharing."
+                                                        )
+                                                    })
+                                                    .unwrap_or_default();
                                                 self.invalidate_page_caches();
                                                 self.grid.thumbnail_cache.remove(&page_idx);
                                                 self.status_notice = Some(format!(
-                                                    "REDACTED area on Page {} ({} object(s)/annotation(s) removed or masked). Save to make it permanent.",
+                                                    "REDACTED area on Page {} ({} object(s)/annotation(s) removed or masked). Save to make it permanent.{extra_warn}",
                                                     page_idx + 1,
                                                     removed
                                                 ));

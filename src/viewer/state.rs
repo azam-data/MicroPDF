@@ -963,6 +963,38 @@ impl UndoSnapshot {
     }
 }
 
+/// Wraps an in-memory PDF password and overwrites its buffer with NUL bytes on drop.
+#[derive(Clone, Default)]
+pub(super) struct ZeroizedPassword(String);
+
+impl ZeroizedPassword {
+    pub(super) fn new(s: String) -> Self {
+        Self(s)
+    }
+
+    pub(super) fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl std::ops::Deref for ZeroizedPassword {
+    type Target = str;
+    fn deref(&self) -> &Self::Target {
+        self.0.as_str()
+    }
+}
+
+impl Drop for ZeroizedPassword {
+    fn drop(&mut self) {
+        let len = self.0.len();
+        self.0.clear();
+        for _ in 0..len {
+            self.0.push('\0');
+        }
+        self.0.clear();
+    }
+}
+
 /// Per-tab edit history, dirty/redaction flags, file mtime, and B/W page overrides —
 /// shared identically between `DocumentTab` and `PdfViewerApp` for 1-line `std::mem::take` tab swaps (A2-1).
 #[derive(Default)]
@@ -975,6 +1007,10 @@ pub(super) struct TabHistoryState {
     pub(super) next_undo_generation: u64,
     /// True once any redaction has been applied; forces the strict save path.
     pub(super) redacted: bool,
+    /// True once metadata has been scrubbed; forces a full rewrite (disables incremental save).
+    pub(super) metadata_scrubbed: bool,
+    /// Unlocked PDF password retained in memory for Undo & post-redaction saves; zeroed on drop.
+    pub(super) pdf_password: Option<ZeroizedPassword>,
     /// True once any unsaved edit has been made to this tab since load/save.
     pub(super) has_unsaved_edits: bool,
     /// Last observed disk modification time of `file_path` for 1s auto-reload polling.
@@ -1002,6 +1038,9 @@ pub(super) struct TabBookmarksState {
     /// Number of leading unnumbered cover/picture pages set via Page Numbering.
     pub(super) skip_pages: usize,
     pub(super) bookmarks: Vec<Bookmark>,
+    /// True only when the user added, edited, or deleted bookmarks in MicroPDF.
+    /// When false, normal PDF save preserves the original `/Outlines` tree verbatim.
+    pub(super) bookmarks_dirty: bool,
     pub(super) selected_bookmark: Option<usize>,
     pub(super) bookmark_scroll_y: usize,
 }
@@ -2807,6 +2846,12 @@ pub struct PdfViewerApp<'a> {
     pub(super) user_guide_modal: Option<UserGuideState>,
     /// Set true once exit has been confirmed through the unsaved-changes guard.
     pub(super) pending_app_exit: bool,
+    /// Number of in-flight background PDF save jobs; exit/tab-close waits until this reaches 0.
+    pub(super) pending_save_jobs: usize,
+    /// Deferred tab/app close action waiting for background save jobs to finish cleanly.
+    pub(super) pending_close_after_save: Option<super::doc_props_modal::PendingCloseAction>,
+    /// True once the user has been warned that normal Save will invalidate digital signatures.
+    pub(super) signed_save_warning_shown: bool,
     /// Cached extracted blocks for `ViewMode::TextView` (0 bytes when not in Text View).
     pub(super) cached_text_view: Option<CachedTextViewPage>,
     /// Reading font size in logical pixels for `ViewMode::TextView`.
@@ -2877,6 +2922,7 @@ pub struct PdfViewerApp<'a> {
     pub(super) config_fallback_notice_shown: bool,
     pub(super) crash_recovery_enabled: bool,
     pub(super) recovery_dir: PathBuf,
+    pub(super) recovery_session_id: String,
     pub(super) pending_recovery: Vec<crate::recovery::RecoveryEntry>,
     pub(super) last_recovery_autosave: Instant,
     pub(super) last_window_title: std::cell::RefCell<String>,
@@ -3292,6 +3338,9 @@ impl<'a> PdfViewerApp<'a> {
             unsaved_changes_modal: None,
             user_guide_modal: None,
             pending_app_exit: false,
+            pending_save_jobs: 0,
+            pending_close_after_save: None,
+            signed_save_warning_shown: false,
             cached_text_view: None,
             text_view_font_size: 14.5,
             text_view_max_scroll: 0.0,
@@ -3347,6 +3396,7 @@ impl<'a> PdfViewerApp<'a> {
             config_fallback_notice_shown: false,
             crash_recovery_enabled: true,
             recovery_dir: crate::recovery::default_recovery_dir(),
+            recovery_session_id: crate::recovery::new_session_id(),
             pending_recovery: Vec::new(),
             last_recovery_autosave: Instant::now(),
             last_window_title: std::cell::RefCell::new(String::new()),
@@ -4889,9 +4939,12 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
-    /// Scans `self.recovery_dir` on startup for any orphaned unsaved snapshots left by a crash.
+    /// Scans `self.recovery_dir` on startup for any orphaned unsaved snapshots left by prior crashed sessions.
     pub(super) fn scan_pending_recovery(&mut self) {
-        let entries = crate::recovery::list_recovery_entries(&self.recovery_dir);
+        let entries: Vec<_> = crate::recovery::list_recovery_entries(&self.recovery_dir)
+            .into_iter()
+            .filter(|e| e.session_id != self.recovery_session_id)
+            .collect();
         if !entries.is_empty() {
             let n = entries.len();
             self.pending_recovery = entries;
@@ -4901,7 +4954,12 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
-    /// Periodically snapshots dirty tabs (PDF <= 64 MB, Markdown, LaTeX) to `micropdf_recovery/`.
+    pub(super) fn has_any_dirty_tab(&self) -> bool {
+        self.history.has_unsaved_edits || self.tabs.iter().any(|t| t.history.has_unsaved_edits)
+    }
+
+    /// Periodically snapshots all dirty tabs (PDF <= 64 MB, Markdown, LaTeX) to this session's
+    /// isolated subfolder inside `micropdf_recovery/`.
     pub(super) fn poll_crash_recovery_autosave_if_due(&mut self) {
         if !self.crash_recovery_enabled || !self.has_any_document() {
             return;
@@ -4915,12 +4973,13 @@ impl<'a> PdfViewerApp<'a> {
         self.run_crash_recovery_autosave();
     }
 
-    /// Writes portable recovery snapshots for the active tab (and any dirty Markdown/LaTeX tab)
-    /// when `has_unsaved_edits` is true. Zero allocations when no tabs are dirty.
+    /// Writes portable recovery snapshots for the active tab and all dirty background tabs
+    /// (both Markdown/LaTeX and PDF <= 64 MB) into this session's isolated subfolder.
     pub(super) fn run_crash_recovery_autosave(&mut self) {
         if !self.crash_recovery_enabled {
             return;
         }
+        let sess_dir = crate::recovery::session_dir(&self.recovery_dir, &self.recovery_session_id);
         let active_tab_id = self
             .tabs
             .get(self.active_tab)
@@ -4948,35 +5007,45 @@ impl<'a> PdfViewerApp<'a> {
                     self.md_source.clone().unwrap_or_default()
                 };
                 if !text.is_empty() {
-                    let _ = crate::recovery::save_recovery_snapshot(
-                        &self.recovery_dir,
+                    let _ = crate::recovery::save_recovery_snapshot_with_flags(
+                        &sess_dir,
                         &id,
                         &self.file_path,
                         kind,
                         &title,
                         text.as_bytes(),
+                        false,
+                        false,
                     );
                 }
             } else if let Some(doc) = self.doc.as_ref() {
                 if let Ok(bytes) = doc.save_to_bytes() {
                     if !bytes.is_empty() && bytes.len() <= crate::recovery::MAX_RECOVERY_PDF_BYTES {
-                        let _ = crate::recovery::save_recovery_snapshot(
-                            &self.recovery_dir,
+                        let _ = crate::recovery::save_recovery_snapshot_with_flags(
+                            &sess_dir,
                             &id,
                             &self.file_path,
                             "pdf",
                             &title,
                             &bytes,
+                            self.history.redacted,
+                            self.history.metadata_scrubbed,
                         );
                     }
                 }
             }
         }
-        // Also snapshot inactive dirty Markdown/LaTeX tabs (tiny text payloads)
+        // Also snapshot inactive dirty tabs (both Markdown/LaTeX and PDF <= 64 MB)
         for (idx, tab) in self.tabs.iter().enumerate() {
             if idx == self.active_tab || !tab.history.has_unsaved_edits {
                 continue;
             }
+            let id = format!("tab_{}", tab.tab_id);
+            let title = tab
+                .file_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Untitled".to_string());
             if tab.markdown_doc.is_some()
                 && !Self::is_epub_path(&tab.file_path)
                 && !Self::is_word_path(&tab.file_path)
@@ -4988,20 +5057,31 @@ impl<'a> PdfViewerApp<'a> {
                 };
                 let text = tab.md_source.as_deref().unwrap_or("");
                 if !text.is_empty() {
-                    let id = format!("tab_{}", tab.tab_id);
-                    let title = tab
-                        .file_path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "Untitled".to_string());
-                    let _ = crate::recovery::save_recovery_snapshot(
-                        &self.recovery_dir,
+                    let _ = crate::recovery::save_recovery_snapshot_with_flags(
+                        &sess_dir,
                         &id,
                         &tab.file_path,
                         kind,
                         &title,
                         text.as_bytes(),
+                        false,
+                        false,
                     );
+                }
+            } else if let Some(doc) = tab.doc.as_ref() {
+                if let Ok(bytes) = doc.save_to_bytes() {
+                    if !bytes.is_empty() && bytes.len() <= crate::recovery::MAX_RECOVERY_PDF_BYTES {
+                        let _ = crate::recovery::save_recovery_snapshot_with_flags(
+                            &sess_dir,
+                            &id,
+                            &tab.file_path,
+                            "pdf",
+                            &title,
+                            &bytes,
+                            tab.history.redacted,
+                            tab.history.metadata_scrubbed,
+                        );
+                    }
                 }
             }
         }
@@ -5010,10 +5090,8 @@ impl<'a> PdfViewerApp<'a> {
     /// Removes the active tab's crash-recovery snapshot (called after successful save).
     pub(super) fn clear_active_tab_recovery(&self) {
         if let Some(tab) = self.tabs.get(self.active_tab) {
-            crate::recovery::clear_recovery_snapshot(
-                &self.recovery_dir,
-                &format!("tab_{}", tab.tab_id),
-            );
+            let sess_dir = crate::recovery::session_dir(&self.recovery_dir, &self.recovery_session_id);
+            crate::recovery::clear_recovery_snapshot(&sess_dir, &format!("tab_{}", tab.tab_id));
         }
     }
 
@@ -5048,7 +5126,6 @@ impl<'a> PdfViewerApp<'a> {
                     } else {
                         crate::markdown::parse_markdown(&src, &entry.tab_title)
                     };
-                    // Write recovered text to a temp path or load into a new editable tab
                     if self.open_recovered_markdown_tab(target_path, src, parsed) {
                         restored += 1;
                     }
@@ -5060,12 +5137,14 @@ impl<'a> PdfViewerApp<'a> {
                         entry.orig_path.clone()
                     };
                     if self.open_bytes_in_new_tab(payload, target_path).is_ok() {
+                        self.history.redacted = entry.redacted;
+                        self.history.metadata_scrubbed = entry.metadata_scrubbed;
                         restored += 1;
                     }
                 }
                 _ => {}
             }
-            crate::recovery::clear_recovery_snapshot(&self.recovery_dir, &entry.id);
+            crate::recovery::clear_recovery_entry(&self.recovery_dir, &entry);
         }
         self.status_notice = Some(if restored > 0 {
             format!("Restored {restored} recovered document(s) — review and press Ctrl+S to save")
@@ -5265,7 +5344,10 @@ impl<'a> PdfViewerApp<'a> {
         } else if let Some(bytes) = snap.pdf_bytes {
             let restored_doc = self
                 .engine
-                .load_pdf_from_bytes_safe(bytes)
+                .load_pdf_from_bytes_safe_with_password(
+                    bytes,
+                    self.history.pdf_password.as_ref().map(|p| p.as_str()),
+                )
                 .map_err(|e| e.to_string())?;
             let new_total = restored_doc.pages().len();
             if self.view.current_page_index >= new_total && new_total > 0 {

@@ -3143,6 +3143,27 @@ impl<'a> PdfViewerApp<'a> {
         let Some(doc) = self.doc.as_ref() else {
             return false;
         };
+        // Warn once before normal Save on a digitally signed PDF so users can switch to Incremental Save.
+        if !self.save_incremental
+            && !self.history.redacted
+            && !self.history.metadata_scrubbed
+            && !self.signed_save_warning_shown
+            && !self.file_path.as_os_str().is_empty()
+            && self.file_path.exists()
+            && std::fs::read(&self.file_path)
+                .ok()
+                .is_some_and(|b| !crate::pdf_security::inspect_pdf_signatures(&b).is_empty())
+        {
+            self.signed_save_warning_shown = true;
+            self.status_notice = Some(
+                "Warning: This PDF is digitally signed. Normal Save will invalidate its signature(s). Press Ctrl+S again to overwrite, or enable File -> Save Mode: Incremental."
+                    .to_string(),
+            );
+            self.update_title_bar();
+            self.request_redraw();
+            return false;
+        }
+
         let raw_bytes = match doc.save_to_bytes() {
             Ok(b) => b,
             Err(e) => {
@@ -3157,13 +3178,19 @@ impl<'a> PdfViewerApp<'a> {
             return true;
         }
 
-        let (final_bytes, warning) = match PdfEngine::embed_metadata_in_pdf_bytes_with_skip(
+        let bookmarks_to_write: &[crate::engine::Bookmark] = if self.outline.bookmarks_dirty {
+            &self.outline.bookmarks
+        } else {
+            &[]
+        };
+        let (final_bytes, warning) = match PdfEngine::embed_metadata_in_pdf_bytes_with_password(
             &raw_bytes,
             self.outline.skip_pages,
             self.outline.roman_end,
             self.outline.skip_pages > 0 || self.outline.roman_end > 0,
-            &self.outline.bookmarks,
+            bookmarks_to_write,
             self.history.redacted,
+            self.history.pdf_password.as_ref().map(|p| p.as_str()),
         ) {
             Ok(b) => (b, None),
             Err(e) if self.history.redacted => {
@@ -3179,24 +3206,34 @@ impl<'a> PdfViewerApp<'a> {
                 Some(format!("metadata was not sanitized ({e})")),
             ),
         };
-        let (final_bytes, warning, used_incremental) =
-            if self.save_incremental && !self.history.redacted && save_path.exists() {
-                match std::fs::read(&save_path).map_err(anyhow::Error::from).and_then(|orig| {
+        // Always build incremental updates on the opened source file (`self.file_path`), never on
+        // an unrelated destination being overwritten via Save As, and bypass incremental save after
+        // Redaction or Scrub Metadata so private data is never left in prior revisions.
+        let source_path = self.file_path.clone();
+        let (final_bytes, warning, used_incremental) = if self.save_incremental
+            && !self.history.redacted
+            && !self.history.metadata_scrubbed
+            && !source_path.as_os_str().is_empty()
+            && source_path.exists()
+        {
+            match std::fs::read(&source_path)
+                .map_err(anyhow::Error::from)
+                .and_then(|orig| {
                     crate::pdf_security::build_incremental_pdf_update(&orig, &final_bytes)
                 }) {
-                    Ok(inc) => (inc, warning, true),
-                    Err(e) => {
-                        let extra = format!("incremental save fell back to full rewrite ({e})");
-                        let combined = match warning {
-                            Some(w) => format!("{w}; {extra}"),
-                            None => extra,
-                        };
-                        (final_bytes, Some(combined), false)
-                    }
+                Ok(inc) => (inc, warning, true),
+                Err(e) => {
+                    let extra = format!("incremental save fell back to full rewrite ({e})");
+                    let combined = match warning {
+                        Some(w) => format!("{w}; {extra}"),
+                        None => extra,
+                    };
+                    (final_bytes, Some(combined), false)
                 }
-            } else {
-                (final_bytes, warning, false)
-            };
+            }
+        } else {
+            (final_bytes, warning, false)
+        };
         let saved_gen = self.history.undo_generation;
         let temp = PdfEngine::write_temp_next_to(&save_path, &final_bytes).map(|t| (t, warning));
         let saved_ok = match temp {
@@ -3207,6 +3244,10 @@ impl<'a> PdfViewerApp<'a> {
             Ok((temp, warning)) => match self.replace_with_saved_temp(&temp, &save_path) {
                 Ok(()) => {
                     self.finish_successful_save_at_generation(save_path, warning, saved_gen);
+                    self.signed_save_warning_shown = false;
+                    if !used_incremental {
+                        self.history.metadata_scrubbed = false;
+                    }
                     if used_incremental {
                         self.status_notice = Some(
                             "Saved PDF incrementally (original bytes & signatures preserved)"
@@ -3249,27 +3290,36 @@ impl<'a> PdfViewerApp<'a> {
         let skip_pages = self.outline.skip_pages;
         let roman_end = self.outline.roman_end;
         let has_labels = skip_pages > 0 || roman_end > 0;
-        let bookmarks = self.outline.bookmarks.clone();
+        let bookmarks = if self.outline.bookmarks_dirty {
+            self.outline.bookmarks.clone()
+        } else {
+            Vec::new()
+        };
         let redacted = self.history.redacted;
+        let metadata_scrubbed = self.history.metadata_scrubbed;
+        let pdf_password = self.history.pdf_password.clone();
         let save_incremental = self.save_incremental;
+        let source_path_bg = self.file_path.clone();
         let fname = save_path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "document.pdf".to_string());
         let save_path_bg = save_path.clone();
 
+        self.pending_save_jobs += 1;
         self.status_notice = Some(format!("Saving '{fname}' in background..."));
         self.update_title_bar();
         self.request_redraw();
 
         self.spawn_background_job(format!("Saving {fname}"), move || {
-            let (final_bytes, warning) = match PdfEngine::embed_metadata_in_pdf_bytes_with_skip(
+            let (final_bytes, warning) = match PdfEngine::embed_metadata_in_pdf_bytes_with_password(
                 &raw_bytes,
                 skip_pages,
                 roman_end,
                 has_labels,
                 &bookmarks,
                 redacted,
+                pdf_password.as_ref().map(|p| p.as_str()),
             ) {
                 Ok(b) => (b, None),
                 Err(e) if redacted => {
@@ -3287,26 +3337,30 @@ impl<'a> PdfViewerApp<'a> {
                     Some(format!("metadata was not sanitized ({e})")),
                 ),
             };
-            let (final_bytes, warning) =
-                if save_incremental && !redacted && save_path_bg.exists() {
-                    match std::fs::read(&save_path_bg)
-                        .map_err(anyhow::Error::from)
-                        .and_then(|orig| {
-                            crate::pdf_security::build_incremental_pdf_update(&orig, &final_bytes)
-                        }) {
-                        Ok(inc) => (inc, warning),
-                        Err(e) => {
-                            let extra = format!("incremental save fell back to full rewrite ({e})");
-                            let combined = match warning {
-                                Some(w) => format!("{w}; {extra}"),
-                                None => extra,
-                            };
-                            (final_bytes, Some(combined))
-                        }
+            let (final_bytes, warning) = if save_incremental
+                && !redacted
+                && !metadata_scrubbed
+                && !source_path_bg.as_os_str().is_empty()
+                && source_path_bg.exists()
+            {
+                match std::fs::read(&source_path_bg)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|orig| {
+                        crate::pdf_security::build_incremental_pdf_update(&orig, &final_bytes)
+                    }) {
+                    Ok(inc) => (inc, warning),
+                    Err(e) => {
+                        let extra = format!("incremental save fell back to full rewrite ({e})");
+                        let combined = match warning {
+                            Some(w) => format!("{w}; {extra}"),
+                            None => extra,
+                        };
+                        (final_bytes, Some(combined))
                     }
-                } else {
-                    (final_bytes, warning)
-                };
+                }
+            } else {
+                (final_bytes, warning)
+            };
             let res = PdfEngine::write_temp_next_to(&save_path_bg, &final_bytes)
                 .map(|t| (t, warning));
             BackgroundJobResult::PdfSaveTempReady {
@@ -3328,22 +3382,28 @@ impl<'a> PdfViewerApp<'a> {
         saved_generation: u64,
         result: anyhow::Result<(std::path::PathBuf, Option<String>)>,
     ) {
+        self.pending_save_jobs = self.pending_save_jobs.saturating_sub(1);
         let active_matches = self
             .tabs
             .get(self.active_tab)
             .is_some_and(|t| t.tab_id == tab_id);
+        let mut save_succeeded = false;
         match result {
             Err(e) => {
                 self.status_notice = Some(format!("Save error: {e:#}"));
+                self.pending_app_exit = false;
+                self.pending_close_after_save = None;
             }
             Ok((temp, warning)) => match self.replace_with_saved_temp(&temp, &save_path) {
                 Ok(()) => {
+                    save_succeeded = true;
                     if active_matches {
                         self.finish_successful_save_at_generation(
                             save_path,
                             warning,
                             saved_generation,
                         );
+                        self.signed_save_warning_shown = false;
                     } else {
                         let saved_mtime = Self::read_file_mtime(&save_path);
                         self.record_recent_file(&save_path);
@@ -3365,6 +3425,8 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
                 Err(e) => {
+                    self.pending_app_exit = false;
+                    self.pending_close_after_save = None;
                     let fname = save_path
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
@@ -3376,13 +3438,18 @@ impl<'a> PdfViewerApp<'a> {
                 }
             },
         }
+        if save_succeeded && self.pending_save_jobs == 0 {
+            if let Some(act) = self.pending_close_after_save.take() {
+                self.execute_close_action_confirmed(act);
+            }
+        }
         self.update_title_bar();
         self.request_redraw();
     }
 
     /// Renames the saved `temp` file over `target`, closing and reopening this app's documents
-    /// on `target` if the first attempt fails. On success the active document is reopened by
-    /// `finish_successful_save`; on failure it is reopened from `temp` (it holds the edits).
+    /// on `target` if the first attempt fails. Preserves in-memory edits before closing `self.doc`
+    /// so editing during a background save on a locked drive never closes the document or loses edits.
     fn replace_with_saved_temp(&mut self, temp: &Path, target: &Path) -> std::io::Result<()> {
         let first_err = match (self.rename_for_save)(temp, target) {
             Ok(()) => return Ok(()),
@@ -3404,11 +3471,16 @@ impl<'a> PdfViewerApp<'a> {
             return Err(first_err);
         }
 
-        if active_holds {
+        // Snapshot latest in-memory bytes before closing `self.doc` so mid-save edits survive.
+        let preserved_in_mem = if active_holds {
+            let snap = self.doc.as_ref().and_then(|d| d.save_to_bytes().ok());
             self.invalidate_page_caches();
             self.grid.thumbnail_cache.clear();
             self.doc = None;
-        }
+            snap
+        } else {
+            None
+        };
         for &i in &other_tabs {
             self.tabs[i].doc = None;
         }
@@ -3416,17 +3488,30 @@ impl<'a> PdfViewerApp<'a> {
         let result = (self.rename_for_save)(temp, target);
 
         for &i in &other_tabs {
-            self.tabs[i].doc = self.engine.load_pdf_safe(target).ok();
+            let pw = self.tabs[i].history.pdf_password.as_deref();
+            self.tabs[i].doc = self
+                .engine
+                .load_pdf_safe_with_password(target, pw)
+                .ok();
             if result.is_ok() {
                 self.tabs[i].history.last_file_mtime = Self::read_file_mtime(target);
             }
         }
-        if active_holds && result.is_err() {
-            self.doc = self
-                .engine
-                .load_pdf_safe(temp)
-                .or_else(|_| self.engine.load_pdf_safe(target))
-                .ok();
+        if active_holds {
+            let pw = self.history.pdf_password.as_deref();
+            if let Some(bytes) = preserved_in_mem {
+                self.doc = self
+                    .engine
+                    .load_pdf_from_bytes_safe_with_password(bytes, pw)
+                    .or_else(|_| self.engine.load_pdf_safe_with_password(target, pw))
+                    .ok();
+            } else if result.is_err() {
+                self.doc = self
+                    .engine
+                    .load_pdf_safe_with_password(temp, pw)
+                    .or_else(|_| self.engine.load_pdf_safe_with_password(target, pw))
+                    .ok();
+            }
         }
         result
     }
@@ -7689,13 +7774,26 @@ impl<'a> ApplicationHandler<super::a11y::AppUserEvent> for PdfViewerApp<'a> {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
+        self.poll_single_instance_listener();
+        self.poll_background_jobs();
         if self.pending_app_exit {
+            if self.pending_save_jobs > 0 {
+                self.status_notice = Some("Saving before exit...".to_string());
+                event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
+                    std::time::Instant::now() + std::time::Duration::from_millis(50),
+                ));
+                self.request_redraw();
+                return;
+            }
             self.flush_dirty_session_ini();
             self.close_editor_popout(false);
             self.invalidate_page_caches();
             self.grid.thumbnail_cache.clear();
             self.tabs.clear();
-            crate::recovery::clear_all_recovery_snapshots(&self.recovery_dir);
+            crate::recovery::clear_session_recovery_snapshots(
+                &self.recovery_dir,
+                &self.recovery_session_id,
+            );
             self.doc = None;
             self.a11y_adapter = None;
             self.surface = None;
@@ -7704,11 +7802,14 @@ impl<'a> ApplicationHandler<super::a11y::AppUserEvent> for PdfViewerApp<'a> {
             event_loop.exit();
             return;
         }
-        self.poll_single_instance_listener();
-        self.poll_background_jobs();
         self.poll_auto_reload_if_due();
         self.poll_crash_recovery_autosave_if_due();
         self.flush_dirty_session_ini_if_due();
+        if self.crash_recovery_enabled && self.has_any_dirty_tab() {
+            let next_autosave = self.last_recovery_autosave
+                + std::time::Duration::from_secs(crate::recovery::AUTOSAVE_INTERVAL_SECS);
+            event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(next_autosave));
+        }
         if self.optimize_job.is_some() {
             let still_running = self.step_optimize_job();
             if still_running {
@@ -7872,18 +7973,31 @@ impl<'a> ApplicationHandler<super::a11y::AppUserEvent> for PdfViewerApp<'a> {
         }
         match event {
             WindowEvent::CloseRequested => {
-                if self.request_close_action(super::doc_props_modal::PendingCloseAction::ExitApp) {
-                    crate::recovery::clear_all_recovery_snapshots(&self.recovery_dir);
-                    self.close_editor_popout(false);
-                    self.invalidate_page_caches();
-                    self.grid.thumbnail_cache.clear();
-                    self.tabs.clear();
-                    self.doc = None;
-                    self.a11y_adapter = None;
-                    self.surface = None;
-                    self.context = None;
-                    self.window = None;
-                    event_loop.exit();
+                if self.pending_save_jobs > 0 {
+                    self.pending_app_exit = true;
+                    self.status_notice = Some("Saving before exit...".to_string());
+                    self.request_redraw();
+                } else if self.request_close_action(super::doc_props_modal::PendingCloseAction::ExitApp) {
+                    if self.pending_save_jobs > 0 {
+                        self.pending_app_exit = true;
+                        self.status_notice = Some("Saving before exit...".to_string());
+                        self.request_redraw();
+                    } else {
+                        crate::recovery::clear_session_recovery_snapshots(
+                            &self.recovery_dir,
+                            &self.recovery_session_id,
+                        );
+                        self.close_editor_popout(false);
+                        self.invalidate_page_caches();
+                        self.grid.thumbnail_cache.clear();
+                        self.tabs.clear();
+                        self.doc = None;
+                        self.a11y_adapter = None;
+                        self.surface = None;
+                        self.context = None;
+                        self.window = None;
+                        event_loop.exit();
+                    }
                 }
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {

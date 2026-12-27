@@ -253,7 +253,9 @@ pub fn parse_markdown(src: &str, fallback_title: &str) -> MarkdownDoc {
     let mut in_heading: Option<u8> = None;
     let mut in_paragraph = false;
     let mut in_code_block: Option<(Option<String>, String)> = None;
+    const MAX_BLOCKQUOTE_DEPTH: usize = 64;
     let mut blockquote_stack: Vec<Vec<MdBlock>> = Vec::new();
+    let mut blockquote_overflow: usize = 0;
 
     // Table state
     struct TableState {
@@ -337,7 +339,11 @@ pub fn parse_markdown(src: &str, fallback_title: &str) -> MarkdownDoc {
                     in_code_block = Some((lang, String::new()));
                 }
                 Tag::BlockQuote(_) => {
-                    blockquote_stack.push(Vec::new());
+                    if blockquote_stack.len() < MAX_BLOCKQUOTE_DEPTH {
+                        blockquote_stack.push(Vec::new());
+                    } else {
+                        blockquote_overflow += 1;
+                    }
                 }
                 Tag::Table(aligns) => {
                     table_state = Some(TableState {
@@ -440,7 +446,9 @@ pub fn parse_markdown(src: &str, fallback_title: &str) -> MarkdownDoc {
                     }
                 }
                 TagEnd::BlockQuote(_) => {
-                    if let Some(inner) = blockquote_stack.pop() {
+                    if blockquote_overflow > 0 {
+                        blockquote_overflow -= 1;
+                    } else if let Some(inner) = blockquote_stack.pop() {
                         push_block(
                             MdBlock::Blockquote(inner),
                             &mut blocks,
@@ -709,5 +717,24 @@ fn main() { println!(\"hi\"); }
         assert!(resolve_safe_local_image_path("/etc/passwd", Some(&base)).is_none());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod v199_tests {
+    use super::*;
+
+    #[test]
+    fn test_v199_deeply_nested_blockquote_no_stack_overflow() {
+        // Explicitly test on a 1 MB stack (matching Windows default stack size).
+        let handle = std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                let deep = format!("{}deep payload", "> ".repeat(1200));
+                let doc = parse_markdown(&deep, "deep.md");
+                assert!(!doc.blocks.is_empty(), "Deeply nested blockquote must parse cleanly");
+            })
+            .expect("spawn 1 MB stack thread");
+        handle.join().expect("1200-level blockquote must not overflow 1 MB stack");
     }
 }

@@ -305,10 +305,11 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
-    pub(super) fn persist_bookmarks(&self) {
+    pub(super) fn persist_bookmarks(&mut self) {
         // v1.2: Do not write `<pdf_filename>.bookmarks.txt` next to user PDFs by default.
-        // Bookmarks are embedded into `/Outlines` on save (`S` or `Z`), while sidecar reading
-        // in `PdfEngine::load_bookmarks` remains active for backward compatibility.
+        // Bookmarks are embedded into `/Outlines` on save (`S` or `Z`) only when edited,
+        // leaving existing complex `/Outlines` trees untouched on normal saves.
+        self.outline.bookmarks_dirty = true;
     }
 
     pub(super) fn move_selected_bookmark(&mut self, delta: i32) {
@@ -331,6 +332,7 @@ impl<'a> PdfViewerApp<'a> {
         };
         self.push_metadata_undo_snapshot();
         self.outline.bookmarks.swap(idx, target);
+        self.outline.bookmarks_dirty = true;
         self.outline.selected_bookmark = Some(target);
         self.status_notice = Some(format!(
             "Moved bookmark '{}' {} (Ctrl+Z to undo)",
@@ -359,6 +361,7 @@ impl<'a> PdfViewerApp<'a> {
         }
         self.push_metadata_undo_snapshot();
         self.outline.bookmarks[idx].level = new_lvl;
+        self.outline.bookmarks_dirty = true;
         self.status_notice = Some(format!(
             "{} '{}' (Ctrl+Z to undo)",
             if new_lvl > old_lvl { "Indented" } else { "Outdented" },
