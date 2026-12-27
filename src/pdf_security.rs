@@ -513,6 +513,28 @@ fn verify_cms_detached_signature(
         );
     }
 
+    const OID_RSA_ENCRYPTION: der::oid::ObjectIdentifier =
+        der::oid::ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
+    const OID_SHA256_RSA: der::oid::ObjectIdentifier =
+        der::oid::ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.11");
+    const OID_SHA384_RSA: der::oid::ObjectIdentifier =
+        der::oid::ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.12");
+    const OID_SHA512_RSA: der::oid::ObjectIdentifier =
+        der::oid::ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.13");
+    let sig_alg_oid = signer_info.signature_algorithm.oid;
+    let sig_alg_matches = sig_alg_oid == OID_RSA_ENCRYPTION
+        || (digest_oid == OID_SHA256 && sig_alg_oid == OID_SHA256_RSA)
+        || (digest_oid == OID_SHA384 && sig_alg_oid == OID_SHA384_RSA)
+        || (digest_oid == OID_SHA512 && sig_alg_oid == OID_SHA512_RSA);
+    if !sig_alg_matches {
+        return (
+            SignatureCryptoStatus::Unverified(format!(
+                "unsupported or mismatched signature algorithm OID {sig_alg_oid}"
+            )),
+            Some(cert_subject),
+        );
+    }
+
     // Helper: compute digest of ByteRange slices for the chosen hash OID
     let computed_digest: Vec<u8> = if digest_oid == OID_SHA256 {
         let mut h = sha2::Sha256::new();
@@ -586,6 +608,14 @@ fn verify_cms_detached_signature(
                     }
                 }
             }
+        }
+        if ct_count == 0 {
+            return (
+                SignatureCryptoStatus::Invalid(
+                    "RFC 5652 violation: signedAttrs missing contentType".to_string(),
+                ),
+                Some(cert_subject),
+            );
         }
         match found_md {
             Some(md) if md == computed_digest => {}
@@ -1199,9 +1229,20 @@ pub fn sign_pdf_with_pkcs12(
     }
 
     // Serialize via append-only incremental update so any prior signatures remain 100% intact.
+    // If existing signatures are present, NEVER silently fall back to a full rewrite (which would
+    // invalidate all prior signatures — e.g. on PDF 1.5+ cross-reference stream documents).
+    let had_existing_sigs = !inspect_pdf_signatures(pdf_bytes).is_empty();
     let mut edited_bytes = Vec::with_capacity(pdf_bytes.len() + SIG_BYTES * 2 + 1024);
     ldoc.save_to(&mut edited_bytes)?;
-    let mut out = build_incremental_pdf_update(pdf_bytes, &edited_bytes).unwrap_or(edited_bytes);
+    let mut out = match build_incremental_pdf_update(pdf_bytes, &edited_bytes) {
+        Ok(inc) => inc,
+        Err(e) if had_existing_sigs => {
+            anyhow::bail!(
+                "Cannot counter-sign without invalidating existing digital signature(s): {e}"
+            );
+        }
+        Err(_) => edited_bytes,
+    };
 
     // Locate the LAST `<0000...>` /Contents hex token and `/ByteRange [0 1000000000 ...]`
     // (inside the newly appended signature revision).

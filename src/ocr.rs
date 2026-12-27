@@ -827,7 +827,8 @@ fn append_content_stream_to_page(
 /// Helper to create a private temporary directory for rendered OCR page PNGs.
 pub fn make_ocr_temp_dir() -> Result<PathBuf> {
     let mut rand_bytes = [0u8; 8];
-    let _ = crate::config_crypto::fill_os_random(&mut rand_bytes);
+    crate::config_crypto::fill_os_random(&mut rand_bytes)
+        .context("Failed to obtain OS random bytes for OCR temp directory")?;
     let rand_hex: String = rand_bytes.iter().map(|b| format!("{b:02x}")).collect();
     let dir = std::env::temp_dir().join(format!(
         "micropdf_ocr_{}_{}",
@@ -837,14 +838,11 @@ pub fn make_ocr_temp_dir() -> Result<PathBuf> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)?;
+        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
     }
     #[cfg(not(unix))]
     {
-        std::fs::create_dir_all(&dir)?;
+        std::fs::create_dir(&dir)?;
     }
     Ok(dir)
 }

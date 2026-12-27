@@ -1477,7 +1477,8 @@ pub fn start_cups_print_extended(
     if req.render_opts.grayscale {
         cmd.arg("-o").arg("ColorModel=Gray");
     }
-    cmd.arg(temp.path())
+    cmd.arg("--")
+        .arg(temp.path())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());

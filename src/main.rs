@@ -43,7 +43,7 @@ fn generate_self_test_pdf(engine: &PdfEngine) -> Result<PathBuf> {
     println!("=== MicroPDF: Generating self-test PDF ===");
 
     let mut rand_bytes = [0u8; 8];
-    let _ = config_crypto::fill_os_random(&mut rand_bytes);
+    config_crypto::fill_os_random(&mut rand_bytes)?;
     let rand_hex: String = rand_bytes.iter().map(|b| format!("{b:02x}")).collect();
     let temp_dir = std::env::temp_dir().join(format!(
         "micropdf_self_test_{}_{}",
@@ -53,14 +53,11 @@ fn generate_self_test_pdf(engine: &PdfEngine) -> Result<PathBuf> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&temp_dir)?;
+        std::fs::DirBuilder::new().mode(0o700).create(&temp_dir)?;
     }
     #[cfg(not(unix))]
     {
-        std::fs::create_dir_all(&temp_dir)?;
+        std::fs::create_dir(&temp_dir)?;
     }
     let input_pdf = temp_dir.join("self_test_input.pdf");
     let output_pdf = temp_dir.join("self_test_output.pdf");

@@ -89,10 +89,12 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build release binary
+        env:
+          RUSTFLAGS: "-D warnings"
         run: cargo build --release --locked
 
       - name: Download PDFium (Windows x64)
-        if: github.event_name == 'pull_request' || inputs.include_pdfium || inputs.run_tests
+        if: github.event_name == 'pull_request' || github.event_name == 'push' || inputs.include_pdfium || inputs.run_tests
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path pdfium_tmp | Out-Null
@@ -270,10 +272,12 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build release binary
+        env:
+          RUSTFLAGS: "-D warnings"
         run: cargo build --release --locked
 
       - name: Download PDFium (macOS arm64)
-        if: github.event_name == 'pull_request' || inputs.include_pdfium || inputs.run_tests
+        if: github.event_name == 'pull_request' || github.event_name == 'push' || inputs.include_pdfium || inputs.run_tests
         run: |
           mkdir -p pdfium_tmp pdfium_dir
           curl -fsSL "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8193/pdfium-mac-arm64.tgz" -o pdfium_tmp/pdfium.tgz

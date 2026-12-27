@@ -141,11 +141,37 @@ impl<'a> PdfViewerApp<'a> {
         out
     }
 
+    fn action_has_in_flight_save(&self, action: PendingCloseAction) -> bool {
+        if self.in_flight_saves.is_empty() {
+            return false;
+        }
+        let tab_count = self.tabs.len();
+        let check_indices: Vec<usize> = match action {
+            PendingCloseAction::CloseTab(idx) => {
+                if idx < tab_count { vec![idx] } else { vec![] }
+            }
+            PendingCloseAction::CloseOtherTabs(keep) => (0..tab_count).filter(|&i| i != keep).collect(),
+            PendingCloseAction::CloseTabsToRight(anchor) => ((anchor + 1)..tab_count).collect(),
+            PendingCloseAction::CloseAllTabs | PendingCloseAction::ExitApp => (0..tab_count).collect(),
+            PendingCloseAction::ReloadActiveMarkdown { .. } => vec![],
+        };
+        check_indices.into_iter().any(|idx| {
+            let tid = self.tabs[idx].tab_id;
+            self.in_flight_saves.iter().any(|(save_tid, _, _)| *save_tid == tid)
+        })
+    }
+
     /// Requests a close/exit operation, opening the Unsaved Changes confirmation dialog if any affected tab is dirty.
     /// Returns `true` if the action executed immediately (no unsaved changes).
     pub(super) fn request_close_action(&mut self, action: PendingCloseAction) -> bool {
         let dirty = self.collect_dirty_tabs_for_action(action);
         if dirty.is_empty() {
+            if !matches!(action, PendingCloseAction::ExitApp) && self.action_has_in_flight_save(action) {
+                self.pending_close_after_save = Some(action);
+                self.status_notice = Some("Waiting for background save to finish before closing tab...".to_string());
+                self.request_redraw();
+                return false;
+            }
             self.execute_close_action_confirmed(action);
             return true;
         }
@@ -355,6 +381,9 @@ impl<'a> PdfViewerApp<'a> {
             }
             UnsavedChangesHit::Discard => {
                 self.unsaved_changes_modal = None;
+                if matches!(st.action, PendingCloseAction::ExitApp) {
+                    self.confirmed_discard_exit = true;
+                }
                 self.execute_close_action_confirmed(st.action);
             }
             UnsavedChangesHit::Save => {

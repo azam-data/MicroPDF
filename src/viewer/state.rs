@@ -2894,6 +2894,8 @@ pub struct PdfViewerApp<'a> {
     pub(super) user_guide_modal: Option<UserGuideState>,
     /// Set true once exit has been confirmed through the unsaved-changes guard.
     pub(super) pending_app_exit: bool,
+    /// Set true when the user explicitly clicked Discard on the Exit modal so `about_to_wait` does not re-prompt.
+    pub(super) confirmed_discard_exit: bool,
     /// Number of in-flight background PDF save jobs; exit/tab-close waits until this reaches 0.
     pub(super) pending_save_jobs: usize,
     /// Active background save jobs `(tab_id, saved_generation, save_path)` used to serialize
@@ -3391,6 +3393,7 @@ impl<'a> PdfViewerApp<'a> {
             unsaved_changes_modal: None,
             user_guide_modal: None,
             pending_app_exit: false,
+            confirmed_discard_exit: false,
             pending_save_jobs: 0,
             in_flight_saves: Vec::new(),
             pending_close_after_save: None,

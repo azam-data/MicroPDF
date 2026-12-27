@@ -368,12 +368,19 @@ fn encode_jbig2_lossless(ink: &[bool], w: usize, h: usize, jbig2_bin: &Path) -> 
         }
     }
 
-    let mut child = cmd.spawn().ok()?;
+    const MAX_JBIG2_STDOUT_BYTES: usize = 16 * 1024 * 1024;
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(_) => {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            return None;
+        }
+    };
     let stdout_handle = child.stdout.take().map(|s| {
         std::thread::spawn(move || {
             use std::io::Read;
             let mut buf = Vec::new();
-            let _ = s.take(16 * 1024 * 1024).read_to_end(&mut buf);
+            let _ = s.take((MAX_JBIG2_STDOUT_BYTES + 1) as u64).read_to_end(&mut buf);
             buf
         })
     });
@@ -397,7 +404,7 @@ fn encode_jbig2_lossless(ink: &[bool], w: usize, h: usize, jbig2_bin: &Path) -> 
         .and_then(|h| h.join().ok())
         .unwrap_or_default();
     let _ = std::fs::remove_dir_all(&tmp_dir);
-    if success && !stdout.is_empty() {
+    if success && !stdout.is_empty() && stdout.len() <= MAX_JBIG2_STDOUT_BYTES {
         Some(stdout)
     } else {
         None

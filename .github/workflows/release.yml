@@ -204,6 +204,7 @@ jobs:
 
   release-macos-arm64:
     name: Release macOS (Apple Silicon arm64)
+    needs: [verify-tag]
     runs-on: macos-latest
     steps:
       - name: Checkout repository
