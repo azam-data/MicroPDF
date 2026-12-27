@@ -56,7 +56,18 @@ jobs:
           RUSTFLAGS: "-D warnings"
         run: cargo check --tests --locked
 
-      - name: Run pure-Rust unit tests
+      - name: Download PDFium (Linux x64)
+        run: |
+          mkdir -p pdfium_tmp pdfium_dir
+          curl -fsSL "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F8193/pdfium-linux-x64.tgz" -o pdfium_tmp/pdfium.tgz
+          tar -xzf pdfium_tmp/pdfium.tgz -C pdfium_tmp
+          SO=$(find pdfium_tmp -name "libpdfium.so" | head -n 1)
+          test -n "$SO"
+          cp "$SO" pdfium_dir/libpdfium.so
+
+      - name: Run full unit & PDFium integration tests
+        env:
+          MICROPDF_PDFIUM_DIR: ${{ github.workspace }}/pdfium_dir
         run: cargo test --locked -- --test-threads=1
 
   build-windows:
