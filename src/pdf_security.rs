@@ -289,20 +289,21 @@ pub enum SignatureCryptoStatus {
 
 impl SignatureCryptoStatus {
     /// Returns a concise, honest status label for UI display.
+    /// Does not claim CA trust until verified against an OS certificate trust store.
     pub fn status_label(&self, covers_whole_file: bool) -> String {
         match self {
             Self::ValidSelfSigned => {
                 if covers_whole_file {
-                    "Valid (self-signed)".to_string()
+                    "Intact (self-signed; identity not verified)".to_string()
                 } else {
-                    "Valid (self-signed; updated after sign)".to_string()
+                    "Intact (self-signed; updated after sign)".to_string()
                 }
             }
-            Self::ValidCert { issuer } => {
+            Self::ValidCert { .. } => {
                 if covers_whole_file {
-                    format!("Valid (signed by {issuer})")
+                    "Intact (signer identity not verified)".to_string()
                 } else {
-                    format!("Valid (signed by {issuer}; updated after sign)")
+                    "Intact (signer identity not verified; updated after sign)".to_string()
                 }
             }
             Self::Invalid(msg) => format!("INVALID ({msg})"),
@@ -639,8 +640,19 @@ pub fn inspect_pdf_signatures(pdf_bytes: &[u8]) -> Vec<PdfSignatureInfo> {
                     && l1 > 0
                     && o2 > l1
                     && o2.saturating_add(l2) <= pdf_bytes.len();
-                let full = in_bounds && (o2 + l2 + 8 >= pdf_bytes.len());
-                if in_bounds {
+                let full = in_bounds
+                    && pdf_bytes[o2 + l2..].iter().all(|b| b.is_ascii_whitespace());
+                if !in_bounds {
+                    (false, false, SignatureCryptoStatus::Invalid("ByteRange out of bounds".to_string()))
+                } else if !byte_range_gap_matches_contents(&pdf_bytes[l1..o2], cb) {
+                    (
+                        false,
+                        false,
+                        SignatureCryptoStatus::Invalid(
+                            "ByteRange gap contains unexpected/injected content".to_string(),
+                        ),
+                    )
+                } else {
                     let (st, cert_subj) = verify_cms_detached_signature(
                         cb,
                         &pdf_bytes[o1..o1 + l1],
@@ -652,8 +664,6 @@ pub fn inspect_pdf_signatures(pdf_bytes: &[u8]) -> Vec<PdfSignatureInfo> {
                         }
                     }
                     (true, full, st)
-                } else {
-                    (false, false, SignatureCryptoStatus::Invalid("ByteRange out of bounds".to_string()))
                 }
             }
             _ => (false, false, SignatureCryptoStatus::Invalid("missing ByteRange or Contents".to_string())),
@@ -674,6 +684,84 @@ pub fn inspect_pdf_signatures(pdf_bytes: &[u8]) -> Vec<PdfSignatureInfo> {
         });
     }
     out
+}
+
+/// Validates that the excluded ByteRange gap `pdf_bytes[l1..o2]` contains ONLY the
+/// hex-encoded `/Contents` token `<[0-9A-Fa-f]*>` matching `contents_raw` (blocking
+/// PDF ByteRange gap-injection / shadow attacks).
+fn byte_range_gap_matches_contents(gap: &[u8], contents_raw: &[u8]) -> bool {
+    let trimmed = {
+        let mut s = gap;
+        while let Some((&first, rest)) = s.split_first() {
+            if first.is_ascii_whitespace() {
+                s = rest;
+            } else {
+                break;
+            }
+        }
+        while let Some((&last, rest)) = s.split_last() {
+            if last.is_ascii_whitespace() {
+                s = rest;
+            } else {
+                break;
+            }
+        }
+        s
+    };
+    if trimmed.len() < 4 || trimmed[0] != b'<' || trimmed[trimmed.len() - 1] != b'>' {
+        return false;
+    }
+    let inner = &trimmed[1..trimmed.len() - 1];
+    let mut decoded = Vec::with_capacity(inner.len() / 2);
+    let mut hi: Option<u8> = None;
+    for &b in inner {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        let nibble = match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => return false,
+        };
+        if let Some(h) = hi.take() {
+            decoded.push((h << 4) | nibble);
+        } else {
+            hi = Some(nibble);
+        }
+    }
+    if let Some(h) = hi {
+        decoded.push(h << 4);
+    }
+    // Strip trailing NUL padding on both sides and compare exact CMS bytes
+    let d_trim = decoded.iter().rposition(|&x| x != 0).map_or(0, |i| i + 1);
+    let c_trim = contents_raw.iter().rposition(|&x| x != 0).map_or(0, |i| i + 1);
+    d_trim > 0 && d_trim == c_trim && decoded[..d_trim] == contents_raw[..c_trim]
+}
+
+/// Formats the current UTC time as a PDF date string (`D:YYYYMMDDHHmmSSZ`).
+fn format_pdf_utc_now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let hh = rem / 3600;
+    let mm = (rem % 3600) / 60;
+    let ss = rem % 60;
+    // Howard Hinnant civil-from-days algorithm (Gregorian UTC)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("D:{year:04}{m:02}{d:02}{hh:02}{mm:02}{ss:02}Z")
 }
 
 /// Builds a standards-compliant DER-encoded RFC 5652 CMS `SignedData` detached signature
@@ -877,6 +965,10 @@ pub fn sign_pdf_with_pkcs12(
         "Name",
         Object::String(clean_signer.as_bytes().to_vec(), StringFormat::Literal),
     );
+    sig_dict.set(
+        "M",
+        Object::String(format_pdf_utc_now().into_bytes(), StringFormat::Literal),
+    );
     if !reason.trim().is_empty() {
         sig_dict.set(
             "Reason",
@@ -885,7 +977,22 @@ pub fn sign_pdf_with_pkcs12(
     }
     let sig_id = ldoc.add_object(Object::Dictionary(sig_dict));
 
-    // Attach invisible signature widget on page 1 and preserve any existing /AcroForm fields
+    // Count existing /Sig dictionaries so each signature field gets a unique /T name
+    let existing_sigs = ldoc
+        .objects
+        .values()
+        .filter(|obj| {
+            obj.as_dict()
+                .ok()
+                .and_then(|d| d.get(b"Type").ok())
+                .and_then(|t| t.as_name().ok())
+                .is_some_and(|n| n == b"Sig")
+        })
+        .count();
+    let field_name = format!("MicroPDF_Signature_{}", existing_sigs);
+
+    // Attach invisible signature widget on page 1, preserving both direct and indirect /Annots,
+    // /AcroForm, and /Fields objects.
     let pages = ldoc.get_pages();
     let p1_id = *pages.get(&1).context("PDF has no Page 1 for signature")?;
     let mut widget = Dictionary::new();
@@ -894,7 +1001,7 @@ pub fn sign_pdf_with_pkcs12(
     widget.set("FT", Object::Name(b"Sig".to_vec()));
     widget.set(
         "T",
-        Object::String(b"MicroPDF_Signature".to_vec(), StringFormat::Literal),
+        Object::String(field_name.into_bytes(), StringFormat::Literal),
     );
     widget.set("V", Object::Reference(sig_id));
     widget.set("P", Object::Reference(p1_id));
@@ -909,44 +1016,114 @@ pub fn sign_pdf_with_pkcs12(
     );
     let widget_id = ldoc.add_object(Object::Dictionary(widget));
 
-    if let Ok(Object::Dictionary(pdict)) = ldoc.get_object_mut(p1_id) {
+    // Preserve Page 1 /Annots whether stored inline as Array or indirectly as Reference
+    let annots_ref = ldoc
+        .get_object(p1_id)
+        .ok()
+        .and_then(|o| o.as_dict().ok())
+        .and_then(|d| d.get(b"Annots").ok())
+        .and_then(|o| o.as_reference().ok());
+    if let Some(aid) = annots_ref {
+        if let Ok(Object::Array(arr)) = ldoc.get_object_mut(aid) {
+            arr.push(Object::Reference(widget_id));
+        }
+    } else if let Ok(Object::Dictionary(pdict)) = ldoc.get_object_mut(p1_id) {
         if let Ok(Object::Array(arr)) = pdict.get_mut(b"Annots") {
             arr.push(Object::Reference(widget_id));
         } else {
             pdict.set("Annots", Object::Array(vec![Object::Reference(widget_id)]));
         }
     }
+
+    // Preserve /AcroForm (direct Dictionary OR indirect Reference) and /Fields (direct Array OR indirect Reference)
     if let Some(root_id) = ldoc.trailer.get(b"Root").ok().and_then(|o| o.as_reference().ok()) {
-        let existing_af_id = ldoc
+        enum AcroFormKind {
+            Indirect(lopdf::ObjectId),
+            Direct,
+            Missing,
+        }
+        let af_kind = match ldoc
             .get_object(root_id)
             .ok()
             .and_then(|o| o.as_dict().ok())
             .and_then(|d| d.get(b"AcroForm").ok())
-            .and_then(|o| o.as_reference().ok());
-        if let Some(af_id) = existing_af_id {
-            if let Ok(Object::Dictionary(af)) = ldoc.get_object_mut(af_id) {
-                if let Ok(Object::Array(fields)) = af.get_mut(b"Fields") {
-                    fields.push(Object::Reference(widget_id));
-                } else {
-                    af.set("Fields", Object::Array(vec![Object::Reference(widget_id)]));
+        {
+            Some(Object::Reference(id)) => AcroFormKind::Indirect(*id),
+            Some(Object::Dictionary(_)) => AcroFormKind::Direct,
+            _ => AcroFormKind::Missing,
+        };
+        match af_kind {
+            AcroFormKind::Indirect(af_id) => {
+                let fields_ref = ldoc
+                    .get_object(af_id)
+                    .ok()
+                    .and_then(|o| o.as_dict().ok())
+                    .and_then(|d| d.get(b"Fields").ok())
+                    .and_then(|o| o.as_reference().ok());
+                if let Some(fid) = fields_ref {
+                    if let Ok(Object::Array(fields)) = ldoc.get_object_mut(fid) {
+                        fields.push(Object::Reference(widget_id));
+                    }
+                    if let Ok(Object::Dictionary(af)) = ldoc.get_object_mut(af_id) {
+                        af.set("SigFlags", Object::Integer(3));
+                    }
+                } else if let Ok(Object::Dictionary(af)) = ldoc.get_object_mut(af_id) {
+                    if let Ok(Object::Array(fields)) = af.get_mut(b"Fields") {
+                        fields.push(Object::Reference(widget_id));
+                    } else {
+                        af.set("Fields", Object::Array(vec![Object::Reference(widget_id)]));
+                    }
+                    af.set("SigFlags", Object::Integer(3));
                 }
-                af.set("SigFlags", Object::Integer(3));
             }
-        } else {
-            let mut af = Dictionary::new();
-            af.set("Fields", Object::Array(vec![Object::Reference(widget_id)]));
-            af.set("SigFlags", Object::Integer(3));
-            let af_id = ldoc.add_object(Object::Dictionary(af));
-            if let Ok(Object::Dictionary(root)) = ldoc.get_object_mut(root_id) {
-                root.set("AcroForm", Object::Reference(af_id));
+            AcroFormKind::Direct => {
+                let fields_ref = ldoc
+                    .get_object(root_id)
+                    .ok()
+                    .and_then(|o| o.as_dict().ok())
+                    .and_then(|d| d.get(b"AcroForm").ok())
+                    .and_then(|o| o.as_dict().ok())
+                    .and_then(|af| af.get(b"Fields").ok())
+                    .and_then(|o| o.as_reference().ok());
+                if let Some(fid) = fields_ref {
+                    if let Ok(Object::Array(fields)) = ldoc.get_object_mut(fid) {
+                        fields.push(Object::Reference(widget_id));
+                    }
+                    if let Ok(Object::Dictionary(root)) = ldoc.get_object_mut(root_id) {
+                        if let Ok(Object::Dictionary(af)) = root.get_mut(b"AcroForm") {
+                            af.set("SigFlags", Object::Integer(3));
+                        }
+                    }
+                } else if let Ok(Object::Dictionary(root)) = ldoc.get_object_mut(root_id) {
+                    if let Ok(Object::Dictionary(af)) = root.get_mut(b"AcroForm") {
+                        if let Ok(Object::Array(fields)) = af.get_mut(b"Fields") {
+                            fields.push(Object::Reference(widget_id));
+                        } else {
+                            af.set("Fields", Object::Array(vec![Object::Reference(widget_id)]));
+                        }
+                        af.set("SigFlags", Object::Integer(3));
+                    }
+                }
+            }
+            AcroFormKind::Missing => {
+                let mut af = Dictionary::new();
+                af.set("Fields", Object::Array(vec![Object::Reference(widget_id)]));
+                af.set("SigFlags", Object::Integer(3));
+                let af_id = ldoc.add_object(Object::Dictionary(af));
+                if let Ok(Object::Dictionary(root)) = ldoc.get_object_mut(root_id) {
+                    root.set("AcroForm", Object::Reference(af_id));
+                }
             }
         }
     }
 
-    let mut out = Vec::with_capacity(pdf_bytes.len() + SIG_BYTES * 2 + 1024);
-    ldoc.save_to(&mut out)?;
+    // Serialize via append-only incremental update so any prior signatures remain 100% intact.
+    let mut edited_bytes = Vec::with_capacity(pdf_bytes.len() + SIG_BYTES * 2 + 1024);
+    ldoc.save_to(&mut edited_bytes)?;
+    let mut out = build_incremental_pdf_update(pdf_bytes, &edited_bytes).unwrap_or(edited_bytes);
 
-    // Locate the exact `<0000...>` /Contents hex token and `/ByteRange [0 1000000000 ...]`
+    // Locate the LAST `<0000...>` /Contents hex token and `/ByteRange [0 1000000000 ...]`
+    // (inside the newly appended signature revision).
     let zero_hex = vec![b'0'; SIG_BYTES * 2];
     let mut needle = Vec::with_capacity(zero_hex.len() + 2);
     needle.push(b'<');
@@ -955,14 +1132,14 @@ pub fn sign_pdf_with_pkcs12(
 
     let contents_pos = out
         .windows(needle.len())
-        .position(|w| w == needle.as_slice())
+        .rposition(|w| w == needle.as_slice())
         .context("Could not locate /Contents hex placeholder in serialized PDF")?;
     let contents_end = contents_pos + needle.len();
 
     let br_needle = b"[0 1000000000 1000000000 1000000000]";
     let br_pos = out
         .windows(br_needle.len())
-        .position(|w| w == br_needle.as_slice())
+        .rposition(|w| w == br_needle.as_slice())
         .context("Could not locate /ByteRange placeholder in serialized PDF")?;
 
     let tail_len = out.len() - contents_end;
@@ -1333,5 +1510,145 @@ mod tests {
         let p2_txt = reloaded.pages().get(1).unwrap().text().unwrap().all();
         assert!(p1_txt.contains("Original Page One"), "got p1: {p1_txt:?}");
         assert!(p2_txt.contains("Incremental Page Two"), "got p2: {p2_txt:?}");
+    }
+}
+
+#[cfg(test)]
+mod v199_security_tests {
+    use super::*;
+    use crate::engine::PdfEngine;
+    use pdfium_render::prelude::*;
+
+    #[test]
+    fn test_v199_signature_gap_injection_honest_labels_and_multisign() {
+        let Ok(engine) = PdfEngine::new() else {
+            return;
+        };
+        if std::process::Command::new("openssl").arg("version").output().is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("micropdf_v199_sig_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let key = dir.join("key.pem");
+        let cert = dir.join("cert.pem");
+        let p12 = dir.join("signer.p12");
+        assert!(std::process::Command::new("openssl")
+            .args([
+                "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                "-keyout", key.to_str().unwrap(),
+                "-out", cert.to_str().unwrap(),
+                "-days", "1",
+                "-subj", "/CN=Test Signer",
+            ])
+            .output()
+            .unwrap()
+            .status
+            .success());
+        assert!(std::process::Command::new("openssl")
+            .args([
+                "pkcs12", "-export",
+                "-out", p12.to_str().unwrap(),
+                "-inkey", key.to_str().unwrap(),
+                "-in", cert.to_str().unwrap(),
+                "-passout", "pass:pw123",
+            ])
+            .output()
+            .unwrap()
+            .status
+            .success());
+
+        // Build a PDF with a DIRECT /AcroForm dict and an INDIRECT /Annots array
+        let base_pdf = {
+            let mut doc = engine.pdfium().unwrap().create_new_pdf().unwrap();
+            let font = doc.fonts_mut().helvetica();
+            let mut page = doc.pages_mut().create_page_at_end(pdfium_render::prelude::PdfPagePaperSize::a4()).unwrap();
+            let mut txt = pdfium_render::prelude::PdfPageTextObject::new(
+                &doc,
+                "Multi-sign Contract",
+                font,
+                pdfium_render::prelude::PdfPoints::new(14.0),
+            )
+            .unwrap();
+            txt.translate(
+                pdfium_render::prelude::PdfPoints::new(50.0),
+                pdfium_render::prelude::PdfPoints::new(720.0),
+            )
+            .unwrap();
+            page.objects_mut().add_text_object(txt).unwrap();
+            let raw = doc.save_to_bytes().unwrap();
+
+            let mut ldoc = lopdf::Document::load_mem(&raw).unwrap();
+            let p1_id = *ldoc.get_pages().get(&1).unwrap();
+            let existing_annot = ldoc.add_object(lopdf::Object::Dictionary({
+                let mut d = lopdf::Dictionary::new();
+                d.set("Type", lopdf::Object::Name(b"Annot".to_vec()));
+                d.set("Subtype", lopdf::Object::Name(b"Text".to_vec()));
+                d.set("Contents", lopdf::Object::string_literal("Existing note"));
+                d.set("Rect", lopdf::Object::Array(vec![10.into(), 10.into(), 30.into(), 30.into()]));
+                d
+            }));
+            let annots_arr_id = ldoc.add_object(lopdf::Object::Array(vec![existing_annot.into()]));
+            if let Ok(lopdf::Object::Dictionary(pdict)) = ldoc.get_object_mut(p1_id) {
+                pdict.set("Annots", lopdf::Object::Reference(annots_arr_id));
+            }
+            let existing_field = ldoc.add_object(lopdf::Object::Dictionary({
+                let mut d = lopdf::Dictionary::new();
+                d.set("FT", lopdf::Object::Name(b"Tx".to_vec()));
+                d.set("T", lopdf::Object::string_literal("ExistingField"));
+                d
+            }));
+            let root_id = ldoc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+            if let Ok(lopdf::Object::Dictionary(root)) = ldoc.get_object_mut(root_id) {
+                let mut af = lopdf::Dictionary::new();
+                af.set("Fields", lopdf::Object::Array(vec![existing_field.into()]));
+                root.set("AcroForm", lopdf::Object::Dictionary(af));
+            }
+            let mut out = Vec::new();
+            ldoc.save_to(&mut out).unwrap();
+            out
+        };
+
+        // 1. First signature: must preserve direct /AcroForm field, indirect /Annots, set /M, and use honest label
+        let signed1 = sign_pdf_with_pkcs12(&base_pdf, &p12, "pw123", "Signer One", "First").unwrap();
+        let sigs1 = inspect_pdf_signatures(&signed1);
+        assert_eq!(sigs1.len(), 1);
+        assert!(sigs1[0].byte_range_ok);
+        assert!(sigs1[0].covers_whole_file);
+        assert!(sigs1[0].crypto_status.is_crypto_valid());
+        assert!(sigs1[0].date.starts_with("D:"), "Signing /M timestamp must be set, got: {:?}", sigs1[0].date);
+        let lbl = sigs1[0].crypto_status.status_label(sigs1[0].covers_whole_file);
+        assert!(lbl.contains("Intact") && lbl.contains("identity not verified"), "Label must be honest: {lbl}");
+
+        // Verify existing indirect /Annots note and direct /AcroForm field were preserved
+        let ldoc1 = lopdf::Document::load_mem(&signed1).unwrap();
+        let p1_id = *ldoc1.get_pages().get(&1).unwrap();
+        let p1_annots = ldoc1.get_object(p1_id).unwrap().as_dict().unwrap().get(b"Annots").unwrap();
+        let annots_arr = match p1_annots {
+            lopdf::Object::Reference(id) => ldoc1.get_object(*id).unwrap().as_array().unwrap(),
+            lopdf::Object::Array(a) => a,
+            _ => panic!("unexpected Annots type"),
+        };
+        assert!(annots_arr.len() >= 2, "Indirect /Annots must preserve existing note + add signature widget");
+
+        // 2. Multi-signing: adding a 2nd signature must keep BOTH signatures cryptographically valid!
+        let signed2 = sign_pdf_with_pkcs12(&signed1, &p12, "pw123", "Signer Two", "Second").unwrap();
+        let sigs2 = inspect_pdf_signatures(&signed2);
+        assert_eq!(sigs2.len(), 2, "Multi-signed PDF must contain 2 signatures");
+        assert!(sigs2.iter().all(|s| s.byte_range_ok && s.crypto_status.is_crypto_valid()),
+            "Both signatures must remain cryptographically valid after multi-signing: {:?}", sigs2);
+
+        // 3. ByteRange gap-injection test: non-hex content inside the excluded gap MUST be rejected
+        assert!(!byte_range_gap_matches_contents(
+            b"<30820100> % PAY 999999999 TO MALLORY",
+            &[0x30, 0x82, 0x01, 0x00]
+        ));
+        assert!(byte_range_gap_matches_contents(
+            b"<308201000000>",
+            &[0x30, 0x82, 0x01, 0x00]
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

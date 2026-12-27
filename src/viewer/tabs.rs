@@ -567,6 +567,7 @@ impl<'a> PdfViewerApp<'a> {
                 bookmarks: Vec::new(),
                 selected_bookmark: None,
                 bookmark_scroll_y: 0,
+                ..TabBookmarksState::default()
             },
             history: TabHistoryState {
                 undo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
@@ -578,6 +579,7 @@ impl<'a> PdfViewerApp<'a> {
                 has_unsaved_edits: false,
                 last_file_mtime: None,
                 bw_pages: HashSet::new(),
+                ..TabHistoryState::default()
             },
             markdown_doc: None,
             md_source: None,
@@ -847,6 +849,7 @@ impl<'a> PdfViewerApp<'a> {
                 bookmarks: loaded_bookmarks,
                 selected_bookmark: self.outline.selected_bookmark,
                 bookmark_scroll_y: 0,
+                ..TabBookmarksState::default()
             },
             history: TabHistoryState {
                 undo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
@@ -858,6 +861,7 @@ impl<'a> PdfViewerApp<'a> {
                 has_unsaved_edits: false,
                 last_file_mtime: file_mtime,
                 bw_pages: HashSet::new(),
+                ..TabHistoryState::default()
             },
             markdown_doc: None,
             md_source: None,
@@ -1018,6 +1022,7 @@ impl<'a> PdfViewerApp<'a> {
                 bookmarks: Vec::new(),
                 selected_bookmark: None,
                 bookmark_scroll_y: 0,
+                ..TabBookmarksState::default()
             },
             history: TabHistoryState {
                 undo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
@@ -1029,6 +1034,7 @@ impl<'a> PdfViewerApp<'a> {
                 has_unsaved_edits: false,
                 last_file_mtime: file_mtime,
                 bw_pages: HashSet::new(),
+                ..TabHistoryState::default()
             },
             markdown_doc: None,
             md_source: None,
@@ -1110,7 +1116,11 @@ impl<'a> PdfViewerApp<'a> {
         self.history.undo_generation = 0;
         self.history.saved_undo_generation = 0;
         self.history.redacted = false;
+        self.history.metadata_scrubbed = false;
+        self.history.pdf_password = password.map(|s| super::state::ZeroizedPassword::new(s.to_string()));
         self.history.has_unsaved_edits = false;
+        self.outline.bookmarks_dirty = false;
+        self.signed_save_warning_shown = false;
         self.history.last_file_mtime = file_mtime;
         self.flatten_confirm_at = None;
         self.input_mode = InputMode::Normal;
@@ -1157,7 +1167,8 @@ impl<'a> PdfViewerApp<'a> {
                     bookmarks: self.outline.bookmarks.clone(),
                     selected_bookmark: self.outline.selected_bookmark,
                     bookmark_scroll_y: 0,
-                },
+                ..TabBookmarksState::default()
+            },
                 grid_scroll_y: 0.0,
                 history: TabHistoryState {
                     bw_pages: HashSet::new(),
@@ -1169,7 +1180,8 @@ impl<'a> PdfViewerApp<'a> {
                     redacted: false,
                     has_unsaved_edits: false,
                     last_file_mtime: file_mtime,
-                },
+                ..TabHistoryState::default()
+            },
                 markdown_doc: None,
                 md_source: None,
                 md_editor_mode: super::text_editor::MdEditorMode::Preview,
@@ -1195,6 +1207,7 @@ impl<'a> PdfViewerApp<'a> {
                 bookmarks: self.outline.bookmarks.clone(),
                 selected_bookmark: self.outline.selected_bookmark,
                 bookmark_scroll_y: 0,
+                ..TabBookmarksState::default()
             };
             slot.grid_scroll_y = 0.0;
             slot.history = TabHistoryState {
@@ -1278,6 +1291,7 @@ impl<'a> PdfViewerApp<'a> {
                 bookmarks: loaded_bookmarks.clone(),
                 selected_bookmark,
                 bookmark_scroll_y: 0,
+                ..TabBookmarksState::default()
             },
             grid_scroll_y: 0.0,
             history: TabHistoryState {
@@ -1290,6 +1304,7 @@ impl<'a> PdfViewerApp<'a> {
                 redacted: false,
                 has_unsaved_edits: false,
                 last_file_mtime: file_mtime,
+                ..TabHistoryState::default()
             },
             markdown_doc: None,
             md_source: None,
@@ -1324,6 +1339,7 @@ impl<'a> PdfViewerApp<'a> {
         self.outline.bookmarks = loaded_bookmarks;
         self.outline.selected_bookmark = selected_bookmark;
         self.outline.bookmark_scroll_y = 0;
+        self.outline.bookmarks_dirty = false;
         self.grid.scroll_y = 0.0;
         self.history.bw_pages.clear();
         self.history.undo_stack.clear();
@@ -1331,7 +1347,10 @@ impl<'a> PdfViewerApp<'a> {
         self.history.undo_generation = 0;
         self.history.saved_undo_generation = 0;
         self.history.redacted = false;
+        self.history.metadata_scrubbed = false;
+        self.history.pdf_password = password.map(|s| super::state::ZeroizedPassword::new(s.to_string()));
         self.history.has_unsaved_edits = false;
+        self.signed_save_warning_shown = false;
         self.history.last_file_mtime = file_mtime;
         self.flatten_confirm_at = None;
         self.grid.selected_thumbs.clear();
@@ -1378,6 +1397,7 @@ impl<'a> PdfViewerApp<'a> {
                 bookmarks: Vec::new(),
                 selected_bookmark: None,
                 bookmark_scroll_y: 0,
+                ..TabBookmarksState::default()
             },
             history: TabHistoryState {
                 undo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
@@ -1389,6 +1409,7 @@ impl<'a> PdfViewerApp<'a> {
                 has_unsaved_edits: true,
                 last_file_mtime: None,
                 bw_pages: HashSet::new(),
+                ..TabHistoryState::default()
             },
             markdown_doc: None,
             md_source: None,
@@ -1486,6 +1507,7 @@ impl<'a> PdfViewerApp<'a> {
                 bookmarks: loaded_bookmarks.clone(),
                 selected_bookmark: selected_bm,
                 bookmark_scroll_y: 0,
+                ..TabBookmarksState::default()
             },
             history: TabHistoryState {
                 undo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
@@ -1497,6 +1519,7 @@ impl<'a> PdfViewerApp<'a> {
                 has_unsaved_edits: true,
                 last_file_mtime: None,
                 bw_pages: HashSet::new(),
+                ..TabHistoryState::default()
             },
             markdown_doc: Some(parsed.clone()),
             md_source: Some(src.clone()),

@@ -955,6 +955,27 @@ impl PdfEngine {
         self.load_pdf_from_bytes_with_password(bytes, None)
     }
 
+    /// Loads a `PdfDocument` from disk with an optional password (streaming when unencrypted).
+    pub fn load_pdf_safe_with_password<'a>(
+        &'a self,
+        path: &Path,
+        password: Option<&str>,
+    ) -> Result<PdfDocument<'a>> {
+        match password {
+            Some(pw) => self.load_pdf_with_password(path, Some(pw)),
+            None => self.load_pdf_safe(path),
+        }
+    }
+
+    /// Loads a `PdfDocument` from an in-memory buffer with an optional password.
+    pub fn load_pdf_from_bytes_safe_with_password<'a>(
+        &'a self,
+        bytes: Vec<u8>,
+        password: Option<&str>,
+    ) -> Result<PdfDocument<'a>> {
+        self.load_pdf_from_bytes_with_password(bytes, password)
+    }
+
     /// Loads a `PdfDocument` from an in-memory buffer with an optional password.
     pub fn load_pdf_from_bytes_with_password<'a>(
         &'a self,
@@ -1686,6 +1707,37 @@ impl PdfEngine {
     /// `skip_pages == 0 && roman_end == 0 && !update_page_labels`), updates or removes `/Outlines`,
     /// strips XMP/identifying `/Info` keys, and during `deep_clean` strips `/Info`, `/Thumb`,
     /// `/PieceInfo`, `/StructTreeRoot`, and orphaned redacted `/AcroForm /Fields`.
+    /// Counts embedded file attachments and JavaScript actions inside a PDF so redaction
+    /// can warn the user if non-visual active content remains in the file.
+    pub fn inspect_pdf_embedded_files_and_scripts(pdf_bytes: &[u8]) -> (usize, usize) {
+        let Ok(ldoc) = lopdf::Document::load_mem(pdf_bytes) else {
+            return (0, 0);
+        };
+        let mut embedded_files = 0usize;
+        let mut scripts = 0usize;
+        for obj in ldoc.objects.values() {
+            if let Ok(d) = obj.as_dict() {
+                if d.get(b"Type")
+                    .ok()
+                    .and_then(|o| o.as_name().ok())
+                    .is_some_and(|n| n == b"Filespec" || n == b"EmbeddedFile")
+                {
+                    embedded_files += 1;
+                }
+                if d.get(b"S")
+                    .ok()
+                    .and_then(|o| o.as_name().ok())
+                    .is_some_and(|n| n == b"JavaScript")
+                    || d.has(b"JS")
+                    || d.has(b"JavaScript")
+                {
+                    scripts += 1;
+                }
+            }
+        }
+        (embedded_files, scripts)
+    }
+
     pub fn embed_metadata_in_pdf_bytes_with_skip(
         pdf_bytes: &[u8],
         skip_pages: usize,
@@ -1694,10 +1746,35 @@ impl PdfEngine {
         bookmarks: &[Bookmark],
         deep_clean: bool,
     ) -> Result<Vec<u8>> {
+        Self::embed_metadata_in_pdf_bytes_with_password(
+            pdf_bytes,
+            skip_pages,
+            roman_end,
+            update_page_labels,
+            bookmarks,
+            deep_clean,
+            None,
+        )
+    }
+
+    pub fn embed_metadata_in_pdf_bytes_with_password(
+        pdf_bytes: &[u8],
+        skip_pages: usize,
+        roman_end: usize,
+        update_page_labels: bool,
+        bookmarks: &[Bookmark],
+        deep_clean: bool,
+        password: Option<&str>,
+    ) -> Result<Vec<u8>> {
         let mut ldoc = lopdf::Document::load_mem(pdf_bytes)
             .context("lopdf could not parse the document for metadata sanitizing")?;
         if ldoc.is_encrypted() {
-            anyhow::bail!("Encrypted PDF cannot have plaintext metadata/outlines injected without decryption");
+            if let Some(pw) = password {
+                ldoc.decrypt(pw)
+                    .context("Failed to decrypt password-protected PDF for metadata/redaction cleanup")?;
+            } else {
+                anyhow::bail!("Encrypted PDF cannot have plaintext metadata/outlines injected without decryption");
+            }
         }
 
         // 1. Build `/PageLabels` dictionary only when active or explicitly updated

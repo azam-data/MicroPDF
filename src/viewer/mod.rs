@@ -6716,6 +6716,104 @@ By probing image headers during layout and decoding visible figures into a bound
         let _ = std::fs::remove_dir_all(&tmp_dir);
         Ok(())
     }
+
+    #[test]
+    fn test_v199_review_fixes_e2e() -> Result<()> {
+        let engine = PdfEngine::new()?;
+        let tmp_dir = std::env::temp_dir().join(format!("micropdf_v199_e2e_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir)?;
+
+        // Helper: create a 1-page PDF with given text
+        let make_pdf = |path: &Path, text: &str| -> Result<()> {
+            let mut doc = engine.pdfium()?.create_new_pdf()?;
+            let font = doc.fonts_mut().helvetica();
+            let mut page = doc.pages_mut().create_page_at_end(PdfPagePaperSize::a4())?;
+            let mut t = PdfPageTextObject::new(&doc, text, font, PdfPoints::new(14.0))?;
+            t.translate(PdfPoints::new(50.0), PdfPoints::new(720.0))?;
+            page.objects_mut().add_text_object(t)?;
+            doc.save_to_file(path)?;
+            Ok(())
+        };
+
+        let pdf_a = tmp_dir.join("doc_a.pdf");
+        let pdf_b = tmp_dir.join("doc_b.pdf");
+        make_pdf(&pdf_a, "Document Alpha Content")?;
+        make_pdf(&pdf_b, "SECRET BETA PAYLOAD")?;
+        let orig_b_bytes = std::fs::read(&pdf_b)?;
+
+        // 1. Fix #4: Incremental Save As over another PDF must build on doc_a, NOT leak doc_b!
+        let mut app = PdfViewerApp::new(&engine, Some(pdf_a.clone()))?;
+        app.save_incremental = true;
+        assert!(app.save_active_doc_to(pdf_b.clone()));
+        let saved_b_bytes = std::fs::read(&pdf_b)?;
+        assert!(
+            !saved_b_bytes.starts_with(&orig_b_bytes),
+            "Incremental Save As over another PDF must NOT retain the overwritten file's bytes"
+        );
+        let reloaded_b = engine.load_pdf_safe(&pdf_b)?;
+        let text_b = reloaded_b.pages().get(0)?.text()?.all();
+        assert!(text_b.contains("Document Alpha Content"));
+        assert!(!text_b.contains("SECRET BETA PAYLOAD"));
+        drop(reloaded_b);
+
+        // 2. Fix #4: metadata_scrubbed must bypass incremental save (force full rewrite)
+        let before_scrub = std::fs::read(&pdf_b)?;
+        app.history.metadata_scrubbed = true;
+        assert!(app.save_active_doc_to(pdf_b.clone()));
+        let after_scrub = std::fs::read(&pdf_b)?;
+        assert!(
+            !after_scrub.starts_with(&before_scrub),
+            "Saving after Scrub Metadata must do a full rewrite, not an incremental append"
+        );
+        assert!(!app.history.metadata_scrubbed, "metadata_scrubbed clears after full rewrite");
+
+        // 3. Fix #1 & #6: Background save tracks pending_save_jobs AND locked-drive rename
+        //    preserves mid-save edits without closing app.doc!
+        static FAIL_ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+        FAIL_ONCE.store(true, std::sync::atomic::Ordering::SeqCst);
+        fn rename_fail_once(src: &Path, dst: &Path) -> std::io::Result<()> {
+            if FAIL_ONCE.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "simulated locked drive",
+                ));
+            }
+            std::fs::rename(src, dst)
+        }
+        app.rename_for_save = rename_fail_once;
+        let raw_bytes = app.doc.as_ref().unwrap().save_to_bytes()?;
+        app.spawn_pdf_save_in_background(raw_bytes, pdf_b.clone());
+        assert_eq!(app.pending_save_jobs, 1, "pending_save_jobs must track in-flight background save");
+
+        // Make a new in-memory edit WHILE the background save is in flight
+        app.push_undo_snapshot();
+        if let Some(doc) = app.doc.as_mut() {
+            let _ = doc.pages_mut().create_page_at_end(PdfPagePaperSize::a4())?;
+        }
+        assert_eq!(app.doc.as_ref().unwrap().pages().len(), 2);
+
+        // Poll until background save completes
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.pending_save_jobs > 0 && std::time::Instant::now() < deadline {
+            app.poll_background_jobs();
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        assert_eq!(app.pending_save_jobs, 0, "pending_save_jobs must return to 0 after completion");
+        assert!(
+            app.doc.is_some(),
+            "Active document must NOT close on locked-drive retry during mid-save edit"
+        );
+        assert_eq!(
+            app.doc.as_ref().unwrap().pages().len(),
+            2,
+            "Mid-save edit (page 2) must be preserved in memory after locked-drive retry"
+        );
+        assert!(app.history.has_unsaved_edits, "Mid-save edit must keep has_unsaved_edits == true");
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        Ok(())
+    }
 }
 
 

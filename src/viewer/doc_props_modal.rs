@@ -393,7 +393,20 @@ impl<'a> PdfViewerApp<'a> {
                         st.action,
                         PendingCloseAction::ReloadActiveMarkdown { external_change: true }
                     ) {
-                        self.execute_close_action_confirmed(st.action);
+                        if self.pending_save_jobs > 0 {
+                            if matches!(st.action, PendingCloseAction::ExitApp) {
+                                self.save_session_to_ini();
+                                self.stop_single_instance_listener();
+                                self.pending_app_exit = true;
+                                self.status_notice = Some("Saving before exit...".to_string());
+                            } else {
+                                self.pending_close_after_save = Some(st.action);
+                                self.status_notice = Some("Waiting for save to finish...".to_string());
+                            }
+                            self.request_redraw();
+                        } else {
+                            self.execute_close_action_confirmed(st.action);
+                        }
                     }
                 } else {
                     self.status_notice = Some("Action cancelled — unsaved changes were kept open".to_string());
@@ -680,6 +693,7 @@ impl<'a> PdfViewerApp<'a> {
                         match self.engine.load_pdf_from_bytes_safe(cleaned.clone()) {
                             Ok(new_doc) => {
                                 self.doc = Some(new_doc);
+                                self.history.metadata_scrubbed = true;
                                 self.invalidate_page_caches();
                                 let new_info = if let Some(d) = self.doc.as_ref() {
                                     let mut inf = PdfEngine::inspect_document_properties_from_bytes(

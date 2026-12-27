@@ -13,6 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Interval between background crash-recovery autosave checks (seconds).
 pub const RECOVERY_INTERVAL_SECS: u64 = 60;
+pub const AUTOSAVE_INTERVAL_SECS: u64 = RECOVERY_INTERVAL_SECS;
 
 /// Maximum PDF payload size (64 MB) eligible for periodic crash-recovery snapshots
 /// so giant 200 MB PDFs never thrash disk during editing.
@@ -22,11 +23,35 @@ pub const MAX_RECOVERY_PDF_BYTES: usize = 64 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecoveryEntry {
     pub id: String,
+    /// Session subfolder name (empty for legacy top-level entries).
+    pub session_id: String,
     pub orig_path: PathBuf,
     pub doc_kind: String,
     pub tab_title: String,
     pub saved_at_unix: u64,
+    pub redacted: bool,
+    pub metadata_scrubbed: bool,
     pub payload_path: PathBuf,
+}
+
+/// Generates a unique per-session directory name (`session_<hex>`) so new sessions never
+/// overwrite or delete unrecovered files from prior crashed sessions.
+pub fn new_session_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let pid = std::process::id() as u64;
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mixed = nanos ^ (pid.wrapping_mul(0x9E37_79B9_7F4A_7C15)) ^ seq.rotate_left(17);
+    format!("session_{mixed:016x}")
+}
+
+/// Returns the isolated subfolder for a specific session inside `root`.
+pub fn session_dir(root: &Path, session_id: &str) -> PathBuf {
+    root.join(sanitize_id(session_id))
 }
 
 /// Returns the portable crash-recovery folder (`<exe_dir>/micropdf_recovery`),
@@ -87,6 +112,7 @@ fn sanitize_id(id: &str) -> String {
 }
 
 /// Atomically writes a crash-recovery snapshot (`<id>.snap` + `<id>.meta`) into `dir`.
+#[cfg(test)]
 pub fn save_recovery_snapshot(
     dir: &Path,
     id: &str,
@@ -94,6 +120,21 @@ pub fn save_recovery_snapshot(
     doc_kind: &str,
     tab_title: &str,
     payload: &[u8],
+) -> Result<()> {
+    save_recovery_snapshot_with_flags(dir, id, orig_path, doc_kind, tab_title, payload, false, false)
+}
+
+/// Atomically writes a crash-recovery snapshot with `redacted` and `metadata_scrubbed` flags.
+#[allow(clippy::too_many_arguments)]
+pub fn save_recovery_snapshot_with_flags(
+    dir: &Path,
+    id: &str,
+    orig_path: &Path,
+    doc_kind: &str,
+    tab_title: &str,
+    payload: &[u8],
+    redacted: bool,
+    metadata_scrubbed: bool,
 ) -> Result<()> {
     std::fs::create_dir_all(dir)
         .with_context(|| format!("Failed to create recovery dir '{}'", dir.display()))?;
@@ -109,7 +150,7 @@ pub fn save_recovery_snapshot(
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let meta = format!(
-        "id={safe_id}\norig_path={}\ndoc_kind={}\ntab_title={}\nsaved_at={now_unix}\n",
+        "id={safe_id}\norig_path={}\ndoc_kind={}\ntab_title={}\nsaved_at={now_unix}\nredacted={redacted}\nmetadata_scrubbed={metadata_scrubbed}\n",
         orig_path.to_string_lossy().replace('\n', " "),
         doc_kind.replace('\n', " "),
         tab_title.replace('\n', " "),
@@ -127,8 +168,51 @@ pub fn clear_recovery_snapshot(dir: &Path, id: &str) {
     remove_dir_if_empty(dir);
 }
 
-/// Removes all recovery snapshots in `dir` and deletes `dir` if empty.
+/// Removes a single [`RecoveryEntry`] from either its session subfolder or legacy root.
+pub fn clear_recovery_entry(root: &Path, entry: &RecoveryEntry) {
+    let target_dir = if entry.session_id.is_empty() {
+        root.to_path_buf()
+    } else {
+        session_dir(root, &entry.session_id)
+    };
+    clear_recovery_snapshot(&target_dir, &entry.id);
+    if !entry.session_id.is_empty() {
+        remove_dir_if_empty(root);
+    }
+}
+
+/// Removes ONLY the current session's recovery snapshots on clean exit, leaving any
+/// unrecovered snapshots from prior crashed sessions intact until the user restores or dismisses them.
+pub fn clear_session_recovery_snapshots(root: &Path, session_id: &str) {
+    let sdir = session_dir(root, session_id);
+    clear_flat_dir(&sdir);
+    remove_dir_if_empty(root);
+}
+
+/// Removes all recovery snapshots (both legacy flat files and all session subfolders).
+/// Called only when the user explicitly dismisses pending recovery.
 pub fn clear_all_recovery_snapshots(dir: &Path) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                if p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("session_"))
+                {
+                    clear_flat_dir(&p);
+                }
+            } else if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+                if ext == "snap" || ext == "meta" {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+    }
+    remove_dir_if_empty(dir);
+}
+
+fn clear_flat_dir(dir: &Path) {
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let p = entry.path();
@@ -150,12 +234,10 @@ fn remove_dir_if_empty(dir: &Path) {
     }
 }
 
-/// Scans `dir` for valid crash-recovery entries (sorted newest first).
-pub fn list_recovery_entries(dir: &Path) -> Vec<RecoveryEntry> {
+fn scan_dir_entries(dir: &Path, session_id: &str, out: &mut Vec<RecoveryEntry>) {
     let Ok(rd) = std::fs::read_dir(dir) else {
-        return Vec::new();
+        return;
     };
-    let mut out = Vec::new();
     for entry in rd.flatten() {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("meta") {
@@ -169,6 +251,8 @@ pub fn list_recovery_entries(dir: &Path) -> Vec<RecoveryEntry> {
         let mut doc_kind = String::new();
         let mut tab_title = String::new();
         let mut saved_at_unix = 0u64;
+        let mut redacted = false;
+        let mut metadata_scrubbed = false;
         for line in text.lines() {
             if let Some((k, v)) = line.split_once('=') {
                 match k.trim() {
@@ -177,6 +261,8 @@ pub fn list_recovery_entries(dir: &Path) -> Vec<RecoveryEntry> {
                     "doc_kind" => doc_kind = v.trim().to_string(),
                     "tab_title" => tab_title = v.trim().to_string(),
                     "saved_at" => saved_at_unix = v.trim().parse().unwrap_or(0),
+                    "redacted" => redacted = v.trim() == "true",
+                    "metadata_scrubbed" => metadata_scrubbed = v.trim() == "true",
                     _ => {}
                 }
             }
@@ -199,12 +285,33 @@ pub fn list_recovery_entries(dir: &Path) -> Vec<RecoveryEntry> {
         }
         out.push(RecoveryEntry {
             id,
+            session_id: session_id.to_string(),
             orig_path,
             doc_kind,
             tab_title,
             saved_at_unix,
+            redacted,
+            metadata_scrubbed,
             payload_path: snap_path,
         });
+    }
+}
+
+/// Scans `dir` (and all `session_*` subfolders) for valid crash-recovery entries (sorted newest first).
+pub fn list_recovery_entries(dir: &Path) -> Vec<RecoveryEntry> {
+    let mut out = Vec::new();
+    scan_dir_entries(dir, "", &mut out);
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    if name.starts_with("session_") {
+                        scan_dir_entries(&path, name, &mut out);
+                    }
+                }
+            }
+        }
     }
     out.sort_by(|a, b| b.saved_at_unix.cmp(&a.saved_at_unix).then_with(|| a.id.cmp(&b.id)));
     out
@@ -256,5 +363,60 @@ mod tests {
         clear_all_recovery_snapshots(&dir);
         assert!(list_recovery_entries(&dir).is_empty());
         assert!(!dir.exists(), "empty recovery directory should be cleaned up");
+    }
+}
+
+#[cfg(test)]
+mod v199_recovery_tests {
+    use super::*;
+
+    #[test]
+    fn test_v199_session_isolation_and_redacted_flag() {
+        let root = std::env::temp_dir().join(format!("micropdf_v199_rec_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+
+        let sess_a = new_session_id();
+        let sess_b = new_session_id();
+        assert_ne!(sess_a, sess_b, "Two sessions must get distinct session IDs");
+
+        // Session A crashes with a redacted PDF on tab_1
+        let dir_a = session_dir(&root, &sess_a);
+        save_recovery_snapshot_with_flags(
+            &dir_a,
+            "tab_1",
+            Path::new("/tmp/secret.pdf"),
+            "pdf",
+            "secret.pdf",
+            b"%PDF-1.4 redacted-session-a",
+            true,
+            true,
+        )
+        .unwrap();
+
+        // Session B opens and autosaves its own tab_1, then exits cleanly
+        let dir_b = session_dir(&root, &sess_b);
+        save_recovery_snapshot_with_flags(
+            &dir_b,
+            "tab_1",
+            Path::new("/tmp/other.pdf"),
+            "pdf",
+            "other.pdf",
+            b"%PDF-1.4 session-b",
+            false,
+            false,
+        )
+        .unwrap();
+        clear_session_recovery_snapshots(&root, &sess_b);
+
+        // Session A's unrecovered redacted snapshot MUST survive Session B's clean exit!
+        let remaining = list_recovery_entries(&root);
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].session_id, sess_a);
+        assert!(remaining[0].redacted, "redacted flag must persist in .meta");
+        assert!(remaining[0].metadata_scrubbed, "metadata_scrubbed flag must persist in .meta");
+        assert_eq!(std::fs::read(&remaining[0].payload_path).unwrap(), b"%PDF-1.4 redacted-session-a");
+
+        clear_all_recovery_snapshots(&root);
+        assert!(list_recovery_entries(&root).is_empty());
     }
 }

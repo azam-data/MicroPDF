@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.9.9 (Unreleased)
+
+### Fixed & Hardened
+- **Safe Exit & Tab Close During Background Save:** Deferred app exit and tab close while any ≥ 4 MB background PDF save job is running (`Saving before exit...`), cancelling exit on save failure so edits are never lost.
+- **Session-Isolated Crash Recovery (`micropdf_recovery/`):** Each launch writes into a unique `session_<hex>/` subfolder; clean exit deletes only the current session so unrecovered snapshots from prior crashed sessions survive until restored or dismissed. Also snapshots dirty background PDF tabs, persists `redacted` / `metadata_scrubbed` flags across recovery, and schedules `ControlFlow::WaitUntil` wakes for the 60 s autosave timer.
+- **Strict PDF Signature ByteRange Verification & Honest Labels:** `inspect_pdf_signatures` now rejects any signature whose excluded `/ByteRange` gap contains non-hex or injected content (blocking ByteRange gap-injection/shadow forgery attacks) and reports `"Intact (self-signed; identity not verified)"` / `"Intact (signer identity not verified)"` until OS trust-store verification is added.
+- **Incremental Save Privacy & Source-File Safety:** Incremental updates always build on the opened source file (`self.file_path`) rather than an unrelated Save-As target, automatically fall back to a full rewrite after **Scrub Metadata** or **Redaction**, and preserve `redacted` across crash recovery.
+- **Non-Destructive Multi-Signing (`sign_pdf_with_pkcs12`):** Preserves both direct and indirect `/AcroForm`, `/Fields`, and `/Annots`; assigns unique field names (`MicroPDF_Signature_N`); records UTC `/M` timestamps; and appends signatures incrementally so adding a 2nd/3rd signature preserves prior signatures.
+- **Locked-Drive Mid-Save Edit Preservation:** `replace_with_saved_temp` snapshots in-memory PDF bytes before closing `self.doc` on locked drives so editing during a background save never closes the document or drops the newest edit.
+- **Bookmarks, Deep Markdown, Password PDFs, Signed-PDF Warning & PDFium License:** Normal PDF Save now leaves `/Outlines` untouched unless bookmarks were edited; capped Markdown blockquote nesting at 64 levels to prevent stack overflow on 1 MB Windows stacks; retained unlocked PDF password in memory (zeroed on drop) so Undo and post-redaction saves work on password-protected PDFs; warned before normal Save on digitally signed PDFs and when redacting PDFs with embedded files or JavaScript; bundled PDFium's `PDFIUM_LICENSE.txt` in Windows release archives.
+
+## 1.9.8
+
+### New & Upgraded
+- **100% Pure-Rust PKCS#12 Digital Signing & Cryptographic Verification:** Replaced the external `openssl` CLI dependency with audited pure-Rust `p12-keystore` + RFC 5652 `cms` + `x509-cert` + `rsa` + `sha2` signing and verification across Windows, macOS, and Linux.
+- **True Append-Only PDF Incremental Save:** Implemented ISO 32000-1 §7.5.6 incremental updates via `lopdf::IncrementalDocument`, preserving original bytes & prior digital signatures verbatim, with automatic full-rewrite fallback after Redaction.
+- **Security & Encryption Hygiene:** Upgraded `lopdf` `0.34 -> 0.48` (resolving `RUSTSEC-2026-0187`) and replaced AES-128 with audited PDF 2.0 AES-256-CBC (`V=5/R=6`).
+- **Large-File Editing & Crash Resilience:** Added non-blocking background PDF save for 4+ MB files, combined 64 MB `undo_stack + redo_stack` RAM budget, and portable `micropdf_recovery/` crash-recovery autosave.
+- **Cross-Platform Screen-Reader Accessibility (`accesskit` / `accesskit_winit`):** Exposes menus, tabs, toolbar controls, active PDF/document page text, modal dialogs, and `Live::Polite` status announcements to Windows Narrator/NVDA/JAWS, macOS VoiceOver, and Linux Orca with zero idle overhead when inactive.
+
 ## 1.9.7
 
 ### New
