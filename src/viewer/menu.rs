@@ -346,7 +346,7 @@ impl<'a> PdfViewerApp<'a> {
         match cat {
             MenuCategory::File => match idx {
                 0 | 1 | 2 | 11 => true,
-                3 | 4 | 6 | 7 => is_pdf,
+                3 | 4 | 6 | 7 | 12 | 13 | 14 | 15 => is_pdf,
                 5 => is_pdf || is_md_tex,
                 8 | 9 | 10 => !self.tabs.is_empty(),
                 _ => !self.recent_files.is_empty(),
@@ -892,6 +892,15 @@ impl<'a> PdfViewerApp<'a> {
                         }
                     }
                 }
+            }
+            (MenuCategory::File, 15) => {
+                self.save_incremental = !self.save_incremental;
+                self.status_notice = Some(if self.save_incremental {
+                    "Save Mode: Incremental (append-only; preserves original bytes & signatures)"
+                        .to_string()
+                } else {
+                    "Save Mode: Full Rewrite (compact file size)".to_string()
+                });
             }
             (MenuCategory::File, idx) if idx >= MenuCategory::File.items().len() => {
                 let recent_idx = idx - MenuCategory::File.items().len();

@@ -6662,6 +6662,57 @@ By probing image headers during layout and decoding visible figures into a bound
         let _ = std::fs::remove_dir_all(&tmp_dir);
         Ok(())
     }
+
+    #[test]
+    fn test_phase3_incremental_save_e2e_and_redaction_safety() -> Result<()> {
+        let Ok(engine) = PdfEngine::new() else {
+            return Ok(());
+        };
+        let tmp_dir = std::env::temp_dir().join(format!("micropdf_inc_e2e_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir)?;
+        let pdf_path = tmp_dir.join("inc_doc.pdf");
+        let orig_bytes = {
+            let mut doc = engine.pdfium()?.create_new_pdf()?;
+            let _ = doc.pages_mut().create_page_at_end(PdfPagePaperSize::a4())?;
+            doc.save_to_bytes()?
+        };
+        std::fs::write(&pdf_path, &orig_bytes)?;
+
+        let mut app = PdfViewerApp::new(&engine, Some(pdf_path.clone()))?;
+        app.recovery_dir = tmp_dir.join("recovery");
+        assert!(!app.save_incremental);
+        app.execute_inspector_hit(super::inspector::InspectorHit::SecToggleIncremental);
+        assert!(app.save_incremental);
+
+        // Add a bookmark and save incrementally
+        app.outline.bookmarks.push(crate::engine::Bookmark {
+            title: "Chapter 1".to_string(),
+            page_index: 0,
+            level: 0,
+            logical_page: "1".to_string(),
+            serial: String::new(),
+        });
+        assert!(app.save_active_doc_to(pdf_path.clone()));
+        let after_inc = std::fs::read(&pdf_path)?;
+        assert!(
+            after_inc.starts_with(&orig_bytes),
+            "Incremental save on disk must preserve original bytes verbatim"
+        );
+        assert!(app.status_notice.as_deref().unwrap_or("").contains("incrementally"));
+
+        // When redacted == true, save MUST do a full deep-clean rewrite (NOT incremental)
+        app.history.redacted = true;
+        assert!(app.save_active_doc_to(pdf_path.clone()));
+        let after_redact = std::fs::read(&pdf_path)?;
+        assert!(
+            !after_redact.starts_with(&after_inc),
+            "Redacted save must perform a full deep-clean rewrite, not an incremental append"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        Ok(())
+    }
 }
 
 

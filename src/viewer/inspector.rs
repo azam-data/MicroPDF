@@ -385,6 +385,7 @@ pub(super) enum InspectorHit {
     SecToggleModify,
     SecEncryptSave,
     SecVerifySigs,
+    SecToggleIncremental,
     SecFlattenUnlock,
     // Data Scrape (Recipe Book)
     Scrape(super::scrape_inspector::ScrapeHit),
@@ -2044,6 +2045,8 @@ impl<'a> PdfViewerApp<'a> {
         if st.verify_summary.is_some() {
             y += (44.0 * s).round() as i32 + (6.0 * s).round() as i32;
         }
+        hits.push(InspBox { x: ix, y, w: iw, h: cb_h, hit: InspectorHit::SecToggleIncremental, in_body: true });
+        y += cb_h as i32 + (6.0 * s).round() as i32;
         hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecFlattenUnlock, in_body: true });
         y += btn_h as i32 + (6.0 * s).round() as i32;
 
@@ -3359,6 +3362,12 @@ impl<'a> PdfViewerApp<'a> {
             }
             y += sh as i32 + (6.0 * s).round() as i32;
         }
+        draw_checkbox_row(
+            buffer, buf_w, buf_h, ix, y, iw, cb_h,
+            "Incremental Save (keep sigs)", self.save_incremental,
+            is_hov(InspectorHit::SecToggleIncremental), body_sz, theme, s, ct, cb,
+        );
+        y += cb_h as i32 + (6.0 * s).round() as i32;
 
         draw_outline_button(
             buffer, buf_w, buf_h, ix, y, iw, btn_h, "Flatten & Unlock PDF", hint_sz,
@@ -4134,6 +4143,16 @@ impl<'a> PdfViewerApp<'a> {
                     st.verify_summary = Some(msg.clone());
                 }
                 self.status_notice = Some(format!("Signature Details: {msg}"));
+                self.request_redraw();
+            }
+            InspectorHit::SecToggleIncremental => {
+                self.save_incremental = !self.save_incremental;
+                self.status_notice = Some(if self.save_incremental {
+                    "Save Mode: Incremental (append-only; preserves original bytes & signatures)"
+                        .to_string()
+                } else {
+                    "Save Mode: Full Rewrite (compact file size)".to_string()
+                });
                 self.request_redraw();
             }
             InspectorHit::SecFlattenUnlock => {

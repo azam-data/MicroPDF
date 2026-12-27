@@ -205,6 +205,71 @@ pub fn encrypt_pdf_bytes_aes256(
 }
 
 // =============================================================================
+// E3b. True Append-Only PDF Incremental Save (ISO 32000-1 §7.5.6)
+// =============================================================================
+
+/// Builds a true append-only PDF incremental update from `orig_bytes` (the exact bytes
+/// currently on disk) and `edited_bytes` (the edited document bytes).
+///
+/// Guarantees:
+/// - `out[..orig_bytes.len()] == orig_bytes` verbatim (preserving prior digital signatures'
+///   `ByteRange` byte offsets and cryptographic digests).
+/// - Appends only new or modified indirect objects plus a new xref section with `/Prev`
+///   pointing to the original xref and a trailing `%%EOF`.
+/// - Returns `Err` if `orig_bytes` is still encrypted (callers should fall back to full save).
+pub fn build_incremental_pdf_update(
+    orig_bytes: &[u8],
+    edited_bytes: &[u8],
+) -> Result<Vec<u8>> {
+    let orig_doc = lopdf::Document::load_mem(orig_bytes)
+        .context("Failed to parse original PDF for incremental save")?;
+    if orig_doc.is_encrypted() {
+        anyhow::bail!("Incremental save is not supported on encrypted PDFs; using full save");
+    }
+    let edited_doc = lopdf::Document::load_mem(edited_bytes)
+        .context("Failed to parse edited PDF for incremental save")?;
+
+    let mut inc = lopdf::IncrementalDocument::create_from(orig_bytes.to_vec(), orig_doc);
+
+    let mut changed_count = 0usize;
+    for (&obj_id, edited_obj) in &edited_doc.objects {
+        if inc.get_prev_documents().objects.get(&obj_id) != Some(edited_obj) {
+            inc.new_document.objects.insert(obj_id, edited_obj.clone());
+            changed_count += 1;
+        }
+    }
+
+    // Sync trailer /Root and /Info so readers resolve the updated object graph
+    let mut trailer_changed = false;
+    if let Ok(new_root) = edited_doc.trailer.get(b"Root").cloned() {
+        if inc.get_prev_documents().trailer.get(b"Root").ok() != Some(&new_root) {
+            trailer_changed = true;
+        }
+        inc.new_document.trailer.set("Root", new_root);
+    }
+    if let Ok(new_info) = edited_doc.trailer.get(b"Info").cloned() {
+        if inc.get_prev_documents().trailer.get(b"Info").ok() != Some(&new_info) {
+            trailer_changed = true;
+        }
+        inc.new_document.trailer.set("Info", new_info);
+    } else if inc.get_prev_documents().trailer.has(b"Info") {
+        inc.new_document.trailer.remove(b"Info");
+        trailer_changed = true;
+    }
+
+    if changed_count == 0 && !trailer_changed {
+        return Ok(orig_bytes.to_vec());
+    }
+
+    inc.new_document.max_id = inc.new_document.max_id.max(edited_doc.max_id);
+
+    let mut out = Vec::with_capacity(orig_bytes.len() + 4096);
+    inc.save_to(&mut out)
+        .context("Failed to serialize incremental PDF update")?;
+    Ok(out)
+}
+
+// =============================================================================
 // E4. Cryptographic Digital Signatures (PKCS#12 / .pfx / .p12 Sign & Verify)
 // =============================================================================
 
@@ -762,5 +827,52 @@ mod tests {
         let saved_info = saved_doc.get_object(saved_info_id).unwrap().as_dict().unwrap();
         assert!(saved_info.has(b"Author"), "normal save must preserve user-edited /Author");
         assert!(saved_info.has(b"Keywords"), "normal save must preserve user-edited /Keywords");
+    }
+
+    #[test]
+    fn test_phase3_true_incremental_pdf_update_preserves_prefix_and_loads_in_pdfium() {
+        let Ok(engine) = PdfEngine::new() else {
+            return;
+        };
+        let orig_bytes = make_sample_pdf_bytes(&engine, "Original Page One");
+
+        // Create edited version by adding a second page in PDFium
+        let edited_bytes = {
+            let mut doc = engine.load_pdf_from_bytes_safe(orig_bytes.clone()).unwrap();
+            let mut p2 = doc
+                .pages_mut()
+                .create_page_at_end(PdfPagePaperSize::a4())
+                .unwrap();
+            let font = doc.fonts_mut().helvetica();
+            let mut tobj =
+                PdfPageTextObject::new(&doc, "Incremental Page Two", font, PdfPoints::new(14.0))
+                    .unwrap();
+            tobj.translate(PdfPoints::new(72.0), PdfPoints::new(720.0)).unwrap();
+            p2.objects_mut().add_text_object(tobj).unwrap();
+            doc.save_to_bytes().unwrap()
+        };
+
+        let inc_bytes = build_incremental_pdf_update(&orig_bytes, &edited_bytes).unwrap();
+
+        // 1. Exact byte-for-byte prefix preservation (critical for prior digital signatures)
+        assert!(
+            inc_bytes.starts_with(&orig_bytes),
+            "Incremental update MUST preserve original PDF bytes verbatim as a prefix"
+        );
+        assert!(inc_bytes.len() > orig_bytes.len());
+
+        // 2. Appended trailer must contain /Prev and a second %%EOF
+        let tail = String::from_utf8_lossy(&inc_bytes[orig_bytes.len()..]);
+        assert!(tail.contains("/Prev"), "Appended trailer must contain /Prev");
+        let eof_count = inc_bytes.windows(5).filter(|w| *w == b"%%EOF").count();
+        assert!(eof_count >= 2, "Expected at least 2 %%EOF markers, got {eof_count}");
+
+        // 3. Reloading the incremental PDF in PDFium must render both pages cleanly
+        let reloaded = engine.load_pdf_from_bytes_safe(inc_bytes).unwrap();
+        assert_eq!(reloaded.pages().len(), 2);
+        let p1_txt = reloaded.pages().get(0).unwrap().text().unwrap().all();
+        let p2_txt = reloaded.pages().get(1).unwrap().text().unwrap().all();
+        assert!(p1_txt.contains("Original Page One"), "got p1: {p1_txt:?}");
+        assert!(p2_txt.contains("Incremental Page Two"), "got p2: {p2_txt:?}");
     }
 }
