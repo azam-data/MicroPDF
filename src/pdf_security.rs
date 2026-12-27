@@ -105,22 +105,16 @@ impl Default for PdfEncryptionOptions {
 
 /// Generates a strong random 32-char hex owner password using the OS CSPRNG so that
 /// user-password opens strictly enforce Print / Copy / Modify restrictions.
-pub fn generate_random_owner_password() -> String {
+/// Fails closed if the OS CSPRNG is unavailable (never falls back to predictable timestamps/PIDs).
+pub fn generate_random_owner_password() -> Result<String> {
     let mut raw = [0u8; 16];
-    if crate::config_crypto::fill_os_random(&mut raw).is_err() {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let pid = std::process::id() as u128;
-        let fallback = (nanos ^ (pid << 64)).to_le_bytes();
-        raw.copy_from_slice(&fallback);
-    }
+    crate::config_crypto::fill_os_random(&mut raw)
+        .context("Failed to obtain OS random bytes for AES-256 owner password")?;
     let mut out = String::with_capacity(32);
     for b in raw {
         out.push_str(&format!("{b:02x}"));
     }
-    out
+    Ok(out)
 }
 
 /// Encrypts `pdf_bytes` with PDF 2.0 Standard Security Handler **V=5 / R=6 (AES-256-CBC / AESV3)**.
@@ -169,7 +163,7 @@ pub fn encrypt_pdf_bytes_aes256(
     }
 
     let owner_pw = if opts.owner_password.is_empty() {
-        generate_random_owner_password()
+        generate_random_owner_password()?
     } else {
         opts.owner_password.clone()
     };
@@ -216,7 +210,8 @@ pub fn encrypt_pdf_bytes_aes256(
 ///   `ByteRange` byte offsets and cryptographic digests).
 /// - Appends only new or modified indirect objects plus a new xref section with `/Prev`
 ///   pointing to the original xref and a trailing `%%EOF`.
-/// - Returns `Err` if `orig_bytes` is still encrypted (callers should fall back to full save).
+/// - Returns `Err` if `orig_bytes` is encrypted or uses PDF 1.5+ cross-reference streams
+///   (callers fall back cleanly to full save with a warning).
 pub fn build_incremental_pdf_update(
     orig_bytes: &[u8],
     edited_bytes: &[u8],
@@ -225,6 +220,14 @@ pub fn build_incremental_pdf_update(
         .context("Failed to parse original PDF for incremental save")?;
     if orig_doc.is_encrypted() {
         anyhow::bail!("Incremental save is not supported on encrypted PDFs; using full save");
+    }
+    if matches!(
+        orig_doc.reference_table.cross_reference_type,
+        lopdf::xref::XrefType::CrossReferenceStream
+    ) {
+        anyhow::bail!(
+            "Incremental save is not supported on PDF 1.5+ cross-reference stream files; using full save"
+        );
     }
     let edited_doc = lopdf::Document::load_mem(edited_bytes)
         .context("Failed to parse edited PDF for incremental save")?;
@@ -417,20 +420,34 @@ fn verify_cms_detached_signature(
         })
         .unwrap_or_default();
 
+    const OID_SUBJECT_KEY_ID: der::oid::ObjectIdentifier =
+        der::oid::ObjectIdentifier::new_unwrap("2.5.29.14");
+    const OID_CONTENT_TYPE: der::oid::ObjectIdentifier =
+        der::oid::ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.3");
+
     let matched_cert = match &signer_info.sid {
-        SignerIdentifier::IssuerAndSerialNumber(ias) => certs
-            .iter()
-            .copied()
-            .find(|c| {
-                c.tbs_certificate().issuer() == &ias.issuer
-                    && c.tbs_certificate().serial_number() == &ias.serial_number
-            })
-            .or_else(|| certs.first().copied()),
-        SignerIdentifier::SubjectKeyIdentifier(_) => certs.first().copied(),
+        SignerIdentifier::IssuerAndSerialNumber(ias) => certs.iter().copied().find(|c| {
+            c.tbs_certificate().issuer() == &ias.issuer
+                && c.tbs_certificate().serial_number() == &ias.serial_number
+        }),
+        SignerIdentifier::SubjectKeyIdentifier(ski) => certs.iter().copied().find(|c| {
+            c.tbs_certificate()
+                .extensions()
+                .is_some_and(|exts| {
+                    exts.iter().any(|ext| {
+                        ext.extn_id == OID_SUBJECT_KEY_ID
+                            && der::asn1::OctetString::from_der(ext.extn_value.as_bytes())
+                                .ok()
+                                .is_some_and(|os| os.as_bytes() == ski.0.as_bytes())
+                    })
+                })
+        }),
     };
     let Some(cert) = matched_cert else {
         return (
-            SignatureCryptoStatus::Unverified("no embedded X.509 certificate".to_string()),
+            SignatureCryptoStatus::Invalid(
+                "no matching embedded X.509 certificate for SignerIdentifier".to_string(),
+            ),
             None,
         );
     };
@@ -438,6 +455,22 @@ fn verify_cms_detached_signature(
     let cert_subject = cert.tbs_certificate().subject().to_string();
     let cert_issuer = cert.tbs_certificate().issuer().to_string();
     let is_self_signed = cert.tbs_certificate().subject() == cert.tbs_certificate().issuer();
+
+    // Check certificate validity window (notBefore ..= notAfter) against current system time
+    let now = std::time::SystemTime::now();
+    let validity = cert.tbs_certificate().validity();
+    if now < validity.not_before.to_system_time() {
+        return (
+            SignatureCryptoStatus::Invalid("signing certificate is not yet valid".to_string()),
+            Some(cert_subject),
+        );
+    }
+    if now > validity.not_after.to_system_time() {
+        return (
+            SignatureCryptoStatus::Invalid("signing certificate has expired".to_string()),
+            Some(cert_subject),
+        );
+    }
 
     let Ok(spki_der) = cert.tbs_certificate().subject_public_key_info().to_der() else {
         return (
@@ -460,6 +493,14 @@ fn verify_cms_detached_signature(
     };
 
     let digest_oid = signer_info.digest_alg.oid;
+    if digest_oid == OID_SHA1 {
+        return (
+            SignatureCryptoStatus::Invalid(
+                "weak SHA-1 digest is deprecated and not trusted".to_string(),
+            ),
+            Some(cert_subject),
+        );
+    }
 
     // Helper: compute digest of ByteRange slices for the chosen hash OID
     let computed_digest: Vec<u8> = if digest_oid == OID_SHA256 {
@@ -477,11 +518,6 @@ fn verify_cms_detached_signature(
         h.update(part1);
         h.update(part2);
         h.finalize().to_vec()
-    } else if digest_oid == OID_SHA1 {
-        let mut h = sha1::Sha1::new();
-        h.update(part1);
-        h.update(part2);
-        h.finalize().to_vec()
     } else {
         return (
             SignatureCryptoStatus::Unverified(format!("unsupported digest OID {digest_oid}")),
@@ -490,16 +526,52 @@ fn verify_cms_detached_signature(
     };
 
     // Determine message bytes over which the RSA signature is verified:
-    // - If signedAttrs are present (RFC 5652 §5.4): check messageDigest == computed_digest,
-    //   then verify RSA signature over DER-encoded SET OF Attribute (`signed_attrs.to_der()`).
+    // - If signedAttrs are present (RFC 5652 §5.4 / §11.2): require exactly one single-valued
+    //   messageDigest matching computed_digest, verify contentType if present, then verify RSA
+    //   signature over DER-encoded SET OF Attribute (`signed_attrs.to_der()`).
     // - Otherwise (noattr): verify RSA signature directly over `part1 || part2`.
     let signed_payload: Vec<u8> = if let Some(ref attrs) = signer_info.signed_attrs {
         let mut found_md: Option<Vec<u8>> = None;
+        let mut md_count = 0usize;
+        let mut ct_count = 0usize;
         for attr in attrs.iter() {
             if attr.oid == OID_MESSAGE_DIGEST {
+                md_count += 1;
+                if md_count > 1 || attr.values.len() != 1 {
+                    return (
+                        SignatureCryptoStatus::Invalid(
+                            "RFC 5652 violation: duplicate or multi-value messageDigest".to_string(),
+                        ),
+                        Some(cert_subject),
+                    );
+                }
                 if let Some(val) = attr.values.iter().next() {
                     if let Ok(os) = val.decode_as::<der::asn1::OctetString>() {
                         found_md = Some(os.as_bytes().to_vec());
+                    }
+                }
+            } else if attr.oid == OID_CONTENT_TYPE {
+                ct_count += 1;
+                if ct_count > 1 || attr.values.len() != 1 {
+                    return (
+                        SignatureCryptoStatus::Invalid(
+                            "RFC 5652 violation: duplicate or multi-value contentType".to_string(),
+                        ),
+                        Some(cert_subject),
+                    );
+                }
+                if let Some(val) = attr.values.iter().next() {
+                    match val.decode_as::<der::oid::ObjectIdentifier>() {
+                        Ok(ct_oid) if ct_oid == signed_data.encap_content_info.econtent_type => {}
+                        _ => {
+                            return (
+                                SignatureCryptoStatus::Invalid(
+                                    "signedAttrs contentType does not match encapsulated content"
+                                        .to_string(),
+                                ),
+                                Some(cert_subject),
+                            );
+                        }
                     }
                 }
             }
@@ -539,10 +611,8 @@ fn verify_cms_detached_signature(
         VerifyingKey::<sha2::Sha256>::new(pub_key).verify(&signed_payload, &rsa_sig).is_ok()
     } else if digest_oid == OID_SHA384 {
         VerifyingKey::<sha2::Sha384>::new(pub_key).verify(&signed_payload, &rsa_sig).is_ok()
-    } else if digest_oid == OID_SHA512 {
-        VerifyingKey::<sha2::Sha512>::new(pub_key).verify(&signed_payload, &rsa_sig).is_ok()
     } else {
-        VerifyingKey::<sha1::Sha1>::new(pub_key).verify(&signed_payload, &rsa_sig).is_ok()
+        VerifyingKey::<sha2::Sha512>::new(pub_key).verify(&signed_payload, &rsa_sig).is_ok()
     };
 
     if !verified {
@@ -1413,8 +1483,8 @@ mod tests {
 
     #[test]
     fn test_random_owner_password_and_bangla_metadata() {
-        let p1 = generate_random_owner_password();
-        let p2 = generate_random_owner_password();
+        let p1 = generate_random_owner_password().unwrap();
+        let p2 = generate_random_owner_password().unwrap();
         assert_eq!(p1.len(), 32);
         assert_eq!(p2.len(), 32);
         assert_ne!(p1, p2, "OS-random owner passwords must be distinct");

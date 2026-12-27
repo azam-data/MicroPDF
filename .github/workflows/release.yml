@@ -10,8 +10,26 @@ permissions:
   contents: write
 
 jobs:
+  verify-tag:
+    name: Verify Release Tag Matches Cargo.toml
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Assert tag matches Cargo.toml version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          CARGO_VER=$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          echo "Cargo.toml version: $CARGO_VER | Git tag: $GITHUB_REF_NAME"
+          if [ "$CARGO_VER" != "$TAG_VER" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $CARGO_VER"
+            exit 1
+          fi
+
   release-windows:
     name: Release Windows (x64)
+    needs: [verify-tag]
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -209,6 +227,8 @@ jobs:
           DYLIB=$(find pdfium_tmp -name "libpdfium.dylib" | head -n 1)
           test -n "$DYLIB"
           cp "$DYLIB" pdfium_dir/libpdfium.dylib
+          LIC=$(find pdfium_tmp -name "LICENSE" | head -n 1)
+          if [ -n "$LIC" ]; then cp "$LIC" pdfium_dir/PDFIUM_LICENSE.txt; fi
 
       - name: Prepare portable Tesseract OCR & jbig2 (macOS arm64)
         run: |
@@ -331,6 +351,7 @@ jobs:
           cp target/release/micro_pdf "$STAGE/micro_pdf"
           chmod +x "$STAGE/micro_pdf"
           cp pdfium_dir/libpdfium.dylib "$STAGE/libpdfium.dylib"
+          if [ -f pdfium_dir/PDFIUM_LICENSE.txt ]; then cp pdfium_dir/PDFIUM_LICENSE.txt "$STAGE/PDFIUM_LICENSE.txt"; fi
           cp -R ocr_dir "$STAGE/ocr"
           cp LICENSE "$STAGE/LICENSE"
           cp THIRD_PARTY_NOTICES.md "$STAGE/THIRD_PARTY_NOTICES.md"
@@ -350,6 +371,7 @@ jobs:
 
   release-macos-x64:
     name: Release macOS (Intel x64)
+    needs: [verify-tag]
     runs-on: macos-latest
     steps:
       - name: Checkout repository
@@ -375,6 +397,8 @@ jobs:
           DYLIB=$(find pdfium_tmp -name "libpdfium.dylib" | head -n 1)
           test -n "$DYLIB"
           cp "$DYLIB" pdfium_dir/libpdfium.dylib
+          LIC=$(find pdfium_tmp -name "LICENSE" | head -n 1)
+          if [ -n "$LIC" ]; then cp "$LIC" pdfium_dir/PDFIUM_LICENSE.txt; fi
 
       - name: Package portable ZIP and generate SHA256SUMS
         run: |
@@ -383,6 +407,7 @@ jobs:
           cp target/x86_64-apple-darwin/release/micro_pdf "$STAGE/micro_pdf"
           chmod +x "$STAGE/micro_pdf"
           cp pdfium_dir/libpdfium.dylib "$STAGE/libpdfium.dylib"
+          if [ -f pdfium_dir/PDFIUM_LICENSE.txt ]; then cp pdfium_dir/PDFIUM_LICENSE.txt "$STAGE/PDFIUM_LICENSE.txt"; fi
           cp LICENSE "$STAGE/LICENSE"
           cp THIRD_PARTY_NOTICES.md "$STAGE/THIRD_PARTY_NOTICES.md"
           (cd dist && zip -r MicroPDF-macos-x64.zip MicroPDF-macos-x64)

@@ -2896,6 +2896,9 @@ pub struct PdfViewerApp<'a> {
     pub(super) pending_app_exit: bool,
     /// Number of in-flight background PDF save jobs; exit/tab-close waits until this reaches 0.
     pub(super) pending_save_jobs: usize,
+    /// Active background save jobs `(tab_id, saved_generation, save_path)` used to serialize
+    /// overlapping saves to the same destination and avoid prompting for already-saving generations.
+    pub(super) in_flight_saves: Vec<(u64, u64, std::path::PathBuf)>,
     /// Deferred tab/app close action waiting for background save jobs to finish cleanly.
     pub(super) pending_close_after_save: Option<super::doc_props_modal::PendingCloseAction>,
     /// True once the user has been warned that normal Save will invalidate digital signatures.
@@ -2977,6 +2980,8 @@ pub struct PdfViewerApp<'a> {
     pub(super) last_hover_probe_pos: (f64, f64),
     pub(super) a11y_active: bool,
     pub(super) a11y_focused_node: Option<accesskit::NodeId>,
+    /// Fingerprint of the last pushed AccessKit tree to avoid redundant per-frame rebuilds & PDFium text extraction.
+    pub(super) a11y_last_fingerprint: u64,
     /// Declared in strict drop order: `a11y_adapter` and `surface` drop before `context` and `window`.
     pub(super) a11y_adapter: Option<accesskit_winit::Adapter>,
     pub(super) surface: Option<Surface<Rc<Window>, Rc<Window>>>,
@@ -3387,6 +3392,7 @@ impl<'a> PdfViewerApp<'a> {
             user_guide_modal: None,
             pending_app_exit: false,
             pending_save_jobs: 0,
+            in_flight_saves: Vec::new(),
             pending_close_after_save: None,
             signed_save_warning_shown: false,
             cached_text_view: None,
@@ -3451,6 +3457,7 @@ impl<'a> PdfViewerApp<'a> {
             last_hover_probe_pos: (-1e9, -1e9),
             a11y_active: false,
             a11y_focused_node: None,
+            a11y_last_fingerprint: 0,
             a11y_adapter: None,
             surface: None,
             context: None,
@@ -3498,12 +3505,17 @@ impl<'a> PdfViewerApp<'a> {
             || self.today.prayer_modal.is_some()
             || self.today.mark_finished_modal.is_some()
             || self.today.todo_modal.is_some()
+            || self.batch_optimize.is_some()
             || self.show_customize_toolbar
             || self.show_preferences_modal
             || self.show_help_overlay
             || self.show_bookmark_format_overlay
             || self.show_about_overlay
-            || self.input_mode != InputMode::Normal
+            || match self.input_mode {
+                InputMode::Normal => false,
+                InputMode::SearchText { .. } => self.search.bar_focused,
+                _ => true,
+            }
     }
 
     /// True while any dropdown menu or floating popover is open above the document canvas.
@@ -5188,6 +5200,7 @@ impl<'a> PdfViewerApp<'a> {
                     };
                     if self.open_recovered_markdown_tab(target_path, src, parsed) {
                         restored += 1;
+                        crate::recovery::clear_recovery_entry(&self.recovery_dir, &entry);
                     }
                 }
                 "pdf" => {
@@ -5200,11 +5213,11 @@ impl<'a> PdfViewerApp<'a> {
                         self.history.redacted = entry.redacted;
                         self.history.metadata_scrubbed = entry.metadata_scrubbed;
                         restored += 1;
+                        crate::recovery::clear_recovery_entry(&self.recovery_dir, &entry);
                     }
                 }
                 _ => {}
             }
-            crate::recovery::clear_recovery_entry(&self.recovery_dir, &entry);
         }
         self.status_notice = Some(if restored > 0 {
             format!("Restored {restored} recovered document(s) — review and press Ctrl+S to save")
@@ -5437,6 +5450,8 @@ impl<'a> PdfViewerApp<'a> {
                 .map(|m| m.len() as usize > UNDO_BYTES_BUDGET)
                 .unwrap_or(false);
         if too_large_for_full_snap {
+            self.history.undo_stack.clear();
+            self.history.undo_stack.shrink_to_fit();
             self.history.redo_stack.clear();
             self.history.redo_stack.shrink_to_fit();
             self.history.bump_generation();

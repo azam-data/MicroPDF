@@ -1730,10 +1730,8 @@ impl<'a> PdfViewerApp<'a> {
         self.sync_active_tab_to_slot();
         let closed_tab_id = self.tabs[close_idx].tab_id;
         let closed_path = self.tabs[close_idx].file_path.clone();
-        crate::recovery::clear_recovery_snapshot(
-            &self.recovery_dir,
-            &format!("tab_{closed_tab_id}"),
-        );
+        let sess_dir = crate::recovery::session_dir(&self.recovery_dir, &self.recovery_session_id);
+        crate::recovery::clear_recovery_snapshot(&sess_dir, &format!("tab_{closed_tab_id}"));
         let closed_page = self.tabs[close_idx].view.current_page_index;
         let closed_scroll = self.tabs[close_idx].view.scroll_y;
         let closed_zoom = self.tabs[close_idx].view.zoom_level;
@@ -1802,8 +1800,12 @@ impl<'a> PdfViewerApp<'a> {
         if keep_idx != self.active_tab {
             self.switch_to_tab(keep_idx);
         }
+        let sess_dir = crate::recovery::session_dir(&self.recovery_dir, &self.recovery_session_id);
         let closed_count = self.tabs.len() - 1;
         let active_slot = self.tabs.remove(self.active_tab);
+        for t in &self.tabs {
+            crate::recovery::clear_recovery_snapshot(&sess_dir, &format!("tab_{}", t.tab_id));
+        }
         self.tabs.clear();
         self.tabs.push(active_slot);
         self.active_tab = 0;
@@ -1827,6 +1829,10 @@ impl<'a> PdfViewerApp<'a> {
         let closed_count = self.tabs.len() - (anchor_idx + 1);
         if self.active_tab > anchor_idx {
             self.switch_to_tab(anchor_idx);
+        }
+        let sess_dir = crate::recovery::session_dir(&self.recovery_dir, &self.recovery_session_id);
+        for t in &self.tabs[(anchor_idx + 1)..] {
+            crate::recovery::clear_recovery_snapshot(&sess_dir, &format!("tab_{}", t.tab_id));
         }
         self.tabs.truncate(anchor_idx + 1);
         self.tab_context_menu = None;

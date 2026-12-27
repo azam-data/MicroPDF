@@ -111,12 +111,20 @@ impl<'a> PdfViewerApp<'a> {
             }
         };
         for idx in check_indices {
-            let is_dirty = if idx == self.active_tab {
-                self.history.has_unsaved_edits
+            let (is_dirty, cur_gen) = if idx == self.active_tab {
+                (self.history.has_unsaved_edits, self.history.undo_generation)
             } else {
-                self.tabs[idx].history.has_unsaved_edits
+                (
+                    self.tabs[idx].history.has_unsaved_edits,
+                    self.tabs[idx].history.undo_generation,
+                )
             };
-            if is_dirty {
+            let tab_id = self.tabs[idx].tab_id;
+            let covered_by_in_flight_save = self
+                .in_flight_saves
+                .iter()
+                .any(|(tid, saved_gen, _)| *tid == tab_id && *saved_gen == cur_gen);
+            if is_dirty && !covered_by_in_flight_save {
                 let path = if idx == self.active_tab {
                     &self.file_path
                 } else {

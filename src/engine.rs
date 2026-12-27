@@ -1068,11 +1068,23 @@ impl PdfEngine {
         static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
         let pid = std::process::id();
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "output".to_string());
-        path.with_file_name(format!(".{name}.micropdf-tmp-{pid}-{seq}"))
+        let is_pdf = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+        if is_pdf {
+            let stem = path
+                .file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "output".to_string());
+            path.with_file_name(format!("{stem}.micropdf-save-{pid}-{seq}.pdf"))
+        } else {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "output".to_string());
+            path.with_file_name(format!(".{name}.micropdf-tmp-{pid}-{seq}"))
+        }
     }
 
     fn create_temp_file_exclusive(tmp: &Path, private_0600: bool) -> std::io::Result<std::fs::File> {
@@ -1088,44 +1100,15 @@ impl PdfEngine {
         opts.open(tmp)
     }
 
-    /// Writes `bytes` to a sibling temp file and flushes it to disk. On failure the partial
-    /// temp file is removed. Uses `O_EXCL` (`create_new(true)`) so a pre-planted symlink at
-    /// `save_temp_path(path)` can never be followed to overwrite an arbitrary target file.
     /// Streams a `PdfDocument` directly from PDFium into a unique temporary file next to `path`,
     /// avoiding a full in-memory `Vec<u8>` copy on large (100+ MB) PDFs when no `lopdf` rewrite is needed.
+    /// Always uses a unique PID+counter path with `O_EXCL` so concurrent saves never race or
+    /// follow pre-planted symlinks.
     pub fn save_doc_to_temp_next_to(doc: &PdfDocument<'_>, path: &Path) -> Result<PathBuf> {
-        let preferred = Self::save_temp_path(path);
-        let tmp = match Self::create_temp_file_exclusive(&preferred, false) {
-            Ok(f) => {
-                drop(f);
-                preferred
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let is_regular_non_symlink = std::fs::symlink_metadata(&preferred)
-                    .map(|m| m.file_type().is_file())
-                    .unwrap_or(false);
-                if is_regular_non_symlink {
-                    let _ = std::fs::remove_file(&preferred);
-                }
-                match Self::create_temp_file_exclusive(&preferred, false) {
-                    Ok(f) => {
-                        drop(f);
-                        preferred
-                    }
-                    Err(_) => {
-                        let fallback = Self::unique_atomic_temp_path(path);
-                        let f = Self::create_temp_file_exclusive(&fallback, false)
-                            .with_context(|| format!("Failed to create temp file {:?}", fallback))?;
-                        drop(f);
-                        fallback
-                    }
-                }
-            }
-            Err(e) => {
-                return Err(anyhow::Error::from(e)
-                    .context(format!("Failed to create temp file {:?}", preferred)));
-            }
-        };
+        let tmp = Self::unique_atomic_temp_path(path);
+        let f = Self::create_temp_file_exclusive(&tmp, false)
+            .with_context(|| format!("Failed to create temp file {:?}", tmp))?;
+        drop(f);
         if let Err(e) = doc.save_to_file(&tmp) {
             let _ = std::fs::remove_file(&tmp);
             anyhow::bail!("PDFium failed to stream save to {:?}: {e:?}", tmp);
@@ -1133,34 +1116,15 @@ impl PdfEngine {
         Ok(tmp)
     }
 
+    /// Writes `bytes` to a unique sibling temp file and flushes it to disk. On failure the partial
+    /// temp file is removed. Uses a unique PID+counter path with `O_EXCL` (`create_new(true)`) so
+    /// concurrent saves can never unlink each other's in-progress temp file and pre-planted symlinks
+    /// can never be followed.
     pub fn write_temp_next_to(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
         use std::io::Write;
-        let preferred = Self::save_temp_path(path);
-        let (tmp, mut f) = match Self::create_temp_file_exclusive(&preferred, false) {
-            Ok(f) => (preferred, f),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                // Only replace a stale regular file left by a prior failed save; never touch symlinks.
-                let is_regular_non_symlink = std::fs::symlink_metadata(&preferred)
-                    .map(|m| m.file_type().is_file())
-                    .unwrap_or(false);
-                if is_regular_non_symlink {
-                    let _ = std::fs::remove_file(&preferred);
-                }
-                match Self::create_temp_file_exclusive(&preferred, false) {
-                    Ok(f) => (preferred, f),
-                    Err(_) => {
-                        let fallback = Self::unique_atomic_temp_path(path);
-                        let f = Self::create_temp_file_exclusive(&fallback, false)
-                            .with_context(|| format!("Failed to create temp file {:?}", fallback))?;
-                        (fallback, f)
-                    }
-                }
-            }
-            Err(e) => {
-                return Err(e)
-                    .with_context(|| format!("Failed to create temp file {:?}", preferred));
-            }
-        };
+        let tmp = Self::unique_atomic_temp_path(path);
+        let mut f = Self::create_temp_file_exclusive(&tmp, false)
+            .with_context(|| format!("Failed to create temp file {:?}", tmp))?;
         if let Err(e) = f.write_all(bytes).and_then(|_| f.sync_all()) {
             drop(f);
             let _ = std::fs::remove_file(&tmp);
@@ -1794,23 +1758,27 @@ impl PdfEngine {
             roman_end,
             update_page_labels,
             bookmarks,
+            true,
             deep_clean,
             None,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn embed_metadata_in_pdf_bytes_with_password(
         pdf_bytes: &[u8],
         skip_pages: usize,
         roman_end: usize,
         update_page_labels: bool,
         bookmarks: &[Bookmark],
+        update_outlines: bool,
         deep_clean: bool,
         password: Option<&str>,
     ) -> Result<Vec<u8>> {
         let mut ldoc = lopdf::Document::load_mem(pdf_bytes)
             .context("lopdf could not parse the document for metadata sanitizing")?;
-        if ldoc.is_encrypted() {
+        let was_encrypted = ldoc.is_encrypted();
+        if was_encrypted {
             if let Some(pw) = password {
                 ldoc.decrypt(pw)
                     .context("Failed to decrypt password-protected PDF for metadata/redaction cleanup")?;
@@ -1846,8 +1814,8 @@ impl PdfEngine {
             None
         };
 
-        // 2. Build hierarchical `/Outlines` tree if bookmarks are present
-        let outlines_id_opt = if !bookmarks.is_empty() {
+        // 2. Build hierarchical `/Outlines` tree only when outlines were modified (`update_outlines`)
+        let outlines_id_opt = if update_outlines && !bookmarks.is_empty() {
             let pages_map = ldoc.get_pages();
             let page_ids: Vec<lopdf::ObjectId> = pages_map.values().copied().collect();
             if !page_ids.is_empty() {
@@ -1978,11 +1946,13 @@ impl PdfEngine {
             if let Some(pl_id) = page_labels_id_opt {
                 catalog_mut.set("PageLabels", lopdf::Object::Reference(pl_id));
             }
-            if let Some(outlines_id) = outlines_id_opt {
-                catalog_mut.set("Outlines", lopdf::Object::Reference(outlines_id));
-            } else {
-                // Deleting all bookmarks must remove existing /Outlines so they don't reappear on reload
-                catalog_mut.remove(b"Outlines");
+            if update_outlines {
+                if let Some(outlines_id) = outlines_id_opt {
+                    catalog_mut.set("Outlines", lopdf::Object::Reference(outlines_id));
+                } else {
+                    // Deleting all bookmarks must remove existing /Outlines so they don't reappear on reload
+                    catalog_mut.remove(b"Outlines");
+                }
             }
             catalog_mut.remove(b"Metadata");
         }
@@ -2176,6 +2146,19 @@ impl PdfEngine {
             .context("lopdf could not write the sanitized document")?;
         if out_bytes.is_empty() {
             anyhow::bail!("lopdf produced an empty file while sanitizing");
+        }
+        if was_encrypted {
+            if let Some(pw) = password {
+                let re_enc_opts = crate::pdf_security::PdfEncryptionOptions {
+                    user_password: pw.to_string(),
+                    owner_password: String::new(),
+                    allow_print: true,
+                    allow_copy: true,
+                    allow_modify: true,
+                };
+                out_bytes = crate::pdf_security::encrypt_pdf_bytes_aes256(&out_bytes, &re_enc_opts)
+                    .context("Failed to re-encrypt password-protected PDF after metadata cleanup")?;
+            }
         }
         Ok(out_bytes)
     }
@@ -7988,6 +7971,96 @@ mod tests {
             .expect("Form Builder Checkbox must be interactive in PDFium");
         assert_eq!(found_cb.kind, FormFieldKind::Checkbox);
         assert_eq!(found_cb.name, "AgreeTerms");
+    }
+
+    #[test]
+    fn test_audit_c1_c2_c3_outlines_unique_temp_and_reencryption() -> Result<()> {
+        // Build minimal valid 2-page PDF in pure Rust
+        let mut doc = lopdf::Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let mut kids = Vec::new();
+        for _ in 0..2 {
+            let mut p = lopdf::Dictionary::new();
+            p.set("Type", lopdf::Object::Name(b"Page".to_vec()));
+            p.set("Parent", lopdf::Object::Reference(pages_id));
+            p.set(
+                "MediaBox",
+                lopdf::Object::Array(vec![0.into(), 0.into(), 595.into(), 842.into()]),
+            );
+            kids.push(lopdf::Object::Reference(doc.add_object(p)));
+        }
+        let mut pages = lopdf::Dictionary::new();
+        pages.set("Type", lopdf::Object::Name(b"Pages".to_vec()));
+        pages.set("Kids", lopdf::Object::Array(kids));
+        pages.set("Count", lopdf::Object::Integer(2));
+        doc.objects.insert(pages_id, lopdf::Object::Dictionary(pages));
+        let mut cat = lopdf::Dictionary::new();
+        cat.set("Type", lopdf::Object::Name(b"Catalog".to_vec()));
+        cat.set("Pages", lopdf::Object::Reference(pages_id));
+        let cat_id = doc.add_object(cat);
+        doc.trailer.set("Root", lopdf::Object::Reference(cat_id));
+        let mut raw = Vec::new();
+        doc.save_to(&mut raw)?;
+
+        // C1: Embed bookmarks, then run normal save with update_outlines=false & bookmarks=&[]
+        let bms = vec![Bookmark {
+            serial: "1".to_string(),
+            title: "Chapter One".to_string(),
+            logical_page: "1".to_string(),
+            page_index: 0,
+            level: 0,
+        }];
+        let with_bm = PdfEngine::embed_metadata_in_pdf_bytes_with_password(
+            &raw, 0, 0, false, &bms, true, false, None,
+        )?;
+        let after_normal_save = PdfEngine::embed_metadata_in_pdf_bytes_with_password(
+            &with_bm, 0, 0, false, &[], false, false, None,
+        )?;
+        let parsed = lopdf::Document::load_mem(&after_normal_save)?;
+        assert!(
+            parsed.catalog()?.has(b"Outlines"),
+            "C1: normal save with update_outlines=false must preserve existing /Outlines"
+        );
+
+        // C2: Two write_temp_next_to calls to the same target must create distinct files
+        let dir = std::env::temp_dir().join(format!(
+            "micropdf_c2_unique_temp_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let target = dir.join("report.pdf");
+        let t1 = PdfEngine::write_temp_next_to(&target, b"%PDF-1.5 one")?;
+        let t2 = PdfEngine::write_temp_next_to(&target, b"%PDF-1.5 two")?;
+        assert_ne!(t1, t2, "C2: concurrent temp paths must be distinct");
+        assert!(t1.exists() && t2.exists(), "C2: second save must not unlink first temp file");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // C3: Saving an AES-256 encrypted PDF with its password must remain encrypted
+        let enc_opts = crate::pdf_security::PdfEncryptionOptions {
+            user_password: "secret-user-pw".to_string(),
+            owner_password: String::new(),
+            allow_print: true,
+            allow_copy: true,
+            allow_modify: true,
+        };
+        let enc_bytes = crate::pdf_security::encrypt_pdf_bytes_aes256(&raw, &enc_opts)?;
+        let saved_enc = PdfEngine::embed_metadata_in_pdf_bytes_with_password(
+            &enc_bytes,
+            0,
+            0,
+            false,
+            &[],
+            false,
+            false,
+            Some("secret-user-pw"),
+        )?;
+        let reloaded_enc = lopdf::Document::load_mem(&saved_enc)?;
+        assert!(
+            reloaded_enc.is_encrypted(),
+            "C3: saving an encrypted PDF must preserve encryption instead of writing plaintext"
+        );
+        Ok(())
     }
 }
 

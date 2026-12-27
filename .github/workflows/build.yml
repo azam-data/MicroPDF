@@ -30,15 +30,40 @@ on:
         default: false
   pull_request:
     branches: [main]
+  push:
+    branches: [main]
 
 permissions:
   contents: read
 
 jobs:
+  check-linux:
+    name: Check Linux (x64, -D warnings)
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check with -D warnings
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo check --tests --locked
+
+      - name: Run pure-Rust unit tests
+        run: cargo test --locked -- --test-threads=1
+
   build-windows:
     name: Build Windows (x64)
     if: >-
       github.event_name == 'pull_request' ||
+      github.event_name == 'push' ||
       inputs.platform == 'windows' ||
       inputs.platform == 'both'
     runs-on: windows-latest
@@ -219,6 +244,7 @@ jobs:
     name: Build macOS (Apple Silicon arm64)
     if: >-
       github.event_name == 'pull_request' ||
+      github.event_name == 'push' ||
       inputs.platform == 'mac' ||
       inputs.platform == 'both'
     runs-on: macos-latest
