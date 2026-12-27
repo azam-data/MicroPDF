@@ -22,7 +22,7 @@
 
 ---
 
-## Download & Portable Install (`v1.9.7`)
+## Download & Portable Install (`v1.9.8`)
 
 Grab the latest portable release from **[GitHub Releases](https://github.com/azam-data/MicroPDF/releases/latest)**:
 
@@ -40,6 +40,7 @@ Grab the latest portable release from **[GitHub Releases](https://github.com/aza
    │   ├── signatures/
    │   └── stamps/
    ├── micropdf_recipes/      # Auto-created portable Data Scrape Recipe Books (.json)
+   ├── micropdf_recovery/     # Auto-created portable crash-recovery autosave snapshots
    └── ocr/                   # Bundled portable Tesseract OCR (0 idle RAM; ready out of the box)
        ├── tesseract.exe      # Single-file static PNG-only Tesseract 5 binary (~2.5 MB, 0 DLLs on Windows)
        └── tessdata/          # Bundled eng.traineddata + ben.traineddata (drop more anytime)
@@ -50,6 +51,16 @@ Grab the latest portable release from **[GitHub Releases](https://github.com/aza
    ```
 
 > **Linux:** Build natively from source with `cargo build --release --locked` and place `libpdfium.so` from [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) next to the `micro_pdf` binary. Non-PDF formats (Word, EPUB, Comic, Markdown, LaTeX, Today, and Quran) also launch without PDFium.
+
+---
+
+## What's New in v1.9.8
+
+- **100% Pure-Rust PKCS#12 Digital Signing & Cryptographic Verification (`File -> Sign PDF with Certificate (.pfx / .p12)...`, `File -> Verify Digital Signatures`, Security Inspector):** Replaced the legacy external `openssl` CLI dependency with audited pure-Rust `p12-keystore` + RFC 5652 `cms` + `x509-cert` + `rsa` + `sha2` signing and verification across Windows, macOS, and Linux. Verifies exact `/ByteRange` digests and RSA PKCS#1 v1.5 signatures (SHA-256 / SHA-384 / SHA-512 / SHA-1), catching single-byte tampering and distinguishing valid self-signed, CA-issued, and post-sign incrementally updated PDFs.
+- **True Append-Only PDF Incremental Save (`File -> Save Mode: Incremental` & Security Inspector toggle):** Implements ISO 32000-1 §7.5.6 append-only updates via `lopdf::IncrementalDocument`, preserving original bytes and prior digital signatures verbatim, with automatic full-rewrite fallback after Redaction so redacted content is never left in prior revisions.
+- **Security & Encryption Upgrade (`lopdf 0.48` + PDF 2.0 AES-256-CBC):** Upgraded `lopdf` from `0.34` to `0.48` (resolving `RUSTSEC-2026-0187`) and replaced hand-rolled AES-128 with audited PDF 2.0 AES-256-CBC (`V=5/R=6`, `AESV3`) password encryption.
+- **Large-File Editing & Crash Resilience:** Added non-blocking background PDF saving for large 4+ MB files, a combined 64 MB `undo_stack + redo_stack` RAM budget, and portable `micropdf_recovery/` crash-recovery autosave with `Ctrl+K` Restore / Dismiss / Toggle commands.
+- **Cross-Platform Screen-Reader Accessibility (`accesskit` / `accesskit_winit`):** Exposes menus, open tabs, toolbar controls, active PDF/document page text, modal dialogs, and `Live::Polite` status announcements to Windows Narrator/NVDA/JAWS, macOS VoiceOver, and Linux Orca with **zero idle RAM/CPU overhead** when no screen reader is active.
 
 ---
 
@@ -239,11 +250,11 @@ cargo test --release ram_print -- --ignored --nocapture --test-threads=1
 
 Items intentionally deferred from `v1.9.7` to keep the release clean, reliable, and dependency-disciplined:
 
-- **Pure-Rust Digital Signing & Cryptographic Verification:** *(Completed in `v1.9.8-dev`: replaced the `openssl` CLI prototype with native pure-Rust `p12-keystore` + RFC 5652 `cms` + `rsa` + `sha2` detached signing and real ByteRange digest & RSA signature verification; re-enabled `Sign PDF (.pfx/.p12)...` and `Verify Digital Signatures` across Windows, macOS, and Linux.)*
-- **True PDF Incremental Save:** *(Completed in `v1.9.8-dev`: implemented ISO 32000-1 §7.5.6 append-only updates via `lopdf::IncrementalDocument`, preserving original bytes & prior digital signatures verbatim, with automatic full-rewrite fallback after Redaction, and re-enabled `File -> Save Mode: Incremental` + Security Inspector toggle.)*
-- **Font Stack Modernization:** *(Completed in `v1.9.8-dev`: upgraded `lopdf` to `0.48` resolving `RUSTSEC-2026-0187` and upgraded PDF encryption to PDF 2.0 AES-256 / V=5, R=6.)* Evaluate migrating `rustybuzz` / `ttf-parser` to their maintained successors (`harfrust` / `skrifa` or `read-fonts`) when ready.
-- **Large-File Editing & Crash Resilience:** *(Completed in `v1.9.8-dev`: added background non-blocking save for large 4+ MB PDFs, combined 64 MB undo/redo byte budget, and portable `micropdf_recovery/` crash-recovery autosave with `Ctrl+K` Restore/Dismiss/Toggle.)*
-- **Accessibility (`accesskit`):** *(Completed in `v1.9.8-dev`: integrated cross-platform `accesskit` / `accesskit_winit` screen-reader tree for Windows UI Automation, macOS VoiceOver, and Linux AT-SPI with zero idle overhead when no screen reader is active, exposing menus, tabs, toolbar controls, active PDF/document page text, modal dialogs, and `Live::Polite` status announcements.)*
+- **Pure-Rust Digital Signing & Cryptographic Verification:** *(Completed in `v1.9.8`: replaced the `openssl` CLI prototype with native pure-Rust `p12-keystore` + RFC 5652 `cms` + `rsa` + `sha2` detached signing and real ByteRange digest & RSA signature verification; re-enabled `Sign PDF (.pfx/.p12)...` and `Verify Digital Signatures` across Windows, macOS, and Linux.)*
+- **True PDF Incremental Save:** *(Completed in `v1.9.8`: implemented ISO 32000-1 §7.5.6 append-only updates via `lopdf::IncrementalDocument`, preserving original bytes & prior digital signatures verbatim, with automatic full-rewrite fallback after Redaction, and re-enabled `File -> Save Mode: Incremental` + Security Inspector toggle.)*
+- **Font Stack Modernization:** *(Completed in `v1.9.8`: upgraded `lopdf` to `0.48` resolving `RUSTSEC-2026-0187` and upgraded PDF encryption to PDF 2.0 AES-256 / V=5, R=6.)* Evaluate migrating `rustybuzz` / `ttf-parser` to their maintained successors (`harfrust` / `skrifa` or `read-fonts`) when ready.
+- **Large-File Editing & Crash Resilience:** *(Completed in `v1.9.8`: added background non-blocking save for large 4+ MB PDFs, combined 64 MB undo/redo byte budget, and portable `micropdf_recovery/` crash-recovery autosave with `Ctrl+K` Restore/Dismiss/Toggle.)*
+- **Accessibility (`accesskit`):** *(Completed in `v1.9.8`: integrated cross-platform `accesskit` / `accesskit_winit` screen-reader tree for Windows UI Automation, macOS VoiceOver, and Linux AT-SPI with zero idle overhead when no screen reader is active, exposing menus, tabs, toolbar controls, active PDF/document page text, modal dialogs, and `Live::Polite` status announcements.)*
 
 ---
 
