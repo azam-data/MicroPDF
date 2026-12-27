@@ -384,6 +384,9 @@ pub(super) enum InspectorHit {
     SecToggleCopy,
     SecToggleModify,
     SecEncryptSave,
+    SecPickP12,
+    SecPassphraseBox,
+    SecSignSave,
     SecVerifySigs,
     SecToggleIncremental,
     SecFlattenUnlock,
@@ -2038,7 +2041,16 @@ impl<'a> PdfViewerApp<'a> {
         hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecEncryptSave, in_body: true });
         y += btn_h as i32 + (10.0 * s).round() as i32 + (8.0 * s).round() as i32;
 
-        // Signature Details & Unlock
+        // Digital Signature (PKCS#12 Pure-Rust)
+        y += lbl_h + (3.0 * s).round() as i32;
+        hits.push(InspBox { x: ix, y, w: iw, h: sm_h, hit: InspectorHit::SecPickP12, in_body: true });
+        y += sm_h as i32 + (6.0 * s).round() as i32;
+        hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecPassphraseBox, in_body: true });
+        y += btn_h as i32 + (6.0 * s).round() as i32;
+        hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecSignSave, in_body: true });
+        y += btn_h as i32 + (10.0 * s).round() as i32 + (8.0 * s).round() as i32;
+
+        // Verify Signatures & Unlock
         y += lbl_h + (3.0 * s).round() as i32;
         hits.push(InspBox { x: ix, y, w: iw, h: sm_h, hit: InspectorHit::SecVerifySigs, in_body: true });
         y += sm_h as i32 + (6.0 * s).round() as i32;
@@ -3339,13 +3351,57 @@ impl<'a> PdfViewerApp<'a> {
         }
         y += (8.0 * s).round() as i32;
 
-        // Signatures & Unlock
+        // Digital Signature (PKCS#12 Pure-Rust)
         if y + lbl_h > ct && y < cb {
-            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Signatures & Unlock", sec_sz, theme.text_primary, true);
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Digital Signature (.pfx / .p12)", sec_sz, theme.text_primary, true);
+        }
+        y += lbl_h + (3.0 * s).round() as i32;
+        let cert_lbl = st
+            .p12_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| format!("Cert: {}", n.to_string_lossy()))
+            .unwrap_or_else(|| "Choose Certificate (.pfx / .p12)...".to_string());
+        draw_outline_button(
+            buffer, buf_w, buf_h, ix, y, iw, sm_h, &cert_lbl, hint_sz,
+            false, is_hov(InspectorHit::SecPickP12), false, false, theme, rad, ct, cb,
+        );
+        y += sm_h as i32 + (6.0 * s).round() as i32;
+        if y + btn_h as i32 > ct && y < cb {
+            let focused = st.focus == SecurityFieldFocus::Passphrase;
+            let brd = if focused { theme.accent } else { theme.border_subtle };
+            fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, theme.surface_bg);
+            stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, brd);
+            let masked = "*".repeat(st.passphrase_input.chars().count());
+            let disp = if focused {
+                format!("{masked}_")
+            } else if masked.is_empty() {
+                "Certificate passphrase...".to_string()
+            } else {
+                masked
+            };
+            let fg = if st.passphrase_input.is_empty() && !focused { theme.text_muted } else { theme.text_primary };
+            draw_text_vcenter(buffer, buf_w, buf_h, ix + 7, y, btn_h, ix + iw as i32 - 6, &disp, body_sz, fg, false);
+        }
+        y += btn_h as i32 + (6.0 * s).round() as i32;
+        draw_outline_button(
+            buffer, buf_w, buf_h, ix, y, iw, btn_h, "Sign & Save Copy...", hint_sz,
+            false, is_hov(InspectorHit::SecSignSave), false, false, theme, rad, ct, cb,
+        );
+        y += btn_h as i32 + (10.0 * s).round() as i32;
+
+        if y >= ct && y < cb {
+            fill_rect_clipped(buffer, buf_w, buf_h, ix, y, iw, 1, theme.divider);
+        }
+        y += (8.0 * s).round() as i32;
+
+        // Verify Signatures & Unlock
+        if y + lbl_h > ct && y < cb {
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Verify & Unlock", sec_sz, theme.text_primary, true);
         }
         y += lbl_h + (3.0 * s).round() as i32;
         draw_outline_button(
-            buffer, buf_w, buf_h, ix, y, iw, sm_h, "Show Signature Details", hint_sz,
+            buffer, buf_w, buf_h, ix, y, iw, sm_h, "Verify Digital Signatures", hint_sz,
             false, is_hov(InspectorHit::SecVerifySigs), false, false, theme, rad, ct, cb,
         );
         y += sm_h as i32 + (6.0 * s).round() as i32;
@@ -4106,6 +4162,26 @@ impl<'a> PdfViewerApp<'a> {
                 self.request_redraw();
             }
             InspectorHit::SecEncryptSave => self.encrypt_pdf_from_inspector(),
+            InspectorHit::SecPickP12 => {
+                if let Some(p12_path) = rfd::FileDialog::new()
+                    .set_title("Choose PKCS#12 Signing Certificate (.pfx / .p12)")
+                    .add_filter("PKCS#12 Certificate", &["p12", "pfx"])
+                    .pick_file()
+                {
+                    if let InspectorPanel::Security(ref mut st) = self.inspector_panel {
+                        st.p12_path = Some(p12_path);
+                        st.focus = SecurityFieldFocus::Passphrase;
+                    }
+                }
+                self.request_redraw();
+            }
+            InspectorHit::SecPassphraseBox => {
+                if let InspectorPanel::Security(ref mut st) = self.inspector_panel {
+                    st.focus = SecurityFieldFocus::Passphrase;
+                }
+                self.request_redraw();
+            }
+            InspectorHit::SecSignSave => self.sign_pdf_from_inspector(),
             InspectorHit::SecVerifySigs => {
                 let msg = if let Some(doc) = self.doc.as_ref() {
                     let bytes_res = if !self.file_path.as_os_str().is_empty() && self.file_path.exists() {
@@ -4121,13 +4197,7 @@ impl<'a> PdfViewerApp<'a> {
                             let summary: Vec<String> = sigs
                                 .iter()
                                 .map(|s| {
-                                    let status = if s.byte_range_ok && s.covers_whole_file {
-                                        "Whole File (crypto unverified)"
-                                    } else if s.byte_range_ok {
-                                        "Modified After Sign"
-                                    } else {
-                                        "Incomplete ByteRange"
-                                    };
+                                    let status = s.crypto_status.status_label(s.covers_whole_file);
                                     format!("{} [{}]", s.signer_name, status)
                                 })
                                 .collect();
@@ -4142,7 +4212,7 @@ impl<'a> PdfViewerApp<'a> {
                 if let InspectorPanel::Security(ref mut st) = self.inspector_panel {
                     st.verify_summary = Some(msg.clone());
                 }
-                self.status_notice = Some(format!("Signature Details: {msg}"));
+                self.status_notice = Some(format!("Verified Signatures: {msg}"));
                 self.request_redraw();
             }
             InspectorHit::SecToggleIncremental => {

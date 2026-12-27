@@ -270,10 +270,58 @@ pub fn build_incremental_pdf_update(
 }
 
 // =============================================================================
-// E4. Cryptographic Digital Signatures (PKCS#12 / .pfx / .p12 Sign & Verify)
+// E4. Pure-Rust Cryptographic Digital Signatures (PKCS#12 Sign & CMS Verify)
 // =============================================================================
 
-/// Inspected digital signature metadata found in a PDF.
+/// Cryptographic verification outcome for an embedded PDF CMS/PKCS#7 signature.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignatureCryptoStatus {
+    /// ByteRange digest matches and RSA PKCS#1 v1.5 signature verified against embedded self-signed cert.
+    ValidSelfSigned,
+    /// ByteRange digest matches and RSA PKCS#1 v1.5 signature verified against embedded cert
+    /// (OS root CA trust store is not queried).
+    ValidCert { issuer: String },
+    /// ByteRange digest mismatch or cryptographic signature verification failed.
+    Invalid(String),
+    /// Signature uses an unsupported algorithm or could not be parsed.
+    Unverified(String),
+}
+
+impl SignatureCryptoStatus {
+    /// Returns a concise, honest status label for UI display.
+    pub fn status_label(&self, covers_whole_file: bool) -> String {
+        match self {
+            Self::ValidSelfSigned => {
+                if covers_whole_file {
+                    "Valid (self-signed)".to_string()
+                } else {
+                    "Valid (self-signed; updated after sign)".to_string()
+                }
+            }
+            Self::ValidCert { issuer } => {
+                if covers_whole_file {
+                    format!("Valid (signed by {issuer})")
+                } else {
+                    format!("Valid (signed by {issuer}; updated after sign)")
+                }
+            }
+            Self::Invalid(msg) => format!("INVALID ({msg})"),
+            Self::Unverified(msg) => {
+                if covers_whole_file {
+                    format!("Unverified ({msg})")
+                } else {
+                    format!("Modified After Sign ({msg})")
+                }
+            }
+        }
+    }
+
+    pub fn is_crypto_valid(&self) -> bool {
+        matches!(self, Self::ValidSelfSigned | Self::ValidCert { .. })
+    }
+}
+
+/// Inspected & cryptographically verified digital signature metadata found in a PDF.
 #[derive(Clone, Debug)]
 pub struct PdfSignatureInfo {
     pub signer_name: String,
@@ -282,10 +330,240 @@ pub struct PdfSignatureInfo {
     pub sub_filter: String,
     pub covers_whole_file: bool,
     pub byte_range_ok: bool,
+    pub crypto_status: SignatureCryptoStatus,
 }
 
-/// Scans `pdf_bytes` for PDF digital signature dictionaries (`/Type /Sig`) and verifies
-/// `/ByteRange` structure, file coverage, and non-empty PKCS#7 `/Contents`.
+const OID_ID_DATA: der::oid::ObjectIdentifier =
+    der::oid::ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.1");
+const OID_SIGNED_DATA: der::oid::ObjectIdentifier =
+    der::oid::ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.2");
+const OID_CONTENT_TYPE: der::oid::ObjectIdentifier =
+    der::oid::ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.3");
+const OID_MESSAGE_DIGEST: der::oid::ObjectIdentifier =
+    der::oid::ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.4");
+const OID_SHA1: der::oid::ObjectIdentifier =
+    der::oid::ObjectIdentifier::new_unwrap("1.3.14.3.2.26");
+const OID_SHA256: der::oid::ObjectIdentifier =
+    der::oid::ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.1");
+const OID_SHA384: der::oid::ObjectIdentifier =
+    der::oid::ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.2");
+const OID_SHA512: der::oid::ObjectIdentifier =
+    der::oid::ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.3");
+const OID_RSA_ENCRYPTION: der::oid::ObjectIdentifier =
+    der::oid::ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
+const OID_SHA256_WITH_RSA: der::oid::ObjectIdentifier =
+    der::oid::ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.11");
+
+/// Verifies a detached DER CMS/PKCS#7 signature against the two `ByteRange` byte slices.
+fn verify_cms_detached_signature(
+    contents_raw: &[u8],
+    part1: &[u8],
+    part2: &[u8],
+) -> (SignatureCryptoStatus, Option<String>) {
+    use cms::cert::CertificateChoices;
+    use cms::content_info::ContentInfo;
+    use cms::signed_data::{SignedData, SignerIdentifier};
+    use der::{Decode, Encode, SliceReader};
+    use rsa::pkcs1v15::{Signature as RsaSig, VerifyingKey};
+    use rsa::pkcs8::DecodePublicKey;
+    use rsa::signature::Verifier;
+    use sha2::Digest;
+
+    // PDF `/Contents` is zero-padded to the reserved slot length; read only the leading DER TLV.
+    let content_info = match SliceReader::new(contents_raw).and_then(|mut r| ContentInfo::decode(&mut r)) {
+        Ok(ci) => ci,
+        Err(e) => {
+            return (
+                SignatureCryptoStatus::Invalid(format!("malformed CMS: {e}")),
+                None,
+            );
+        }
+    };
+    if content_info.content_type != OID_SIGNED_DATA {
+        return (
+            SignatureCryptoStatus::Unverified("not CMS SignedData".to_string()),
+            None,
+        );
+    }
+    let signed_data = match content_info.content.decode_as::<SignedData>() {
+        Ok(sd) => sd,
+        Err(e) => {
+            return (
+                SignatureCryptoStatus::Invalid(format!("malformed SignedData: {e}")),
+                None,
+            );
+        }
+    };
+    let Some(signer_info) = signed_data.signer_infos.0.iter().next() else {
+        return (
+            SignatureCryptoStatus::Invalid("missing SignerInfo".to_string()),
+            None,
+        );
+    };
+
+    // Locate the signer's X.509 certificate in SignedData.certificates
+    let certs: Vec<&x509_cert::Certificate> = signed_data
+        .certificates
+        .as_ref()
+        .map(|set| {
+            set.0
+                .iter()
+                .filter_map(|c| match c {
+                    CertificateChoices::Certificate(cert) => Some(cert),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let matched_cert = match &signer_info.sid {
+        SignerIdentifier::IssuerAndSerialNumber(ias) => certs
+            .iter()
+            .copied()
+            .find(|c| {
+                c.tbs_certificate().issuer() == &ias.issuer
+                    && c.tbs_certificate().serial_number() == &ias.serial_number
+            })
+            .or_else(|| certs.first().copied()),
+        SignerIdentifier::SubjectKeyIdentifier(_) => certs.first().copied(),
+    };
+    let Some(cert) = matched_cert else {
+        return (
+            SignatureCryptoStatus::Unverified("no embedded X.509 certificate".to_string()),
+            None,
+        );
+    };
+
+    let cert_subject = cert.tbs_certificate().subject().to_string();
+    let cert_issuer = cert.tbs_certificate().issuer().to_string();
+    let is_self_signed = cert.tbs_certificate().subject() == cert.tbs_certificate().issuer();
+
+    let Ok(spki_der) = cert.tbs_certificate().subject_public_key_info().to_der() else {
+        return (
+            SignatureCryptoStatus::Unverified("could not encode SPKI".to_string()),
+            Some(cert_subject),
+        );
+    };
+    let Ok(pub_key) = rsa::PublicKey::from_public_key_der(&spki_der) else {
+        return (
+            SignatureCryptoStatus::Unverified("non-RSA public key".to_string()),
+            Some(cert_subject),
+        );
+    };
+
+    let Ok(rsa_sig) = RsaSig::try_from(signer_info.signature.as_bytes()) else {
+        return (
+            SignatureCryptoStatus::Invalid("invalid RSA signature bytes".to_string()),
+            Some(cert_subject),
+        );
+    };
+
+    let digest_oid = signer_info.digest_alg.oid;
+
+    // Helper: compute digest of ByteRange slices for the chosen hash OID
+    let computed_digest: Vec<u8> = if digest_oid == OID_SHA256 {
+        let mut h = sha2::Sha256::new();
+        h.update(part1);
+        h.update(part2);
+        h.finalize().to_vec()
+    } else if digest_oid == OID_SHA384 {
+        let mut h = sha2::Sha384::new();
+        h.update(part1);
+        h.update(part2);
+        h.finalize().to_vec()
+    } else if digest_oid == OID_SHA512 {
+        let mut h = sha2::Sha512::new();
+        h.update(part1);
+        h.update(part2);
+        h.finalize().to_vec()
+    } else if digest_oid == OID_SHA1 {
+        let mut h = sha1::Sha1::new();
+        h.update(part1);
+        h.update(part2);
+        h.finalize().to_vec()
+    } else {
+        return (
+            SignatureCryptoStatus::Unverified(format!("unsupported digest OID {digest_oid}")),
+            Some(cert_subject),
+        );
+    };
+
+    // Determine message bytes over which the RSA signature is verified:
+    // - If signedAttrs are present (RFC 5652 §5.4): check messageDigest == computed_digest,
+    //   then verify RSA signature over DER-encoded SET OF Attribute (`signed_attrs.to_der()`).
+    // - Otherwise (noattr): verify RSA signature directly over `part1 || part2`.
+    let signed_payload: Vec<u8> = if let Some(ref attrs) = signer_info.signed_attrs {
+        let mut found_md: Option<Vec<u8>> = None;
+        for attr in attrs.iter() {
+            if attr.oid == OID_MESSAGE_DIGEST {
+                if let Some(val) = attr.values.iter().next() {
+                    if let Ok(os) = val.decode_as::<der::asn1::OctetString>() {
+                        found_md = Some(os.as_bytes().to_vec());
+                    }
+                }
+            }
+        }
+        match found_md {
+            Some(md) if md == computed_digest => {}
+            Some(_) => {
+                return (
+                    SignatureCryptoStatus::Invalid("digest mismatch / document tampered".to_string()),
+                    Some(cert_subject),
+                );
+            }
+            None => {
+                return (
+                    SignatureCryptoStatus::Invalid("signedAttrs missing messageDigest".to_string()),
+                    Some(cert_subject),
+                );
+            }
+        }
+        match attrs.to_der() {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                return (
+                    SignatureCryptoStatus::Invalid(format!("failed to encode signedAttrs: {e}")),
+                    Some(cert_subject),
+                );
+            }
+        }
+    } else {
+        let mut buf = Vec::with_capacity(part1.len() + part2.len());
+        buf.extend_from_slice(part1);
+        buf.extend_from_slice(part2);
+        buf
+    };
+
+    let verified = if digest_oid == OID_SHA256 {
+        VerifyingKey::<sha2::Sha256>::new(pub_key).verify(&signed_payload, &rsa_sig).is_ok()
+    } else if digest_oid == OID_SHA384 {
+        VerifyingKey::<sha2::Sha384>::new(pub_key).verify(&signed_payload, &rsa_sig).is_ok()
+    } else if digest_oid == OID_SHA512 {
+        VerifyingKey::<sha2::Sha512>::new(pub_key).verify(&signed_payload, &rsa_sig).is_ok()
+    } else {
+        VerifyingKey::<sha1::Sha1>::new(pub_key).verify(&signed_payload, &rsa_sig).is_ok()
+    };
+
+    if !verified {
+        return (
+            SignatureCryptoStatus::Invalid("cryptographic signature mismatch".to_string()),
+            Some(cert_subject),
+        );
+    }
+
+    let status = if is_self_signed {
+        SignatureCryptoStatus::ValidSelfSigned
+    } else {
+        SignatureCryptoStatus::ValidCert {
+            issuer: cert_issuer,
+        }
+    };
+    (status, Some(cert_subject))
+}
+
+/// Scans `pdf_bytes` for PDF digital signature dictionaries (`/Type /Sig`), checks
+/// `/ByteRange` coverage, and cryptographically verifies the embedded CMS/PKCS#7
+/// detached signature against the exact `ByteRange` slices.
 pub fn inspect_pdf_signatures(pdf_bytes: &[u8]) -> Vec<PdfSignatureInfo> {
     let Ok(ldoc) = lopdf::Document::load_mem(pdf_bytes) else {
         return Vec::new();
@@ -303,12 +581,12 @@ pub fn inspect_pdf_signatures(pdf_bytes: &[u8]) -> Vec<PdfSignatureInfo> {
         if !is_sig {
             continue;
         }
-        let signer_name = dict
+        let mut signer_name = dict
             .get(b"Name")
             .ok()
             .and_then(|o| o.as_str().ok())
             .map(|b| String::from_utf8_lossy(b).trim().to_string())
-            .unwrap_or_else(|| "Unknown Signer".to_string());
+            .unwrap_or_default();
         let reason = dict
             .get(b"Reason")
             .ok()
@@ -328,14 +606,20 @@ pub fn inspect_pdf_signatures(pdf_bytes: &[u8]) -> Vec<PdfSignatureInfo> {
             .map(|b| String::from_utf8_lossy(b).into_owned())
             .unwrap_or_else(|| "adbe.pkcs7.detached".to_string());
 
-        let contents_non_empty = dict
+        let contents_bytes = dict
             .get(b"Contents")
             .ok()
-            .and_then(|o| o.as_str().ok())
-            .is_some_and(|b| b.iter().any(|&x| x != 0));
+            .and_then(|o| o.as_str().ok());
+        let contents_non_empty = contents_bytes.is_some_and(|b| b.iter().any(|&x| x != 0));
 
-        let (byte_range_ok, covers_whole_file) = match dict.get(b"ByteRange").ok().and_then(|o| o.as_array().ok()) {
-            Some(arr) if arr.len() == 4 => {
+        let byte_range_vals: Option<(usize, usize, usize, usize)> = dict
+            .get(b"ByteRange")
+            .ok()
+            .and_then(|o| o.as_array().ok())
+            .and_then(|arr| {
+                if arr.len() != 4 {
+                    return None;
+                }
                 let vals: Vec<usize> = arr
                     .iter()
                     .filter_map(|v| v.as_i64().ok())
@@ -343,19 +627,41 @@ pub fn inspect_pdf_signatures(pdf_bytes: &[u8]) -> Vec<PdfSignatureInfo> {
                     .map(|v| v as usize)
                     .collect();
                 if vals.len() == 4 {
-                    let (o1, l1, o2, l2) = (vals[0], vals[1], vals[2], vals[3]);
-                    let in_bounds = o1 == 0
-                        && l1 > 0
-                        && o2 > l1
-                        && o2.saturating_add(l2) <= pdf_bytes.len();
-                    let full = in_bounds && (o2 + l2 + 8 >= pdf_bytes.len());
-                    (in_bounds && contents_non_empty, full)
+                    Some((vals[0], vals[1], vals[2], vals[3]))
                 } else {
-                    (false, false)
+                    None
+                }
+            });
+
+        let (byte_range_ok, covers_whole_file, crypto_status) = match (byte_range_vals, contents_bytes) {
+            (Some((o1, l1, o2, l2)), Some(cb)) if contents_non_empty => {
+                let in_bounds = o1 == 0
+                    && l1 > 0
+                    && o2 > l1
+                    && o2.saturating_add(l2) <= pdf_bytes.len();
+                let full = in_bounds && (o2 + l2 + 8 >= pdf_bytes.len());
+                if in_bounds {
+                    let (st, cert_subj) = verify_cms_detached_signature(
+                        cb,
+                        &pdf_bytes[o1..o1 + l1],
+                        &pdf_bytes[o2..o2 + l2],
+                    );
+                    if signer_name.is_empty() {
+                        if let Some(subj) = cert_subj {
+                            signer_name = subj;
+                        }
+                    }
+                    (true, full, st)
+                } else {
+                    (false, false, SignatureCryptoStatus::Invalid("ByteRange out of bounds".to_string()))
                 }
             }
-            _ => (false, false),
+            _ => (false, false, SignatureCryptoStatus::Invalid("missing ByteRange or Contents".to_string())),
         };
+
+        if signer_name.is_empty() {
+            signer_name = "Unknown Signer".to_string();
+        }
 
         out.push(PdfSignatureInfo {
             signer_name,
@@ -364,17 +670,141 @@ pub fn inspect_pdf_signatures(pdf_bytes: &[u8]) -> Vec<PdfSignatureInfo> {
             sub_filter,
             covers_whole_file,
             byte_range_ok,
+            crypto_status,
         });
     }
     out
 }
 
-/// Cryptographically signs `pdf_bytes` with a PKCS#12 (`.pfx` / `.p12`) certificate using
-/// an incremental PDF update with `/SubFilter /adbe.pkcs7.detached` and exact `/ByteRange`.
-///
-/// Uses the system `openssl` CLI (`pkcs12` + `cms`/`smime`) in a private temporary directory
-/// (0600 permissions on Unix, cleaned up immediately on drop) so MicroPDF stays lightweight
-/// with zero OpenSSL DLLs or extra crates.
+/// Builds a standards-compliant DER-encoded RFC 5652 CMS `SignedData` detached signature
+/// (`adbe.pkcs7.detached`, RSA PKCS#1 v1.5 + SHA-256) in 100% pure Rust.
+fn build_detached_cms_sha256_rsa(
+    to_sign: &[u8],
+    rsa_key: &rsa::PrivateKey,
+    cert_chain: &[x509_cert::Certificate],
+) -> Result<Vec<u8>> {
+    use cms::cert::{CertificateChoices, IssuerAndSerialNumber};
+    use cms::content_info::{CmsVersion, ContentInfo};
+    use cms::signed_data::{
+        CertificateSet, EncapsulatedContentInfo, SignedData, SignerIdentifier, SignerInfo,
+        SignerInfos,
+    };
+    use der::asn1::{OctetString, SetOfVec};
+    use der::{Any, Encode};
+    use rsa::pkcs1v15::SigningKey;
+    use rsa::signature::{SignatureEncoding, Signer};
+    use sha2::Digest;
+    use x509_cert::attr::{Attribute, AttributeValue};
+    use x509_cert::spki::AlgorithmIdentifierOwned;
+
+    let leaf = cert_chain
+        .first()
+        .context("PKCS#12 keystore contains no X.509 certificate")?;
+
+    let sha256_alg = AlgorithmIdentifierOwned {
+        oid: OID_SHA256,
+        parameters: Some(Any::null()),
+    };
+    let rsa_alg = AlgorithmIdentifierOwned {
+        oid: OID_RSA_ENCRYPTION,
+        parameters: Some(Any::null()),
+    };
+    let _ = OID_SHA256_WITH_RSA;
+
+    // 1. Compute SHA-256 digest of the PDF ByteRange bytes
+    let digest_bytes = sha2::Sha256::digest(to_sign).to_vec();
+
+    // 2. Build RFC 5652 signedAttrs: contentType (id-data) + messageDigest
+    let mut ct_vals = SetOfVec::<AttributeValue>::new();
+    ct_vals
+        .insert(Any::encode_from(&OID_ID_DATA).context("encode contentType OID")?)
+        .map_err(|e| anyhow::anyhow!("insert contentType: {e}"))?;
+    let ct_attr = Attribute {
+        oid: OID_CONTENT_TYPE,
+        values: ct_vals,
+    };
+
+    let mut md_vals = SetOfVec::<AttributeValue>::new();
+    let md_os = OctetString::new(digest_bytes).map_err(|e| anyhow::anyhow!("OctetString: {e}"))?;
+    md_vals
+        .insert(Any::encode_from(&md_os).context("encode messageDigest")?)
+        .map_err(|e| anyhow::anyhow!("insert messageDigest: {e}"))?;
+    let md_attr = Attribute {
+        oid: OID_MESSAGE_DIGEST,
+        values: md_vals,
+    };
+
+    let mut signed_attrs = SetOfVec::<Attribute>::new();
+    signed_attrs
+        .insert(ct_attr)
+        .map_err(|e| anyhow::anyhow!("insert ct_attr: {e}"))?;
+    signed_attrs
+        .insert(md_attr)
+        .map_err(|e| anyhow::anyhow!("insert md_attr: {e}"))?;
+
+    // 3. Sign the canonical DER-encoded SET OF Attribute (`0x31 ...`) with RSA-SHA256
+    let signed_attrs_der = signed_attrs
+        .to_der()
+        .map_err(|e| anyhow::anyhow!("DER-encode signedAttrs: {e}"))?;
+    let signing_key = SigningKey::<sha2::Sha256>::new(rsa_key.clone());
+    let sig = signing_key.sign(&signed_attrs_der);
+    let sig_os = OctetString::new(sig.to_vec())
+        .map_err(|e| anyhow::anyhow!("Signature OctetString: {e}"))?;
+
+    // 4. Assemble SignerInfo + SignedData + ContentInfo
+    let sid = SignerIdentifier::IssuerAndSerialNumber(IssuerAndSerialNumber {
+        issuer: leaf.tbs_certificate().issuer().clone(),
+        serial_number: leaf.tbs_certificate().serial_number().clone(),
+    });
+    let signer_info = SignerInfo {
+        version: CmsVersion::V1,
+        sid,
+        digest_alg: sha256_alg.clone(),
+        signed_attrs: Some(signed_attrs),
+        signature_algorithm: rsa_alg,
+        signature: sig_os,
+        unsigned_attrs: None,
+    };
+
+    let mut digest_algs = SetOfVec::new();
+    digest_algs
+        .insert(sha256_alg)
+        .map_err(|e| anyhow::anyhow!("insert digest_alg: {e}"))?;
+
+    let cert_choices: Vec<CertificateChoices> = cert_chain
+        .iter()
+        .cloned()
+        .map(CertificateChoices::Certificate)
+        .collect();
+    let cert_set = CertificateSet::try_from(cert_choices)
+        .map_err(|e| anyhow::anyhow!("CertificateSet: {e}"))?;
+    let signer_infos = SignerInfos::try_from(vec![signer_info])
+        .map_err(|e| anyhow::anyhow!("SignerInfos: {e}"))?;
+
+    let signed_data = SignedData {
+        version: CmsVersion::V1,
+        digest_algorithms: digest_algs,
+        encap_content_info: EncapsulatedContentInfo {
+            econtent_type: OID_ID_DATA,
+            econtent: None,
+        },
+        certificates: Some(cert_set),
+        crls: None,
+        signer_infos,
+    };
+
+    let content_info = ContentInfo {
+        content_type: OID_SIGNED_DATA,
+        content: Any::encode_from(&signed_data)
+            .map_err(|e| anyhow::anyhow!("encode SignedData: {e}"))?,
+    };
+    content_info
+        .to_der()
+        .map_err(|e| anyhow::anyhow!("DER-encode ContentInfo: {e}"))
+}
+
+/// Cryptographically signs `pdf_bytes` with a PKCS#12 (`.pfx` / `.p12`) certificate in
+/// **100% pure Rust** (works on Windows, macOS, and Linux with zero external `openssl` binary).
 pub fn sign_pdf_with_pkcs12(
     pdf_bytes: &[u8],
     p12_path: &Path,
@@ -382,54 +812,37 @@ pub fn sign_pdf_with_pkcs12(
     signer_name: &str,
     reason: &str,
 ) -> Result<Vec<u8>> {
-    use std::process::Command;
+    use der::Decode;
+    use rsa::pkcs8::DecodePrivateKey;
+
+    let p12_bytes = std::fs::read(p12_path)
+        .with_context(|| format!("Failed to read PKCS#12 file '{}'", p12_path.display()))?;
+    let keystore = p12_keystore::KeyStore::from_pkcs12(
+        &p12_bytes,
+        passphrase,
+        p12_keystore::Pkcs12ImportPolicy::default(),
+    )
+    .map_err(|e| anyhow::anyhow!("Failed to unlock PKCS#12 certificate (check passphrase): {e}"))?;
+
+    let (_, key_chain) = keystore
+        .private_key_chain()
+        .context("PKCS#12 file does not contain a private key + certificate chain")?;
+
+    let rsa_key = rsa::PrivateKey::from_pkcs8_der(key_chain.key().as_der())
+        .map_err(|e| anyhow::anyhow!("Only RSA PKCS#8 private keys are currently supported ({e})"))?;
+
+    let mut cert_chain = Vec::with_capacity(key_chain.certs().len());
+    for c in key_chain.certs() {
+        let parsed = x509_cert::Certificate::from_der(c.as_der())
+            .map_err(|e| anyhow::anyhow!("Failed to parse X.509 certificate in PKCS#12: {e}"))?;
+        cert_chain.push(parsed);
+    }
+    if cert_chain.is_empty() {
+        anyhow::bail!("PKCS#12 private key has no associated X.509 certificate");
+    }
 
     let mut ldoc = lopdf::Document::load_mem(pdf_bytes)
         .context("Failed to parse PDF for digital signing")?;
-
-    // Extract cert + key into a temporary directory via `openssl pkcs12`
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "micropdf_sign_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    ));
-    std::fs::create_dir_all(&tmp_dir)?;
-    struct TempDirGuard(std::path::PathBuf);
-    impl Drop for TempDirGuard {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    let _guard = TempDirGuard(tmp_dir.clone());
-
-    let pem_path = tmp_dir.join("signer.pem");
-    let data_path = tmp_dir.join("byterange.bin");
-    let sig_path = tmp_dir.join("sig.der");
-    let pass_arg = format!("pass:{passphrase}");
-
-    let p12_status = Command::new("openssl")
-        .args([
-            "pkcs12",
-            "-in",
-            p12_path.to_str().context("Non-UTF8 certificate path")?,
-            "-out",
-            pem_path.to_str().context("Non-UTF8 temp path")?,
-            "-nodes",
-            "-passin",
-            &pass_arg,
-        ])
-        .output()
-        .context("Could not launch `openssl` CLI (required for .pfx/.p12 signing)")?;
-    if !p12_status.status.success() {
-        let stderr = String::from_utf8_lossy(&p12_status.stderr);
-        anyhow::bail!(
-            "Failed to unlock PKCS#12 certificate (check passphrase): {}",
-            stderr.trim()
-        );
-    }
 
     // Reserve fixed-width /ByteRange and 8192-byte /Contents hex slot inside a clean /Sig object
     const SIG_BYTES: usize = 8192;
@@ -449,8 +862,14 @@ pub fn sign_pdf_with_pkcs12(
         "Contents",
         Object::String(vec![0u8; SIG_BYTES], StringFormat::Hexadecimal),
     );
+    let fallback_cn = key_chain
+        .certs()
+        .first()
+        .map(|c| c.subject().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "MicroPDF Signer".to_string());
     let clean_signer = if signer_name.trim().is_empty() {
-        "MicroPDF Signer"
+        fallback_cn.as_str()
     } else {
         signer_name.trim()
     };
@@ -466,14 +885,17 @@ pub fn sign_pdf_with_pkcs12(
     }
     let sig_id = ldoc.add_object(Object::Dictionary(sig_dict));
 
-    // Attach invisible signature widget on page 1 and mark /AcroForm /SigFlags 3
+    // Attach invisible signature widget on page 1 and preserve any existing /AcroForm fields
     let pages = ldoc.get_pages();
     let p1_id = *pages.get(&1).context("PDF has no Page 1 for signature")?;
     let mut widget = Dictionary::new();
     widget.set("Type", Object::Name(b"Annot".to_vec()));
     widget.set("Subtype", Object::Name(b"Widget".to_vec()));
     widget.set("FT", Object::Name(b"Sig".to_vec()));
-    widget.set("T", Object::String(b"MicroPDF_Signature".to_vec(), StringFormat::Literal));
+    widget.set(
+        "T",
+        Object::String(b"MicroPDF_Signature".to_vec(), StringFormat::Literal),
+    );
     widget.set("V", Object::Reference(sig_id));
     widget.set("P", Object::Reference(p1_id));
     widget.set(
@@ -495,12 +917,29 @@ pub fn sign_pdf_with_pkcs12(
         }
     }
     if let Some(root_id) = ldoc.trailer.get(b"Root").ok().and_then(|o| o.as_reference().ok()) {
-        let mut af = Dictionary::new();
-        af.set("Fields", Object::Array(vec![Object::Reference(widget_id)]));
-        af.set("SigFlags", Object::Integer(3));
-        let af_id = ldoc.add_object(Object::Dictionary(af));
-        if let Ok(Object::Dictionary(root)) = ldoc.get_object_mut(root_id) {
-            root.set("AcroForm", Object::Reference(af_id));
+        let existing_af_id = ldoc
+            .get_object(root_id)
+            .ok()
+            .and_then(|o| o.as_dict().ok())
+            .and_then(|d| d.get(b"AcroForm").ok())
+            .and_then(|o| o.as_reference().ok());
+        if let Some(af_id) = existing_af_id {
+            if let Ok(Object::Dictionary(af)) = ldoc.get_object_mut(af_id) {
+                if let Ok(Object::Array(fields)) = af.get_mut(b"Fields") {
+                    fields.push(Object::Reference(widget_id));
+                } else {
+                    af.set("Fields", Object::Array(vec![Object::Reference(widget_id)]));
+                }
+                af.set("SigFlags", Object::Integer(3));
+            }
+        } else {
+            let mut af = Dictionary::new();
+            af.set("Fields", Object::Array(vec![Object::Reference(widget_id)]));
+            af.set("SigFlags", Object::Integer(3));
+            let af_id = ldoc.add_object(Object::Dictionary(af));
+            if let Ok(Object::Dictionary(root)) = ldoc.get_object_mut(root_id) {
+                root.set("AcroForm", Object::Reference(af_id));
+            }
         }
     }
 
@@ -536,39 +975,12 @@ pub fn sign_pdf_with_pkcs12(
         *b = b' ';
     }
 
-    // Write the exact signed ByteRange bytes and invoke `openssl cms -sign`
+    // Compute pure-Rust CMS SignedData detached signature over the exact ByteRange slices
     let mut to_sign = Vec::with_capacity(contents_pos + tail_len);
     to_sign.extend_from_slice(&out[..contents_pos]);
     to_sign.extend_from_slice(&out[contents_end..]);
-    std::fs::write(&data_path, &to_sign)?;
 
-    let sign_out = Command::new("openssl")
-        .args([
-            "cms",
-            "-sign",
-            "-binary",
-            "-md",
-            "sha256",
-            "-in",
-            data_path.to_str().unwrap(),
-            "-signer",
-            pem_path.to_str().unwrap(),
-            "-inkey",
-            pem_path.to_str().unwrap(),
-            "-outform",
-            "DER",
-            "-out",
-            sig_path.to_str().unwrap(),
-            "-noattr",
-        ])
-        .output()
-        .context("Failed to execute `openssl cms -sign`")?;
-    if !sign_out.status.success() {
-        let stderr = String::from_utf8_lossy(&sign_out.stderr);
-        anyhow::bail!("OpenSSL CMS signing failed: {}", stderr.trim());
-    }
-
-    let der_sig = std::fs::read(&sig_path)?;
+    let der_sig = build_detached_cms_sha256_rsa(&to_sign, &rsa_key, &cert_chain)?;
     if der_sig.len() > SIG_BYTES {
         anyhow::bail!(
             "PKCS#7 signature ({} bytes) exceeds reserved {} byte slot",
@@ -752,6 +1164,13 @@ mod tests {
         assert!(exp.status.success(), "openssl pkcs12 export failed");
 
         let raw = make_sample_pdf_bytes(&engine, "Signed Contract Document");
+
+        // Wrong passphrase must fail cleanly
+        assert!(
+            sign_pdf_with_pkcs12(&raw, &p12, "wrongpass", "Azam", "Approved & Signed").is_err(),
+            "Wrong PKCS#12 passphrase must return Err"
+        );
+
         let signed = sign_pdf_with_pkcs12(
             &raw,
             &p12,
@@ -767,6 +1186,46 @@ mod tests {
         assert_eq!(sigs[0].reason, "Approved & Signed");
         assert!(sigs[0].byte_range_ok, "ByteRange & PKCS#7 Contents must be valid");
         assert!(sigs[0].covers_whole_file, "Signature must cover the whole PDF");
+        assert_eq!(
+            sigs[0].crypto_status,
+            SignatureCryptoStatus::ValidSelfSigned,
+            "Self-signed test cert must pass cryptographic RSA-SHA256 verification"
+        );
+        assert!(sigs[0].crypto_status.is_crypto_valid());
+
+        // Tamper test: flip 1 byte inside the signed ByteRange (offset 12 is inside part1)
+        let mut tampered = signed.clone();
+        tampered[12] ^= 0x01;
+        let tampered_sigs = inspect_pdf_signatures(&tampered);
+        assert_eq!(tampered_sigs.len(), 1);
+        assert!(
+            matches!(tampered_sigs[0].crypto_status, SignatureCryptoStatus::Invalid(_)),
+            "Tampered PDF must fail cryptographic verification, got: {:?}",
+            tampered_sigs[0].crypto_status
+        );
+        assert!(!tampered_sigs[0].crypto_status.is_crypto_valid());
+
+        // Incremental update preservation test: appending an incremental update must keep
+        // the original signature cryptographically valid (covers_whole_file == false).
+        let mut edited_doc = lopdf::Document::load_mem(&signed).unwrap();
+        let mut info_dict = lopdf::Dictionary::new();
+        info_dict.set("Title", lopdf::Object::string_literal("Post-Sign Note"));
+        let info_id = edited_doc.add_object(lopdf::Object::Dictionary(info_dict));
+        edited_doc.trailer.set("Info", lopdf::Object::Reference(info_id));
+        let mut edited_bytes = Vec::new();
+        edited_doc.save_to(&mut edited_bytes).unwrap();
+        let inc_updated = build_incremental_pdf_update(&signed, &edited_bytes).unwrap();
+        let inc_sigs = inspect_pdf_signatures(&inc_updated);
+        assert_eq!(inc_sigs.len(), 1);
+        assert!(
+            inc_sigs[0].crypto_status.is_crypto_valid(),
+            "Original signature must remain cryptographically valid after append-only incremental save, got: {:?}",
+            inc_sigs[0].crypto_status
+        );
+        assert!(
+            !inc_sigs[0].covers_whole_file,
+            "Signature covers_whole_file should be false after subsequent incremental update"
+        );
 
         // Reload in PDFium to verify the signed PDF renders cleanly
         let reloaded = engine.load_pdf_from_bytes_safe(signed).unwrap();

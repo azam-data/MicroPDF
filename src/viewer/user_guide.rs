@@ -635,14 +635,14 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
                 number: 2,
                 text: "Click 'Strip Personal Metadata & XMP' to erase hidden personal details in one click without changing a single word on your pages, then press S to save. Or click File -> Edit Metadata (Title | Author | Subject | Keywords)... to update those fields directly.",
             },
-            GuideBlock::Heading("Password-Protecting PDFs & Checking Digital Signatures"),
+            GuideBlock::Heading("Password-Protecting & Digitally Signing PDFs"),
             GuideBlock::Step {
                 number: 1,
                 text: "Click Tools -> Sign & Protect on Row 2 (opens the Sign & Protect Right Inspector in Docubench). Type an open password, check Allow Printing / Copying / Modifying as needed, and click 'Protect & Save Copy...' to create an AES-256 (PDF 2.0) encrypted PDF with enforced permissions.",
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Click 'Show Signature Details' (or File -> Show Signature Details) anytime to inspect embedded digital signature fields, signer names, and ByteRange coverage on the saved file. Turn on 'Incremental Save (keep sigs)' (or File -> Save Mode: Incremental) to append edits without altering original bytes or existing signatures (automatically disabled after Redaction so redacted content is physically destroyed), or click 'Flatten & Unlock PDF' to flatten annotations and form fields into a clean copy.",
+                text: "In the same inspector (or File -> Sign PDF with Certificate (.pfx / .p12)...), pick a PKCS#12 certificate, enter its passphrase, and click 'Sign & Save Copy...' to apply a pure-Rust SHA-256 CMS digital signature. Click 'Verify Digital Signatures' anytime to cryptographically verify digests and RSA signatures, turn on 'Incremental Save (keep sigs)' to append edits without breaking existing signatures, or click 'Flatten & Unlock PDF'.",
             },
             GuideBlock::Heading("Shrinking Huge PDFs Without Hurting Text Quality (Optimize)"),
             GuideBlock::Step {

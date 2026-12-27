@@ -96,7 +96,7 @@ const WORKFLOWS: [WorkflowSpec; 8] = [
     },
     WorkflowSpec {
         title: "Sign & Protect",
-        desc: "AES-256 PDF encryption & signature details.",
+        desc: "Pure-Rust .pfx/.p12 signing & AES-256 encryption.",
     },
     WorkflowSpec {
         title: "Markdown & LaTeX",

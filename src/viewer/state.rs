@@ -141,8 +141,9 @@ impl MenuCategory {
                 "Obfuscate Portable Config (micropdf.ini)",
                 "Edit Metadata (Title | Author | Subject | Keywords)...",
                 "Protect / Encrypt PDF (AES-256 Password)...",
-                "Show Signature Details",
+                "Verify Digital Signatures",
                 "Save Mode: Incremental (Preserves Signatures)",
+                "Sign PDF with Certificate (.pfx / .p12)...",
             ],
             MenuCategory::View => &[
                 "Fit Full Page (1)",
@@ -1963,8 +1964,6 @@ pub(super) enum InputMode {
         allow_copy: bool,
         allow_modify: bool,
     },
-    /// Reserved for pure-Rust PKCS#12 signing (post-v1.9.7 roadmap).
-    #[allow(dead_code)]
     SignPdfPassphrasePrompt {
         p12_path: PathBuf,
         passphrase_input: String,
