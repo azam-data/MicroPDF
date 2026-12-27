@@ -1868,22 +1868,20 @@ impl PdfEngine {
             catalog_mut.remove(b"Metadata");
         }
 
-        // Sanitize document metadata: strip /Author, /Creator, /Producer, /Keywords from /Info dictionary
+        // Strip editor software fingerprints (/Creator, /Producer) on normal save while preserving
+        // user-edited /Title, /Author, /Subject, and /Keywords. Redaction (deep_clean) and explicit
+        // Scrub Metadata remove the entire /Info dictionary below.
         if let Ok(info_obj) = ldoc.trailer.get(b"Info").cloned() {
             match info_obj {
                 lopdf::Object::Reference(info_id) => {
                     if let Ok(lopdf::Object::Dictionary(info_dict)) = ldoc.get_object_mut(info_id) {
-                        info_dict.remove(b"Author");
                         info_dict.remove(b"Creator");
                         info_dict.remove(b"Producer");
-                        info_dict.remove(b"Keywords");
                     }
                 }
                 lopdf::Object::Dictionary(mut info_dict) => {
-                    info_dict.remove(b"Author");
                     info_dict.remove(b"Creator");
                     info_dict.remove(b"Producer");
-                    info_dict.remove(b"Keywords");
                     ldoc.trailer.set("Info", lopdf::Object::Dictionary(info_dict));
                 }
                 _ => {}

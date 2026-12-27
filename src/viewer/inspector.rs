@@ -384,11 +384,7 @@ pub(super) enum InspectorHit {
     SecToggleCopy,
     SecToggleModify,
     SecEncryptSave,
-    SecPickP12,
-    SecPassphraseBox,
-    SecSignSave,
     SecVerifySigs,
-    SecToggleIncremental,
     SecFlattenUnlock,
     // Data Scrape (Recipe Book)
     Scrape(super::scrape_inspector::ScrapeHit),
@@ -2041,24 +2037,13 @@ impl<'a> PdfViewerApp<'a> {
         hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecEncryptSave, in_body: true });
         y += btn_h as i32 + (10.0 * s).round() as i32 + (8.0 * s).round() as i32;
 
-        // PKCS#12 Digital Signature
-        y += lbl_h + (3.0 * s).round() as i32;
-        hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecPickP12, in_body: true });
-        y += btn_h as i32 + (6.0 * s).round() as i32;
-        hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecPassphraseBox, in_body: true });
-        y += btn_h as i32 + (6.0 * s).round() as i32;
-        hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecSignSave, in_body: true });
-        y += btn_h as i32 + (10.0 * s).round() as i32 + (8.0 * s).round() as i32;
-
-        // Verification & Save Mode
+        // Signature Details & Unlock
         y += lbl_h + (3.0 * s).round() as i32;
         hits.push(InspBox { x: ix, y, w: iw, h: sm_h, hit: InspectorHit::SecVerifySigs, in_body: true });
         y += sm_h as i32 + (6.0 * s).round() as i32;
         if st.verify_summary.is_some() {
             y += (44.0 * s).round() as i32 + (6.0 * s).round() as i32;
         }
-        hits.push(InspBox { x: ix, y, w: iw, h: cb_h, hit: InspectorHit::SecToggleIncremental, in_body: true });
-        y += cb_h as i32 + (8.0 * s).round() as i32;
         hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::SecFlattenUnlock, in_body: true });
         y += btn_h as i32 + (6.0 * s).round() as i32;
 
@@ -3351,59 +3336,13 @@ impl<'a> PdfViewerApp<'a> {
         }
         y += (8.0 * s).round() as i32;
 
-        // Digital Signature (PKCS#12)
+        // Signatures & Unlock
         if y + lbl_h > ct && y < cb {
-            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Digital Signature (PKCS#12)", sec_sz, theme.text_primary, true);
-        }
-        y += lbl_h + (3.0 * s).round() as i32;
-        let cert_lbl = st
-            .p12_path
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .and_then(|n| n.to_str())
-            .map(|n| format!("Cert: {n}"))
-            .unwrap_or_else(|| "Choose .pfx / .p12 Certificate...".to_string());
-        draw_outline_button(
-            buffer, buf_w, buf_h, ix, y, iw, btn_h, &cert_lbl, hint_sz,
-            st.p12_path.is_some(), is_hov(InspectorHit::SecPickP12), false, false, theme, rad, ct, cb,
-        );
-        y += btn_h as i32 + (6.0 * s).round() as i32;
-
-        if y + btn_h as i32 > ct && y < cb {
-            let focused = st.focus == SecurityFieldFocus::Passphrase;
-            fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, theme.surface_bg);
-            stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, if focused { theme.accent } else { theme.border_subtle });
-            let masked: String = std::iter::repeat_n('•', st.passphrase_input.chars().count()).collect();
-            let disp = if focused {
-                format!("{masked}|")
-            } else if masked.is_empty() {
-                "Certificate passphrase...".to_string()
-            } else {
-                masked
-            };
-            let fg = if st.passphrase_input.is_empty() && !focused { theme.text_muted } else { theme.text_primary };
-            draw_text_vcenter(buffer, buf_w, buf_h, ix + 7, y, btn_h, ix + iw as i32 - 6, &disp, body_sz, fg, false);
-        }
-        y += btn_h as i32 + (6.0 * s).round() as i32;
-
-        draw_outline_button(
-            buffer, buf_w, buf_h, ix, y, iw, btn_h, "Sign & Save Copy...", hint_sz,
-            false, is_hov(InspectorHit::SecSignSave), false, false, theme, rad, ct, cb,
-        );
-        y += btn_h as i32 + (10.0 * s).round() as i32;
-
-        if y >= ct && y < cb {
-            fill_rect_clipped(buffer, buf_w, buf_h, ix, y, iw, 1, theme.divider);
-        }
-        y += (8.0 * s).round() as i32;
-
-        // Verification & Save Mode
-        if y + lbl_h > ct && y < cb {
-            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Verification & Save Mode", sec_sz, theme.text_primary, true);
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "Signatures & Unlock", sec_sz, theme.text_primary, true);
         }
         y += lbl_h + (3.0 * s).round() as i32;
         draw_outline_button(
-            buffer, buf_w, buf_h, ix, y, iw, sm_h, "Verify Digital Signatures", hint_sz,
+            buffer, buf_w, buf_h, ix, y, iw, sm_h, "Show Signature Details", hint_sz,
             false, is_hov(InspectorHit::SecVerifySigs), false, false, theme, rad, ct, cb,
         );
         y += sm_h as i32 + (6.0 * s).round() as i32;
@@ -3420,9 +3359,6 @@ impl<'a> PdfViewerApp<'a> {
             }
             y += sh as i32 + (6.0 * s).round() as i32;
         }
-
-        draw_checkbox_row(buffer, buf_w, buf_h, ix, y, iw, cb_h, "Incremental Save (keep sigs)", self.save_incremental, is_hov(InspectorHit::SecToggleIncremental), hint_sz, theme, s, ct, cb);
-        y += cb_h as i32 + (8.0 * s).round() as i32;
 
         draw_outline_button(
             buffer, buf_w, buf_h, ix, y, iw, btn_h, "Flatten & Unlock PDF", hint_sz,
@@ -4161,29 +4097,14 @@ impl<'a> PdfViewerApp<'a> {
                 self.request_redraw();
             }
             InspectorHit::SecEncryptSave => self.encrypt_pdf_from_inspector(),
-            InspectorHit::SecPickP12 => {
-                if let Some(p12_path) = rfd::FileDialog::new()
-                    .set_title("Choose PKCS#12 Signing Certificate (.pfx / .p12)")
-                    .add_filter("PKCS#12 Certificate", &["p12", "pfx"])
-                    .pick_file()
-                {
-                    if let InspectorPanel::Security(ref mut st) = self.inspector_panel {
-                        st.p12_path = Some(p12_path);
-                        st.focus = SecurityFieldFocus::Passphrase;
-                    }
-                }
-                self.request_redraw();
-            }
-            InspectorHit::SecPassphraseBox => {
-                if let InspectorPanel::Security(ref mut st) = self.inspector_panel {
-                    st.focus = SecurityFieldFocus::Passphrase;
-                }
-                self.request_redraw();
-            }
-            InspectorHit::SecSignSave => self.sign_pdf_from_inspector(),
             InspectorHit::SecVerifySigs => {
                 let msg = if let Some(doc) = self.doc.as_ref() {
-                    if let Ok(bytes) = doc.save_to_bytes() {
+                    let bytes_res = if !self.file_path.as_os_str().is_empty() && self.file_path.exists() {
+                        std::fs::read(&self.file_path).ok()
+                    } else {
+                        doc.save_to_bytes().ok()
+                    };
+                    if let Some(bytes) = bytes_res {
                         let sigs = crate::pdf_security::inspect_pdf_signatures(&bytes);
                         if sigs.is_empty() {
                             "0 signatures found (unsigned PDF)".to_string()
@@ -4192,11 +4113,11 @@ impl<'a> PdfViewerApp<'a> {
                                 .iter()
                                 .map(|s| {
                                     let status = if s.byte_range_ok && s.covers_whole_file {
-                                        "Valid (Whole File)"
+                                        "Whole File (crypto unverified)"
                                     } else if s.byte_range_ok {
                                         "Modified After Sign"
                                     } else {
-                                        "Invalid / Incomplete"
+                                        "Incomplete ByteRange"
                                     };
                                     format!("{} [{}]", s.signer_name, status)
                                 })
@@ -4212,16 +4133,7 @@ impl<'a> PdfViewerApp<'a> {
                 if let InspectorPanel::Security(ref mut st) = self.inspector_panel {
                     st.verify_summary = Some(msg.clone());
                 }
-                self.status_notice = Some(format!("Digital Signatures: {msg}"));
-                self.request_redraw();
-            }
-            InspectorHit::SecToggleIncremental => {
-                self.save_incremental = !self.save_incremental;
-                self.status_notice = Some(if self.save_incremental {
-                    "Save Mode: Incremental (preserves existing signatures)".to_string()
-                } else {
-                    "Save Mode: Full Rewrite (compact file size)".to_string()
-                });
+                self.status_notice = Some(format!("Signature Details: {msg}"));
                 self.request_redraw();
             }
             InspectorHit::SecFlattenUnlock => {
@@ -4904,8 +4816,8 @@ impl<'a> PdfViewerApp<'a> {
             .save_file()
         {
             let opts = crate::pdf_security::PdfEncryptionOptions {
-                user_password: pw.clone(),
-                owner_password: pw,
+                user_password: pw,
+                owner_password: crate::pdf_security::generate_random_owner_password(),
                 allow_print,
                 allow_copy,
                 allow_modify,

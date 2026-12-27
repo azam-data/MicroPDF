@@ -635,14 +635,14 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
                 number: 2,
                 text: "Click 'Strip Personal Metadata & XMP' to erase hidden personal details in one click without changing a single word on your pages, then press S to save. Or click File -> Edit Metadata (Title | Author | Subject | Keywords)... to update those fields directly.",
             },
-            GuideBlock::Heading("Password-Protecting & Digitally Signing PDFs"),
+            GuideBlock::Heading("Password-Protecting PDFs & Checking Digital Signatures"),
             GuideBlock::Step {
                 number: 1,
-                text: "Click Tools -> Sign & Protect on Row 2 (opens the Sign & Protect Right Inspector in Docubench). Type an open password, check Allow Printing / Copying / Modifying as needed, and click 'Protect & Save Copy...' to create an AES-128 encrypted PDF.",
+                text: "Click Tools -> Sign & Protect on Row 2 (opens the Sign & Protect Right Inspector in Docubench). Type an open password, check Allow Printing / Copying / Modifying as needed, and click 'Protect & Save Copy...' to create an AES-128 encrypted PDF with enforced permissions.",
             },
             GuideBlock::Step {
                 number: 2,
-                text: "In the same inspector, pick a PKCS#12 certificate (.pfx / .p12), enter its passphrase, and click 'Sign & Save Copy...'. Click 'Verify Digital Signatures' anytime to inspect signatures, toggle 'Incremental Save (keep sigs)', or click 'Flatten & Unlock PDF'.",
+                text: "Click 'Show Signature Details' (or File -> Show Signature Details) anytime to inspect embedded digital signature fields, signer names, and ByteRange coverage on the saved file, or click 'Flatten & Unlock PDF' to flatten annotations and form fields into a clean copy.",
             },
             GuideBlock::Heading("Shrinking Huge PDFs Without Hurting Text Quality (Optimize)"),
             GuideBlock::Step {

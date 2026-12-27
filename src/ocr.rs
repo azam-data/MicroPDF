@@ -455,8 +455,7 @@ pub fn inject_ocr_text_layer_bytes(
         }
     }
     if unique_u16.is_empty() {
-        doc.save(output_pdf)
-            .with_context(|| format!("Failed to save '{}'", output_pdf.display()))?;
+        save_lopdf_atomic(&mut doc, output_pdf)?;
         return Ok(0);
     }
 
@@ -590,9 +589,17 @@ pub fn inject_ocr_text_layer_bytes(
         append_content_stream_to_page(&mut doc, page_id, stream_id)?;
     }
 
-    doc.save(output_pdf)
-        .with_context(|| format!("Failed to save searchable PDF '{}'", output_pdf.display()))?;
+    save_lopdf_atomic(&mut doc, output_pdf)?;
     Ok(injected_words)
+}
+
+fn save_lopdf_atomic(doc: &mut lopdf::Document, output_pdf: &Path) -> Result<()> {
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes)
+        .with_context(|| format!("Failed to serialize searchable PDF '{}'", output_pdf.display()))?;
+    crate::engine::PdfEngine::write_atomic(output_pdf, &bytes)
+        .with_context(|| format!("Failed to save searchable PDF '{}'", output_pdf.display()))?;
+    Ok(())
 }
 
 fn build_identity_tounicode_cmap(units: &BTreeMap<u16, ()>) -> Vec<u8> {
@@ -618,6 +625,36 @@ fn build_identity_tounicode_cmap(units: &BTreeMap<u16, ()>) -> Vec<u8> {
     }
     s.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
     s.into_bytes()
+}
+
+/// Walks the `/Parent` chain of `page_id` to find any inherited `/Resources` dictionary
+/// (resolving indirect references) so adding an OCR font never shadows parent XObject images.
+fn find_inherited_resources_dict(
+    doc: &lopdf::Document,
+    page_id: lopdf::ObjectId,
+) -> Option<Dictionary> {
+    let mut cur_id = page_id;
+    for _ in 0..32 {
+        let parent_id = doc
+            .get_object(cur_id)
+            .ok()
+            .and_then(|o| o.as_dict().ok())
+            .and_then(|d| d.get(b"Parent").ok())
+            .and_then(|o| o.as_reference().ok())?;
+        if let Ok(p_dict) = doc.get_object(parent_id).and_then(|o| o.as_dict()) {
+            if let Ok(res_obj) = p_dict.get(b"Resources") {
+                if let Ok(r_ref) = res_obj.as_reference() {
+                    if let Ok(d) = doc.get_object(r_ref).and_then(|o| o.as_dict()) {
+                        return Some(d.clone());
+                    }
+                } else if let Ok(d) = res_obj.as_dict() {
+                    return Some(d.clone());
+                }
+            }
+        }
+        cur_id = parent_id;
+    }
+    None
 }
 
 fn attach_font_to_page(
@@ -673,6 +710,43 @@ fn attach_font_to_page(
             f_dict.set(font_name.to_vec(), Object::Reference(font_id));
             return Ok(());
         }
+    }
+
+    // If the page has no direct `/Resources`, clone any inherited `/Resources` from `/Parent`
+    // before adding the OCR font so shared XObject images / fonts are never shadowed.
+    let has_direct_res = doc
+        .get_object(page_id)
+        .ok()
+        .and_then(|o| o.as_dict().ok())
+        .is_some_and(|d| d.has(b"Resources"));
+    let inherited_res = if !has_direct_res {
+        find_inherited_resources_dict(doc, page_id)
+    } else {
+        None
+    };
+
+    if let Some(mut res_dict) = inherited_res {
+        let inh_font_ref = res_dict.get(b"Font").ok().and_then(|o| o.as_reference().ok());
+        if let Some(f_id) = inh_font_ref {
+            let mut cloned_fonts = doc
+                .get_object(f_id)
+                .ok()
+                .and_then(|o| o.as_dict().ok())
+                .cloned()
+                .unwrap_or_default();
+            cloned_fonts.set(font_name.to_vec(), Object::Reference(font_id));
+            res_dict.set("Font", Object::Dictionary(cloned_fonts));
+        } else if let Ok(Object::Dictionary(f_dict)) = res_dict.get_mut(b"Font") {
+            f_dict.set(font_name.to_vec(), Object::Reference(font_id));
+        } else {
+            let mut f_dict = Dictionary::new();
+            f_dict.set(font_name.to_vec(), Object::Reference(font_id));
+            res_dict.set("Font", Object::Dictionary(f_dict));
+        }
+        if let Ok(Object::Dictionary(page_dict)) = doc.get_object_mut(page_id) {
+            page_dict.set("Resources", Object::Dictionary(res_dict));
+        }
+        return Ok(());
     }
 
     if let Ok(Object::Dictionary(page_dict)) = doc.get_object_mut(page_id) {
@@ -1032,6 +1106,87 @@ mod tests {
         // "Balance" (followed 53pt later by "Interest" across a column gap) has NO trailing 0020.
         assert!(content_str.contains("<00420061006C0061006E00630065> Tj"));
         assert!(!content_str.contains("<00420061006C0061006E006300650020> Tj"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_ocr_preserves_inherited_parent_resources() {
+        let tmp = std::env::temp_dir().join(format!("micropdf_ocr_inh_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let out_pdf = tmp.join("searchable_inherited.pdf");
+
+        let mut doc = lopdf::Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let xobj_id = doc.add_object(lopdf::Object::Stream(lopdf::Stream::new(
+            lopdf::Dictionary::new(),
+            vec![0u8; 4],
+        )));
+        let mut xobj_dict = lopdf::Dictionary::new();
+        xobj_dict.set("Im0", lopdf::Object::Reference(xobj_id));
+        let mut parent_res = lopdf::Dictionary::new();
+        parent_res.set("XObject", lopdf::Object::Dictionary(xobj_dict));
+
+        // Page intentionally omits /Resources so it inherits /XObject /Im0 from /Parent
+        let content_id = doc.add_object(lopdf::Object::Stream(lopdf::Stream::new(
+            lopdf::Dictionary::new(),
+            b"q 600 0 0 800 0 0 cm /Im0 Do Q\n".to_vec(),
+        )));
+        let mut pdict = lopdf::Dictionary::new();
+        pdict.set("Type", lopdf::Object::Name(b"Page".to_vec()));
+        pdict.set("Parent", lopdf::Object::Reference(pages_id));
+        pdict.set(
+            "MediaBox",
+            lopdf::Object::Array(vec![0.into(), 0.into(), 600.into(), 800.into()]),
+        );
+        pdict.set("Contents", lopdf::Object::Reference(content_id));
+        let page_id = doc.add_object(lopdf::Object::Dictionary(pdict));
+
+        let mut pages_dict = lopdf::Dictionary::new();
+        pages_dict.set("Type", lopdf::Object::Name(b"Pages".to_vec()));
+        pages_dict.set("Kids", lopdf::Object::Array(vec![page_id.into()]));
+        pages_dict.set("Count", lopdf::Object::Integer(1));
+        pages_dict.set("Resources", lopdf::Object::Dictionary(parent_res));
+        doc.objects.insert(pages_id, lopdf::Object::Dictionary(pages_dict));
+
+        let mut cat = lopdf::Dictionary::new();
+        cat.set("Type", lopdf::Object::Name(b"Catalog".to_vec()));
+        cat.set("Pages", lopdf::Object::Reference(pages_id));
+        let cat_id = doc.add_object(lopdf::Object::Dictionary(cat));
+        doc.trailer.set("Root", lopdf::Object::Reference(cat_id));
+
+        let mut in_bytes = Vec::new();
+        doc.save_to(&mut in_bytes).unwrap();
+
+        let words = vec![OcrPageWords {
+            page_index: 0,
+            page_w_pt: 600.0,
+            page_h_pt: 800.0,
+            img_w_px: 600,
+            img_h_px: 800,
+            words: vec![OcrWord {
+                left: 50,
+                top: 50,
+                width: 60,
+                height: 12,
+                conf: 96.0,
+                text: "ScanText".into(),
+            }],
+        }];
+        let count = inject_ocr_text_layer_bytes(&in_bytes, &out_pdf, &words).unwrap();
+        assert_eq!(count, 1);
+
+        let reloaded = lopdf::Document::load(&out_pdf).unwrap();
+        let pid = *reloaded.get_pages().get(&1).unwrap();
+        let pdict = reloaded.get_object(pid).unwrap().as_dict().unwrap();
+        let res = pdict.get(b"Resources").unwrap().as_dict().unwrap();
+        let xobjs = res.get(b"XObject").unwrap().as_dict().unwrap();
+        assert!(
+            xobjs.has(b"Im0"),
+            "inherited /XObject /Im0 must be preserved after OCR font injection"
+        );
+        let fonts = res.get(b"Font").unwrap().as_dict().unwrap();
+        assert!(fonts.has(b"F_MOCR"), "OCR font /F_MOCR must be attached");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

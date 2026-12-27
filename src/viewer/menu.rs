@@ -856,47 +856,28 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             (MenuCategory::File, 14) => {
-                if self.doc.is_some() {
-                    if self.ui_skin.is_docubench() {
-                        self.open_inspector_panel(super::inspector::InspectorPanel::Security(
-                            super::inspector::SecurityInspectorState {
-                                focus: super::inspector::SecurityFieldFocus::Passphrase,
-                                ..Default::default()
-                            },
-                        ));
-                    } else if let Some(p12_path) = rfd::FileDialog::new()
-                        .set_title("Choose PKCS#12 Signing Certificate (.pfx / .p12)")
-                        .add_filter("PKCS#12 Certificate", &["p12", "pfx"])
-                        .pick_file()
-                    {
-                        self.input_mode = InputMode::SignPdfPassphrasePrompt {
-                            p12_path,
-                            passphrase_input: String::new(),
-                        };
-                        self.status_notice = Some(
-                            "Sign PDF: enter certificate passphrase and press Enter to sign & save".to_string(),
-                        );
-                    }
-                }
-            }
-            (MenuCategory::File, 15) => {
                 if let Some(doc) = self.doc.as_ref() {
-                    if let Ok(bytes) = doc.save_to_bytes() {
+                    let bytes_res = if !self.file_path.as_os_str().is_empty() && self.file_path.exists() {
+                        std::fs::read(&self.file_path).ok()
+                    } else {
+                        doc.save_to_bytes().ok()
+                    };
+                    if let Some(bytes) = bytes_res {
                         let sigs = crate::pdf_security::inspect_pdf_signatures(&bytes);
                         if sigs.is_empty() {
                             self.status_notice = Some(
-                                "Digital Signatures: No cryptographic signatures found in this PDF".to_string(),
+                                "Signature Details: No signature dictionaries found in this PDF".to_string(),
                             );
                         } else {
                             let summary: Vec<String> = sigs
                                 .iter()
                                 .map(|s| {
                                     let status = if s.byte_range_ok && s.covers_whole_file {
-                                        "Valid ByteRange (Whole Document)"
+                                        "Covers Whole File (crypto unverified)"
                                     } else if s.byte_range_ok {
-                                        "ByteRange OK (Modified After Signing)"
+                                        "Modified After Signing"
                                     } else {
-                                        "Invalid / Incomplete"
+                                        "Incomplete ByteRange"
                                     };
                                     let rsn = if s.reason.is_empty() { String::new() } else { format!(" — {}", s.reason) };
                                     let dt = if s.date.is_empty() { String::new() } else { format!(" · {}", s.date) };
@@ -904,21 +885,13 @@ impl<'a> PdfViewerApp<'a> {
                                 })
                                 .collect();
                             self.status_notice = Some(format!(
-                                "Digital Signatures ({}): {}",
+                                "Signature Details ({}): {}",
                                 sigs.len(),
                                 summary.join("; ")
                             ));
                         }
                     }
                 }
-            }
-            (MenuCategory::File, 16) => {
-                self.save_incremental = !self.save_incremental;
-                self.status_notice = Some(if self.save_incremental {
-                    "Save Mode: Incremental (fast saves & preserves existing signatures)".to_string()
-                } else {
-                    "Save Mode: Full Rewrite (compact file size, purges deleted history)".to_string()
-                });
             }
             (MenuCategory::File, idx) if idx >= MenuCategory::File.items().len() => {
                 let recent_idx = idx - MenuCategory::File.items().len();

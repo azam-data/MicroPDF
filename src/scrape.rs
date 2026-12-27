@@ -1645,9 +1645,12 @@ impl JsonVal {
     }
 }
 
+const MAX_JSON_DEPTH: usize = 64;
+
 struct JsonParser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> JsonParser<'a> {
@@ -1655,6 +1658,7 @@ impl<'a> JsonParser<'a> {
         Self {
             bytes: src.as_bytes(),
             pos: 0,
+            depth: 0,
         }
     }
 
@@ -1671,6 +1675,9 @@ impl<'a> JsonParser<'a> {
     }
 
     fn parse_val(&mut self) -> Result<JsonVal> {
+        if self.depth >= MAX_JSON_DEPTH {
+            return Err(anyhow!("JSON nesting depth exceeded {MAX_JSON_DEPTH}"));
+        }
         match self.peek() {
             Some(b'{') => self.parse_obj(),
             Some(b'[') => self.parse_arr(),
@@ -1783,9 +1790,11 @@ impl<'a> JsonParser<'a> {
     fn parse_arr(&mut self) -> Result<JsonVal> {
         self.skip_ws();
         self.pos += 1; // '['
+        self.depth += 1;
         let mut items = Vec::new();
         if self.peek() == Some(b']') {
             self.pos += 1;
+            self.depth -= 1;
             return Ok(JsonVal::Arr(items));
         }
         loop {
@@ -1799,15 +1808,18 @@ impl<'a> JsonParser<'a> {
                 other => return Err(anyhow!("expected ',' or ']' in array, got {other:?}")),
             }
         }
+        self.depth -= 1;
         Ok(JsonVal::Arr(items))
     }
 
     fn parse_obj(&mut self) -> Result<JsonVal> {
         self.skip_ws();
         self.pos += 1; // '{'
+        self.depth += 1;
         let mut entries = Vec::new();
         if self.peek() == Some(b'}') {
             self.pos += 1;
+            self.depth -= 1;
             return Ok(JsonVal::Obj(entries));
         }
         loop {
@@ -1827,6 +1839,7 @@ impl<'a> JsonParser<'a> {
                 other => return Err(anyhow!("expected ',' or '}}' in object, got {other:?}")),
             }
         }
+        self.depth -= 1;
         Ok(JsonVal::Obj(entries))
     }
 }
@@ -2254,5 +2267,12 @@ mod tests {
         let xlsx_v = export_scrape_result_to_xlsx(&merged)?;
         assert!(xlsx_v.starts_with(b"PK\x03\x04"), "Vertical XLSX must be valid ZIP");
         Ok(())
+    }
+
+    #[test]
+    fn test_json_parser_deep_nesting_guard() {
+        let deep = format!("{}{}", "[".repeat(128), "]".repeat(128));
+        let res = recipe_book_from_json(&deep);
+        assert!(res.is_err(), "deeply nested JSON should return Err cleanly");
     }
 }

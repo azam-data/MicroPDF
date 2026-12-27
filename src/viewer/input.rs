@@ -4864,8 +4864,8 @@ impl<'a> PdfViewerApp<'a> {
                         .save_file()
                     {
                         let opts = crate::pdf_security::PdfEncryptionOptions {
-                            user_password: password_input.clone(),
-                            owner_password: password_input,
+                            user_password: password_input,
+                            owner_password: crate::pdf_security::generate_random_owner_password(),
                             allow_print,
                             allow_copy,
                             allow_modify,

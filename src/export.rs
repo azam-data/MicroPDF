@@ -2038,6 +2038,10 @@ fn is_valid_grouped_number(num_part: &str) -> bool {
     if int_part.len() > 1 && int_part.starts_with('0') && !int_part.contains(',') {
         return false;
     }
+    // Preserve international phone numbers (e.g. "+8801712345678") as text.
+    if num_part.starts_with('+') && !num_part.contains(',') && !num_part.contains('.') && unsigned.len() >= 8 {
+        return false;
+    }
     let digit_count = if int_part.contains(',') {
         let groups: Vec<&str> = int_part.split(',').collect();
         if groups.len() < 2
@@ -2048,10 +2052,20 @@ fn is_valid_grouped_number(num_part: &str) -> bool {
         {
             return false;
         }
-        for g in &groups[1..] {
-            if g.len() != 3 || !g.chars().all(|c| c.is_ascii_digit()) {
-                return false;
-            }
+        let all_digits = groups[1..]
+            .iter()
+            .all(|g| !g.is_empty() && g.chars().all(|c| c.is_ascii_digit()));
+        if !all_digits {
+            return false;
+        }
+        let standard_3 = groups[1..].iter().all(|g| g.len() == 3);
+        // South Asian lakh/crore grouping: e.g. 12,34,567 or 1,23,45,678 (last group 3 digits, middle groups 2 digits, first group 1..=2 digits)
+        let south_asian = groups.len() >= 3
+            && groups[0].len() <= 2
+            && groups.last().is_some_and(|g| g.len() == 3)
+            && groups[1..groups.len() - 1].iter().all(|g| g.len() == 2);
+        if !standard_3 && !south_asian {
+            return false;
         }
         groups.iter().map(|g| g.len()).sum::<usize>()
     } else {
@@ -2180,16 +2194,35 @@ fn decimal_style_for_digits(frac_digits: usize, has_thousands_sep: bool) -> u8 {
 /// Preserves non-numeric strings (`N/A`, `USD`), leading-zero IDs (`00123`), and >15-digit codes.
 pub fn parse_excel_numeric_with_opts(cell: &str, normalize_comma_decimals: bool) -> Option<(f64, u8)> {
     let s = cell.trim();
-    if s.is_empty() || s.len() > 24 {
+    if s.is_empty() || s.chars().count() > 24 {
         return None;
     }
+    let has_bangla = s.chars().any(|c| ('\u{09E6}'..='\u{09EF}').contains(&c));
     let owned_norm: String;
-    let s = if s.contains('\u{2212}') {
-        owned_norm = s.replace('\u{2212}', "-");
+    let s = if has_bangla || s.contains('\u{2212}') {
+        owned_norm = s
+            .chars()
+            .map(|c| match c {
+                '\u{09E6}'..='\u{09EF}' => char::from(b'0' + (c as u32 - 0x09E6) as u8),
+                '\u{2212}' => '-',
+                other => other,
+            })
+            .collect();
         owned_norm.as_str()
     } else {
         s
     };
+
+    // Accounting negative format: e.g. "(500)" or "(1,234.50)" -> -500.0
+    if s.starts_with('(') && s.ends_with(')') && s.len() >= 3 {
+        let inner = s[1..s.len() - 1].trim();
+        if !inner.starts_with('-') && !inner.starts_with('+') {
+            if let Some((v, style)) = parse_excel_numeric_with_opts(inner, normalize_comma_decimals) {
+                return Some((-v, style));
+            }
+        }
+        return None;
+    }
 
     if let Some(pct) = s.strip_suffix('%') {
         let pt = pct.trim();
@@ -4551,6 +4584,25 @@ mod tests {
         let sheet1 = &xlsx_entries.iter().find(|(n, _)| n == "xl/worksheets/sheet1.xml").unwrap().1;
         assert!(sheet1.contains("<mergeCell ref=\"A1:D1\"/>"), "xlsx missing A1:D1 merge: {sheet1}");
         assert!(sheet1.contains("<mergeCell ref=\"B2:D2\"/>"), "xlsx missing B2:D2 merge: {sheet1}");
+    }
+
+    #[test]
+    fn test_excel_south_asian_bangla_accounting_and_phone_numbers() {
+        // South Asian lakh/crore grouping
+        let v = parse_excel_numeric_with_opts("12,34,567.50", false);
+        assert!(matches!(v, Some((n, _)) if (n - 1234567.50).abs() < 1e-6), "got {v:?}");
+
+        // Bangla digits with South Asian grouping
+        let v_bn = parse_excel_numeric_with_opts("১২,৩৪,৫৬৭.২৫", false);
+        assert!(matches!(v_bn, Some((n, _)) if (n - 1234567.25).abs() < 1e-6), "got {v_bn:?}");
+
+        // Accounting parentheses negative
+        let v_acc = parse_excel_numeric_with_opts("(1,250.00)", false);
+        assert!(matches!(v_acc, Some((n, _)) if (n - (-1250.0)).abs() < 1e-6), "got {v_acc:?}");
+
+        // International phone numbers with leading '+' must stay text
+        assert!(parse_excel_numeric_with_opts("+8801712345678", false).is_none());
+        assert!(parse_excel_numeric_with_opts("+1 555 0100", false).is_none());
     }
 }
 

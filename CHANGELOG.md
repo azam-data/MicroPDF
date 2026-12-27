@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.9.7
+
+### New
+- **Docubench 5-Zone Document-Processor Workspace (Default Skin):** New default `UiSkin::Docubench` (switchable via `UI 100%` or `Preferences` between `Docubench`, `Distinct`, and `Classic`) with a 30px Row 1 + cascading `≡` App Menu, 32px center-aligned contextual Row 2 with toggle-to-close side panels, 34px Left Rail + Left Search Sidebar (`Ctrl+F`), 280px Right Contextual Inspector (0 B idle RAM), configurable 60/40 Start Hub with upfront `New Markdown (.md)` / `New LaTeX (.tex)` creation, single pinned `Today` tab with `Quran` toggle pill, transparent Header/Footer and Page Numbering stamps, and Printer/Paper dropdowns in Print Preview.
+- **Data Scrape (Recipe Book — `Tools -> Data Scrape`):** Visually teach recurring sentence and table extractions (`R·C` / `Table Header` / `Auto Anchor` / `After Attr` / `Fixed Box`) on the live PDF canvas with distinct per-attribute highlight colors and multi-part composite names (`September-2026`). Manage portable `.json` Recipe Books in `micropdf_recipes/`, run single-PDF or batch extractions with confidence badges, toggle Horizontal/Vertical layout, and export styled multi-sheet `.xlsx` workbooks.
+
+### Hardening & Reliability Fixes
+- **LaTeX Parser Freeze & Stack-Overflow Guard:** Fixed infinite loop on stray closing braces (e.g., `$a}$`) and added a 64-level nesting depth cap in `src/math_render.rs`.
+- **OCR Page-Preservation & Atomic Writes:** `attach_font_to_page` now clones inherited `/Parent` `/Resources` before adding the OCR font so scanned XObject images are never blanked; OCR output now saves atomically via temp-file rename.
+- **Honest Signature Inspection:** Renamed `"Verify Digital Signatures"` to `"Show Signature Details"`, reading the original on-disk file bytes instead of a re-saved buffer and clearly labeling cryptographic verification status (`Covers Whole File (crypto unverified)` / `Modified After Signing`). Hid experimental `openssl`-dependent signing and no-op Incremental Save toggle until pure-Rust implementations land.
+- **Enforced PDF Permission Limits:** `Protect / Encrypt PDF` now generates an OS-random 128-bit `owner_password` distinct from the `user_password`, so Print / Copy / Modify restrictions are genuinely enforced by PDF viewers.
+- **Monotonic Undo Generation Tracking:** Replaced undo stack length comparison with a monotonic generation counter so `Edit -> Save -> Undo -> New Edit` always preserves the unsaved-changes indicator.
+- **Unicode Metadata, South Asian Excel Parsing & Fast CRC32:** Encoded non-ASCII `/Info` metadata (including Bangla) as UTF-16BE with BOM; preserved user-edited `/Author` and `/Keywords` across normal saves; added South Asian lakh/crore grouping (`12,34,567.00`), Bangla digits (`০-৯`), accounting negatives (`(500)`), and `+` phone-number text preservation in Excel exports; switched `zip_mini` CRC-32 to `flate2::Crc`; added JSON depth guard in `src/scrape.rs`; saved EPUB book data atomically; and gated GitHub Releases on unit tests while bundling `LICENSE` and `THIRD_PARTY_NOTICES.md`.
+
 ## 1.3.0
 
 ### New

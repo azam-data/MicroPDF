@@ -175,7 +175,21 @@ fn read_braced(chars: &[char], i: &mut usize) -> String {
     }
 }
 
+const MAX_MATH_NESTING_DEPTH: usize = 64;
+
 pub fn parse_math_nodes(tex: &str) -> Vec<MathNode> {
+    parse_math_nodes_depth(tex, 0)
+}
+
+fn parse_math_nodes_depth(tex: &str, depth: usize) -> Vec<MathNode> {
+    if depth >= MAX_MATH_NESTING_DEPTH {
+        let trimmed = tex.trim();
+        return if trimmed.is_empty() {
+            Vec::new()
+        } else {
+            vec![MathNode::Text(trimmed.to_string())]
+        };
+    }
     let chars: Vec<char> = tex.trim().chars().collect();
     let mut i = 0usize;
     let mut out: Vec<MathNode> = Vec::new();
@@ -209,8 +223,8 @@ pub fn parse_math_nodes(tex: &str) -> Vec<MathNode> {
                     let num_s = read_braced(&chars, &mut i);
                     let den_s = read_braced(&chars, &mut i);
                     out.push(MathNode::Frac {
-                        num: parse_math_nodes(&num_s),
-                        den: parse_math_nodes(&den_s),
+                        num: parse_math_nodes_depth(&num_s, depth + 1),
+                        den: parse_math_nodes_depth(&den_s, depth + 1),
                     });
                 }
                 "sqrt" => {
@@ -226,7 +240,7 @@ pub fn parse_math_nodes(tex: &str) -> Vec<MathNode> {
                         }
                     }
                     let inner = read_braced(&chars, &mut i);
-                    out.push(MathNode::Sqrt(parse_math_nodes(&inner)));
+                    out.push(MathNode::Sqrt(parse_math_nodes_depth(&inner, depth + 1)));
                 }
                 "begin" => {
                     let env = read_braced(&chars, &mut i);
@@ -245,7 +259,7 @@ pub fn parse_math_nodes(tex: &str) -> Vec<MathNode> {
                             .split("\\\\")
                             .map(|r| {
                                 r.split('&')
-                                    .map(|c| parse_math_nodes(c.trim()))
+                                    .map(|c| parse_math_nodes_depth(c.trim(), depth + 1))
                                     .collect::<Vec<_>>()
                             })
                             .collect::<Vec<_>>();
@@ -280,7 +294,7 @@ pub fn parse_math_nodes(tex: &str) -> Vec<MathNode> {
                 }
                 "mathbf" | "mathit" | "mathbb" | "mathcal" | "mathfrak" | "mathsf" | "boldsymbol" | "bm" => {
                     let inner = read_braced(&chars, &mut i);
-                    let parsed = parse_math_nodes(&inner);
+                    let parsed = parse_math_nodes_depth(&inner, depth + 1);
                     if parsed.len() == 1 {
                         out.extend(parsed);
                     } else if !parsed.is_empty() {
@@ -341,12 +355,15 @@ pub fn parse_math_nodes(tex: &str) -> Vec<MathNode> {
             }
         } else if ch == '{' {
             let inner = read_braced(&chars, &mut i);
-            out.push(MathNode::Group(parse_math_nodes(&inner)));
+            out.push(MathNode::Group(parse_math_nodes_depth(&inner, depth + 1)));
+        } else if ch == '}' {
+            // Skip unmatched closing brace instead of looping forever.
+            i += 1;
         } else if ch == '^' || ch == '_' {
             let is_sup = ch == '^';
             i += 1;
             let arg = read_braced(&chars, &mut i);
-            let parsed_arg = parse_math_nodes(&arg);
+            let parsed_arg = parse_math_nodes_depth(&arg, depth + 1);
             let base = out.pop().unwrap_or_else(|| MathNode::Text(String::new()));
             match base {
                 MathNode::Script { base: inner, mut sup, mut sub } => {
@@ -662,5 +679,19 @@ mod tests {
         let s2 = math_to_readable_text(r"\left\langle \phi | \hat{H} | \phi \right\rangle");
         assert!(s2.contains('⟨') && s2.contains('⟩'), "expected ⟨ and ⟩ in {s2:?}");
         assert!(!s2.contains("langle") && !s2.contains("rangle"), "literal delimiter command leaked in {s2:?}");
+    }
+
+    #[test]
+    fn test_latex_math_stray_closing_brace_and_deep_nesting() {
+        // Must not infinite-loop on stray '}'
+        let nodes = parse_math_nodes("a} + b}} + {c}}}");
+        assert!(!nodes.is_empty());
+        let readable = math_to_readable_text("a} + b");
+        assert!(readable.contains('a') && readable.contains('b'));
+
+        // Must not stack-overflow on deeply nested fractions/braces
+        let deep = format!("{}{}", r"\frac{".repeat(120), "1}{2}".repeat(120));
+        let deep_nodes = parse_math_nodes(&deep);
+        assert!(!deep_nodes.is_empty());
     }
 }

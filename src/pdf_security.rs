@@ -45,11 +45,18 @@ pub fn update_document_metadata_bytes(
         ] {
             if val.is_empty() {
                 info.remove(key.as_bytes());
-            } else {
+            } else if val.is_ascii() {
                 info.set(
                     key,
                     Object::String(val.as_bytes().to_vec(), StringFormat::Literal),
                 );
+            } else {
+                let mut bytes = Vec::with_capacity(2 + val.len() * 2);
+                bytes.extend_from_slice(&[0xFE, 0xFF]);
+                for unit in val.encode_utf16() {
+                    bytes.extend_from_slice(&unit.to_be_bytes());
+                }
+                info.set(key, Object::String(bytes, StringFormat::Hexadecimal));
             }
         }
     }
@@ -91,6 +98,26 @@ impl Default for PdfEncryptionOptions {
             allow_modify: false,
         }
     }
+}
+
+/// Generates a strong random 32-char hex owner password using the OS CSPRNG so that
+/// user-password opens strictly enforce Print / Copy / Modify restrictions.
+pub fn generate_random_owner_password() -> String {
+    let mut raw = [0u8; 16];
+    if crate::config_crypto::fill_os_random(&mut raw).is_err() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pid = std::process::id() as u128;
+        let fallback = (nanos ^ (pid << 64)).to_le_bytes();
+        raw.copy_from_slice(&fallback);
+    }
+    let mut out = String::with_capacity(32);
+    for b in raw {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
 }
 
 /// PDF 32-byte standard password padding string (ISO 32000-1 Table 21 / Algorithm 2).
@@ -973,5 +1000,59 @@ mod tests {
         assert!(reloaded.pages().get(0).unwrap().text().unwrap().all().contains("Signed Contract Document"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_random_owner_password_and_bangla_metadata() {
+        let p1 = generate_random_owner_password();
+        let p2 = generate_random_owner_password();
+        assert_eq!(p1.len(), 32);
+        assert_eq!(p2.len(), 32);
+        assert_ne!(p1, p2, "OS-random owner passwords must be distinct");
+
+        let mut doc = lopdf::Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let mut pdict = lopdf::Dictionary::new();
+        pdict.set("Type", lopdf::Object::Name(b"Page".to_vec()));
+        pdict.set("Parent", lopdf::Object::Reference(pages_id));
+        pdict.set("MediaBox", lopdf::Object::Array(vec![0.into(), 0.into(), 595.into(), 842.into()]));
+        let page_id = doc.add_object(lopdf::Object::Dictionary(pdict));
+        let mut pages_dict = lopdf::Dictionary::new();
+        pages_dict.set("Type", lopdf::Object::Name(b"Pages".to_vec()));
+        pages_dict.set("Kids", lopdf::Object::Array(vec![page_id.into()]));
+        pages_dict.set("Count", lopdf::Object::Integer(1));
+        doc.objects.insert(pages_id, lopdf::Object::Dictionary(pages_dict));
+        let mut cat = lopdf::Dictionary::new();
+        cat.set("Type", lopdf::Object::Name(b"Catalog".to_vec()));
+        cat.set("Pages", lopdf::Object::Reference(pages_id));
+        let cat_id = doc.add_object(lopdf::Object::Dictionary(cat));
+        doc.trailer.set("Root", lopdf::Object::Reference(cat_id));
+        let mut raw = Vec::new();
+        doc.save_to(&mut raw).unwrap();
+
+        let updated = update_document_metadata_bytes(
+            &raw,
+            "বার্ষিক প্রতিবেদন ২০২৬",
+            "আযম",
+            "Annual Report",
+            "বাংলা, finance",
+        )
+        .unwrap();
+        let reloaded = lopdf::Document::load_mem(&updated).unwrap();
+        let info_id = reloaded.trailer.get(b"Info").unwrap().as_reference().unwrap();
+        let info = reloaded.get_object(info_id).unwrap().as_dict().unwrap();
+        // Non-ASCII fields must be UTF-16BE with BOM (0xFE, 0xFF)
+        if let Ok(lopdf::Object::String(title_bytes, _)) = info.get(b"Title") {
+            assert!(title_bytes.starts_with(&[0xFE, 0xFF]), "Bangla title must use UTF-16BE BOM");
+        } else {
+            panic!("missing /Title in /Info");
+        }
+        // Normal save via embed_metadata_in_pdf_bytes(deep_clean=false) must preserve /Author & /Keywords
+        let after_save = crate::engine::PdfEngine::embed_metadata_in_pdf_bytes(&updated, 0, &[], false).unwrap();
+        let saved_doc = lopdf::Document::load_mem(&after_save).unwrap();
+        let saved_info_id = saved_doc.trailer.get(b"Info").unwrap().as_reference().unwrap();
+        let saved_info = saved_doc.get_object(saved_info_id).unwrap().as_dict().unwrap();
+        assert!(saved_info.has(b"Author"), "normal save must preserve user-edited /Author");
+        assert!(saved_info.has(b"Keywords"), "normal save must preserve user-edited /Keywords");
     }
 }
