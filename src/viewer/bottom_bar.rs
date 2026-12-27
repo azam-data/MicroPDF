@@ -1071,7 +1071,7 @@ impl<'a> PdfViewerApp<'a> {
         status_bar_h: u32,
         sf: f64,
     ) -> Option<Option<ReadingFilter>> {
-        if !self.show_reading_mode_popover {
+        if !self.show_reading_mode_popover || self.is_fullscreen || self.is_presentation {
             return None;
         }
         let s = sf as f32;
@@ -1223,7 +1223,7 @@ impl<'a> PdfViewerApp<'a> {
         status_bar_h: u32,
         sf: f64,
     ) -> Option<Option<PageFlowChoice>> {
-        if !self.show_scroll_mode_popover {
+        if !self.show_scroll_mode_popover || self.is_fullscreen || self.is_presentation {
             return None;
         }
         let s = sf as f32;

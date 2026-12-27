@@ -275,7 +275,7 @@ fn parse_styles(zip: &ZipReader<'_>) -> HashMap<String, StyleInfo> {
         if let Some(ppr) = find_child(node, "pPr") {
             if let Some(ol) = find_child(ppr, "outlineLvl") {
                 if let Some(v) = attr_local(ol, "val").and_then(|s| s.parse::<u8>().ok()) {
-                    info.outline_level = Some((v + 1).clamp(1, 6));
+                    info.outline_level = Some(v.saturating_add(1).clamp(1, 6));
                 }
             }
         }

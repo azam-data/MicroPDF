@@ -574,7 +574,7 @@ pub(super) fn parse_books_ini(content: &str) -> BTreeMap<String, EpubBookData> {
         if let Some(val) = line.strip_prefix("hl=") {
             let parts: Vec<&str> = val.splitn(7, '|').collect();
             if parts.len() == 7 {
-                let id = parts[0].parse::<u64>().unwrap_or(entry.next_id + 1);
+                let id = parts[0].parse::<u64>().unwrap_or(entry.next_id.saturating_add(1));
                 let block_idx = parts[1].parse::<usize>().unwrap_or(0);
                 let start_word = parts[2].parse::<usize>().unwrap_or(0);
                 let end_word = parts[3].parse::<usize>().unwrap_or(start_word);
@@ -799,7 +799,7 @@ impl<'a> PdfViewerApp<'a> {
             self.epub_cover_thumb = None;
             return;
         };
-        let Ok(im) = image::load_from_memory(bytes) else {
+        let Some(im) = super::markdown_view::decode_bounded_image_bytes(bytes) else {
             self.epub_cover_thumb = None;
             return;
         };
@@ -1380,7 +1380,8 @@ impl<'a> PdfViewerApp<'a> {
             fill_rounded_rect(buffer, buf_w, buf_h, track_x, track_y, sb_w, track_h, sb_w as f32 * 0.5, theme.surface_elevated);
             let max_scroll = list_total.saturating_sub(visible_rows).max(1);
             let start = self.outline.bookmark_scroll_y.min(max_scroll);
-            let thumb_h = ((track_h as f32 * visible_rows as f32 / list_total as f32).round() as u32).clamp((22.0 * s).round() as u32, track_h);
+            let min_thumb = ((22.0 * s).round() as u32).min(track_h);
+            let thumb_h = ((track_h as f32 * visible_rows as f32 / list_total as f32).round() as u32).clamp(min_thumb, track_h);
             let travel = track_h.saturating_sub(thumb_h) as f32;
             let thumb_y = track_y + ((start as f32 / max_scroll as f32) * travel).round() as i32;
             let sb_active = self.epub_sidebar_scrollbar_drag
@@ -1802,6 +1803,9 @@ impl<'a> PdfViewerApp<'a> {
         let small_sz = (10.2 * s).clamp(8.5, 18.0);
         let hdr_sz = (12.0 * s).clamp(10.0, 22.0);
         let inner_w = pw.saturating_sub((pad * 2) as u32);
+        if inner_w < 80 {
+            return;
+        }
         let btn_rad = (6.0 * s).max(4.0);
 
         draw_soft_shadow(buffer, buf_w, buf_h, px, py, pw, ph, rad, (14.0 * s).round() as i32, 4, theme.shadow_rgb, theme.shadow_max_alpha);
@@ -2606,7 +2610,8 @@ impl<'a> PdfViewerApp<'a> {
         let pw = (242.0 * s).round() as u32;
         let ph = (34.0 * s).round() as u32;
         let cx = (min_x + max_x) / 2;
-        let px = (cx - pw as i32 / 2).clamp(12, buf_w as i32 - pw as i32 - 12);
+        let max_px = (buf_w as i32 - pw as i32 - 12).max(12);
+        let px = (cx - pw as i32 / 2).clamp(12, max_px);
         let above_y = min_y - ph as i32 - (8.0 * s).round() as i32;
         let py = if above_y >= top_bars_h as i32 + 6 {
             above_y
@@ -2893,7 +2898,7 @@ impl<'a> PdfViewerApp<'a> {
             let track_h = (4.0 * s).round().max(3.0) as u32;
             let track_y = top_y + ((bar_h.saturating_sub(track_h)) / 2) as i32;
             let ratio = if total_loc > 1 {
-                ((cur_loc - 1) as f32 / (total_loc - 1) as f32).clamp(0.0, 1.0)
+                (cur_loc.saturating_sub(1) as f32 / (total_loc - 1) as f32).clamp(0.0, 1.0)
             } else {
                 1.0
             };

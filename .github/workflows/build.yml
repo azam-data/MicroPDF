@@ -212,7 +212,7 @@ jobs:
           }
 
       - name: Run unit tests
-        if: github.event_name == 'pull_request' || inputs.run_tests
+        if: github.event_name == 'pull_request' || github.event_name == 'push' || inputs.run_tests
         shell: pwsh
         env:
           MICROPDF_PDFIUM_DIR: ${{ github.workspace }}\pdfium_dir
@@ -222,7 +222,7 @@ jobs:
       - name: Package portable folder
         shell: pwsh
         env:
-          INCLUDE_PDFIUM: ${{ github.event_name == 'pull_request' || inputs.include_pdfium }}
+          INCLUDE_PDFIUM: ${{ github.event_name == 'pull_request' || github.event_name == 'push' || inputs.include_pdfium }}
           INCLUDE_OCR: ${{ github.event_name == 'pull_request' || inputs.include_ocr }}
         run: |
           $stage = "dist/MicroPDF-windows-x64"
@@ -403,7 +403,7 @@ jobs:
           test "$(wc -c < jbig2_tmp/smoke.jb2)" -ge 16
 
       - name: Run unit tests
-        if: github.event_name == 'pull_request' || inputs.run_tests
+        if: github.event_name == 'pull_request' || github.event_name == 'push' || inputs.run_tests
         env:
           MICROPDF_PDFIUM_DIR: ${{ github.workspace }}/pdfium_dir
           MICROPDF_OCR_DIR: ${{ github.workspace }}/ocr_dir
@@ -411,7 +411,7 @@ jobs:
 
       - name: Package portable folder
         env:
-          INCLUDE_PDFIUM: ${{ github.event_name == 'pull_request' || inputs.include_pdfium }}
+          INCLUDE_PDFIUM: ${{ github.event_name == 'pull_request' || github.event_name == 'push' || inputs.include_pdfium }}
           INCLUDE_OCR: ${{ github.event_name == 'pull_request' || inputs.include_ocr }}
         run: |
           STAGE="dist/MicroPDF-macos-arm64"

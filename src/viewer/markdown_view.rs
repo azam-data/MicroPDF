@@ -916,7 +916,7 @@ fn bounded_image_limits() -> image::Limits {
     limits
 }
 
-fn decode_bounded_image_bytes(bytes: &[u8]) -> Option<image::DynamicImage> {
+pub(super) fn decode_bounded_image_bytes(bytes: &[u8]) -> Option<image::DynamicImage> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
