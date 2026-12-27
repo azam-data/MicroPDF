@@ -243,7 +243,7 @@ Items intentionally deferred from `v1.9.7` to keep the release clean, reliable, 
 - **True PDF Incremental Save:** *(Completed in `v1.9.8-dev`: implemented ISO 32000-1 §7.5.6 append-only updates via `lopdf::IncrementalDocument`, preserving original bytes & prior digital signatures verbatim, with automatic full-rewrite fallback after Redaction, and re-enabled `File -> Save Mode: Incremental` + Security Inspector toggle.)*
 - **Font Stack Modernization:** *(Completed in `v1.9.8-dev`: upgraded `lopdf` to `0.48` resolving `RUSTSEC-2026-0187` and upgraded PDF encryption to PDF 2.0 AES-256 / V=5, R=6.)* Evaluate migrating `rustybuzz` / `ttf-parser` to their maintained successors (`harfrust` / `skrifa` or `read-fonts`) when ready.
 - **Large-File Editing & Crash Resilience:** *(Completed in `v1.9.8-dev`: added background non-blocking save for large 4+ MB PDFs, combined 64 MB undo/redo byte budget, and portable `micropdf_recovery/` crash-recovery autosave with `Ctrl+K` Restore/Dismiss/Toggle.)*
-- **Distribution & Accessibility:** Windows Authenticode code signing and macOS notarization for zero SmartScreen / Gatekeeper prompts, plus `accesskit` screen-reader accessibility integration.
+- **Accessibility (`accesskit`):** *(Completed in `v1.9.8-dev`: integrated cross-platform `accesskit` / `accesskit_winit` screen-reader tree for Windows UI Automation, macOS VoiceOver, and Linux AT-SPI with zero idle overhead when no screen reader is active, exposing menus, tabs, toolbar controls, active PDF/document page text, modal dialogs, and `Live::Polite` status announcements.)*
 
 ---
 

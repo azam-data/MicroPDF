@@ -193,6 +193,10 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Paragraph(
                 "Press F11 for Fullscreen (hides all toolbars) or F5 for Presentation Mode (full black background, click or press Arrow keys to advance slides). Press Esc anytime to return.",
             ),
+            GuideBlock::Heading("Screen Reader Accessibility"),
+            GuideBlock::Paragraph(
+                "MicroPDF works automatically with system screen readers (Windows Narrator / NVDA / JAWS, macOS VoiceOver, and Linux Orca). When a screen reader is active, MicroPDF announces the active page text, open tabs, menus, dialogs, and status messages with zero extra memory when turned off.",
+            ),
         ],
     },
     // =========================================================================

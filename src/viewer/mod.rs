@@ -1,3 +1,4 @@
+mod a11y;
 mod bidi_shaper;
 mod book_ui;
 mod bookmarks;
@@ -244,7 +245,9 @@ pub fn try_forward_to_running_instance(doc_path: &Path, custom_lock_path: Option
 }
 
 pub fn run_viewer(engine: &PdfEngine, initial_pdf: Option<&Path>) -> Result<()> {
-    let event_loop = EventLoop::new().context("Failed to create winit EventLoop")?;
+    let event_loop = EventLoop::<a11y::AppUserEvent>::with_user_event()
+        .build()
+        .context("Failed to create winit EventLoop")?;
     let mut app = PdfViewerApp::new(engine, initial_pdf.map(|p| p.to_path_buf()))?;
     let _ = app.start_single_instance_listener(None);
     app.event_loop_proxy = Some(event_loop.create_proxy());
