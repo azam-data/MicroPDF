@@ -3143,17 +3143,44 @@ impl<'a> PdfViewerApp<'a> {
         let Some(doc) = self.doc.as_ref() else {
             return false;
         };
-        let serialized = PdfEngine::serialize_doc_with_metadata_and_skip(
-            doc,
+        let raw_bytes = match doc.save_to_bytes() {
+            Ok(b) => b,
+            Err(e) => {
+                self.status_notice = Some(format!("Save error: Failed to serialize PDF bytes: {e}"));
+                self.update_title_bar();
+                self.request_redraw();
+                return false;
+            }
+        };
+        if raw_bytes.len() >= BG_PDF_SAVE_THRESHOLD_BYTES {
+            self.spawn_pdf_save_in_background(raw_bytes, save_path);
+            return true;
+        }
+
+        let (final_bytes, warning) = match PdfEngine::embed_metadata_in_pdf_bytes_with_skip(
+            &raw_bytes,
             self.outline.skip_pages,
             self.outline.roman_end,
             self.outline.skip_pages > 0 || self.outline.roman_end > 0,
             &self.outline.bookmarks,
             self.history.redacted,
-        );
-        let temp = serialized.and_then(|(bytes, warning)| {
-            PdfEngine::write_temp_next_to(&save_path, &bytes).map(|t| (t, warning))
-        });
+        ) {
+            Ok(b) => (b, None),
+            Err(e) if self.history.redacted => {
+                self.status_notice = Some(format!(
+                    "Save error: Post-redaction cleanup failed ({e:#}). Nothing was written."
+                ));
+                self.update_title_bar();
+                self.request_redraw();
+                return false;
+            }
+            Err(e) => (
+                raw_bytes,
+                Some(format!("metadata was not sanitized ({e})")),
+            ),
+        };
+        let saved_gen = self.history.undo_generation;
+        let temp = PdfEngine::write_temp_next_to(&save_path, &final_bytes).map(|t| (t, warning));
         let saved_ok = match temp {
             Err(e) => {
                 self.status_notice = Some(format!("Save error: {e:#}"));
@@ -3161,7 +3188,7 @@ impl<'a> PdfViewerApp<'a> {
             }
             Ok((temp, warning)) => match self.replace_with_saved_temp(&temp, &save_path) {
                 Ok(()) => {
-                    self.finish_successful_save(save_path, warning);
+                    self.finish_successful_save_at_generation(save_path, warning, saved_gen);
                     true
                 }
                 Err(e) => {
@@ -3180,6 +3207,132 @@ impl<'a> PdfViewerApp<'a> {
         self.update_title_bar();
         self.request_redraw();
         saved_ok
+    }
+
+    /// Offloads heavy `lopdf` metadata embedding and atomic temp-file writing onto a
+    /// background worker thread so saving large (4+ MB / 100+ MB) PDFs never freezes the UI.
+    pub(super) fn spawn_pdf_save_in_background(
+        &mut self,
+        raw_bytes: Vec<u8>,
+        save_path: std::path::PathBuf,
+    ) {
+        let tab_id = self
+            .tabs
+            .get(self.active_tab)
+            .map(|t| t.tab_id)
+            .unwrap_or(0);
+        let saved_generation = self.history.undo_generation;
+        let skip_pages = self.outline.skip_pages;
+        let roman_end = self.outline.roman_end;
+        let has_labels = skip_pages > 0 || roman_end > 0;
+        let bookmarks = self.outline.bookmarks.clone();
+        let redacted = self.history.redacted;
+        let fname = save_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "document.pdf".to_string());
+        let save_path_bg = save_path.clone();
+
+        self.status_notice = Some(format!("Saving '{fname}' in background..."));
+        self.update_title_bar();
+        self.request_redraw();
+
+        self.spawn_background_job(format!("Saving {fname}"), move || {
+            let (final_bytes, warning) = match PdfEngine::embed_metadata_in_pdf_bytes_with_skip(
+                &raw_bytes,
+                skip_pages,
+                roman_end,
+                has_labels,
+                &bookmarks,
+                redacted,
+            ) {
+                Ok(b) => (b, None),
+                Err(e) if redacted => {
+                    return BackgroundJobResult::PdfSaveTempReady {
+                        tab_id,
+                        save_path: save_path_bg,
+                        saved_generation,
+                        result: Err(anyhow::anyhow!(
+                            "Post-redaction cleanup failed ({e:#}). Nothing was written."
+                        )),
+                    };
+                }
+                Err(e) => (
+                    raw_bytes,
+                    Some(format!("metadata was not sanitized ({e})")),
+                ),
+            };
+            let res = PdfEngine::write_temp_next_to(&save_path_bg, &final_bytes)
+                .map(|t| (t, warning));
+            BackgroundJobResult::PdfSaveTempReady {
+                tab_id,
+                save_path: save_path_bg,
+                saved_generation,
+                result: res,
+            }
+        });
+    }
+
+    /// Finalizes a completed background PDF save on the main thread (performs cross-tab-safe
+    /// atomic rename, reloads the streaming handle if still on the same tab, and preserves
+    /// `has_unsaved_edits` if the user edited the document again while saving was in flight).
+    pub(super) fn complete_background_pdf_save(
+        &mut self,
+        tab_id: u64,
+        save_path: std::path::PathBuf,
+        saved_generation: u64,
+        result: anyhow::Result<(std::path::PathBuf, Option<String>)>,
+    ) {
+        let active_matches = self
+            .tabs
+            .get(self.active_tab)
+            .is_some_and(|t| t.tab_id == tab_id);
+        match result {
+            Err(e) => {
+                self.status_notice = Some(format!("Save error: {e:#}"));
+            }
+            Ok((temp, warning)) => match self.replace_with_saved_temp(&temp, &save_path) {
+                Ok(()) => {
+                    if active_matches {
+                        self.finish_successful_save_at_generation(
+                            save_path,
+                            warning,
+                            saved_generation,
+                        );
+                    } else {
+                        let saved_mtime = Self::read_file_mtime(&save_path);
+                        self.record_recent_file(&save_path);
+                        if let Some(t) = self.tabs.iter_mut().find(|t| t.tab_id == tab_id) {
+                            t.file_path = save_path.clone();
+                            t.history.saved_undo_generation = saved_generation;
+                            t.history.has_unsaved_edits =
+                                t.history.undo_generation != saved_generation;
+                            t.history.last_file_mtime = saved_mtime;
+                        }
+                        let fname = save_path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        self.status_notice = Some(match warning {
+                            None => format!("Saved '{fname}' in background"),
+                            Some(w) => format!("Saved '{fname}' in background, WARNING: {w}"),
+                        });
+                    }
+                }
+                Err(e) => {
+                    let fname = save_path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    self.status_notice = Some(format!(
+                        "Could not replace '{fname}' ({e}). The original is unchanged; your saved copy is {}",
+                        temp.display()
+                    ));
+                }
+            },
+        }
+        self.update_title_bar();
+        self.request_redraw();
     }
 
     /// Renames the saved `temp` file over `target`, closing and reopening this app's documents
@@ -3233,31 +3386,41 @@ impl<'a> PdfViewerApp<'a> {
         result
     }
 
-    fn finish_successful_save(&mut self, save_path: std::path::PathBuf, warning: Option<String>) {
+    fn finish_successful_save_at_generation(
+        &mut self,
+        save_path: std::path::PathBuf,
+        warning: Option<String>,
+        saved_generation: u64,
+    ) {
         let mut reopen_error = None;
-        match self.engine.load_pdf_safe(&save_path) {
-            Ok(reloaded) => {
-                self.doc = Some(reloaded);
-                self.invalidate_page_caches();
+        let still_dirty = self.history.undo_generation != saved_generation;
+        if !still_dirty {
+            match self.engine.load_pdf_safe(&save_path) {
+                Ok(reloaded) => {
+                    self.doc = Some(reloaded);
+                    self.invalidate_page_caches();
+                }
+                // Keep the document already open, unless it was closed for the rename.
+                Err(e) if self.doc.is_none() => reopen_error = Some(e),
+                Err(_) => {}
             }
-            // Keep the document already open, unless it was closed for the rename.
-            Err(e) if self.doc.is_none() => reopen_error = Some(e),
-            Err(_) => {}
         }
         let saved_mtime = Self::read_file_mtime(&save_path);
         self.record_recent_file(&save_path);
         self.file_path = save_path.clone();
-        self.history.saved_undo_generation = self.history.undo_generation;
-        self.history.has_unsaved_edits = false;
+        self.history.saved_undo_generation = saved_generation;
+        self.history.has_unsaved_edits = still_dirty;
         self.history.last_file_mtime = saved_mtime;
         if self.active_tab < self.tabs.len() {
             self.tabs[self.active_tab].file_path = save_path;
-            self.tabs[self.active_tab].history.saved_undo_generation =
-                self.history.saved_undo_generation;
-            self.tabs[self.active_tab].history.has_unsaved_edits = false;
+            self.tabs[self.active_tab].history.saved_undo_generation = saved_generation;
+            self.tabs[self.active_tab].history.has_unsaved_edits = still_dirty;
             self.tabs[self.active_tab].history.last_file_mtime = saved_mtime;
         }
         self.persist_bookmarks();
+        if !still_dirty {
+            self.clear_active_tab_recovery();
+        }
         self.status_notice = Some(match (reopen_error, warning) {
             (Some(e), _) => format!("Saved PDF, but could not reopen it: {e:#}"),
             (None, None) if self.history.redacted => {
@@ -7449,6 +7612,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
             self.invalidate_page_caches();
             self.grid.thumbnail_cache.clear();
             self.tabs.clear();
+            crate::recovery::clear_all_recovery_snapshots(&self.recovery_dir);
             self.doc = None;
             self.surface = None;
             self.context = None;
@@ -7459,6 +7623,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
         self.poll_single_instance_listener();
         self.poll_background_jobs();
         self.poll_auto_reload_if_due();
+        self.poll_crash_recovery_autosave_if_due();
         self.flush_dirty_session_ini_if_due();
         if self.optimize_job.is_some() {
             let still_running = self.step_optimize_job();
@@ -7621,6 +7786,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
         match event {
             WindowEvent::CloseRequested => {
                 if self.request_close_action(super::doc_props_modal::PendingCloseAction::ExitApp) {
+                    crate::recovery::clear_all_recovery_snapshots(&self.recovery_dir);
                     self.close_editor_popout(false);
                     self.invalidate_page_caches();
                     self.grid.thumbnail_cache.clear();

@@ -26,6 +26,7 @@ mod pdf_security;
 mod prayer_times;
 mod print;
 mod quran_data;
+mod recovery;
 mod scrape;
 mod vault;
 mod viewer;

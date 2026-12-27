@@ -6528,6 +6528,140 @@ By probing image headers during layout and decoding visible figures into a bound
             "Edit -> Save -> Undo -> New Edit must not collide with saved generation"
         );
     }
+
+    #[test]
+    fn test_phase2_combined_undo_redo_64mb_budget() {
+        use std::collections::VecDeque;
+        let mk_snap = |size: usize, generation: u64| state::UndoSnapshot {
+            pdf_bytes: Some(vec![0u8; size]),
+            obj_transform: None,
+            bookmarks: Vec::new(),
+            bw_pages: std::collections::HashSet::new(),
+            roman_end: 0,
+            skip_pages: 0,
+            redacted: false,
+            generation,
+        };
+        let mut undo = VecDeque::new();
+        let mut redo = VecDeque::new();
+        // Push 3 x 25 MB onto undo (75 MB > 64 MB) and 2 x 25 MB onto redo (50 MB)
+        undo.push_back(mk_snap(25 * 1024 * 1024, 1));
+        undo.push_back(mk_snap(25 * 1024 * 1024, 2));
+        undo.push_back(mk_snap(25 * 1024 * 1024, 3));
+        redo.push_back(mk_snap(25 * 1024 * 1024, 4));
+        redo.push_back(mk_snap(25 * 1024 * 1024, 5));
+
+        PdfViewerApp::trim_combined_undo_budget(&mut undo, &mut redo);
+        let total: usize = undo.iter().map(state::UndoSnapshot::byte_len).sum::<usize>()
+            + redo.iter().map(state::UndoSnapshot::byte_len).sum::<usize>();
+        assert!(
+            total <= state::UNDO_BYTES_BUDGET,
+            "Combined undo+redo bytes ({total}) must not exceed UNDO_BYTES_BUDGET ({})",
+            state::UNDO_BYTES_BUDGET
+        );
+        assert!(!undo.is_empty(), "Primary stack must always retain at least 1 snapshot");
+    }
+
+    #[test]
+    fn test_phase2_background_pdf_save_and_in_flight_edit() -> Result<()> {
+        let Ok(engine) = PdfEngine::new() else {
+            return Ok(());
+        };
+        let tmp_dir = std::env::temp_dir().join(format!("micropdf_bg_save_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir)?;
+        let pdf_path = tmp_dir.join("bg_save_test.pdf");
+        let pdf_bytes = {
+            let mut doc = engine.pdfium()?.create_new_pdf()?;
+            let _ = doc.pages_mut().create_page_at_end(PdfPagePaperSize::a4())?;
+            doc.save_to_bytes()?
+        };
+        std::fs::write(&pdf_path, &pdf_bytes)?;
+
+        let mut app = PdfViewerApp::new(&engine, Some(pdf_path.clone()))?;
+        app.recovery_dir = tmp_dir.join("recovery");
+        app.history.bump_generation();
+        app.history.has_unsaved_edits = true;
+
+        // 1. Background save completes cleanly and clears has_unsaved_edits
+        let raw = app.doc.as_ref().unwrap().save_to_bytes()?;
+        app.spawn_pdf_save_in_background(raw, pdf_path.clone());
+        assert!(app.status_notice.as_deref().unwrap_or("").contains("Saving"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.poll_background_jobs() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!app.history.has_unsaved_edits, "Background save must clear dirty flag when no in-flight edits occur");
+
+        // 2. Edit made WHILE background save is in flight must preserve has_unsaved_edits = true
+        app.history.bump_generation();
+        app.history.has_unsaved_edits = true;
+        let raw2 = app.doc.as_ref().unwrap().save_to_bytes()?;
+        app.spawn_pdf_save_in_background(raw2, pdf_path.clone());
+        // Simulate a new edit before the worker finishes
+        app.history.bump_generation();
+        app.history.has_unsaved_edits = true;
+        let deadline2 = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.poll_background_jobs() && std::time::Instant::now() < deadline2 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            app.history.has_unsaved_edits,
+            "An edit made while background save is in flight must stay marked unsaved"
+        );
+        assert_eq!(app.undo_redo_total_bytes(), 0);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn test_phase2_crash_recovery_autosave_and_restore() -> Result<()> {
+        let Ok(engine) = PdfEngine::new() else {
+            return Ok(());
+        };
+        let tmp_dir = std::env::temp_dir().join(format!("micropdf_rec_e2e_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir)?;
+        let rec_dir = tmp_dir.join("micropdf_recovery");
+
+        let md_path = tmp_dir.join("draft.md");
+        std::fs::write(&md_path, "# Original\n")?;
+
+        // 1. Open Markdown tab, edit it without saving, and trigger crash-recovery autosave
+        let mut app = PdfViewerApp::new(&engine, None)?;
+        app.recovery_dir = rec_dir.clone();
+        app.load_document(md_path.clone())?;
+        app.md_source = Some("# Recovered Unsaved Draft\nImportant line".to_string());
+        app.md_editor = Some(text_editor::TextEditorState::from_text(
+            "# Recovered Unsaved Draft\nImportant line",
+        ));
+        app.history.has_unsaved_edits = true;
+        app.run_crash_recovery_autosave();
+        drop(app); // Simulate crash (no clean CloseRequested!)
+
+        // 2. Fresh startup detects the recovery snapshot and restores it as a dirty tab
+        let mut app2 = PdfViewerApp::new(&engine, None)?;
+        app2.recovery_dir = rec_dir.clone();
+        app2.scan_pending_recovery();
+        assert_eq!(app2.pending_recovery.len(), 1);
+        let restored = app2.restore_pending_recovery();
+        assert_eq!(restored, 1);
+        assert!(app2.history.has_unsaved_edits);
+        assert!(
+            app2.md_source
+                .as_deref()
+                .unwrap_or("")
+                .contains("Recovered Unsaved Draft")
+        );
+        assert!(
+            crate::recovery::list_recovery_entries(&rec_dir).is_empty(),
+            "Recovery folder should be cleaned after restore"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        Ok(())
+    }
 }
 
 

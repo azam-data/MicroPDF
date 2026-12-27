@@ -80,6 +80,9 @@ pub(super) const MAX_UNDO_STATES: usize = 24;
 /// v1.1: total RAM allowed for undo snapshots per tab. The oldest snapshots are dropped first;
 /// the most recent one is always kept even if it alone exceeds the budget.
 pub(super) const UNDO_BYTES_BUDGET: usize = 64 * 1024 * 1024;
+/// Serialized PDFs at or above this size (4 MB) automatically run `lopdf` metadata
+/// embedding and disk temp-file writing on a background worker thread so the UI never freezes.
+pub(super) const BG_PDF_SAVE_THRESHOLD_BYTES: usize = 4 * 1024 * 1024;
 /// Window in which a second `U` press confirms Flatten & Unlock on a signed document.
 pub(super) const FLATTEN_CONFIRM_WINDOW: Duration = Duration::from_secs(5);
 
@@ -801,6 +804,7 @@ pub(super) struct SessionConfig {
     pub(super) last_positions: Vec<LastPositionEntry>,
     pub(super) ui_theme: UiThemeMode,
     pub(super) ui_skin: UiSkin,
+    pub(super) crash_recovery_enabled: bool,
     pub(super) ui_scale: f32,
     pub(super) scroll_mode: ScrollMode,
     pub(super) page_turn_anim_ms: u64,
@@ -835,6 +839,7 @@ impl Default for SessionConfig {
             last_positions: Vec::new(),
             ui_theme: UiThemeMode::Light,
             ui_skin: UiSkin::Docubench,
+            crash_recovery_enabled: true,
             ui_scale: 1.0,
             scroll_mode: ScrollMode::SinglePage,
             page_turn_anim_ms: 450,
@@ -2217,6 +2222,12 @@ pub(super) enum BackgroundJobResult {
         path: PathBuf,
         error: String,
     },
+    PdfSaveTempReady {
+        tab_id: u64,
+        save_path: PathBuf,
+        saved_generation: u64,
+        result: anyhow::Result<(PathBuf, Option<String>)>,
+    },
 }
 
 /// Self-contained state for the encrypted personal vault (A1).
@@ -2864,6 +2875,10 @@ pub struct PdfViewerApp<'a> {
     pub(super) next_tab_id: u64,
     pub(super) session_dirty_at: Option<Instant>,
     pub(super) config_fallback_notice_shown: bool,
+    pub(super) crash_recovery_enabled: bool,
+    pub(super) recovery_dir: PathBuf,
+    pub(super) pending_recovery: Vec<crate::recovery::RecoveryEntry>,
+    pub(super) last_recovery_autosave: Instant,
     pub(super) last_window_title: std::cell::RefCell<String>,
     pub(super) last_hover_probe_pos: (f64, f64),
     /// Declared in strict drop order: `surface` drops first, then `context`, then `window`.
@@ -3327,6 +3342,10 @@ impl<'a> PdfViewerApp<'a> {
             next_tab_id: 1,
             session_dirty_at: None,
             config_fallback_notice_shown: false,
+            crash_recovery_enabled: true,
+            recovery_dir: crate::recovery::default_recovery_dir(),
+            pending_recovery: Vec::new(),
+            last_recovery_autosave: Instant::now(),
             last_window_title: std::cell::RefCell::new(String::new()),
             last_hover_probe_pos: (-1e9, -1e9),
             surface: None,
@@ -3336,6 +3355,8 @@ impl<'a> PdfViewerApp<'a> {
         app.record_status_notice_if_new();
         #[cfg(not(test))]
         app.load_session_from_ini(initial_path.is_none());
+        #[cfg(not(test))]
+        app.scan_pending_recovery();
         app.init_vault_on_startup(initial_path.is_none());
         if let Some(path) = initial_path {
             app.load_document(path)?;
@@ -3501,6 +3522,10 @@ impl<'a> PdfViewerApp<'a> {
         let mut out = String::from("# MicroPDF v1.4 Session, Recent Files, Last Positions & UI Preferences\n");
         out.push_str(&format!("ui_theme={}\n", cfg.ui_theme.to_ini_str()));
         out.push_str(&format!("ui_skin={}\n", cfg.ui_skin.to_ini_str()));
+        out.push_str(&format!(
+            "crash_recovery={}\n",
+            if cfg.crash_recovery_enabled { 1 } else { 0 }
+        ));
         out.push_str(&format!("ui_scale={:.2}\n", cfg.ui_scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE)));
         out.push_str(&format!("scroll_mode={}\n", cfg.scroll_mode.to_ini_str()));
         out.push_str(&format!("page_turn_anim_ms={}\n", cfg.page_turn_anim_ms.min(3000)));
@@ -3613,6 +3638,9 @@ impl<'a> PdfViewerApp<'a> {
                 cfg.ui_theme = UiThemeMode::from_ini_str(val);
             } else if let Some(val) = line.strip_prefix("ui_skin=") {
                 cfg.ui_skin = UiSkin::from_ini_str(val);
+            } else if let Some(val) = line.strip_prefix("crash_recovery=") {
+                let v = val.trim().to_ascii_lowercase();
+                cfg.crash_recovery_enabled = !matches!(v.as_str(), "0" | "false" | "off" | "no");
             } else if let Some(val) = line.strip_prefix("ui_scale=") {
                 if let Ok(sc) = val.trim().parse::<f32>() {
                     if sc.is_finite() {
@@ -3985,6 +4013,7 @@ impl<'a> PdfViewerApp<'a> {
             last_positions: self.last_positions.clone(),
             ui_theme: self.ui_theme_mode,
             ui_skin: self.ui_skin,
+            crash_recovery_enabled: self.crash_recovery_enabled,
             ui_scale: self.ui_scale,
             scroll_mode: self.view.scroll_mode,
             page_turn_anim_ms: self.page_turn_anim_ms,
@@ -4133,6 +4162,7 @@ impl<'a> PdfViewerApp<'a> {
         let cfg = Self::parse_session_ini(&content);
         self.ui_theme_mode = cfg.ui_theme;
         self.ui_skin = cfg.ui_skin;
+        self.crash_recovery_enabled = cfg.crash_recovery_enabled;
         self.ui_scale = cfg.ui_scale;
         self.view.scroll_mode = cfg.scroll_mode;
         self.page_turn_anim_ms = cfg.page_turn_anim_ms;
@@ -4671,6 +4701,14 @@ impl<'a> PdfViewerApp<'a> {
                 } => {
                     self.fail_loading_markdown_tab(tab_id, path, error);
                 }
+                BackgroundJobResult::PdfSaveTempReady {
+                    tab_id,
+                    save_path,
+                    saved_generation,
+                    result,
+                } => {
+                    self.complete_background_pdf_save(tab_id, save_path, saved_generation, result);
+                }
             }
         }
         if processed_any {
@@ -4842,6 +4880,202 @@ impl<'a> PdfViewerApp<'a> {
         }
     }
 
+    /// Scans `self.recovery_dir` on startup for any orphaned unsaved snapshots left by a crash.
+    pub(super) fn scan_pending_recovery(&mut self) {
+        let entries = crate::recovery::list_recovery_entries(&self.recovery_dir);
+        if !entries.is_empty() {
+            let n = entries.len();
+            self.pending_recovery = entries;
+            self.status_notice = Some(format!(
+                "Crash Recovery: {n} unsaved document(s) found — press Ctrl+K -> 'Restore Crash Recovery' or 'Dismiss'"
+            ));
+        }
+    }
+
+    /// Periodically snapshots dirty tabs (PDF <= 64 MB, Markdown, LaTeX) to `micropdf_recovery/`.
+    pub(super) fn poll_crash_recovery_autosave_if_due(&mut self) {
+        if !self.crash_recovery_enabled || !self.has_any_document() {
+            return;
+        }
+        if self.last_recovery_autosave.elapsed()
+            < Duration::from_secs(crate::recovery::RECOVERY_INTERVAL_SECS)
+        {
+            return;
+        }
+        self.last_recovery_autosave = Instant::now();
+        self.run_crash_recovery_autosave();
+    }
+
+    /// Writes portable recovery snapshots for the active tab (and any dirty Markdown/LaTeX tab)
+    /// when `has_unsaved_edits` is true. Zero allocations when no tabs are dirty.
+    pub(super) fn run_crash_recovery_autosave(&mut self) {
+        if !self.crash_recovery_enabled {
+            return;
+        }
+        let active_tab_id = self
+            .tabs
+            .get(self.active_tab)
+            .map(|t| t.tab_id)
+            .unwrap_or(0);
+        if self.history.has_unsaved_edits {
+            let id = format!("tab_{active_tab_id}");
+            let title = self
+                .file_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Untitled".to_string());
+            if self.is_markdown_tab()
+                && !Self::is_epub_path(&self.file_path)
+                && !Self::is_word_path(&self.file_path)
+            {
+                let kind = if Self::is_latex_path(&self.file_path) {
+                    "latex"
+                } else {
+                    "markdown"
+                };
+                let text = if let Some(ref ed) = self.md_editor {
+                    ed.to_text()
+                } else {
+                    self.md_source.clone().unwrap_or_default()
+                };
+                if !text.is_empty() {
+                    let _ = crate::recovery::save_recovery_snapshot(
+                        &self.recovery_dir,
+                        &id,
+                        &self.file_path,
+                        kind,
+                        &title,
+                        text.as_bytes(),
+                    );
+                }
+            } else if let Some(doc) = self.doc.as_ref() {
+                if let Ok(bytes) = doc.save_to_bytes() {
+                    if !bytes.is_empty() && bytes.len() <= crate::recovery::MAX_RECOVERY_PDF_BYTES {
+                        let _ = crate::recovery::save_recovery_snapshot(
+                            &self.recovery_dir,
+                            &id,
+                            &self.file_path,
+                            "pdf",
+                            &title,
+                            &bytes,
+                        );
+                    }
+                }
+            }
+        }
+        // Also snapshot inactive dirty Markdown/LaTeX tabs (tiny text payloads)
+        for (idx, tab) in self.tabs.iter().enumerate() {
+            if idx == self.active_tab || !tab.history.has_unsaved_edits {
+                continue;
+            }
+            if tab.markdown_doc.is_some()
+                && !Self::is_epub_path(&tab.file_path)
+                && !Self::is_word_path(&tab.file_path)
+            {
+                let kind = if Self::is_latex_path(&tab.file_path) {
+                    "latex"
+                } else {
+                    "markdown"
+                };
+                let text = tab.md_source.as_deref().unwrap_or("");
+                if !text.is_empty() {
+                    let id = format!("tab_{}", tab.tab_id);
+                    let title = tab
+                        .file_path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "Untitled".to_string());
+                    let _ = crate::recovery::save_recovery_snapshot(
+                        &self.recovery_dir,
+                        &id,
+                        &tab.file_path,
+                        kind,
+                        &title,
+                        text.as_bytes(),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Removes the active tab's crash-recovery snapshot (called after successful save).
+    pub(super) fn clear_active_tab_recovery(&self) {
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            crate::recovery::clear_recovery_snapshot(
+                &self.recovery_dir,
+                &format!("tab_{}", tab.tab_id),
+            );
+        }
+    }
+
+    /// Restores all pending crash-recovery entries into tabs marked with `has_unsaved_edits = true`
+    /// so the user can review and press `Ctrl+S` to save over the original file.
+    pub(super) fn restore_pending_recovery(&mut self) -> usize {
+        let entries = std::mem::take(&mut self.pending_recovery);
+        if entries.is_empty() {
+            self.status_notice = Some("No pending crash-recovery documents to restore".to_string());
+            self.request_redraw();
+            return 0;
+        }
+        let mut restored = 0usize;
+        for entry in entries {
+            let Ok(payload) = std::fs::read(&entry.payload_path) else {
+                continue;
+            };
+            match entry.doc_kind.as_str() {
+                "markdown" | "latex" => {
+                    let src = String::from_utf8_lossy(&payload).into_owned();
+                    let target_path = if entry.orig_path.as_os_str().is_empty() {
+                        PathBuf::from(if entry.doc_kind == "latex" {
+                            "recovered.tex"
+                        } else {
+                            "recovered.md"
+                        })
+                    } else {
+                        entry.orig_path.clone()
+                    };
+                    let parsed = if entry.doc_kind == "latex" {
+                        crate::latex::parse_latex(&src, &entry.tab_title, target_path.parent())
+                    } else {
+                        crate::markdown::parse_markdown(&src, &entry.tab_title)
+                    };
+                    // Write recovered text to a temp path or load into a new editable tab
+                    if self.open_recovered_markdown_tab(target_path, src, parsed) {
+                        restored += 1;
+                    }
+                }
+                "pdf" => {
+                    let target_path = if entry.orig_path.as_os_str().is_empty() {
+                        PathBuf::from("recovered.pdf")
+                    } else {
+                        entry.orig_path.clone()
+                    };
+                    if self.open_bytes_in_new_tab(payload, target_path).is_ok() {
+                        restored += 1;
+                    }
+                }
+                _ => {}
+            }
+            crate::recovery::clear_recovery_snapshot(&self.recovery_dir, &entry.id);
+        }
+        self.status_notice = Some(if restored > 0 {
+            format!("Restored {restored} recovered document(s) — review and press Ctrl+S to save")
+        } else {
+            "Could not restore any crash-recovery snapshots".to_string()
+        });
+        self.update_title_bar();
+        self.request_redraw();
+        restored
+    }
+
+    /// Discards all pending crash-recovery snapshots from disk.
+    pub(super) fn dismiss_pending_recovery(&mut self) {
+        self.pending_recovery.clear();
+        crate::recovery::clear_all_recovery_snapshots(&self.recovery_dir);
+        self.status_notice = Some("Dismissed crash-recovery snapshots".to_string());
+        self.request_redraw();
+    }
+
     pub(super) fn invalidate_page_caches(&mut self) {
         if let Some(old) = self.cached_page.take() {
             if old.pixels.capacity() > self.spare_pixel_buf.capacity() {
@@ -4891,7 +5125,7 @@ impl<'a> PdfViewerApp<'a> {
         self.selected_text_rects.clear();
     }
 
-    fn trim_snapshot_stack(stack: &mut VecDeque<UndoSnapshot>) {
+    pub(super) fn trim_snapshot_stack(stack: &mut VecDeque<UndoSnapshot>) {
         while stack.len() > MAX_UNDO_STATES {
             stack.pop_front();
         }
@@ -4902,6 +5136,36 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
         stack.shrink_to(MAX_UNDO_STATES);
+    }
+
+    /// Enforces the 64 MB `UNDO_BYTES_BUDGET` across BOTH `undo_stack` and `redo_stack`
+    /// combined, evicting oldest entries from the secondary stack first, then the primary
+    /// stack (while always preserving at least 1 snapshot in `primary` so large PDFs keep
+    /// 1-step undo/redo).
+    pub(super) fn trim_combined_undo_budget(
+        primary: &mut VecDeque<UndoSnapshot>,
+        secondary: &mut VecDeque<UndoSnapshot>,
+    ) {
+        Self::trim_snapshot_stack(primary);
+        Self::trim_snapshot_stack(secondary);
+        let mut total: usize = primary.iter().map(UndoSnapshot::byte_len).sum::<usize>()
+            + secondary.iter().map(UndoSnapshot::byte_len).sum::<usize>();
+        while !secondary.is_empty() && total > UNDO_BYTES_BUDGET {
+            if let Some(old) = secondary.pop_front() {
+                total = total.saturating_sub(old.byte_len());
+            }
+        }
+        while primary.len() > 1 && total > UNDO_BYTES_BUDGET {
+            if let Some(old) = primary.pop_front() {
+                total = total.saturating_sub(old.byte_len());
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn undo_redo_total_bytes(&self) -> usize {
+        self.history.undo_stack.iter().map(UndoSnapshot::byte_len).sum::<usize>()
+            + self.history.redo_stack.iter().map(UndoSnapshot::byte_len).sum::<usize>()
     }
 
     fn capture_snapshot(&self, include_pdf_bytes: bool) -> Option<UndoSnapshot> {
@@ -5020,13 +5284,19 @@ impl<'a> PdfViewerApp<'a> {
         self.grid.selected_thumbs.clear();
 
         if let Some(cur) = current_snap {
-            let target_stack = if push_target_is_redo {
-                &mut self.history.redo_stack
+            if push_target_is_redo {
+                self.history.redo_stack.push_back(cur);
+                Self::trim_combined_undo_budget(
+                    &mut self.history.redo_stack,
+                    &mut self.history.undo_stack,
+                );
             } else {
-                &mut self.history.undo_stack
-            };
-            target_stack.push_back(cur);
-            Self::trim_snapshot_stack(target_stack);
+                self.history.undo_stack.push_back(cur);
+                Self::trim_combined_undo_budget(
+                    &mut self.history.undo_stack,
+                    &mut self.history.redo_stack,
+                );
+            }
         }
         Ok(())
     }
