@@ -498,7 +498,7 @@ fn draw_seg_button(
     } else {
         theme.border_subtle
     };
-    let fg = if active { 0x00FF_FFFF } else { theme.text_primary };
+    let fg = if active { theme.text_on_accent } else { theme.text_primary };
     fill_rounded_rect(buffer, buf_w, buf_h, x, y, w, h, rad, bg);
     stroke_rounded_rect(buffer, buf_w, buf_h, x, y, w, h, rad, border);
     let tw = measure_text(label, font_sz, active);
@@ -633,7 +633,7 @@ fn draw_checkbox_row(
         if checked { theme.accent } else { theme.border_subtle },
     );
     if checked {
-        draw_icon(buffer, buf_w, buf_h, UiIcon::Check, bx + 1, by + 1, box_sz.saturating_sub(2), 0x00FF_FFFF);
+        draw_icon(buffer, buf_w, buf_h, UiIcon::Check, bx + 1, by + 1, box_sz.saturating_sub(2), theme.text_on_accent);
     }
     draw_text_vcenter(
         buffer,

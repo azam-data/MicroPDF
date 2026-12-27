@@ -1113,6 +1113,9 @@ impl PdfEngine {
             let _ = std::fs::remove_file(&tmp);
             anyhow::bail!("PDFium failed to stream save to {:?}: {e:?}", tmp);
         }
+        if let Ok(f) = std::fs::OpenOptions::new().read(true).open(&tmp) {
+            let _ = f.sync_all();
+        }
         Ok(tmp)
     }
 

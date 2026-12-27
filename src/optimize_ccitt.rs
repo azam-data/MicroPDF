@@ -368,11 +368,37 @@ fn encode_jbig2_lossless(ink: &[bool], w: usize, h: usize, jbig2_bin: &Path) -> 
         }
     }
 
-    let output = cmd.output().ok();
+    let mut child = cmd.spawn().ok()?;
+    let stdout_handle = child.stdout.take().map(|s| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = Vec::new();
+            let _ = s.take(16 * 1024 * 1024).read_to_end(&mut buf);
+            buf
+        })
+    });
+    let started = std::time::Instant::now();
+    let timeout = std::time::Duration::from_secs(30);
+    let success = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) => {
+                if started.elapsed() > timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(_) => break false,
+        }
+    };
+    let stdout = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
     let _ = std::fs::remove_dir_all(&tmp_dir);
-    let out = output?;
-    if out.status.success() && !out.stdout.is_empty() {
-        Some(out.stdout)
+    if success && !stdout.is_empty() {
+        Some(stdout)
     } else {
         None
     }

@@ -646,7 +646,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 2,
-                text: "In the same inspector (or File -> Sign PDF with Certificate (.pfx / .p12)...), pick a PKCS#12 certificate, enter its passphrase, and click 'Sign & Save Copy...' to apply a pure-Rust SHA-256 CMS digital signature. Click 'Verify Digital Signatures' anytime to cryptographically verify digests and RSA signatures, turn on 'Incremental Save (keep sigs)' to append edits without breaking existing signatures, or click 'Flatten & Unlock PDF'.",
+                text: "In the same inspector (or File -> Sign PDF with Certificate (.pfx / .p12)... in Classic/Distinct), pick a PKCS#12 certificate, enter its passphrase, and click 'Sign & Save Copy...' to apply a pure-Rust SHA-256 CMS digital signature. Click 'Verify Digital Signatures' anytime to check cryptographic integrity (ByteRange digests & RSA signatures — note: MicroPDF checks document integrity, not OS Certificate Authority trust chains), turn on 'Incremental Save (keep sigs)' to append edits without breaking existing signatures, or click 'Flatten & Unlock PDF' (shortcut U).",
             },
             GuideBlock::Heading("Shrinking Huge PDFs Without Hurting Text Quality (Optimize)"),
             GuideBlock::Step {

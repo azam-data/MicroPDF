@@ -1191,7 +1191,8 @@ pub fn start_cups_print_with(
     if req.fit_to_page {
         cmd.arg("-o").arg("fit-to-page");
     }
-    cmd.arg(temp.path())
+    cmd.arg("--")
+        .arg(temp.path())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -2925,10 +2926,10 @@ mod tests {
         let args = std::fs::read_to_string(log_dir.join("args.txt"))?;
         let args: Vec<&str> = args.lines().collect();
         assert_eq!(
-            &args[..8],
-            ["-d", "Office_Laser", "-n", "2", "-t", "report.pdf", "-o", "fit-to-page"]
+            &args[..9],
+            ["-d", "Office_Laser", "-n", "2", "-t", "report.pdf", "-o", "fit-to-page", "--"]
         );
-        assert!(args[8].starts_with(temp_dir.to_str().unwrap()), "temp file in the given dir");
+        assert!(args[9].starts_with(temp_dir.to_str().unwrap()), "temp file in the given dir");
 
         // lp received exactly the selected pages of the in-memory document, edits included.
         let sent = engine.load_pdf_from_bytes_safe(std::fs::read(log_dir.join("received.pdf"))?)?;

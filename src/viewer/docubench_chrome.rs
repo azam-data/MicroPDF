@@ -1081,7 +1081,7 @@ impl<'a> PdfViewerApp<'a> {
         let s = sf as f32;
         let pw = (240.0 * s).round() as u32;
         let extra = if self.ui_scale_skin_dropdown_open { (74.0 * s).round() as u32 } else { 0 };
-        let ph = (138.0 * s).round() as u32 + extra;
+        let ph = (156.0 * s).round() as u32 + extra;
         let right = buf_w as i32 - self.window_controls_width_px(sf) - (30.0 * s).round() as i32;
         let px = (right - pw as i32).max(8);
         let py = row1_h as i32 + (4.0 * s).round() as i32;

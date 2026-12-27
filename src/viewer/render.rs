@@ -2046,7 +2046,11 @@ impl<'a> PdfViewerApp<'a> {
             .min(height.saturating_sub(top_bars_h + 16));
 
         let canvas_right = self.canvas_right_px(width, scale_factor);
-        if self.compare_mode.is_none() && !self.is_markdown_tab() && !self.is_comic_tab() {
+        if self.active_screen() == super::screen::ActiveScreen::Document
+            && self.compare_mode.is_none()
+            && !self.is_markdown_tab()
+            && !self.is_comic_tab()
+        {
             if self.view.view_mode.is_page_view() {
                 self.render_page_view_or_notice(canvas_right, height, sidebar_w, top_bars_h, status_bar_h);
                 self.ensure_deskew_preview_pixels();

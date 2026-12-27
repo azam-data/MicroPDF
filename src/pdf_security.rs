@@ -162,7 +162,7 @@ pub fn encrypt_pdf_bytes_aes256(
         );
     }
 
-    let owner_pw = if opts.owner_password.is_empty() {
+    let mut owner_pw = if opts.owner_password.is_empty() {
         generate_random_owner_password()?
     } else {
         opts.owner_password.clone()
@@ -184,6 +184,17 @@ pub fn encrypt_pdf_bytes_aes256(
         permissions,
     })
     .map_err(|e| anyhow::anyhow!("Failed to initialize PDF 2.0 AES-256 encryption state: {e}"))?;
+
+    // Zeroize sensitive key material immediately after EncryptionState initialization
+    for b in &mut file_encryption_key {
+        // SAFETY: `b` is a valid mutable reference to an initialized u8.
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+    // SAFETY: NUL bytes (0x00) are valid UTF-8.
+    for b in unsafe { owner_pw.as_bytes_mut() } {
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+    owner_pw.clear();
 
     ldoc.encrypt(&state)
         .map_err(|e| anyhow::anyhow!("Failed to encrypt PDF objects with AES-256: {e}"))?;
