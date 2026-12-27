@@ -7597,7 +7597,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 }
 
-impl<'a> ApplicationHandler for PdfViewerApp<'a> {
+impl<'a> ApplicationHandler<super::a11y::AppUserEvent> for PdfViewerApp<'a> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_none() {
             let icon = crate::app_icon::build_window_icon();
@@ -7606,6 +7606,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                 .with_title("MicroPDF")
                 .with_inner_size(LogicalSize::new(1024.0, 1080.0))
                 .with_maximized(true)
+                .with_visible(false)
                 .with_window_icon(icon.clone());
             #[cfg(not(target_os = "macos"))]
             {
@@ -7630,6 +7631,17 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                     .create_window(win_attrs)
                     .expect("Failed to create winit window"),
             );
+            // AccessKit requires the adapter to be created before the window is shown.
+            if let Some(proxy) = self.event_loop_proxy.clone() {
+                let adapter = accesskit_winit::Adapter::with_event_loop_proxy(
+                    event_loop,
+                    window.as_ref(),
+                    proxy,
+                );
+                self.a11y_adapter = Some(adapter);
+            }
+            window.set_visible(true);
+
             let context =
                 SoftContext::new(window.clone()).expect("Failed to create softbuffer context");
             let surface = Surface::new(&context, window.clone())
@@ -7643,10 +7655,36 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
         }
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
-        self.poll_single_instance_listener();
-        self.poll_background_jobs();
-        self.request_redraw();
+    fn user_event(
+        &mut self,
+        _event_loop: &ActiveEventLoop,
+        event: super::a11y::AppUserEvent,
+    ) {
+        match event {
+            super::a11y::AppUserEvent::Wake => {
+                self.poll_single_instance_listener();
+                self.poll_background_jobs();
+                self.request_redraw();
+            }
+            super::a11y::AppUserEvent::AccessKit(ak_ev) => {
+                if self.window.as_ref().is_some_and(|w| w.id() == ak_ev.window_id) {
+                    match ak_ev.window_event {
+                        accesskit_winit::WindowEvent::InitialTreeRequested => {
+                            self.a11y_active = true;
+                            self.push_a11y_tree_update();
+                        }
+                        accesskit_winit::WindowEvent::ActionRequested(req) => {
+                            super::a11y::handle_accessibility_action(self, req);
+                            self.push_a11y_tree_update();
+                            self.request_redraw();
+                        }
+                        accesskit_winit::WindowEvent::AccessibilityDeactivated => {
+                            self.a11y_active = false;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -7659,6 +7697,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
             self.tabs.clear();
             crate::recovery::clear_all_recovery_snapshots(&self.recovery_dir);
             self.doc = None;
+            self.a11y_adapter = None;
             self.surface = None;
             self.context = None;
             self.window = None;
@@ -7828,6 +7867,9 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
             self.handle_popout_window_event(event);
             return;
         }
+        if let (Some(adapter), Some(win)) = (self.a11y_adapter.as_mut(), self.window.as_ref()) {
+            adapter.process_event(win.as_ref(), &event);
+        }
         match event {
             WindowEvent::CloseRequested => {
                 if self.request_close_action(super::doc_props_modal::PendingCloseAction::ExitApp) {
@@ -7837,6 +7879,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                     self.grid.thumbnail_cache.clear();
                     self.tabs.clear();
                     self.doc = None;
+                    self.a11y_adapter = None;
                     self.surface = None;
                     self.context = None;
                     self.window = None;
@@ -7885,6 +7928,7 @@ impl<'a> ApplicationHandler for PdfViewerApp<'a> {
                 if let Err(e) = self.render_to_window() {
                     eprintln!("Render error: {e:#}");
                 }
+                self.push_a11y_tree_update();
             }
             _ => {}
         }

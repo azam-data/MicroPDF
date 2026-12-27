@@ -2870,7 +2870,7 @@ pub struct PdfViewerApp<'a> {
     pub(super) epub_finish_saved_key: Option<PathBuf>,
     pub(super) ipc_wake_rx: Option<std::sync::mpsc::Receiver<PathBuf>>,
     pub(super) ipc_lock_cleanup: Option<(u16, String, PathBuf)>,
-    pub(super) event_loop_proxy: Option<winit::event_loop::EventLoopProxy<()>>,
+    pub(super) event_loop_proxy: Option<winit::event_loop::EventLoopProxy<super::a11y::AppUserEvent>>,
     pub(super) bg_jobs: BackgroundJobsState,
     pub(super) next_tab_id: u64,
     pub(super) session_dirty_at: Option<Instant>,
@@ -2881,7 +2881,10 @@ pub struct PdfViewerApp<'a> {
     pub(super) last_recovery_autosave: Instant,
     pub(super) last_window_title: std::cell::RefCell<String>,
     pub(super) last_hover_probe_pos: (f64, f64),
-    /// Declared in strict drop order: `surface` drops first, then `context`, then `window`.
+    pub(super) a11y_active: bool,
+    pub(super) a11y_focused_node: Option<accesskit::NodeId>,
+    /// Declared in strict drop order: `a11y_adapter` and `surface` drop before `context` and `window`.
+    pub(super) a11y_adapter: Option<accesskit_winit::Adapter>,
     pub(super) surface: Option<Surface<Rc<Window>, Rc<Window>>>,
     pub(super) context: Option<SoftContext<Rc<Window>>>,
     pub(super) window: Option<Rc<Window>>,
@@ -3348,6 +3351,9 @@ impl<'a> PdfViewerApp<'a> {
             last_recovery_autosave: Instant::now(),
             last_window_title: std::cell::RefCell::new(String::new()),
             last_hover_probe_pos: (-1e9, -1e9),
+            a11y_active: false,
+            a11y_focused_node: None,
+            a11y_adapter: None,
             surface: None,
             context: None,
             window: None,
@@ -4369,7 +4375,10 @@ impl<'a> PdfViewerApp<'a> {
 
     /// Moves the single-instance listener onto a dedicated blocking accept thread that pushes
     /// validated paths and wakes the winit event loop immediately via `EventLoopProxy` (M3).
-    pub(super) fn attach_ipc_event_wake(&mut self, proxy: winit::event_loop::EventLoopProxy<()>) {
+    pub(super) fn attach_ipc_event_wake(
+        &mut self,
+        proxy: winit::event_loop::EventLoopProxy<super::a11y::AppUserEvent>,
+    ) {
         use std::io::Read;
         let Some((listener, token, lock_path)) = self.single_instance_listener.take() else {
             return;
@@ -4432,7 +4441,7 @@ impl<'a> PdfViewerApp<'a> {
                                     let ack = format!("OK|{token}\n");
                                     let _ = stream.write_all(ack.as_bytes());
                                     let _ = stream.flush();
-                                    let _ = proxy.send_event(());
+                                    let _ = proxy.send_event(super::a11y::AppUserEvent::Wake);
                                 }
                             }
                         }
@@ -4624,7 +4633,7 @@ impl<'a> PdfViewerApp<'a> {
             let result = f();
             let _ = tx.send((job_id, result));
             if let Some(p) = proxy {
-                let _ = p.send_event(());
+                let _ = p.send_event(super::a11y::AppUserEvent::Wake);
             }
         });
         self.request_redraw();
