@@ -3179,6 +3179,24 @@ impl<'a> PdfViewerApp<'a> {
                 Some(format!("metadata was not sanitized ({e})")),
             ),
         };
+        let (final_bytes, warning, used_incremental) =
+            if self.save_incremental && !self.history.redacted && save_path.exists() {
+                match std::fs::read(&save_path).map_err(anyhow::Error::from).and_then(|orig| {
+                    crate::pdf_security::build_incremental_pdf_update(&orig, &final_bytes)
+                }) {
+                    Ok(inc) => (inc, warning, true),
+                    Err(e) => {
+                        let extra = format!("incremental save fell back to full rewrite ({e})");
+                        let combined = match warning {
+                            Some(w) => format!("{w}; {extra}"),
+                            None => extra,
+                        };
+                        (final_bytes, Some(combined), false)
+                    }
+                }
+            } else {
+                (final_bytes, warning, false)
+            };
         let saved_gen = self.history.undo_generation;
         let temp = PdfEngine::write_temp_next_to(&save_path, &final_bytes).map(|t| (t, warning));
         let saved_ok = match temp {
@@ -3189,6 +3207,12 @@ impl<'a> PdfViewerApp<'a> {
             Ok((temp, warning)) => match self.replace_with_saved_temp(&temp, &save_path) {
                 Ok(()) => {
                     self.finish_successful_save_at_generation(save_path, warning, saved_gen);
+                    if used_incremental {
+                        self.status_notice = Some(
+                            "Saved PDF incrementally (original bytes & signatures preserved)"
+                                .to_string(),
+                        );
+                    }
                     true
                 }
                 Err(e) => {
@@ -3227,6 +3251,7 @@ impl<'a> PdfViewerApp<'a> {
         let has_labels = skip_pages > 0 || roman_end > 0;
         let bookmarks = self.outline.bookmarks.clone();
         let redacted = self.history.redacted;
+        let save_incremental = self.save_incremental;
         let fname = save_path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -3262,6 +3287,26 @@ impl<'a> PdfViewerApp<'a> {
                     Some(format!("metadata was not sanitized ({e})")),
                 ),
             };
+            let (final_bytes, warning) =
+                if save_incremental && !redacted && save_path_bg.exists() {
+                    match std::fs::read(&save_path_bg)
+                        .map_err(anyhow::Error::from)
+                        .and_then(|orig| {
+                            crate::pdf_security::build_incremental_pdf_update(&orig, &final_bytes)
+                        }) {
+                        Ok(inc) => (inc, warning),
+                        Err(e) => {
+                            let extra = format!("incremental save fell back to full rewrite ({e})");
+                            let combined = match warning {
+                                Some(w) => format!("{w}; {extra}"),
+                                None => extra,
+                            };
+                            (final_bytes, Some(combined))
+                        }
+                    }
+                } else {
+                    (final_bytes, warning)
+                };
             let res = PdfEngine::write_temp_next_to(&save_path_bg, &final_bytes)
                 .map(|t| (t, warning));
             BackgroundJobResult::PdfSaveTempReady {

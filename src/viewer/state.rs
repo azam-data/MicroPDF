@@ -142,6 +142,7 @@ impl MenuCategory {
                 "Edit Metadata (Title | Author | Subject | Keywords)...",
                 "Protect / Encrypt PDF (AES-256 Password)...",
                 "Show Signature Details",
+                "Save Mode: Incremental (Preserves Signatures)",
             ],
             MenuCategory::View => &[
                 "Fit Full Page (1)",

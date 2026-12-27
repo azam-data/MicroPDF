@@ -642,7 +642,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Click 'Show Signature Details' (or File -> Show Signature Details) anytime to inspect embedded digital signature fields, signer names, and ByteRange coverage on the saved file, or click 'Flatten & Unlock PDF' to flatten annotations and form fields into a clean copy.",
+                text: "Click 'Show Signature Details' (or File -> Show Signature Details) anytime to inspect embedded digital signature fields, signer names, and ByteRange coverage on the saved file. Turn on 'Incremental Save (keep sigs)' (or File -> Save Mode: Incremental) to append edits without altering original bytes or existing signatures (automatically disabled after Redaction so redacted content is physically destroyed), or click 'Flatten & Unlock PDF' to flatten annotations and form fields into a clean copy.",
             },
             GuideBlock::Heading("Shrinking Huge PDFs Without Hurting Text Quality (Optimize)"),
             GuideBlock::Step {
