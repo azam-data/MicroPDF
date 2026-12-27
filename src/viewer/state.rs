@@ -943,12 +943,59 @@ pub(super) struct ObjectTransformUndo {
     pub(super) counter_mat: crate::page_edit::AffineMatrix,
 }
 
+/// Lightweight command-pattern & single-page delta Undo/Redo operations.
+/// Eliminates full-document `save_to_bytes()` freezes on large (100+ MB) PDFs.
+#[derive(Clone, Debug)]
+pub(super) enum UndoDelta {
+    /// O(1) affine matrix inverse for Move/Resize/Rotate (0 B).
+    ObjectTransform(ObjectTransformUndo),
+    /// O(1) page rotation delta (0 B).
+    PageRotate {
+        page_idx: u16,
+        old_rot: PdfPageRenderRotation,
+        new_rot: PdfPageRenderRotation,
+    },
+    /// O(1) page move/reorder delta (0 B).
+    PageMove {
+        from_idx: u16,
+        to_idx: u16,
+    },
+    /// Single-page PDF snapshot (~1/N RAM, ~15 ms) covering all single-page edits
+    /// (highlights, notes, ink, shapes, whiteout, redaction, crop, deskew, stamps, text/form edits).
+    PageSnapshot {
+        page_idx: u16,
+        single_page_pdf: Vec<u8>,
+    },
+    /// Reverses a page insertion by deleting `page_idx` (and capturing it as `PageDeleted` for Redo).
+    PageInserted {
+        page_idx: u16,
+    },
+    /// Reverses a page deletion by re-inserting `single_page_pdf` at `page_idx`.
+    PageDeleted {
+        page_idx: u16,
+        single_page_pdf: Vec<u8>,
+    },
+}
+
+impl UndoDelta {
+    pub(super) fn byte_len(&self) -> usize {
+        match self {
+            Self::PageSnapshot { single_page_pdf, .. }
+            | Self::PageDeleted { single_page_pdf, .. } => single_page_pdf.len(),
+            Self::ObjectTransform(_)
+            | Self::PageRotate { .. }
+            | Self::PageMove { .. }
+            | Self::PageInserted { .. } => 0,
+        }
+    }
+}
+
 /// Metadata-aware Undo / Redo snapshot.
-/// When `pdf_bytes` is `None`, the edit only mutated metadata or an O(1) object transform, costing 0 bytes of PDF RAM.
+/// When `pdf_bytes` is `None`, the edit only mutated metadata or a lightweight [`UndoDelta`].
 #[derive(Clone, Debug)]
 pub(super) struct UndoSnapshot {
     pub(super) pdf_bytes: Option<Vec<u8>>,
-    pub(super) obj_transform: Option<ObjectTransformUndo>,
+    pub(super) delta: Option<UndoDelta>,
     pub(super) bookmarks: Vec<Bookmark>,
     pub(super) bw_pages: HashSet<u16>,
     pub(super) roman_end: usize,
@@ -960,6 +1007,7 @@ pub(super) struct UndoSnapshot {
 impl UndoSnapshot {
     pub(super) fn byte_len(&self) -> usize {
         self.pdf_bytes.as_ref().map_or(0, Vec::len)
+            + self.delta.as_ref().map_or(0, UndoDelta::byte_len)
     }
 }
 
@@ -5019,18 +5067,24 @@ impl<'a> PdfViewerApp<'a> {
                     );
                 }
             } else if let Some(doc) = self.doc.as_ref() {
-                if let Ok(bytes) = doc.save_to_bytes() {
-                    if !bytes.is_empty() && bytes.len() <= crate::recovery::MAX_RECOVERY_PDF_BYTES {
-                        let _ = crate::recovery::save_recovery_snapshot_with_flags(
-                            &sess_dir,
-                            &id,
-                            &self.file_path,
-                            "pdf",
-                            &title,
-                            &bytes,
-                            self.history.redacted,
-                            self.history.metadata_scrubbed,
-                        );
+                let on_disk_ok = self.file_path.as_os_str().is_empty()
+                    || std::fs::metadata(&self.file_path)
+                        .map(|m| m.len() as usize <= crate::recovery::MAX_RECOVERY_PDF_BYTES)
+                        .unwrap_or(true);
+                if on_disk_ok {
+                    if let Ok(bytes) = doc.save_to_bytes() {
+                        if !bytes.is_empty() && bytes.len() <= crate::recovery::MAX_RECOVERY_PDF_BYTES {
+                            let _ = crate::recovery::save_recovery_snapshot_with_flags(
+                                &sess_dir,
+                                &id,
+                                &self.file_path,
+                                "pdf",
+                                &title,
+                                &bytes,
+                                self.history.redacted,
+                                self.history.metadata_scrubbed,
+                            );
+                        }
                     }
                 }
             }
@@ -5069,18 +5123,24 @@ impl<'a> PdfViewerApp<'a> {
                     );
                 }
             } else if let Some(doc) = tab.doc.as_ref() {
-                if let Ok(bytes) = doc.save_to_bytes() {
-                    if !bytes.is_empty() && bytes.len() <= crate::recovery::MAX_RECOVERY_PDF_BYTES {
-                        let _ = crate::recovery::save_recovery_snapshot_with_flags(
-                            &sess_dir,
-                            &id,
-                            &tab.file_path,
-                            "pdf",
-                            &title,
-                            &bytes,
-                            tab.history.redacted,
-                            tab.history.metadata_scrubbed,
-                        );
+                let on_disk_ok = tab.file_path.as_os_str().is_empty()
+                    || std::fs::metadata(&tab.file_path)
+                        .map(|m| m.len() as usize <= crate::recovery::MAX_RECOVERY_PDF_BYTES)
+                        .unwrap_or(true);
+                if on_disk_ok {
+                    if let Ok(bytes) = doc.save_to_bytes() {
+                        if !bytes.is_empty() && bytes.len() <= crate::recovery::MAX_RECOVERY_PDF_BYTES {
+                            let _ = crate::recovery::save_recovery_snapshot_with_flags(
+                                &sess_dir,
+                                &id,
+                                &tab.file_path,
+                                "pdf",
+                                &title,
+                                &bytes,
+                                tab.history.redacted,
+                                tab.history.metadata_scrubbed,
+                            );
+                        }
                     }
                 }
             }
@@ -5256,6 +5316,20 @@ impl<'a> PdfViewerApp<'a> {
             + self.history.redo_stack.iter().map(UndoSnapshot::byte_len).sum::<usize>()
     }
 
+    /// Exports a single page (`page_idx`) into a tiny standalone PDF byte buffer (~1/N RAM, ~15 ms)
+    /// so single-page edits never serialize a 180 MB document for Undo/Redo.
+    fn export_single_page_bytes(&self, page_idx: u16) -> Option<Vec<u8>> {
+        let doc = self.doc.as_ref()?;
+        if page_idx >= doc.pages().len() {
+            return None;
+        }
+        let mut tmp = self.engine.pdfium().ok()?.create_new_pdf().ok()?;
+        tmp.pages_mut()
+            .copy_page_from_document(doc, page_idx, 0)
+            .ok()?;
+        tmp.save_to_bytes().ok()
+    }
+
     fn capture_snapshot(&self, include_pdf_bytes: bool) -> Option<UndoSnapshot> {
         let pdf_bytes = if include_pdf_bytes {
             let doc = self.doc.as_ref()?;
@@ -5265,7 +5339,7 @@ impl<'a> PdfViewerApp<'a> {
         };
         Some(UndoSnapshot {
             pdf_bytes,
-            obj_transform: None,
+            delta: None,
             bookmarks: self.outline.bookmarks.clone(),
             bw_pages: self.history.bw_pages.clone(),
             roman_end: self.outline.roman_end,
@@ -5273,6 +5347,17 @@ impl<'a> PdfViewerApp<'a> {
             redacted: self.history.redacted,
             generation: self.history.undo_generation,
         })
+    }
+
+    fn push_delta_snapshot(&mut self, delta: UndoDelta) {
+        if let Some(mut snap) = self.capture_snapshot(false) {
+            snap.delta = Some(delta);
+            self.history.redo_stack.clear();
+            self.history.redo_stack.shrink_to_fit();
+            self.history.undo_stack.push_back(snap);
+            Self::trim_snapshot_stack(&mut self.history.undo_stack);
+            self.history.bump_generation();
+        }
     }
 
     /// Captures a 0-byte-PDF command-pattern transform diff for Tier 2 Move/Resize/Rotate
@@ -5284,24 +5369,79 @@ impl<'a> PdfViewerApp<'a> {
         forward_mat: crate::page_edit::AffineMatrix,
         inv_mat: crate::page_edit::AffineMatrix,
     ) {
-        if let Some(mut snap) = self.capture_snapshot(false) {
-            snap.obj_transform = Some(ObjectTransformUndo {
+        self.push_delta_snapshot(UndoDelta::ObjectTransform(ObjectTransformUndo {
+            page_idx,
+            obj_idx,
+            apply_mat: inv_mat,
+            counter_mat: forward_mat,
+        }));
+    }
+
+    /// Captures a 0-byte O(1) delta for rotating a single page.
+    pub(super) fn push_page_rotate_undo(
+        &mut self,
+        page_idx: u16,
+        old_rot: PdfPageRenderRotation,
+        new_rot: PdfPageRenderRotation,
+    ) {
+        self.push_delta_snapshot(UndoDelta::PageRotate {
+            page_idx,
+            old_rot,
+            new_rot,
+        });
+    }
+
+    /// Captures a 0-byte O(1) delta for moving a page from `from_idx` to `to_idx`.
+    pub(super) fn push_page_move_undo(&mut self, from_idx: u16, to_idx: u16) {
+        self.push_delta_snapshot(UndoDelta::PageMove { from_idx, to_idx });
+    }
+
+    /// Captures a 0-byte delta for inserting a new page at `page_idx` (Undo deletes it).
+    pub(super) fn push_page_inserted_undo(&mut self, page_idx: u16) {
+        self.push_delta_snapshot(UndoDelta::PageInserted { page_idx });
+    }
+
+    /// Captures a single-page delta before deleting `page_idx` (Undo re-inserts it).
+    pub(super) fn push_page_deleted_undo(&mut self, page_idx: u16) {
+        if let Some(single_page_pdf) = self.export_single_page_bytes(page_idx) {
+            self.push_delta_snapshot(UndoDelta::PageDeleted {
                 page_idx,
-                obj_idx,
-                apply_mat: inv_mat,
-                counter_mat: forward_mat,
+                single_page_pdf,
             });
-            self.history.redo_stack.clear();
-            self.history.redo_stack.shrink_to_fit();
-            self.history.undo_stack.push_back(snap);
-            Self::trim_snapshot_stack(&mut self.history.undo_stack);
-            self.history.bump_generation();
+        } else {
+            self.push_undo_snapshot();
+        }
+    }
+
+    /// Captures a lightweight single-page PDF snapshot (~1/N RAM, ~15 ms) before editing
+    /// `page_idx` (highlights, notes, ink, shapes, whiteout, redaction, crop, deskew, stamps,
+    /// text/form edits). Falls back to full-document snapshot only if single-page export fails.
+    pub(super) fn push_page_undo_snapshot(&mut self, page_idx: u16) {
+        if let Some(single_page_pdf) = self.export_single_page_bytes(page_idx) {
+            self.push_delta_snapshot(UndoDelta::PageSnapshot {
+                page_idx,
+                single_page_pdf,
+            });
+        } else {
+            self.push_undo_snapshot();
         }
     }
 
     /// Captures the current document's serialized PDF bytes AND metadata (`bookmarks`, `bw_pages`,
-    /// `roman_end`, `skip_pages`, `redacted`) onto `self.history.undo_stack` (max 8 steps) before a mutating action.
+    /// `roman_end`, `skip_pages`, `redacted`) onto `self.history.undo_stack` before a whole-document
+    /// mutating action. Skips full-doc serialization if the file on disk exceeds `UNDO_BYTES_BUDGET`
+    /// (64 MB) so 180+ MB files never freeze for 4 seconds only to immediately evict the snapshot.
     pub(super) fn push_undo_snapshot(&mut self) {
+        let too_large_for_full_snap = !self.file_path.as_os_str().is_empty()
+            && std::fs::metadata(&self.file_path)
+                .map(|m| m.len() as usize > UNDO_BYTES_BUDGET)
+                .unwrap_or(false);
+        if too_large_for_full_snap {
+            self.history.redo_stack.clear();
+            self.history.redo_stack.shrink_to_fit();
+            self.history.bump_generation();
+            return;
+        }
         if let Some(snap) = self.capture_snapshot(true) {
             self.history.redo_stack.clear();
             self.history.redo_stack.shrink_to_fit();
@@ -5326,19 +5466,118 @@ impl<'a> PdfViewerApp<'a> {
     fn apply_snapshot(&mut self, snap: UndoSnapshot, push_target_is_redo: bool) -> Result<(), String> {
         let needs_pdf_reload = snap.pdf_bytes.is_some();
         let mut current_snap = self.capture_snapshot(needs_pdf_reload);
-        if let Some(tr) = snap.obj_transform {
-            if let Some(doc) = self.doc.as_mut() {
-                crate::page_edit::transform_page_object(doc, tr.page_idx, tr.obj_idx, tr.apply_mat)
-                    .map_err(|e| e.to_string())?;
-                self.invalidate_page_caches();
-                self.grid.thumbnail_cache.clear();
-                if let Some(ref mut cur) = current_snap {
-                    cur.obj_transform = Some(ObjectTransformUndo {
-                        page_idx: tr.page_idx,
-                        obj_idx: tr.obj_idx,
-                        apply_mat: tr.counter_mat,
-                        counter_mat: tr.apply_mat,
-                    });
+        if let Some(delta) = snap.delta {
+            match delta {
+                UndoDelta::ObjectTransform(tr) => {
+                    if let Some(doc) = self.doc.as_mut() {
+                        crate::page_edit::transform_page_object(doc, tr.page_idx, tr.obj_idx, tr.apply_mat)
+                            .map_err(|e| e.to_string())?;
+                        self.invalidate_page_caches();
+                        self.grid.thumbnail_cache.clear();
+                        if let Some(ref mut cur) = current_snap {
+                            cur.delta = Some(UndoDelta::ObjectTransform(ObjectTransformUndo {
+                                page_idx: tr.page_idx,
+                                obj_idx: tr.obj_idx,
+                                apply_mat: tr.counter_mat,
+                                counter_mat: tr.apply_mat,
+                            }));
+                        }
+                    }
+                }
+                UndoDelta::PageRotate { page_idx, old_rot, new_rot } => {
+                    if let Some(doc) = self.doc.as_mut() {
+                        if let Ok(mut page) = doc.pages_mut().get(page_idx) {
+                            page.set_rotation(old_rot);
+                        }
+                        self.invalidate_page_caches();
+                        self.grid.thumbnail_cache.remove(&page_idx);
+                        if let Some(ref mut cur) = current_snap {
+                            cur.delta = Some(UndoDelta::PageRotate {
+                                page_idx,
+                                old_rot: new_rot,
+                                new_rot: old_rot,
+                            });
+                        }
+                    }
+                }
+                UndoDelta::PageMove { from_idx, to_idx } => {
+                    if let Some(doc) = self.doc.as_mut() {
+                        self.engine
+                            .move_page_in_doc(doc, to_idx, from_idx)
+                            .map_err(|e| e.to_string())?;
+                        self.invalidate_page_caches();
+                        self.grid.thumbnail_cache.clear();
+                        if let Some(ref mut cur) = current_snap {
+                            cur.delta = Some(UndoDelta::PageMove {
+                                from_idx: to_idx,
+                                to_idx: from_idx,
+                            });
+                        }
+                    }
+                }
+                UndoDelta::PageSnapshot { page_idx, single_page_pdf } => {
+                    let cur_page_bytes = self.export_single_page_bytes(page_idx);
+                    if let Some(doc) = self.doc.as_mut() {
+                        let saved_page_doc = self
+                            .engine
+                            .load_pdf_from_bytes_safe(single_page_pdf)
+                            .map_err(|e| e.to_string())?;
+                        doc.pages_mut()
+                            .copy_page_from_document(&saved_page_doc, 0, page_idx)
+                            .map_err(|e| format!("Failed to restore page snapshot: {e}"))?;
+                        if let Ok(old_page) = doc.pages_mut().get(page_idx + 1) {
+                            old_page
+                                .delete()
+                                .map_err(|e| format!("Failed to remove displaced page: {e}"))?;
+                        }
+                        self.invalidate_page_caches();
+                        self.grid.thumbnail_cache.remove(&page_idx);
+                        if let (Some(cur), Some(bytes)) = (current_snap.as_mut(), cur_page_bytes) {
+                            cur.delta = Some(UndoDelta::PageSnapshot {
+                                page_idx,
+                                single_page_pdf: bytes,
+                            });
+                        }
+                    }
+                }
+                UndoDelta::PageInserted { page_idx } => {
+                    let removed_bytes = self.export_single_page_bytes(page_idx);
+                    if let Some(doc) = self.doc.as_mut() {
+                        if let Ok(p) = doc.pages_mut().get(page_idx) {
+                            p.delete().map_err(|e| format!("Failed to undo page insert: {e}"))?;
+                        }
+                        let new_total = doc.pages().len();
+                        if self.view.current_page_index >= new_total && new_total > 0 {
+                            self.view.current_page_index = new_total - 1;
+                        }
+                        self.invalidate_page_caches();
+                        self.grid.thumbnail_cache.clear();
+                        if let (Some(cur), Some(bytes)) = (current_snap.as_mut(), removed_bytes) {
+                            cur.delta = Some(UndoDelta::PageDeleted {
+                                page_idx,
+                                single_page_pdf: bytes,
+                            });
+                        }
+                    }
+                }
+                UndoDelta::PageDeleted { page_idx, single_page_pdf } => {
+                    if let Some(doc) = self.doc.as_mut() {
+                        let saved_page_doc = self
+                            .engine
+                            .load_pdf_from_bytes_safe(single_page_pdf)
+                            .map_err(|e| e.to_string())?;
+                        let insert_at = page_idx.min(doc.pages().len());
+                        doc.pages_mut()
+                            .copy_page_from_document(&saved_page_doc, 0, insert_at)
+                            .map_err(|e| format!("Failed to restore deleted page: {e}"))?;
+                        self.invalidate_page_caches();
+                        self.grid.thumbnail_cache.clear();
+                        if let Some(ref mut cur) = current_snap {
+                            cur.delta = Some(UndoDelta::PageInserted {
+                                page_idx: insert_at,
+                            });
+                        }
+                    }
                 }
             }
         } else if let Some(bytes) = snap.pdf_bytes {

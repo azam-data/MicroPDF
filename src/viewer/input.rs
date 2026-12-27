@@ -1574,20 +1574,25 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn rotate_page_clockwise(&mut self, page_idx: u16) {
-        self.push_undo_snapshot();
-        let Some(doc) = self.doc.as_mut() else {
+        let Some((old_rot, next_rot)) = self.doc.as_ref().and_then(|doc| {
+            let page = doc.pages().get(page_idx).ok()?;
+            let cur = page.rotation().unwrap_or(PdfPageRenderRotation::None);
+            let next = match cur {
+                PdfPageRenderRotation::None => PdfPageRenderRotation::Degrees90,
+                PdfPageRenderRotation::Degrees90 => PdfPageRenderRotation::Degrees180,
+                PdfPageRenderRotation::Degrees180 => PdfPageRenderRotation::Degrees270,
+                PdfPageRenderRotation::Degrees270 => PdfPageRenderRotation::None,
+            };
+            Some((cur, next))
+        }) else {
             return;
         };
-        let Ok(mut page) = doc.pages_mut().get(page_idx) else {
-            return;
-        };
-        let next_rot = match page.rotation().unwrap_or(PdfPageRenderRotation::None) {
-            PdfPageRenderRotation::None => PdfPageRenderRotation::Degrees90,
-            PdfPageRenderRotation::Degrees90 => PdfPageRenderRotation::Degrees180,
-            PdfPageRenderRotation::Degrees180 => PdfPageRenderRotation::Degrees270,
-            PdfPageRenderRotation::Degrees270 => PdfPageRenderRotation::None,
-        };
-        page.set_rotation(next_rot);
+        self.push_page_rotate_undo(page_idx, old_rot, next_rot);
+        if let Some(doc) = self.doc.as_mut() {
+            if let Ok(mut page) = doc.pages_mut().get(page_idx) {
+                page.set_rotation(next_rot);
+            }
+        }
         self.invalidate_page_caches();
         self.grid.thumbnail_cache.remove(&page_idx);
         self.status_notice = Some(format!("Rotated page {} by 90°", page_idx + 1));
@@ -1635,8 +1640,8 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn reset_current_page_crop(&mut self) {
-        self.push_undo_snapshot();
         let page_idx = self.view.current_page_index;
+        self.push_page_undo_snapshot(page_idx);
         let Some(doc) = self.doc.as_mut() else {
             return;
         };
@@ -1735,7 +1740,7 @@ impl<'a> PdfViewerApp<'a> {
             return;
         }
         let deleted_idx = self.view.current_page_index;
-        self.push_undo_snapshot();
+        self.push_page_deleted_undo(deleted_idx);
         let delete_ok = self
             .doc
             .as_ref()
@@ -1782,14 +1787,18 @@ impl<'a> PdfViewerApp<'a> {
 
     pub(super) fn insert_blank_pages_at(&mut self, insert_at: u16, count: u16, before: bool) {
         let count = count.clamp(1, 50);
-        if self.doc.is_none() {
+        let Some(cur_len) = self.doc.as_ref().map(|d| d.pages().len()) else {
             return;
+        };
+        let clamped_idx = insert_at.min(cur_len);
+        if count == 1 {
+            self.push_page_inserted_undo(clamped_idx);
+        } else {
+            self.push_undo_snapshot();
         }
-        self.push_undo_snapshot();
         let Some(doc) = self.doc.as_mut() else {
             return;
         };
-        let clamped_idx = insert_at.min(doc.pages().len());
         match PdfEngine::insert_blank_pages_in_doc(doc, clamped_idx, count) {
             Ok(inserted_idx) => {
                 PdfEngine::remap_bookmarks_after_insert(
@@ -3162,6 +3171,51 @@ impl<'a> PdfViewerApp<'a> {
             self.update_title_bar();
             self.request_redraw();
             return false;
+        }
+
+        // Fast direct-to-temp streaming save for large (>= 4 MB) PDFs when no `lopdf` rewrite
+        // (redaction, bookmark edits, page labels, metadata scrub, or incremental append) is needed.
+        // Avoids allocating a 180 MB `Vec<u8>` in RAM and skips a redundant 180 MB `lopdf` parse.
+        let on_disk_large = !self.file_path.as_os_str().is_empty()
+            && std::fs::metadata(&self.file_path)
+                .map(|m| m.len() as usize >= BG_PDF_SAVE_THRESHOLD_BYTES)
+                .unwrap_or(false);
+        if on_disk_large
+            && !self.history.redacted
+            && !self.history.metadata_scrubbed
+            && !self.outline.bookmarks_dirty
+            && self.outline.skip_pages == 0
+            && self.outline.roman_end == 0
+            && !self.save_incremental
+        {
+            let saved_gen = self.history.undo_generation;
+            let saved_ok = match PdfEngine::save_doc_to_temp_next_to(doc, &save_path) {
+                Err(e) => {
+                    self.status_notice = Some(format!("Save error: {e:#}"));
+                    false
+                }
+                Ok(temp) => match self.replace_with_saved_temp(&temp, &save_path) {
+                    Ok(()) => {
+                        self.finish_successful_save_at_generation(save_path, None, saved_gen);
+                        self.signed_save_warning_shown = false;
+                        true
+                    }
+                    Err(e) => {
+                        let fname = save_path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        self.status_notice = Some(format!(
+                            "Could not replace '{fname}' ({e}). The original is unchanged; your saved copy is {}",
+                            temp.display()
+                        ));
+                        false
+                    }
+                },
+            };
+            self.update_title_bar();
+            self.request_redraw();
+            return saved_ok;
         }
 
         let raw_bytes = match doc.save_to_bytes() {
@@ -4748,7 +4802,7 @@ impl<'a> PdfViewerApp<'a> {
                 let note = text_input.trim().to_string();
                 if !note.is_empty() {
                     let color = self.annotation_color;
-                    self.push_undo_snapshot();
+                    self.push_page_undo_snapshot(page_idx);
                     if let Some(doc) = self.doc.as_mut() {
                         match PdfEngine::add_sticky_note(doc, page_idx, pdf_x, pdf_y, &note, color)
                         {
@@ -4804,7 +4858,7 @@ impl<'a> PdfViewerApp<'a> {
                 let text = text_input.trim().to_string();
                 if !text.is_empty() {
                     let color = self.annotation_color;
-                    self.push_undo_snapshot();
+                    self.push_page_undo_snapshot(page_idx);
                     if let Some(doc) = self.doc.as_mut() {
                         match PdfEngine::add_freetext_box(
                             doc, page_idx, pdf_x, pdf_y, &text, 12.0, color,
@@ -4835,7 +4889,7 @@ impl<'a> PdfViewerApp<'a> {
                 let text = text_input.trim().to_string();
                 if !text.is_empty() {
                     let fallback = self.annotation_color;
-                    self.push_undo_snapshot();
+                    self.push_page_undo_snapshot(page_idx);
                     if let Some(doc) = self.doc.as_mut() {
                         match PdfEngine::update_annotation_contents(
                             doc, page_idx, annot_idx, &text, fallback,
@@ -4868,7 +4922,7 @@ impl<'a> PdfViewerApp<'a> {
                 if !text.is_empty() {
                     let font_name = super::object_editor::object_text_font_pdf_name(font_idx);
                     let color_rgb = super::object_editor::object_text_color_rgb(color_idx);
-                    self.push_undo_snapshot();
+                    self.push_page_undo_snapshot(page_idx);
                     let res = self.doc.as_mut().map(|doc| {
                         crate::page_edit::replace_text_object_styled(
                             doc,
@@ -4971,7 +5025,7 @@ impl<'a> PdfViewerApp<'a> {
                 text_input,
             } => {
                 let text = text_input.trim().to_string();
-                self.push_undo_snapshot();
+                self.push_page_undo_snapshot(page_idx);
                 if let Some(doc) = self.doc.as_mut() {
                     match PdfEngine::apply_whiteout_and_type_over(
                         doc, page_idx, pdf_rect, bg_rgb, &text, 12.0,
@@ -5003,7 +5057,7 @@ impl<'a> PdfViewerApp<'a> {
                 field_name,
                 value_input,
             } => {
-                self.push_undo_snapshot();
+                self.push_page_undo_snapshot(page_idx);
                 if let Some(doc) = self.doc.as_mut() {
                     match PdfEngine::set_form_text_value_at(doc, page_idx, annot_idx, &value_input) {
                         Ok(()) => {

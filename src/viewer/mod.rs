@@ -958,7 +958,7 @@ mod tests {
             skip_pages: 0,
             redacted: false,
             generation: 0,
-            obj_transform: None,
+            delta: None,
         });
         app.window_focused = true;
         app.poll_auto_reload_if_due();
@@ -6537,7 +6537,7 @@ By probing image headers during layout and decoding visible figures into a bound
         use std::collections::VecDeque;
         let mk_snap = |size: usize, generation: u64| state::UndoSnapshot {
             pdf_bytes: Some(vec![0u8; size]),
-            obj_transform: None,
+            delta: None,
             bookmarks: Vec::new(),
             bw_pages: std::collections::HashSet::new(),
             roman_end: 0,
@@ -6810,6 +6810,146 @@ By probing image headers during layout and decoding visible figures into a bound
             "Mid-save edit (page 2) must be preserved in memory after locked-drive retry"
         );
         assert!(app.history.has_unsaved_edits, "Mid-save edit must keep has_unsaved_edits == true");
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn test_delta_undo_page_snapshot_rotate_move_insert_delete_and_ram_budget() -> Result<()> {
+        let engine = PdfEngine::new()?;
+        let tmp_dir = std::env::temp_dir().join(format!("micropdf_delta_undo_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir)?;
+        let pdf_path = tmp_dir.join("ten_pages.pdf");
+
+        // Build a 10-page PDF where every page has a unique noisy raster image so total PDF
+        // size is ~10x a single page (proving single-page delta undo uses ~1/10th the RAM).
+        {
+            let mut doc = engine.pdfium()?.create_new_pdf()?;
+            let font = doc.fonts_mut().helvetica();
+            for p_idx in 0u16..10 {
+                let mut page = doc.pages_mut().create_page_at_end(PdfPagePaperSize::a4())?;
+                let mut img = image::RgbaImage::new(160, 160);
+                let mut state: u32 = 0x1234_5678u32.wrapping_add((p_idx as u32) * 9973);
+                for px in img.pixels_mut() {
+                    state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                    *px = image::Rgba([(state >> 24) as u8, (state >> 16) as u8, (state >> 8) as u8, 255]);
+                }
+                let mut img_obj = PdfPageImageObject::new_with_width(
+                    &doc,
+                    &image::DynamicImage::ImageRgba8(img),
+                    PdfPoints::new(200.0),
+                )?;
+                img_obj.translate(PdfPoints::new(50.0), PdfPoints::new(400.0))?;
+                page.objects_mut().add_image_object(img_obj)?;
+
+                let mut txt = PdfPageTextObject::new(
+                    &doc,
+                    format!("PageMarker_{p_idx}"),
+                    font,
+                    PdfPoints::new(14.0),
+                )?;
+                txt.translate(PdfPoints::new(50.0), PdfPoints::new(720.0))?;
+                page.objects_mut().add_text_object(txt)?;
+            }
+            doc.save_to_file(&pdf_path)?;
+        }
+        let total_pdf_bytes = std::fs::metadata(&pdf_path)?.len() as usize;
+
+        let mut app = PdfViewerApp::new(&engine, Some(pdf_path.clone()))?;
+        assert_eq!(app.doc.as_ref().unwrap().pages().len(), 10);
+
+        // 1. O(1) PageRotate: 0 bytes of undo RAM!
+        app.rotate_page_clockwise(0);
+        assert_eq!(app.undo_redo_total_bytes(), 0, "PageRotate delta must cost 0 bytes");
+        assert_eq!(
+            app.doc.as_ref().unwrap().pages().get(0)?.rotation()?,
+            PdfPageRenderRotation::Degrees90
+        );
+        app.perform_undo();
+        assert_eq!(
+            app.doc.as_ref().unwrap().pages().get(0)?.rotation()?,
+            PdfPageRenderRotation::None
+        );
+        app.perform_redo();
+        assert_eq!(
+            app.doc.as_ref().unwrap().pages().get(0)?.rotation()?,
+            PdfPageRenderRotation::Degrees90
+        );
+
+        // 2. O(1) PageMove: 0 bytes of undo RAM!
+        // Page 0 currently has Degrees90 rotation; after moving 0 -> 2, page 2 has Degrees90 and page 0 has None!
+        app.push_page_move_undo(0, 2);
+        {
+            let doc = app.doc.as_mut().unwrap();
+            engine.move_page_in_doc(doc, 0, 2)?;
+        }
+        assert_eq!(app.undo_redo_total_bytes(), 0, "PageMove delta must cost 0 bytes");
+        assert_eq!(
+            app.doc.as_ref().unwrap().pages().get(2)?.rotation()?,
+            PdfPageRenderRotation::Degrees90,
+            "Moved page 0 (Degrees90) must now be at index 2"
+        );
+        assert_eq!(
+            app.doc.as_ref().unwrap().pages().get(0)?.rotation()?,
+            PdfPageRenderRotation::None
+        );
+        app.perform_undo();
+        assert_eq!(
+            app.doc.as_ref().unwrap().pages().get(0)?.rotation()?,
+            PdfPageRenderRotation::Degrees90,
+            "Undo PageMove must restore Degrees90 page back to index 0"
+        );
+        assert_eq!(
+            app.doc.as_ref().unwrap().pages().get(2)?.rotation()?,
+            PdfPageRenderRotation::None
+        );
+
+        // 3. Single-page PageSnapshot: must use < 30% of full 10-page PDF size!
+        app.push_page_undo_snapshot(0);
+        let snap_bytes = app.undo_redo_total_bytes();
+        assert!(
+            snap_bytes > 0 && snap_bytes * 3 < total_pdf_bytes,
+            "Single-page snapshot ({snap_bytes} B) must be much smaller than 10-page PDF ({total_pdf_bytes} B)"
+        );
+        {
+            let doc = app.doc.as_mut().unwrap();
+            PdfEngine::add_sticky_note(
+                doc,
+                0,
+                100.0,
+                600.0,
+                "Delta undo note",
+                crate::engine::AnnotationColor::Yellow,
+            )?;
+        }
+        assert_eq!(app.doc.as_ref().unwrap().pages().get(0)?.annotations().len(), 1);
+        app.perform_undo();
+        assert_eq!(app.doc.as_ref().unwrap().pages().get(0)?.annotations().len(), 0);
+        app.perform_redo();
+        assert_eq!(app.doc.as_ref().unwrap().pages().get(0)?.annotations().len(), 1);
+
+        // 4. PageInserted & PageDeleted deltas
+        app.insert_blank_pages_at(1, 1, false);
+        assert_eq!(app.doc.as_ref().unwrap().pages().len(), 11);
+        app.perform_undo();
+        assert_eq!(app.doc.as_ref().unwrap().pages().len(), 10);
+        app.perform_redo();
+        assert_eq!(app.doc.as_ref().unwrap().pages().len(), 11);
+
+        app.view.current_page_index = 1;
+        app.delete_current_page();
+        assert_eq!(app.doc.as_ref().unwrap().pages().len(), 10);
+        app.perform_undo();
+        assert_eq!(app.doc.as_ref().unwrap().pages().len(), 11);
+
+        // 5. Direct-to-temp streaming save
+        let out_path = tmp_dir.join("streamed_out.pdf");
+        let tmp_file = PdfEngine::save_doc_to_temp_next_to(app.doc.as_ref().unwrap(), &out_path)?;
+        std::fs::rename(&tmp_file, &out_path)?;
+        let reloaded = engine.load_pdf_safe(&out_path)?;
+        assert_eq!(reloaded.pages().len(), 11);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
         Ok(())

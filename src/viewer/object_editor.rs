@@ -285,7 +285,7 @@ impl<'a> PdfViewerApp<'a> {
             )
         };
 
-        self.push_undo_snapshot();
+        self.push_page_undo_snapshot(page_idx);
         let res = self
             .doc
             .as_mut()
@@ -548,7 +548,7 @@ impl<'a> PdfViewerApp<'a> {
 
         let (mat, _, angle_deg) = compute_drag_transform(&drag, self.shift_pressed);
         if all_ids.len() > 1 && drag.handle == ObjHandle::Move {
-            self.push_undo_snapshot();
+            self.push_page_undo_snapshot(page_idx);
             if let Some(doc) = self.doc.as_mut() {
                 match transform_page_objects_batch(doc, page_idx, &all_ids, mat) {
                     Ok(()) => {
@@ -611,7 +611,7 @@ impl<'a> PdfViewerApp<'a> {
         };
         let mat = compose_centered_transform((l + r) * 0.5, (b + t) * 0.5, dx_pt, dy_pt, 1.0, 1.0, 0.0);
         if all_ids.len() > 1 {
-            self.push_undo_snapshot();
+            self.push_page_undo_snapshot(page_idx);
             if let Some(doc) = self.doc.as_mut() {
                 if transform_page_objects_batch(doc, page_idx, &all_ids, mat).is_ok() {
                     self.invalidate_page_caches();
@@ -653,7 +653,7 @@ impl<'a> PdfViewerApp<'a> {
         let Some((page_idx, obj_idx, all_ids, kind_lbl)) = target else {
             return false;
         };
-        self.push_undo_snapshot();
+        self.push_page_undo_snapshot(page_idx);
         let res = if all_ids.len() > 1 {
             self.doc
                 .as_mut()
@@ -754,7 +754,7 @@ impl<'a> PdfViewerApp<'a> {
             return true;
         };
         let page_idx = self.view.current_page_index;
-        self.push_undo_snapshot();
+        self.push_page_undo_snapshot(page_idx);
         let res = self
             .doc
             .as_mut()
@@ -804,7 +804,7 @@ impl<'a> PdfViewerApp<'a> {
         let Some((page_idx, obj_idx)) = target else {
             return false;
         };
-        self.push_undo_snapshot();
+        self.push_page_undo_snapshot(page_idx);
         let res = self
             .doc
             .as_mut()
@@ -846,7 +846,7 @@ impl<'a> PdfViewerApp<'a> {
         let Some((page_idx, ids)) = target else {
             return false;
         };
-        self.push_undo_snapshot();
+        self.push_page_undo_snapshot(page_idx);
         let res = self
             .doc
             .as_mut()
