@@ -1047,7 +1047,10 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
         }
-        match self.engine.load_pdf_from_bytes_safe(bytes) {
+        match self
+            .engine
+            .load_pdf_from_bytes_safe_with_password(bytes, self.history.pdf_password.as_deref())
+        {
             Ok(new_doc) => {
                 self.doc = Some(new_doc);
                 self.invalidate_page_caches();
@@ -1089,16 +1092,20 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
         let new_total = self.total_pages();
+        let had_bookmarks = !self.outline.bookmarks.is_empty();
         // Remap bookmarks & bw_pages in descending order so each shift stays exact
         for &p_idx in unique.iter().rev() {
             let cur_total = self.total_pages() as usize;
             PdfEngine::remap_bookmarks_after_delete(
                 &mut self.outline.bookmarks,
                 p_idx as usize,
+                cur_total,
                 self.outline.skip_pages,
                 self.outline.roman_end,
-                cur_total,
             );
+            if had_bookmarks {
+                self.outline.bookmarks_dirty = true;
+            }
             let old_bw = std::mem::take(&mut self.history.bw_pages);
             for b in old_bw {
                 if b < p_idx {

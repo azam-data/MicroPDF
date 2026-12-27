@@ -1850,6 +1850,10 @@ impl<'a> PdfViewerApp<'a> {
             return;
         }
         let count = self.tabs.len().max(1);
+        crate::recovery::clear_session_recovery_snapshots(
+            &self.recovery_dir,
+            &self.recovery_session_id,
+        );
         self.invalidate_page_caches();
         self.grid.thumbnail_cache.clear();
         self.grid.thumbnail_cache.shrink_to_fit();

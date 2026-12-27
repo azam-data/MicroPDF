@@ -3209,6 +3209,11 @@ impl<'a> PdfViewerApp<'a> {
                 Ok(temp) => match self.replace_with_saved_temp(&temp, &save_path) {
                     Ok(()) => {
                         self.finish_successful_save_at_generation(save_path, None, saved_gen);
+                        if self.status_notice.as_deref()
+                            == Some("Saved PDF (sanitized metadata + embedded /PageLabels & /Outlines)")
+                        {
+                            self.status_notice = Some("Saved PDF".to_string());
+                        }
                         self.signed_save_warning_shown = false;
                         true
                     }
@@ -3240,8 +3245,7 @@ impl<'a> PdfViewerApp<'a> {
             }
         };
         if raw_bytes.len() >= BG_PDF_SAVE_THRESHOLD_BYTES {
-            self.spawn_pdf_save_in_background(raw_bytes, save_path);
-            return true;
+            return self.spawn_pdf_save_in_background(raw_bytes, save_path);
         }
 
         let update_outlines = self.outline.bookmarks_dirty;
@@ -3250,29 +3254,39 @@ impl<'a> PdfViewerApp<'a> {
         } else {
             &[]
         };
-        let (final_bytes, warning) = match PdfEngine::embed_metadata_in_pdf_bytes_with_password(
-            &raw_bytes,
-            self.outline.skip_pages,
-            self.outline.roman_end,
-            self.outline.skip_pages > 0 || self.outline.roman_end > 0,
-            bookmarks_to_write,
-            update_outlines,
-            self.history.redacted,
-            self.history.pdf_password.as_ref().map(|p| p.as_str()),
-        ) {
-            Ok(b) => (b, None),
-            Err(e) if self.history.redacted => {
-                self.status_notice = Some(format!(
-                    "Save error: Post-redaction cleanup failed ({e:#}). Nothing was written."
-                ));
-                self.update_title_bar();
-                self.request_redraw();
-                return false;
+        let has_labels = self.outline.skip_pages > 0 || self.outline.roman_end > 0;
+        let skip_metadata_rewrite = self.save_incremental
+            && !self.history.redacted
+            && !self.history.metadata_scrubbed
+            && !update_outlines
+            && !has_labels;
+        let (final_bytes, warning) = if skip_metadata_rewrite {
+            (raw_bytes, None)
+        } else {
+            match PdfEngine::embed_metadata_in_pdf_bytes_with_password(
+                &raw_bytes,
+                self.outline.skip_pages,
+                self.outline.roman_end,
+                has_labels,
+                bookmarks_to_write,
+                update_outlines,
+                self.history.redacted,
+                self.history.pdf_password.as_ref().map(|p| p.as_str()),
+            ) {
+                Ok(b) => (b, None),
+                Err(e) if self.history.redacted => {
+                    self.status_notice = Some(format!(
+                        "Save error: Post-redaction cleanup failed ({e:#}). Nothing was written."
+                    ));
+                    self.update_title_bar();
+                    self.request_redraw();
+                    return false;
+                }
+                Err(e) => (
+                    raw_bytes,
+                    Some(format!("metadata was not sanitized ({e})")),
+                ),
             }
-            Err(e) => (
-                raw_bytes,
-                Some(format!("metadata was not sanitized ({e})")),
-            ),
         };
         // Always build incremental updates on the opened source file (`self.file_path`), never on
         // an unrelated destination being overwritten via Save As, and bypass incremental save after
@@ -3344,11 +3358,12 @@ impl<'a> PdfViewerApp<'a> {
 
     /// Offloads heavy `lopdf` metadata embedding and atomic temp-file writing onto a
     /// background worker thread so saving large (4+ MB / 100+ MB) PDFs never freezes the UI.
+    /// Returns `false` if another background save for `save_path` is already in flight.
     pub(super) fn spawn_pdf_save_in_background(
         &mut self,
         raw_bytes: Vec<u8>,
         save_path: std::path::PathBuf,
-    ) {
+    ) -> bool {
         let fname = save_path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -3359,7 +3374,7 @@ impl<'a> PdfViewerApp<'a> {
             ));
             self.update_title_bar();
             self.request_redraw();
-            return;
+            return false;
         }
         let tab_id = self
             .tabs
@@ -3391,31 +3406,40 @@ impl<'a> PdfViewerApp<'a> {
         self.request_redraw();
 
         self.spawn_background_job(format!("Saving {fname}"), move || {
-            let (final_bytes, warning) = match PdfEngine::embed_metadata_in_pdf_bytes_with_password(
-                &raw_bytes,
-                skip_pages,
-                roman_end,
-                has_labels,
-                &bookmarks,
-                update_outlines,
-                redacted,
-                pdf_password.as_ref().map(|p| p.as_str()),
-            ) {
-                Ok(b) => (b, None),
-                Err(e) if redacted => {
-                    return BackgroundJobResult::PdfSaveTempReady {
-                        tab_id,
-                        save_path: save_path_bg,
-                        saved_generation,
-                        result: Err(anyhow::anyhow!(
-                            "Post-redaction cleanup failed ({e:#}). Nothing was written."
-                        )),
-                    };
+            let skip_metadata_rewrite = save_incremental
+                && !redacted
+                && !metadata_scrubbed
+                && !update_outlines
+                && !has_labels;
+            let (final_bytes, warning) = if skip_metadata_rewrite {
+                (raw_bytes, None)
+            } else {
+                match PdfEngine::embed_metadata_in_pdf_bytes_with_password(
+                    &raw_bytes,
+                    skip_pages,
+                    roman_end,
+                    has_labels,
+                    &bookmarks,
+                    update_outlines,
+                    redacted,
+                    pdf_password.as_ref().map(|p| p.as_str()),
+                ) {
+                    Ok(b) => (b, None),
+                    Err(e) if redacted => {
+                        return BackgroundJobResult::PdfSaveTempReady {
+                            tab_id,
+                            save_path: save_path_bg,
+                            saved_generation,
+                            result: Err(anyhow::anyhow!(
+                                "Post-redaction cleanup failed ({e:#}). Nothing was written."
+                            )),
+                        };
+                    }
+                    Err(e) => (
+                        raw_bytes,
+                        Some(format!("metadata was not sanitized ({e})")),
+                    ),
                 }
-                Err(e) => (
-                    raw_bytes,
-                    Some(format!("metadata was not sanitized ({e})")),
-                ),
             };
             let (final_bytes, warning) = if save_incremental
                 && !redacted
@@ -3450,6 +3474,7 @@ impl<'a> PdfViewerApp<'a> {
                 result: res,
             }
         });
+        true
     }
 
     /// Finalizes a completed background PDF save on the main thread (performs cross-tab-safe
@@ -3634,6 +3659,7 @@ impl<'a> PdfViewerApp<'a> {
         let still_dirty = self.history.undo_generation != saved_generation;
         if !still_dirty {
             self.outline.bookmarks_dirty = false;
+            self.history.metadata_scrubbed = false;
             match self
                 .engine
                 .load_pdf_safe_with_password(&save_path, self.history.pdf_password.as_deref())
@@ -3658,8 +3684,11 @@ impl<'a> PdfViewerApp<'a> {
             self.tabs[self.active_tab].history.saved_undo_generation = saved_generation;
             self.tabs[self.active_tab].history.has_unsaved_edits = still_dirty;
             self.tabs[self.active_tab].history.last_file_mtime = saved_mtime;
+            if !still_dirty {
+                self.tabs[self.active_tab].outline.bookmarks_dirty = false;
+                self.tabs[self.active_tab].history.metadata_scrubbed = false;
+            }
         }
-        self.persist_bookmarks();
         if !still_dirty {
             self.clear_active_tab_recovery();
         }
@@ -7907,7 +7936,7 @@ impl<'a> ApplicationHandler<super::a11y::AppUserEvent> for PdfViewerApp<'a> {
                 self.request_redraw();
                 return;
             }
-            if self.has_any_dirty_tab() {
+            if !self.confirmed_discard_exit && self.has_any_dirty_tab() {
                 self.pending_app_exit = false;
                 if !self.request_close_action(super::doc_props_modal::PendingCloseAction::ExitApp) {
                     return;

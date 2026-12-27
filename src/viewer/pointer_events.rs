@@ -168,6 +168,9 @@ impl<'a> PdfViewerApp<'a> {
                         self.outline.skip_pages,
                         self.outline.roman_end,
                     );
+                    if !self.outline.bookmarks.is_empty() {
+                        self.outline.bookmarks_dirty = true;
+                    }
                     let next_bw: HashSet<u16> = self
                         .history
                         .bw_pages
@@ -2597,6 +2600,12 @@ impl<'a> PdfViewerApp<'a> {
                     // while still allowing Minimize / Maximize / Close titlebar buttons.
                     return true;
                 }
+            } else if state == ElementState::Pressed
+                && (!matches!(self.input_mode, InputMode::SearchText { .. })
+                    || self.batch_optimize.is_some())
+            {
+                // Consume Right / Middle clicks so they never leak to tab context menus or canvas.
+                return true;
             }
         }
 

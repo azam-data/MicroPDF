@@ -1050,7 +1050,10 @@ impl<'a> PdfViewerApp<'a> {
                 // Roll back any partially inserted pages from the popped undo snapshot.
                 if let Some(snap) = self.history.undo_stack.pop_back() {
                     if let Some(prev_bytes) = snap.pdf_bytes {
-                        if let Ok(restored) = self.engine.load_pdf_from_bytes_safe(prev_bytes) {
+                        if let Ok(restored) = self.engine.load_pdf_from_bytes_safe_with_password(
+                            prev_bytes,
+                            self.history.pdf_password.as_deref(),
+                        ) {
                             self.doc = Some(restored);
                             self.invalidate_page_caches();
                             self.grid.thumbnail_cache.clear();
@@ -1069,6 +1072,9 @@ impl<'a> PdfViewerApp<'a> {
                     self.outline.skip_pages,
                     self.outline.roman_end,
                 );
+                if !self.outline.bookmarks.is_empty() {
+                    self.outline.bookmarks_dirty = true;
+                }
                 let shifted_bw: std::collections::HashSet<u16> = self
                     .history
                     .bw_pages
