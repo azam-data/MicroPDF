@@ -849,7 +849,7 @@ impl<'a> PdfViewerApp<'a> {
                             allow_modify: false,
                         };
                         self.status_notice = Some(
-                            "Protect PDF (AES-128): type open password, F2/F3/F4 toggle Print/Copy/Edit, Enter saves copy"
+                            "Protect PDF (AES-256): type open password, F2/F3/F4 toggle Print/Copy/Edit, Enter saves copy"
                                 .to_string(),
                         );
                     }

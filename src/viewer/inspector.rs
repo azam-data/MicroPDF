@@ -293,7 +293,7 @@ impl InspectorPanel {
             Self::Watermark(_) => "Watermark (Live Preview)",
             Self::Deskew => "Deskew Page (Matrix)",
             Self::Stamps(_) => "Stamps & Signatures",
-            Self::Security(_) => "Sign & Protect (AES-128)",
+            Self::Security(_) => "Sign & Protect (AES-256)",
             Self::Scrape(_) => "Data Scrape (Recipe Book)",
         }
     }
@@ -3297,7 +3297,7 @@ impl<'a> PdfViewerApp<'a> {
         let is_hov = |h: InspectorHit| self.is_inspector_hovered(h);
         // AES-128 Encryption
         if y + lbl_h > ct && y < cb {
-            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "AES-128 Password Protection", sec_sz, theme.text_primary, true);
+            draw_text_clipped(buffer, buf_w, buf_h, ix, y, ix + iw as i32, "AES-256 Password Protection", sec_sz, theme.text_primary, true);
         }
         y += lbl_h + (3.0 * s).round() as i32;
         if y + btn_h as i32 > ct && y < cb {
@@ -3508,7 +3508,7 @@ impl<'a> PdfViewerApp<'a> {
         }
         InspectorPanel::Security(_) => {
             draw_seg_button(
-                buffer, buf_w, buf_h, ix, fy_btn, iw, btn_h, "Protect PDF (AES-128)...", hint_sz,
+                buffer, buf_w, buf_h, ix, fy_btn, iw, btn_h, "Protect PDF (AES-256)...", hint_sz,
                 true, is_hov(InspectorHit::SecEncryptSave), theme, rad,
                 f.footer_y, f.footer_y + f.footer_h as i32,
             );
@@ -4825,12 +4825,12 @@ impl<'a> PdfViewerApp<'a> {
             let res = doc
                 .save_to_bytes()
                 .map_err(|e| anyhow::anyhow!("{e}"))
-                .and_then(|bytes| crate::pdf_security::encrypt_pdf_bytes_aes128(&bytes, &opts))
+                .and_then(|bytes| crate::pdf_security::encrypt_pdf_bytes_aes256(&bytes, &opts))
                 .and_then(|enc| PdfEngine::write_atomic(&out_path, &enc));
             match res {
                 Ok(()) => {
                     self.status_notice = Some(format!(
-                        "Saved AES-128 password-protected PDF to '{}'",
+                        "Saved AES-256 password-protected PDF to '{}'",
                         out_path.display()
                     ));
                 }

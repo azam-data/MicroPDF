@@ -1333,8 +1333,8 @@ impl PdfEngine {
         let style_of = |d: &lopdf::Dictionary| -> Option<String> {
             d.get(b"S")
                 .ok()
-                .and_then(|s| s.as_name_str().ok())
-                .map(|s| s.to_string())
+                .and_then(|s| s.as_name().ok())
+                .map(|s| String::from_utf8_lossy(s).into_owned())
         };
 
         let mut entries: Vec<(usize, Option<String>)> = Vec::new();
@@ -1952,8 +1952,8 @@ impl PdfEngine {
                             let is_w = d
                                 .get(b"Subtype")
                                 .ok()
-                                .and_then(|s| s.as_name_str().ok())
-                                .is_some_and(|s| s == "Widget");
+                                .and_then(|s| s.as_name().ok())
+                                .is_some_and(|s| s == b"Widget");
                             let kids = d.get(b"Kids").ok().and_then(|k| match k {
                                 lopdf::Object::Array(a) => Some(a.clone()),
                                 lopdf::Object::Reference(kid_arr_id) => ldoc
@@ -5806,8 +5806,8 @@ impl PdfEngine {
                 lopdf::Object::Array(vec![
                     lopdf::Object::Real(0.0),
                     lopdf::Object::Real(0.0),
-                    lopdf::Object::Real(pw),
-                    lopdf::Object::Real(ph),
+                    lopdf::Object::Real(pw as f64),
+                    lopdf::Object::Real(ph as f64),
                 ]),
             );
             page_dict.set("Resources", lopdf::Object::Dictionary(resources));
@@ -6516,10 +6516,10 @@ impl PdfEngine {
 
         let (l, b, r, t) = pdf_rect;
         let rect = vec![
-            Object::Real(l.min(r)),
-            Object::Real(b.min(t)),
-            Object::Real(l.max(r)),
-            Object::Real(b.max(t)),
+            Object::Real(l.min(r) as f64),
+            Object::Real(b.min(t) as f64),
+            Object::Real(l.max(r) as f64),
+            Object::Real(b.max(t) as f64),
         ];
         let clean_name = if field_name.trim().is_empty() {
             format!("Field_{}", ldoc.objects.len() + 1)

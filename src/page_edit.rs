@@ -869,10 +869,10 @@ pub fn add_link_annotation_bytes(
 
     let (l, b, r, t) = pdf_rect;
     let rect = vec![
-        Object::Real(l.min(r)),
-        Object::Real(b.min(t)),
-        Object::Real(l.max(r)),
-        Object::Real(b.max(t)),
+        Object::Real(l.min(r) as f64),
+        Object::Real(b.min(t) as f64),
+        Object::Real(l.max(r) as f64),
+        Object::Real(b.max(t) as f64),
     ];
 
     let mut annot = Dictionary::new();

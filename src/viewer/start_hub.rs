@@ -96,7 +96,7 @@ const WORKFLOWS: [WorkflowSpec; 8] = [
     },
     WorkflowSpec {
         title: "Sign & Protect",
-        desc: "PKCS#12 .pfx signatures & AES-128 encryption.",
+        desc: "AES-256 PDF encryption & signature details.",
     },
     WorkflowSpec {
         title: "Markdown & LaTeX",
@@ -718,7 +718,7 @@ impl<'a> PdfViewerApp<'a> {
                     self.pdf_mode = PdfWorkspaceMode::Tools;
                     self.open_inspector_panel(InspectorPanel::Security(SecurityInspectorState::default()));
                 } else {
-                    self.status_notice = Some("Open a PDF to digitally sign or AES-128 protect".to_string());
+                    self.status_notice = Some("Open a PDF to AES-256 protect or inspect signatures".to_string());
                     self.pending_dialog = Some(PendingDialog::Open);
                 }
             }

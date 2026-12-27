@@ -1099,7 +1099,7 @@ mod tests {
 
         let reloaded = lopdf::Document::load(&out_pdf).unwrap();
         let pid = *reloaded.get_pages().get(&1).unwrap();
-        let content_bytes = reloaded.get_page_content(pid).unwrap();
+        let content_bytes = reloaded.get_page_content(pid);
         let content_str = String::from_utf8_lossy(&content_bytes);
         // "Average" (followed 3pt later by "Balance") gets trailing space 0020.
         assert!(content_str.contains("<00410076006500720061006700650020> Tj"));

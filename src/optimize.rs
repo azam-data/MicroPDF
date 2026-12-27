@@ -990,7 +990,10 @@ fn plan_images(ldoc: &lopdf::Document) -> Vec<ImagePlan> {
         if xobjects.is_empty() {
             continue;
         }
-        let Ok(content) = ldoc.get_page_content(page_id) else { continue };
+        let content = ldoc.get_page_content(page_id);
+        if content.is_empty() {
+            continue;
+        }
         let mut visited = HashSet::new();
         walk_content_for_images(
             ldoc,

@@ -4873,12 +4873,12 @@ impl<'a> PdfViewerApp<'a> {
                         let res = doc
                             .save_to_bytes()
                             .map_err(|e| anyhow::anyhow!("{e}"))
-                            .and_then(|bytes| crate::pdf_security::encrypt_pdf_bytes_aes128(&bytes, &opts))
+                            .and_then(|bytes| crate::pdf_security::encrypt_pdf_bytes_aes256(&bytes, &opts))
                             .and_then(|enc| PdfEngine::write_atomic(&out_path, &enc));
                         match res {
                             Ok(()) => {
                                 self.status_notice = Some(format!(
-                                    "Saved AES-128 password-protected PDF to '{}'",
+                                    "Saved AES-256 password-protected PDF to '{}'",
                                     out_path.display()
                                 ));
                             }
