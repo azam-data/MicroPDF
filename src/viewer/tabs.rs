@@ -295,6 +295,7 @@ impl<'a> PdfViewerApp<'a> {
                     self.tabs[self.active_tab].history.has_unsaved_edits = false;
                     self.tabs[self.active_tab].history.last_file_mtime = mtime;
                 }
+                self.clear_active_tab_recovery();
                 let fname = self
                     .file_path
                     .file_name()
@@ -1449,6 +1450,86 @@ impl<'a> PdfViewerApp<'a> {
         Ok(())
     }
 
+    /// Opens recovered unsaved Markdown or LaTeX source in a new editable Split tab
+    /// marked with `has_unsaved_edits = true` so the user can review and press `Ctrl+S`.
+    pub(super) fn open_recovered_markdown_tab(
+        &mut self,
+        target_path: PathBuf,
+        src: String,
+        parsed: crate::markdown::MarkdownDoc,
+    ) -> bool {
+        self.sync_active_tab_to_slot();
+        self.invalidate_page_caches();
+        self.grid.thumbnail_cache.clear();
+        self.grid.thumbnail_cache.shrink_to_fit();
+
+        let new_idx = self.tabs.len();
+        let tab_id = self.alloc_tab_id();
+        let loaded_bookmarks = Self::markdown_headings_to_bookmarks(&parsed);
+        let selected_bm = if loaded_bookmarks.is_empty() { None } else { Some(0) };
+        let editor = super::text_editor::TextEditorState::from_text(&src);
+
+        self.tabs.push(DocumentTab {
+            tab_id,
+            loading_job_id: None,
+            pending_restore: None,
+            doc: None,
+            file_path: target_path.clone(),
+            view: TabViewportState {
+                scroll_mode: self.view.scroll_mode,
+                ..TabViewportState::default()
+            },
+            grid_scroll_y: 0.0,
+            outline: TabBookmarksState {
+                roman_end: 0,
+                skip_pages: 0,
+                bookmarks: loaded_bookmarks.clone(),
+                selected_bookmark: selected_bm,
+                bookmark_scroll_y: 0,
+            },
+            history: TabHistoryState {
+                undo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
+                redo_stack: VecDeque::with_capacity(MAX_UNDO_STATES),
+                undo_generation: 1,
+                saved_undo_generation: 0,
+                next_undo_generation: 1,
+                redacted: false,
+                has_unsaved_edits: true,
+                last_file_mtime: None,
+                bw_pages: HashSet::new(),
+            },
+            markdown_doc: Some(parsed.clone()),
+            md_source: Some(src.clone()),
+            md_editor_mode: super::text_editor::MdEditorMode::Split,
+            comic_doc: None,
+        });
+
+        self.showing_today_tab = false;
+        self.showing_quran_tab = false;
+        self.showing_landing_tab = false;
+        self.active_tab = new_idx;
+        self.bg_jobs.active_loading_job_id = None;
+        self.doc = None;
+        self.comic.doc = None;
+        self.markdown_doc = Some(parsed);
+        self.md_source = Some(src);
+        self.md_editor = Some(editor);
+        self.md_editor_mode = super::text_editor::MdEditorMode::Split;
+        self.md_layout = None;
+        self.md_active_hits.clear();
+        self.file_path = target_path;
+        self.outline.bookmarks = loaded_bookmarks;
+        self.outline.selected_bookmark = selected_bm;
+        self.history.undo_generation = 1;
+        self.history.saved_undo_generation = 0;
+        self.history.has_unsaved_edits = true;
+        self.history.last_file_mtime = None;
+        self.ensure_active_tab_scrolled_into_view();
+        self.update_title_bar();
+        self.request_redraw();
+        true
+    }
+
     pub(super) fn switch_to_tab(&mut self, target_idx: usize) {
         let was_special = self.showing_today_tab || self.showing_quran_tab || self.showing_landing_tab;
         self.showing_today_tab = false;
@@ -1624,7 +1705,12 @@ impl<'a> PdfViewerApp<'a> {
             return false;
         }
         self.sync_active_tab_to_slot();
+        let closed_tab_id = self.tabs[close_idx].tab_id;
         let closed_path = self.tabs[close_idx].file_path.clone();
+        crate::recovery::clear_recovery_snapshot(
+            &self.recovery_dir,
+            &format!("tab_{closed_tab_id}"),
+        );
         let closed_page = self.tabs[close_idx].view.current_page_index;
         let closed_scroll = self.tabs[close_idx].view.scroll_y;
         let closed_zoom = self.tabs[close_idx].view.zoom_level;

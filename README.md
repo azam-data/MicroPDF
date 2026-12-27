@@ -242,7 +242,7 @@ Items intentionally deferred from `v1.9.7` to keep the release clean, reliable, 
 - **Pure-Rust Digital Signing & Cryptographic Verification:** Replace the hidden experimental `openssl` CLI signer with native pure-Rust PKCS#12/CMS signing and X.509 certificate chain + digest verification (and re-expose `"Sign PDF (.pfx/.p12)..."` and verified signature status once complete).
 - **True PDF Incremental Save:** Implement append-only PDF incremental updates (preserving existing xref tables and prior digital signatures) before re-exposing the Incremental Save mode toggle.
 - **Font Stack Modernization:** *(Completed in `v1.9.8-dev`: upgraded `lopdf` to `0.48` resolving `RUSTSEC-2026-0187` and upgraded PDF encryption to PDF 2.0 AES-256 / V=5, R=6.)* Evaluate migrating `rustybuzz` / `ttf-parser` to their maintained successors (`harfrust` / `skrifa` or `read-fonts`) when ready.
-- **Large-File Editing & Crash Resilience:** Background non-blocking save for large (100+ MB) PDFs, delta-based undo snapshots (instead of full serialized PDF bytes per undo step), and opt-in crash-recovery autosave for unsaved edits.
+- **Large-File Editing & Crash Resilience:** *(Completed in `v1.9.8-dev`: added background non-blocking save for large 4+ MB PDFs, combined 64 MB undo/redo byte budget, and portable `micropdf_recovery/` crash-recovery autosave with `Ctrl+K` Restore/Dismiss/Toggle.)*
 - **Distribution & Accessibility:** Windows Authenticode code signing and macOS notarization for zero SmartScreen / Gatekeeper prompts, plus `accesskit` screen-reader accessibility integration.
 
 ---

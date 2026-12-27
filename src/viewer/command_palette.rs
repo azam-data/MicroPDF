@@ -23,6 +23,9 @@ pub(super) enum PaletteAction {
     NewMarkdown,
     NewLatex,
     DataScrape,
+    RestoreCrashRecovery,
+    DismissCrashRecovery,
+    ToggleCrashRecovery,
 }
 
 #[derive(Clone, Debug)]
@@ -223,6 +226,35 @@ impl<'a> PdfViewerApp<'a> {
             enabled: true,
             action: PaletteAction::OpenPreferences,
         });
+        if !self.pending_recovery.is_empty() {
+            all_entries.push(PaletteEntry {
+                category: "File",
+                label: format!(
+                    "Restore Crash Recovery ({} document(s))",
+                    self.pending_recovery.len()
+                ),
+                shortcut: String::new(),
+                enabled: true,
+                action: PaletteAction::RestoreCrashRecovery,
+            });
+            all_entries.push(PaletteEntry {
+                category: "File",
+                label: "Dismiss Crash Recovery Snapshots".to_string(),
+                shortcut: String::new(),
+                enabled: true,
+                action: PaletteAction::DismissCrashRecovery,
+            });
+        }
+        all_entries.push(PaletteEntry {
+            category: "Prefs",
+            label: format!(
+                "Crash-Recovery Autosave: {} (Toggle)",
+                if self.crash_recovery_enabled { "ON" } else { "OFF" }
+            ),
+            shortcut: String::new(),
+            enabled: true,
+            action: PaletteAction::ToggleCrashRecovery,
+        });
         for skin in super::theme::UiSkin::ALL {
             all_entries.push(PaletteEntry {
                 category: "Skin",
@@ -353,6 +385,25 @@ impl<'a> PdfViewerApp<'a> {
             }
             PaletteAction::DataScrape => {
                 self.open_scrape_inspector();
+            }
+            PaletteAction::RestoreCrashRecovery => {
+                self.restore_pending_recovery();
+            }
+            PaletteAction::DismissCrashRecovery => {
+                self.dismiss_pending_recovery();
+            }
+            PaletteAction::ToggleCrashRecovery => {
+                self.crash_recovery_enabled = !self.crash_recovery_enabled;
+                if !self.crash_recovery_enabled {
+                    crate::recovery::clear_all_recovery_snapshots(&self.recovery_dir);
+                }
+                self.save_session_to_ini();
+                self.status_notice = Some(if self.crash_recovery_enabled {
+                    "Crash-Recovery Autosave: ON (saves dirty tabs every 60s to micropdf_recovery/)"
+                        .to_string()
+                } else {
+                    "Crash-Recovery Autosave: OFF (existing snapshots cleared)".to_string()
+                });
             }
         }
         self.request_redraw();

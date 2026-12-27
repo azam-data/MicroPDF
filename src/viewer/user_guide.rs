@@ -729,7 +729,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Heading("Quick Troubleshooting"),
             GuideBlock::Paragraph(
-                "• Stuck in Highlight, Redact, Crop, or Ruler mode? Just press the Esc key to return to normal Select mode.\n• Password-protected PDF? Type the password when prompted (up to 3 tries) — MicroPDF never saves your password.\n• Portable folder rule: Always keep the MicroPDF executable and its 'pdfium' library file together in the same folder.\n• Want a printed copy of this manual? Click 'Save Guide (.txt)...' at the top-right corner of this window!",
+                "• Stuck in Highlight, Redact, Crop, or Ruler mode? Just press the Esc key to return to normal Select mode.\n• Password-protected PDF? Type the password when prompted (up to 3 tries) — MicroPDF never saves your password.\n• Lost power or closed unexpectedly with unsaved edits? MicroPDF automatically backs up dirty PDF (up to 64 MB), Markdown, and LaTeX tabs every 60 seconds into 'micropdf_recovery/' beside the app (cleaned automatically on normal save/exit). Next time you open MicroPDF, press Ctrl+K and choose 'Restore Crash Recovery' to recover your work (or 'Crash-Recovery Autosave: Toggle' to turn it off).\n• Saving huge PDFs (4+ MB) runs in the background automatically so the window stays responsive while writing.\n• Portable folder rule: Always keep the MicroPDF executable and its 'pdfium' library file together in the same folder.\n• Want a printed copy of this manual? Click 'Save Guide (.txt)...' at the top-right corner of this window!",
             ),
             GuideBlock::Tip(
                 "You can also press F1 or '?' anytime for a quick 1-page cheat sheet of keyboard and mouse shortcuts.",
