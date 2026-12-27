@@ -1091,6 +1091,48 @@ impl PdfEngine {
     /// Writes `bytes` to a sibling temp file and flushes it to disk. On failure the partial
     /// temp file is removed. Uses `O_EXCL` (`create_new(true)`) so a pre-planted symlink at
     /// `save_temp_path(path)` can never be followed to overwrite an arbitrary target file.
+    /// Streams a `PdfDocument` directly from PDFium into a unique temporary file next to `path`,
+    /// avoiding a full in-memory `Vec<u8>` copy on large (100+ MB) PDFs when no `lopdf` rewrite is needed.
+    pub fn save_doc_to_temp_next_to(doc: &PdfDocument<'_>, path: &Path) -> Result<PathBuf> {
+        let preferred = Self::save_temp_path(path);
+        let tmp = match Self::create_temp_file_exclusive(&preferred, false) {
+            Ok(f) => {
+                drop(f);
+                preferred
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let is_regular_non_symlink = std::fs::symlink_metadata(&preferred)
+                    .map(|m| m.file_type().is_file())
+                    .unwrap_or(false);
+                if is_regular_non_symlink {
+                    let _ = std::fs::remove_file(&preferred);
+                }
+                match Self::create_temp_file_exclusive(&preferred, false) {
+                    Ok(f) => {
+                        drop(f);
+                        preferred
+                    }
+                    Err(_) => {
+                        let fallback = Self::unique_atomic_temp_path(path);
+                        let f = Self::create_temp_file_exclusive(&fallback, false)
+                            .with_context(|| format!("Failed to create temp file {:?}", fallback))?;
+                        drop(f);
+                        fallback
+                    }
+                }
+            }
+            Err(e) => {
+                return Err(anyhow::Error::from(e)
+                    .context(format!("Failed to create temp file {:?}", preferred)));
+            }
+        };
+        if let Err(e) = doc.save_to_file(&tmp) {
+            let _ = std::fs::remove_file(&tmp);
+            anyhow::bail!("PDFium failed to stream save to {:?}: {e:?}", tmp);
+        }
+        Ok(tmp)
+    }
+
     pub fn write_temp_next_to(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
         use std::io::Write;
         let preferred = Self::save_temp_path(path);

@@ -3642,7 +3642,7 @@ impl<'a> PdfViewerApp<'a> {
                                     cx, cy, self.canvas_right_px(win_w, scale_factor), sidebar_w, top_bars_h,
                                 );
                                 if dst_idx != src_idx {
-                                    self.push_undo_snapshot();
+                                    self.push_page_move_undo(src_idx, dst_idx);
                                     if let Some(doc) = self.doc.as_mut() {
                                         match self.engine.move_page_in_doc(
                                             doc, src_idx, dst_idx,
@@ -3911,7 +3911,7 @@ impl<'a> PdfViewerApp<'a> {
                                 if end_page == drag.page_index {
                                     let dx = end_x.value - drag.start_pdf_x;
                                     let dy = end_y.value - drag.start_pdf_y;
-                                    self.push_undo_snapshot();
+                                    self.push_page_undo_snapshot(drag.page_index);
                                     if let Some(doc) = self.doc.as_mut() {
                                         match PdfEngine::move_annotation_by(
                                             doc,
@@ -3985,7 +3985,7 @@ impl<'a> PdfViewerApp<'a> {
                                 if let Some(page_idx) = target_page {
                                     if pdf_pts.len() >= 2 {
                                         let color = self.annotation_color;
-                                        self.push_undo_snapshot();
+                                        self.push_page_undo_snapshot(page_idx);
                                         if let Some(doc) = self.doc.as_mut() {
                                             match PdfEngine::add_freehand_ink(
                                                 doc, page_idx, &pdf_pts, color, self.annotation_stroke_width,
@@ -4112,7 +4112,7 @@ impl<'a> PdfViewerApp<'a> {
                                 ) {
                                     if p1 == p2 {
                                         let color = self.annotation_color;
-                                        self.push_undo_snapshot();
+                                        self.push_page_undo_snapshot(p1);
                                         if let Some(doc) = self.doc.as_mut() {
                                             match PdfEngine::add_arrow_shape(
                                                 doc, p1, x1.value, y1.value, x2.value, y2.value, color, self.annotation_stroke_width,
@@ -4165,7 +4165,7 @@ impl<'a> PdfViewerApp<'a> {
                                 ) {
                                     if p1 == p2 {
                                         let color = self.annotation_color;
-                                        self.push_undo_snapshot();
+                                        self.push_page_undo_snapshot(p1);
                                         if let Some(doc) = self.doc.as_mut() {
                                             match PdfEngine::add_line_shape(
                                                 doc, p1, x1.value, y1.value, x2.value, y2.value, color, self.annotation_stroke_width,
@@ -4265,7 +4265,7 @@ impl<'a> PdfViewerApp<'a> {
                                         match field.kind {
                                             crate::engine::FormFieldKind::Checkbox
                                             | crate::engine::FormFieldKind::Radio => {
-                                                self.push_undo_snapshot();
+                                                self.push_page_undo_snapshot(page_idx);
                                                 if let Some(doc) = self.doc.as_mut() {
                                                     match PdfEngine::toggle_form_button_at(
                                                         doc,
@@ -4384,7 +4384,7 @@ impl<'a> PdfViewerApp<'a> {
                                     MouseMode::Highlight => {
                                         self.clear_text_selection();
                                         let color = self.annotation_color;
-                                        self.push_undo_snapshot();
+                                        self.push_page_undo_snapshot(page_idx);
                                         if let Some(doc) = self.doc.as_mut() {
                                             match PdfEngine::highlight_text_between_points_with_color(
                                                 doc, page_idx, x1, y1, x2, y2, color,
@@ -4413,7 +4413,7 @@ impl<'a> PdfViewerApp<'a> {
                                     MouseMode::Underline => {
                                         self.clear_text_selection();
                                         let color = self.annotation_color;
-                                        self.push_undo_snapshot();
+                                        self.push_page_undo_snapshot(page_idx);
                                         if let Some(doc) = self.doc.as_mut() {
                                             match PdfEngine::underline_text_between_points(
                                                 doc, page_idx, x1, y1, x2, y2, color,
@@ -4442,7 +4442,7 @@ impl<'a> PdfViewerApp<'a> {
                                     MouseMode::Strikethrough => {
                                         self.clear_text_selection();
                                         let color = self.annotation_color;
-                                        self.push_undo_snapshot();
+                                        self.push_page_undo_snapshot(page_idx);
                                         if let Some(doc) = self.doc.as_mut() {
                                             match PdfEngine::strikeout_text_between_points(
                                                 doc, page_idx, x1, y1, x2, y2, color,
@@ -4488,7 +4488,7 @@ impl<'a> PdfViewerApp<'a> {
                                 | MouseMode::Strikethrough => {}
                                 MouseMode::RectShape => {
                                     let color = self.annotation_color;
-                                    self.push_undo_snapshot();
+                                    self.push_page_undo_snapshot(page_idx);
                                     if let Some(doc) = self.doc.as_mut() {
                                         match PdfEngine::add_rectangle_shape(
                                             doc, page_idx, pdf_rect, color, 1.8,
@@ -4514,7 +4514,7 @@ impl<'a> PdfViewerApp<'a> {
                                 MouseMode::CircleShape => {
                                     let color = self.annotation_color;
                                     let sw = self.annotation_stroke_width;
-                                    self.push_undo_snapshot();
+                                    self.push_page_undo_snapshot(page_idx);
                                     if let Some(doc) = self.doc.as_mut() {
                                         match PdfEngine::add_circle_shape(
                                             doc, page_idx, pdf_rect, color, sw,
@@ -4658,7 +4658,7 @@ impl<'a> PdfViewerApp<'a> {
                                     ));
                                 }
                                 MouseMode::Redact => {
-                                    self.push_undo_snapshot();
+                                    self.push_page_undo_snapshot(page_idx);
                                     if let Some(doc) = self.doc.as_mut() {
                                         match PdfEngine::redact_rect_on_page(
                                             doc, page_idx, pdf_rect,
@@ -4693,7 +4693,7 @@ impl<'a> PdfViewerApp<'a> {
                                     }
                                 }
                                 MouseMode::Crop => {
-                                    self.push_undo_snapshot();
+                                    self.push_page_undo_snapshot(page_idx);
                                     if let Some(doc) = self.doc.as_mut() {
                                         match self
                                             .engine
@@ -4735,7 +4735,7 @@ impl<'a> PdfViewerApp<'a> {
                                 }
                                 MouseMode::StampImage => {
                                     if let Some(stamp) = self.pending_stamp_image.take() {
-                                        self.push_undo_snapshot();
+                                        self.push_page_undo_snapshot(page_idx);
                                         if let Some(doc) = self.doc.as_mut() {
                                             match self.engine.stamp_image_on_page(
                                                 doc, page_idx, &stamp, pdf_rect,

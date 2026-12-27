@@ -515,7 +515,11 @@ impl<'a> PdfViewerApp<'a> {
             },
         };
 
-        self.push_undo_snapshot();
+        if target_pages.len() == 1 {
+            self.push_page_undo_snapshot(target_pages[0]);
+        } else {
+            self.push_undo_snapshot();
+        }
         let res = self
             .doc
             .as_mut()
