@@ -565,9 +565,11 @@ pub fn derive_vault_key_with_params(
 }
 
 pub fn encrypt_vault(data: &VaultData, key: &VaultKey) -> Result<Vec<u8>> {
-    let plain = serialize_vault(data);
+    let mut plain_bytes = serialize_vault(data).into_bytes();
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
-    encoder.write_all(plain.as_bytes())?;
+    let write_res = encoder.write_all(&plain_bytes);
+    zeroize_bytes(&mut plain_bytes);
+    write_res?;
     let mut ciphertext = encoder.finish()?;
 
     let nonce = generate_nonce()?;
@@ -629,20 +631,27 @@ pub fn decrypt_vault(raw: &[u8], password: &str) -> Result<(VaultData, VaultKey)
     }
 
     chacha20_xor_in_place(&key.enc_key, &nonce, 1, &mut ciphertext);
-    let decoder = DeflateDecoder::new(&ciphertext[..]);
     let mut plain_bytes = Vec::new();
-    decoder
+    let decomp_res = DeflateDecoder::new(&ciphertext[..])
         .take(MAX_VAULT_PLAIN_BYTES + 1)
         .read_to_end(&mut plain_bytes)
-        .context("Failed to decompress vault payload")?;
+        .context("Failed to decompress vault payload");
+    zeroize_bytes(&mut ciphertext);
+    decomp_res?;
     if plain_bytes.len() as u64 > MAX_VAULT_PLAIN_BYTES {
         zeroize_bytes(&mut plain_bytes);
         bail!("Vault payload exceeds maximum safe size");
     }
     let plain = String::from_utf8(plain_bytes)
-        .map_err(|_| anyhow::anyhow!("Decompressed vault payload is not valid UTF-8"))?;
+        .map_err(|e| {
+            let mut bad = e.into_bytes();
+            zeroize_bytes(&mut bad);
+            anyhow::anyhow!("Decompressed vault payload is not valid UTF-8")
+        })?;
 
     let data = parse_vault(&plain);
+    let mut plain_buf = plain.into_bytes();
+    zeroize_bytes(&mut plain_buf);
     Ok((data, key))
 }
 

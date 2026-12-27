@@ -1341,7 +1341,25 @@ pub fn default_recipes_dir() -> PathBuf {
             .join("micropdf")
             .join("micropdf_recipes");
     }
-    std::env::temp_dir().join("micropdf_recipes")
+    #[cfg(unix)]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR") {
+            return PathBuf::from(xdg).join("micropdf_recipes");
+        }
+        let user_tag = std::env::var("USER")
+            .or_else(|_| std::env::var("LOGNAME"))
+            .unwrap_or_else(|_| format!("pid{}", std::process::id()));
+        let safe_user: String = user_tag
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+            .take(32)
+            .collect();
+        std::env::temp_dir().join(format!("micropdf_recipes_{safe_user}"))
+    }
+    #[cfg(not(unix))]
+    {
+        std::env::temp_dir().join("micropdf_recipes")
+    }
 }
 
 pub fn sanitize_recipe_filename(name: &str) -> String {

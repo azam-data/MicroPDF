@@ -1440,7 +1440,13 @@ impl<'a> PdfViewerApp<'a> {
                 self.grid.hovered_thumb = None;
                 self.request_redraw();
             }
-        } else if self.compare_mode.is_none() && self.view.view_mode.is_page_view() && new_hover.is_none() {
+        } else if self.active_screen() == super::screen::ActiveScreen::Document
+            && !self.is_markdown_tab()
+            && !self.is_comic_tab()
+            && self.compare_mode.is_none()
+            && self.view.view_mode.is_page_view()
+            && new_hover.is_none()
+        {
             let dx_p = position.x - self.last_hover_probe_pos.0;
             let dy_p = position.y - self.last_hover_probe_pos.1;
             if dx_p * dx_p + dy_p * dy_p >= 16.0 {

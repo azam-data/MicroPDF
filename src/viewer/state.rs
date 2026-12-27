@@ -4469,15 +4469,14 @@ impl<'a> PdfViewerApp<'a> {
             let _ = use_default_dir;
         }
         let _ = std::fs::remove_file(&lock_path);
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock_path)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
         }
+        let mut f = opts.open(&lock_path)?;
         f.write_all(format!("{port}|{token}\n").as_bytes())?;
         self.single_instance_listener = Some((listener, token, lock_path));
         Ok(())
@@ -5547,11 +5546,15 @@ impl<'a> PdfViewerApp<'a> {
                         }
                         self.invalidate_page_caches();
                         self.grid.thumbnail_cache.remove(&page_idx);
-                        if let (Some(cur), Some(bytes)) = (current_snap.as_mut(), cur_page_bytes) {
-                            cur.delta = Some(UndoDelta::PageSnapshot {
-                                page_idx,
-                                single_page_pdf: bytes,
-                            });
+                        if let Some(bytes) = cur_page_bytes {
+                            if let Some(cur) = current_snap.as_mut() {
+                                cur.delta = Some(UndoDelta::PageSnapshot {
+                                    page_idx,
+                                    single_page_pdf: bytes,
+                                });
+                            }
+                        } else {
+                            current_snap = None;
                         }
                     }
                 }
@@ -5567,11 +5570,15 @@ impl<'a> PdfViewerApp<'a> {
                         }
                         self.invalidate_page_caches();
                         self.grid.thumbnail_cache.clear();
-                        if let (Some(cur), Some(bytes)) = (current_snap.as_mut(), removed_bytes) {
-                            cur.delta = Some(UndoDelta::PageDeleted {
-                                page_idx,
-                                single_page_pdf: bytes,
-                            });
+                        if let Some(bytes) = removed_bytes {
+                            if let Some(cur) = current_snap.as_mut() {
+                                cur.delta = Some(UndoDelta::PageDeleted {
+                                    page_idx,
+                                    single_page_pdf: bytes,
+                                });
+                            }
+                        } else {
+                            current_snap = None;
                         }
                     }
                 }

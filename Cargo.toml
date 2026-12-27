@@ -40,7 +40,7 @@ winresource = "0.1"
 
 [profile.release]
 opt-level = "s"
-lto = false
+lto = "thin"
 codegen-units = 16
 panic = "abort"
 strip = true

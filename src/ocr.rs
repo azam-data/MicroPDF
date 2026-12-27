@@ -64,8 +64,9 @@ pub struct OcrPageWords {
     pub words: Vec<OcrWord>,
 }
 
-/// Resolves the portable `ocr/` directory next to the executable (or `MICROPDF_OCR_DIR`).
+/// Resolves the portable `ocr/` directory next to the executable (or `MICROPDF_OCR_DIR` in debug/test).
 pub fn resolve_ocr_dir() -> PathBuf {
+    #[cfg(any(debug_assertions, test))]
     if let Some(dir) = std::env::var_os("MICROPDF_OCR_DIR") {
         let p = PathBuf::from(dir);
         if !p.as_os_str().is_empty() {
@@ -305,18 +306,20 @@ fn wait_child_with_cancel(
     timeout: Duration,
 ) -> Result<(i32, Vec<u8>, Vec<u8>)> {
     let started = Instant::now();
-    // Drain stdout/stderr on helper threads so large outputs never deadlock the pipe.
-    let stdout_handle = child.stdout.take().map(|mut s| {
+    // Drain stdout/stderr on helper threads so large outputs never deadlock the pipe,
+    // capped at 16 MiB to avoid unbounded memory allocation.
+    const MAX_CHILD_PIPE_BYTES: u64 = 16 * 1024 * 1024;
+    let stdout_handle = child.stdout.take().map(|s| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
-            let _ = s.read_to_end(&mut buf);
+            let _ = s.take(MAX_CHILD_PIPE_BYTES).read_to_end(&mut buf);
             buf
         })
     });
-    let stderr_handle = child.stderr.take().map(|mut s| {
+    let stderr_handle = child.stderr.take().map(|s| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
-            let _ = s.read_to_end(&mut buf);
+            let _ = s.take(MAX_CHILD_PIPE_BYTES).read_to_end(&mut buf);
             buf
         })
     });
@@ -365,11 +368,24 @@ pub fn run_tesseract_on_png(
     let tsv_path = png_path.with_extension("tsv");
     let _ = std::fs::remove_file(&tsv_path);
 
+    let trimmed_lang = lang.trim();
+    let safe_lang = if trimmed_lang.is_empty() {
+        "eng"
+    } else if !trimmed_lang.starts_with('-')
+        && trimmed_lang
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-'))
+    {
+        trimmed_lang
+    } else {
+        anyhow::bail!("Invalid Tesseract language code: '{trimmed_lang}'");
+    };
+
     let mut cmd = Command::new(tesseract_bin);
     cmd.arg(png_path)
         .arg(&out_base)
         .arg("-l")
-        .arg(if lang.trim().is_empty() { "eng" } else { lang.trim() })
+        .arg(safe_lang)
         .arg("--dpi")
         .arg(dpi.to_string());
     if let Some(td) = tessdata_dir {
@@ -810,16 +826,25 @@ fn append_content_stream_to_page(
 
 /// Helper to create a private temporary directory for rendered OCR page PNGs.
 pub fn make_ocr_temp_dir() -> Result<PathBuf> {
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!("micropdf_ocr_{}_{}", std::process::id(), ts));
-    std::fs::create_dir_all(&dir)?;
+    let mut rand_bytes = [0u8; 8];
+    let _ = crate::config_crypto::fill_os_random(&mut rand_bytes);
+    let rand_hex: String = rand_bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let dir = std::env::temp_dir().join(format!(
+        "micropdf_ocr_{}_{}",
+        std::process::id(),
+        rand_hex
+    ));
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(&dir)?;
     }
     Ok(dir)
 }
@@ -836,7 +861,7 @@ pub fn open_local_folder(dir: &Path) -> Result<()> {
     }
     #[cfg(target_os = "macos")]
     {
-        Command::new("open").arg(dir).spawn()?;
+        Command::new("open").arg("--").arg(dir).spawn()?;
         return Ok(());
     }
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]

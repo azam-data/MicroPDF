@@ -3499,9 +3499,28 @@ impl<'a> PdfViewerApp<'a> {
                         if let Some(t) = self.tabs.iter_mut().find(|t| t.tab_id == tab_id) {
                             t.file_path = save_path.clone();
                             t.history.saved_undo_generation = saved_generation;
-                            t.history.has_unsaved_edits =
-                                t.history.undo_generation != saved_generation;
+                            let still_dirty = t.history.undo_generation != saved_generation;
+                            t.history.has_unsaved_edits = still_dirty;
                             t.history.last_file_mtime = saved_mtime;
+                            if !still_dirty {
+                                t.history.metadata_scrubbed = false;
+                                t.outline.bookmarks_dirty = false;
+                            }
+                        }
+                        if self
+                            .tabs
+                            .iter()
+                            .find(|t| t.tab_id == tab_id)
+                            .is_some_and(|t| !t.history.has_unsaved_edits)
+                        {
+                            let sess_dir = crate::recovery::session_dir(
+                                &self.recovery_dir,
+                                &self.recovery_session_id,
+                            );
+                            crate::recovery::clear_recovery_snapshot(
+                                &sess_dir,
+                                &format!("tab_{tab_id}"),
+                            );
                         }
                         let fname = save_path
                             .file_name()

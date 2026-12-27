@@ -1652,7 +1652,7 @@ impl<'a> PdfViewerApp<'a> {
         let s = sf as f32;
         blend_rect_rgba(buffer, buf_w, buf_h, 0, 0, buf_w, buf_h, theme.modal_scrim);
 
-        let cw = ((780.0 * s).round() as u32).min(buf_w.saturating_sub(28));
+        let cw = ((900.0 * s).round() as u32).min(buf_w.saturating_sub(28));
         let ch = ((560.0 * s).round() as u32).min(buf_h.saturating_sub(28));
         let cx = (buf_w.saturating_sub(cw) / 2) as i32;
         let cy = (buf_h.saturating_sub(ch) / 2) as i32;
@@ -1692,18 +1692,19 @@ impl<'a> PdfViewerApp<'a> {
             ("B / A / L", "Left Rail (Thumbs/Marks/Layers/Annots/Search) / Add / Import"),
             ("G", "Smart Jump to Page (5, iii, or #5; Works in Comic too)"),
             ("Alt+Arrows", "History Back/Fwd (or Move Line in .md/.tex Editor)"),
-            ("F11 / F5", "Fullscreen / Presentation Mode"),
+            ("F11 / F5", "Fullscreen / Presentation Mode (Esc cancels/closes)"),
             ("V / Aa", "Eye-Care Modes (V); Aa: Word/EPUB Margins, Spacing & Fonts"),
             ("Ctrl+F", "Left Search Sidebar (Docubench) / Find Bar across 5 formats"),
             ("Edit Objects", "Drag/Resize/Rotate, Ctrl+C/V/D, ], Shift+Click+L/C/R/T/M/B, E"),
             ("PDF Layers", "Tools -> Layers (Left Rail in Docubench): Space, A All, H Hide"),
             ("R/D/F/W/U", "Comic (.cbz): RTL (R), 2-Pg (D), Fit (F/W), Smart Upscale (U)"),
+            ("U (PDF)", "Flatten Annotations & Unlock Restrictions (2x on signed PDFs)"),
         ];
         let right_items: &[(&str, &str)] = &[
-            ("O / S / W", "Open PDF/DOCX/CBZ/EPUB/MD/TEX / Save / Watermark"),
+            ("O / S / +Sh+S", "Open / Save (Ctrl+S) / Save As (Ctrl+Shift+S) / Watermark (W)"),
             ("Ctrl+D / ★", "Favorites Menu & Tab ★ Star / Close Tab (Ctrl+W)"),
             ("Ctrl+P", "Print Preview (Printer & Paper dropdowns; Export to PDF)"),
-            ("Ctrl+K / +Sh+P", "Command Palette: Fuzzy-Search Commands, Data Scrape & Tabs"),
+            ("Ctrl+K / +Sh+P", "Command Palette: Commands, Data Scrape, Crash Recovery & Tabs"),
             ("Ctrl+Z / Y", "Undo (Ctrl+Z) / Redo (Ctrl+Y or Ctrl+Shift+Z)"),
             ("Ctrl+B/I/D", "Editor: Bold / Italic / Dup (Shift+D) / Comment (/)"),
             ("Pop Out ↗", "Detach .md/.tex Editor Window (Dock Back restores Split)"),
@@ -1720,11 +1721,13 @@ impl<'a> PdfViewerApp<'a> {
         let col_w = (cw.saturating_sub((pad * 3) as u32)) / 2;
         let row_h = (31.0 * s).round() as i32;
         let start_y = cy + (54.0 * s).round() as i32;
-        let key_w = (108.0 * s).round().min((col_w as f32 * 0.36).round()) as u32;
+        let key_w = (124.0 * s).round().min((col_w as f32 * 0.36).round()) as u32;
         let key_h = (22.0 * s).round() as u32;
+        let desc_gap = (10.0 * s).round() as i32;
 
         for (col_idx, list) in [left_items, right_items].iter().enumerate() {
             let col_x = cx + pad + (col_idx as i32) * (col_w as i32 + pad);
+            let desc_max_w = (col_w as i32 - key_w as i32 - desc_gap).max(20) as f32;
             for (i, &(k, desc)) in list.iter().enumerate() {
                 let ry = start_y + (i as i32) * row_h;
                 if ry + key_h as i32 > cy + ch as i32 - (12.0 * s).round() as i32 {
@@ -1732,9 +1735,11 @@ impl<'a> PdfViewerApp<'a> {
                 }
                 fill_rounded_rect(buffer, buf_w, buf_h, col_x, ry, key_w, key_h, (5.0 * s).max(3.0), theme.surface_elevated);
                 stroke_rounded_rect(buffer, buf_w, buf_h, col_x, ry, key_w, key_h, (5.0 * s).max(3.0), theme.border_subtle);
-                let kw = measure_text(k, key_sz, true);
-                draw_text_vcenter(buffer, buf_w, buf_h, col_x + ((key_w as f32 - kw) * 0.5).round() as i32, ry, key_h, col_x + key_w as i32 - 2, k, key_sz, theme.accent_soft_fg, true);
-                draw_text_vcenter(buffer, buf_w, buf_h, col_x + key_w as i32 + (10.0 * s).round() as i32, ry, key_h, col_x + col_w as i32, desc, body_sz, theme.text_primary, false);
+                let key_fit = truncate_ellipsis(k, (key_w as f32 - 6.0 * s).max(16.0), key_sz, true);
+                let kw = measure_text(&key_fit, key_sz, true);
+                draw_text_vcenter(buffer, buf_w, buf_h, col_x + ((key_w as f32 - kw) * 0.5).max(2.0).round() as i32, ry, key_h, col_x + key_w as i32 - 2, &key_fit, key_sz, theme.accent_soft_fg, true);
+                let desc_fit = truncate_ellipsis(desc, desc_max_w, body_sz, false);
+                draw_text_vcenter(buffer, buf_w, buf_h, col_x + key_w as i32 + desc_gap, ry, key_h, col_x + col_w as i32, &desc_fit, body_sz, theme.text_primary, false);
             }
         }
     }
@@ -1766,9 +1771,11 @@ impl<'a> PdfViewerApp<'a> {
         let title_sz = (16.0 * s).clamp(13.0, 34.0);
         let body_sz = (12.0 * s).clamp(10.0, 24.0);
         let sub_sz = (11.0 * s).clamp(9.5, 22.0);
+        let max_line_w = (cw as f32 - 24.0 * s).max(40.0);
         let center_text = |buf: &mut [u32], y: i32, txt: &str, sz: f32, col: u32, bold: bool| {
-            let tw = measure_text(txt, sz, bold);
-            draw_text(buf, buf_w, buf_h, cx + ((cw as f32 - tw) * 0.5).round() as i32, y, txt, sz, col, bold);
+            let fit = truncate_ellipsis(txt, max_line_w, sz, bold);
+            let tw = measure_text(&fit, sz, bold);
+            draw_text(buf, buf_w, buf_h, cx + ((cw as f32 - tw) * 0.5).max(8.0).round() as i32, y, &fit, sz, col, bold);
         };
 
         center_text(buffer, cy + (68.0 * s).round() as i32, "MicroPDF", title_sz, theme.text_primary, true);

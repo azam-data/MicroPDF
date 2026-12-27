@@ -443,11 +443,27 @@ pub(super) fn handle_accessibility_action(app: &mut PdfViewerApp<'_>, req: Actio
             } else if req.target_node == NODE_BTN_NEXT_PAGE {
                 app.step_pages_forward();
             } else if req.target_node == NODE_BTN_ZOOM_OUT {
+                let (cx, cy) = app
+                    .window
+                    .as_ref()
+                    .map(|w| {
+                        let s = w.inner_size();
+                        (s.width as f64 * 0.5, s.height as f64 * 0.5)
+                    })
+                    .unwrap_or((400.0, 300.0));
                 let next_zoom = (app.view.zoom_level / 1.15).clamp(0.25, 6.0);
-                app.set_zoom_around_cursor(next_zoom, 0.0, 0.0);
+                app.set_zoom_around_cursor(next_zoom, cx, cy);
             } else if req.target_node == NODE_BTN_ZOOM_IN {
+                let (cx, cy) = app
+                    .window
+                    .as_ref()
+                    .map(|w| {
+                        let s = w.inner_size();
+                        (s.width as f64 * 0.5, s.height as f64 * 0.5)
+                    })
+                    .unwrap_or((400.0, 300.0));
                 let next_zoom = (app.view.zoom_level * 1.15).clamp(0.25, 6.0);
-                app.set_zoom_around_cursor(next_zoom, 0.0, 0.0);
+                app.set_zoom_around_cursor(next_zoom, cx, cy);
             } else if req.target_node == NODE_BTN_SEARCH {
                 app.input_mode = InputMode::SearchText {
                     query_input: String::new(),

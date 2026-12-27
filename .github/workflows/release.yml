@@ -358,7 +358,7 @@ jobs:
           (cd dist && zip -r MicroPDF-macos-arm64.zip MicroPDF-macos-arm64)
           BIN_HASH=$(shasum -a 256 "$STAGE/micro_pdf" | awk '{print $1}')
           ZIP_HASH=$(shasum -a 256 "dist/MicroPDF-macos-arm64.zip" | awk '{print $1}')
-          printf "%s  micro_pdf (macos-arm64)\n%s  MicroPDF-macos-arm64.zip\n" "$BIN_HASH" "$ZIP_HASH" > dist/SHA256SUMS-macos-arm64.txt
+          printf "%s  MicroPDF-macos-arm64/micro_pdf\n%s  MicroPDF-macos-arm64.zip\n" "$BIN_HASH" "$ZIP_HASH" > dist/SHA256SUMS-macos-arm64.txt
           cat dist/SHA256SUMS-macos-arm64.txt
 
       - name: Upload workflow artifact
@@ -413,7 +413,7 @@ jobs:
           (cd dist && zip -r MicroPDF-macos-x64.zip MicroPDF-macos-x64)
           BIN_HASH=$(shasum -a 256 "$STAGE/micro_pdf" | awk '{print $1}')
           ZIP_HASH=$(shasum -a 256 "dist/MicroPDF-macos-x64.zip" | awk '{print $1}')
-          printf "%s  micro_pdf (macos-x64)\n%s  MicroPDF-macos-x64.zip\n" "$BIN_HASH" "$ZIP_HASH" > dist/SHA256SUMS-macos-x64.txt
+          printf "%s  MicroPDF-macos-x64/micro_pdf\n%s  MicroPDF-macos-x64.zip\n" "$BIN_HASH" "$ZIP_HASH" > dist/SHA256SUMS-macos-x64.txt
           cat dist/SHA256SUMS-macos-x64.txt
 
       - name: Upload workflow artifact

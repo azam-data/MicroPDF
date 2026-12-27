@@ -32,6 +32,7 @@ Grab the latest portable release from **[GitHub Releases](https://github.com/aza
    MicroPDF/
    ├── micro_pdf.exe          # Portable single-file executable (`micro_pdf` on macOS/Linux)
    ├── pdfium.dll             # Bundled PDFium engine (~7.8 MB; optional for non-PDF formats)
+   ├── PDFIUM_LICENSE.txt     # PDFium third-party license
    ├── LICENSE                # MIT License
    ├── THIRD_PARTY_NOTICES.md # Third-party component notices
    ├── micropdf.ini           # Auto-created portable settings, favorites & history
@@ -41,8 +42,9 @@ Grab the latest portable release from **[GitHub Releases](https://github.com/aza
    │   └── stamps/
    ├── micropdf_recipes/      # Auto-created portable Data Scrape Recipe Books (.json)
    ├── micropdf_recovery/     # Auto-created portable crash-recovery autosave snapshots
-   └── ocr/                   # Bundled portable Tesseract OCR (0 idle RAM; ready out of the box)
+   └── ocr/                   # Bundled portable Tesseract OCR & JBIG2 (0 idle RAM; ready out of the box)
        ├── tesseract.exe      # Single-file static PNG-only Tesseract 5 binary (~2.5 MB, 0 DLLs on Windows)
+       ├── jbig2.exe          # Lossless JBIG2 encoder for Smart MRC Optimize (`jbig2` on macOS)
        └── tessdata/          # Bundled eng.traineddata + ben.traineddata (drop more anytime)
    ```
 3. *(Optional)* Verify integrity on Windows PowerShell:
@@ -56,7 +58,7 @@ Grab the latest portable release from **[GitHub Releases](https://github.com/aza
 
 ## What's New in v1.9.8
 
-- **100% Pure-Rust PKCS#12 Digital Signing & Cryptographic Verification (`File -> Sign PDF with Certificate (.pfx / .p12)...`, `File -> Verify Digital Signatures`, Security Inspector):** Replaced the legacy external `openssl` CLI dependency with audited pure-Rust `p12-keystore` + RFC 5652 `cms` + `x509-cert` + `rsa` + `sha2` signing and verification across Windows, macOS, and Linux. Verifies exact `/ByteRange` digests and RSA PKCS#1 v1.5 signatures (SHA-256 / SHA-384 / SHA-512 / SHA-1), catching single-byte tampering and distinguishing valid self-signed, CA-issued, and post-sign incrementally updated PDFs.
+- **100% Pure-Rust PKCS#12 Digital Signing & Cryptographic Verification (`File -> Sign PDF with Certificate (.pfx / .p12)...`, `File -> Verify Digital Signatures`, Security Inspector):** Replaced the legacy external `openssl` CLI dependency with audited pure-Rust `p12-keystore` + RFC 5652 `cms` + `x509-cert` + `rsa` + `sha2` signing and verification across Windows, macOS, and Linux. Verifies exact `/ByteRange` digests, gap integrity, and RSA PKCS#1 v1.5 signatures (SHA-256 / SHA-384 / SHA-512; weak SHA-1 rejected), catching single-byte tampering and clearly reporting cryptographic integrity without claiming OS CA trust-chain verification.
 - **True Append-Only PDF Incremental Save (`File -> Save Mode: Incremental` & Security Inspector toggle):** Implements ISO 32000-1 §7.5.6 append-only updates via `lopdf::IncrementalDocument`, preserving original bytes and prior digital signatures verbatim, with automatic full-rewrite fallback after Redaction so redacted content is never left in prior revisions.
 - **Security & Encryption Upgrade (`lopdf 0.48` + PDF 2.0 AES-256-CBC):** Upgraded `lopdf` from `0.34` to `0.48` (resolving `RUSTSEC-2026-0187`) and replaced hand-rolled AES-128 with audited PDF 2.0 AES-256-CBC (`V=5/R=6`, `AESV3`) password encryption.
 - **Large-File Editing & Crash Resilience:** Added non-blocking background PDF saving for large 4+ MB files, a combined 64 MB `undo_stack + redo_stack` RAM budget, and portable `micropdf_recovery/` crash-recovery autosave with `Ctrl+K` Restore / Dismiss / Toggle commands.

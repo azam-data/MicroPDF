@@ -378,7 +378,7 @@ impl<'a> PdfViewerApp<'a> {
         draw_text_clipped(buffer, buf_w, buf_h, mx + pad + (208.0 * s).round() as i32, y_stars + (4.0 * s).round() as i32, mx + mw as i32 - pad, &rating_txt, (10.0 * s).clamp(9.0, 15.0), theme.text_muted, false);
 
         if let Some(ref err) = mf.error {
-            draw_text_clipped(buffer, buf_w, buf_h, mx + pad, my + (274.0 * s).round() as i32, mx + mw as i32 - pad, err, lbl_sz, 0x00DC_2626, true);
+            draw_text_clipped(buffer, buf_w, buf_h, mx + pad, my + (274.0 * s).round() as i32, mx + mw as i32 - pad, err, lbl_sz, theme.danger, true);
         }
     }
 

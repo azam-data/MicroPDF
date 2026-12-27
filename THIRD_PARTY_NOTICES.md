@@ -16,7 +16,21 @@ MicroPDF depends on the following components. Each keeps its own license.
 | image | MIT OR Apache-2.0 | PNG/JPEG decoding |
 | anyhow | MIT OR Apache-2.0 | Error handling |
 | ab_glyph | Apache-2.0 | CPU TrueType font rasterizer for UI text |
-| flate2 | MIT OR Apache-2.0 | Zlib decompression for embedded UI fonts |
+| ttf-parser | MIT OR Apache-2.0 | Zero-allocation TrueType/OpenType font metric parser |
+| flate2 | MIT OR Apache-2.0 | Zlib decompression for embedded UI fonts and PDF streams |
+| rust_xlsxwriter | MIT OR Apache-2.0 | Pure-Rust Excel (`.xlsx`) workbook writer for PDF table & Data Scrape export |
+| pulldown-cmark | MIT | CommonMark / GitHub-Flavored Markdown parser |
+| docx-rs | MIT | Pure-Rust Word (`.docx`) export |
+| p12-keystore | Apache-2.0 | Pure-Rust PKCS#12 (`.p12` / `.pfx`) keystore reader |
+| cms | Apache-2.0 OR MIT | Pure-Rust CMS / PKCS#7 detached signature generation and verification |
+| x509-cert | Apache-2.0 OR MIT | Pure-Rust X.509 certificate parser and validator |
+| rsa | MIT OR Apache-2.0 | Pure-Rust RSA PKCS#1 v1.5 signing and verification |
+| sha2 | MIT OR Apache-2.0 | Pure-Rust SHA-256 / SHA-384 / SHA-512 cryptographic digests |
+| sha1 | MIT OR Apache-2.0 | Legacy SHA-1 digest OID recognition for rejecting weak signatures |
+| der | Apache-2.0 OR MIT | Pure-Rust ASN.1 DER encoder/decoder |
+| accesskit | Apache-2.0 OR MIT | Cross-platform screen-reader accessibility tree protocol |
+| accesskit_winit | Apache-2.0 OR MIT | `winit` adapter for Windows UIA, macOS NSAccessibility, and Linux AT-SPI |
+| winresource | MIT | Windows `.exe` icon and version metadata embedding (build-time only) |
 | Liberation Sans (Latin subset) | SIL Open Font License 1.1 | Embedded UI font (`assets/ui_regular.ttf.z`, `assets/ui_bold.ttf.z`) |
 | Liberation Serif (Latin subset) | SIL Open Font License 1.1 | Embedded reading serif font (`assets/book_serif_regular.ttf.z`, `assets/book_serif_bold.ttf.z`, `assets/book_serif_italic.ttf.z`) |
 | Liberation Mono (Latin subset) | SIL Open Font License 1.1 | Embedded monospace code font (`assets/code_mono_regular.ttf.z`) |
