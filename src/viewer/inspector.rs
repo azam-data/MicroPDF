@@ -4906,7 +4906,7 @@ impl<'a> PdfViewerApp<'a> {
         {
             let opts = crate::pdf_security::PdfEncryptionOptions {
                 user_password: pw,
-                owner_password: crate::pdf_security::generate_random_owner_password(),
+                owner_password: String::new(),
                 allow_print,
                 allow_copy,
                 allow_modify,

@@ -1626,7 +1626,6 @@ mod tests {
         let path = dir.join("doc.pdf");
         let original = build_labeled_padded_pdf(20, "Alpha")?;
         std::fs::write(&path, &original)?;
-        let temp = PdfEngine::save_temp_path(&path);
 
         let mut app = PdfViewerApp::new(&engine, Some(path.clone()))?;
         app.rename_for_save = rename_always_failing;
@@ -1635,6 +1634,15 @@ mod tests {
         app.save_active_doc_to(path.clone());
 
         assert_eq!(std::fs::read(&path)?, original, "original must be byte-for-byte unchanged");
+        let temp = std::fs::read_dir(&dir)?
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .find(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.contains(".micropdf-save-") && n.ends_with(".pdf"))
+            })
+            .expect("the saved copy must stay next to the original");
         assert!(temp.exists(), "the saved copy must stay next to the original");
         assert_eq!(pdf_page_count(&temp, &engine)?, 21);
         let notice = app.status_notice.clone().unwrap_or_default();
@@ -1653,7 +1661,20 @@ mod tests {
         app.rename_for_save = |from, to| std::fs::rename(from, to);
         app.save_active_doc_to(path.clone());
         assert!(!app.history.has_unsaved_edits, "{:?}", app.status_notice);
-        assert!(!temp.exists());
+        let remaining_temps: Vec<_> = std::fs::read_dir(&dir)?
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.contains(".micropdf-save-") && n.ends_with(".pdf"))
+            })
+            .collect();
+        assert_eq!(
+            remaining_temps,
+            vec![temp],
+            "successful save must rename its own unique temp away without unlinking prior failed copies"
+        );
         assert_eq!(pdf_page_count(&path, &engine)?, 21);
         assert!(render_page_like_frame(&mut app, 20), "{:?}", app.status_notice);
 
@@ -1683,7 +1704,13 @@ mod tests {
         app.save_active_doc_to(path.clone());
 
         assert_eq!(std::fs::read(&path)?, original);
-        assert!(PdfEngine::save_temp_path(&path).exists());
+        let has_saved_temp = std::fs::read_dir(&dir)?
+            .filter_map(|e| e.ok())
+            .any(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.contains(".micropdf-save-") && n.ends_with(".pdf")
+            });
+        assert!(has_saved_temp, "unique saved temp copy must remain on disk after failed rename");
         assert!(app.history.has_unsaved_edits);
         assert_eq!(app.total_pages(), 19);
         app.switch_to_tab(0);

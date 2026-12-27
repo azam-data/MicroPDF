@@ -195,8 +195,13 @@ pub(super) fn build_accessibility_tree(app: &PdfViewerApp<'_>) -> TreeUpdate {
     let mut modal_focus: Option<NodeId> = None;
     if let Some((modal_title, input_value)) = active_modal_summary(app) {
         let mut modal_children = Vec::with_capacity(2);
-        if let Some((input_label, current_val)) = input_value {
-            let mut input_node = Node::new(Role::TextInput);
+        if let Some((input_label, current_val, is_password)) = input_value {
+            let role = if is_password {
+                Role::PasswordInput
+            } else {
+                Role::TextInput
+            };
+            let mut input_node = Node::new(role);
             input_node.set_label(input_label);
             input_node.set_value(current_val);
             input_node.add_action(Action::Focus);
@@ -374,39 +379,39 @@ fn extract_active_view_accessible_text(app: &PdfViewerApp<'_>) -> (String, Vec<S
     (label, lines)
 }
 
-/// Returns `(dialog_title, Option<(input_label, current_value)>)` if a modal or text prompt is open.
-fn active_modal_summary(app: &PdfViewerApp<'_>) -> Option<(String, Option<(String, String)>)> {
+/// Returns `(dialog_title, Option<(input_label, current_value, is_password)>)` if a modal or text prompt is open.
+fn active_modal_summary(app: &PdfViewerApp<'_>) -> Option<(String, Option<(String, String, bool)>)> {
     if let Some(cp) = app.command_palette.as_ref() {
         return Some((
             "Command Palette".to_string(),
-            Some(("Search commands".to_string(), cp.query.clone())),
+            Some(("Search commands".to_string(), cp.query.clone(), false)),
         ));
     }
     match &app.input_mode {
         InputMode::Normal => None,
         InputMode::SearchText { query_input } => Some((
             "Find in Document".to_string(),
-            Some(("Search query".to_string(), query_input.clone())),
+            Some(("Search query".to_string(), query_input.clone(), false)),
         )),
         InputMode::JumpToPage { input } => Some((
             "Go to Page".to_string(),
-            Some(("Page number".to_string(), input.clone())),
+            Some(("Page number".to_string(), input.clone(), false)),
         )),
         InputMode::PageTurnSpeed { input } => Some((
             "Page Turn Speed".to_string(),
-            Some(("Milliseconds".to_string(), input.clone())),
+            Some(("Milliseconds".to_string(), input.clone(), false)),
         )),
         InputMode::PasswordPrompt { .. } => Some((
             "Unlock Encrypted PDF".to_string(),
-            Some(("Document password".to_string(), String::new())),
+            Some(("Document password".to_string(), String::new(), true)),
         )),
         InputMode::EncryptPdfPrompt { .. } => Some((
             "Encrypt PDF with AES-256 Password".to_string(),
-            Some(("New password".to_string(), String::new())),
+            Some(("New password".to_string(), String::new(), true)),
         )),
         InputMode::SignPdfPassphrasePrompt { .. } => Some((
             "Sign PDF with PKCS#12 Certificate".to_string(),
-            Some(("Certificate passphrase".to_string(), String::new())),
+            Some(("Certificate passphrase".to_string(), String::new(), true)),
         )),
         _ => Some(("Dialog".to_string(), None)),
     }
@@ -466,6 +471,13 @@ pub(super) fn handle_accessibility_action(app: &mut PdfViewerApp<'_>, req: Actio
                             InputMode::SearchText { query_input } => *query_input = s,
                             InputMode::JumpToPage { input } => *input = s,
                             InputMode::PageTurnSpeed { input } => *input = s,
+                            InputMode::PasswordPrompt { password_input, .. } => *password_input = s,
+                            InputMode::EncryptPdfPrompt { password_input, .. } => {
+                                *password_input = s
+                            }
+                            InputMode::SignPdfPassphrasePrompt {
+                                passphrase_input, ..
+                            } => *passphrase_input = s,
                             _ => {}
                         }
                     }
@@ -474,17 +486,55 @@ pub(super) fn handle_accessibility_action(app: &mut PdfViewerApp<'_>, req: Actio
         }
         _ => {}
     }
+    // Force an immediate accessibility tree push after any assistive-tech action
+    app.a11y_last_fingerprint = 0;
+}
+
+/// Computes a fast state fingerprint of all accessibility-visible state so `push_a11y_tree_update`
+/// skips full tree reconstruction and PDFium text extraction on hover/scroll/animation frames.
+fn a11y_state_fingerprint(app: &PdfViewerApp<'_>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    app.showing_today_tab.hash(&mut h);
+    app.showing_quran_tab.hash(&mut h);
+    app.showing_landing_tab.hash(&mut h);
+    app.active_tab.hash(&mut h);
+    app.tabs.len().hash(&mut h);
+    app.view.current_page_index.hash(&mut h);
+    app.view.zoom_level.to_bits().hash(&mut h);
+    app.history.undo_generation.hash(&mut h);
+    app.history.has_unsaved_edits.hash(&mut h);
+    app.open_menu.map(|m| m as u8).hash(&mut h);
+    app.status_notice.hash(&mut h);
+    app.a11y_focused_node.map(|n| n.0).hash(&mut h);
+    app.quran.active_surah.hash(&mut h);
+    app.vault.unlocked.hash(&mut h);
+    app.vault.data.todos.len().hash(&mut h);
+    std::mem::discriminant(&app.input_mode).hash(&mut h);
+    if let Some((title, input_opt)) = active_modal_summary(app) {
+        title.hash(&mut h);
+        input_opt.hash(&mut h);
+    }
+    if let Some(w) = app.window.as_ref() {
+        let sz = w.inner_size();
+        sz.width.hash(&mut h);
+        sz.height.hash(&mut h);
+    }
+    h.finish() | 1
 }
 
 impl<'a> PdfViewerApp<'a> {
-    /// Pushes an updated accessibility tree if and only if an OS screen reader is active.
+    /// Pushes an updated accessibility tree if and only if an OS screen reader is active
+    /// and accessibility-visible state has changed since the last push.
     pub(super) fn push_a11y_tree_update(&mut self) {
-        if !self.a11y_active {
+        if !self.a11y_active || self.a11y_adapter.is_none() {
             return;
         }
-        if self.a11y_adapter.is_none() {
+        let fp = a11y_state_fingerprint(self);
+        if fp == self.a11y_last_fingerprint {
             return;
         }
+        self.a11y_last_fingerprint = fp;
         let update = build_accessibility_tree(self);
         if let Some(adapter) = self.a11y_adapter.as_mut() {
             adapter.update_if_active(|| update);

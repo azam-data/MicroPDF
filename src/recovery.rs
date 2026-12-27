@@ -68,12 +68,65 @@ pub fn default_recovery_dir() -> PathBuf {
     if let Some(base) = os_config_base() {
         return base.join("micropdf").join("recovery");
     }
-    std::env::temp_dir().join("micropdf_recovery")
+    secure_fallback_recovery_dir()
+}
+
+fn secure_fallback_recovery_dir() -> PathBuf {
+    #[cfg(unix)]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR") {
+            let p = PathBuf::from(xdg).join("micropdf_recovery");
+            if ensure_private_dir(&p).is_ok() {
+                return p;
+            }
+        }
+        let user_tag = std::env::var("USER")
+            .or_else(|_| std::env::var("LOGNAME"))
+            .unwrap_or_else(|_| format!("pid{}", std::process::id()));
+        let safe_user: String = user_tag
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+            .take(32)
+            .collect();
+        let p = std::env::temp_dir().join(format!("micropdf_recovery_{safe_user}"));
+        let _ = ensure_private_dir(&p);
+        p
+    }
+    #[cfg(not(unix))]
+    {
+        std::env::temp_dir().join("micropdf_recovery")
+    }
+}
+
+fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        if !dir.exists() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)?;
+        }
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)
+    }
 }
 
 fn is_dir_writable(dir: &Path) -> bool {
     let probe = dir.join(format!(".micropdf_rec_probe_{}", std::process::id()));
-    if std::fs::write(&probe, b"").is_ok() {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    if opts.open(&probe).is_ok() {
         let _ = std::fs::remove_file(&probe);
         true
     } else {
@@ -136,13 +189,13 @@ pub fn save_recovery_snapshot_with_flags(
     redacted: bool,
     metadata_scrubbed: bool,
 ) -> Result<()> {
-    std::fs::create_dir_all(dir)
+    ensure_private_dir(dir)
         .with_context(|| format!("Failed to create recovery dir '{}'", dir.display()))?;
     let safe_id = sanitize_id(id);
     let snap_path = dir.join(format!("{safe_id}.snap"));
     let meta_path = dir.join(format!("{safe_id}.meta"));
 
-    crate::engine::PdfEngine::write_atomic(&snap_path, payload)
+    crate::engine::PdfEngine::write_atomic_private(&snap_path, payload)
         .with_context(|| format!("Failed to write recovery snapshot '{}'", snap_path.display()))?;
 
     let now_unix = SystemTime::now()
@@ -155,7 +208,7 @@ pub fn save_recovery_snapshot_with_flags(
         doc_kind.replace('\n', " "),
         tab_title.replace('\n', " "),
     );
-    crate::engine::PdfEngine::write_atomic(&meta_path, meta.as_bytes())
+    crate::engine::PdfEngine::write_atomic_private(&meta_path, meta.as_bytes())
         .with_context(|| format!("Failed to write recovery metadata '{}'", meta_path.display()))?;
     Ok(())
 }

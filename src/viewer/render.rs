@@ -2875,7 +2875,7 @@ impl<'a> PdfViewerApp<'a> {
                 let ub = (oy + oh as i32).max(cur_rect.1 + cur_rect.3 as i32).clamp(uy, cy1);
                 let uw = (ur - ux) as u32;
                 let uh = (ub - uy) as u32;
-                if uw >= 8 && uh >= 8 {
+                if uw >= 8 && uh >= 8 && (ux, uy, uw, uh) != (ox, oy, ow, oh) {
                     let mut merged = vec![canvas_bg; (uw as usize).saturating_mul(uh as usize)];
                     let src_w = ow as usize;
                     let dst_w = uw as usize;

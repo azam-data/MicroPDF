@@ -3655,6 +3655,9 @@ impl<'a> PdfViewerApp<'a> {
                                                     self.outline.skip_pages,
                                                     self.outline.roman_end,
                                                 );
+                                                if !self.outline.bookmarks.is_empty() {
+                                                    self.outline.bookmarks_dirty = true;
+                                                }
                                                 let next_bw: HashSet<u16> = self
                                                     .history
                                                     .bw_pages

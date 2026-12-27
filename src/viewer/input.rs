@@ -1614,7 +1614,10 @@ impl<'a> PdfViewerApp<'a> {
             }
         };
         match self.engine.convert_page_to_bw(&bytes, page_idx) {
-            Ok(bw_bytes) => match self.engine.load_pdf_from_bytes_safe(bw_bytes) {
+            Ok(bw_bytes) => match self
+                .engine
+                .load_pdf_from_bytes_safe_with_password(bw_bytes, self.history.pdf_password.as_deref())
+            {
                 Ok(new_doc) => {
                     self.doc = Some(new_doc);
                     self.history.bw_pages.insert(page_idx);
@@ -1646,7 +1649,10 @@ impl<'a> PdfViewerApp<'a> {
             return;
         };
         match self.engine.reset_page_crop(doc, page_idx) {
-            Ok(bytes) => match self.engine.load_pdf_from_bytes_safe(bytes) {
+            Ok(bytes) => match self
+                .engine
+                .load_pdf_from_bytes_safe_with_password(bytes, self.history.pdf_password.as_deref())
+            {
                 Ok(new_doc) => {
                     self.doc = Some(new_doc);
                     self.invalidate_page_caches();
@@ -1696,7 +1702,10 @@ impl<'a> PdfViewerApp<'a> {
             return;
         };
         match self.engine.flatten_and_unlock_doc(doc) {
-            Ok(report) => match self.engine.load_pdf_from_bytes_safe(report.bytes) {
+            Ok(report) => match self.engine.load_pdf_from_bytes_safe_with_password(
+                report.bytes,
+                self.history.pdf_password.as_deref(),
+            ) {
                 Ok(new_doc) => {
                     self.doc = Some(new_doc);
                     self.invalidate_page_caches();
@@ -1758,6 +1767,9 @@ impl<'a> PdfViewerApp<'a> {
                 self.outline.skip_pages,
                 self.outline.roman_end,
             );
+            if !self.outline.bookmarks.is_empty() {
+                self.outline.bookmarks_dirty = true;
+            }
             let next_bw: HashSet<u16> = self
                 .history
                 .bw_pages
@@ -1808,6 +1820,9 @@ impl<'a> PdfViewerApp<'a> {
                     self.outline.skip_pages,
                     self.outline.roman_end,
                 );
+                if !self.outline.bookmarks.is_empty() {
+                    self.outline.bookmarks_dirty = true;
+                }
                 let next_bw: HashSet<u16> = self
                     .history
                     .bw_pages
@@ -3153,15 +3168,12 @@ impl<'a> PdfViewerApp<'a> {
             return false;
         };
         // Warn once before normal Save on a digitally signed PDF so users can switch to Incremental Save.
+        // Uses PDFium's O(1) signature count instead of reading the whole file synchronously on the UI thread.
         if !self.save_incremental
             && !self.history.redacted
             && !self.history.metadata_scrubbed
             && !self.signed_save_warning_shown
-            && !self.file_path.as_os_str().is_empty()
-            && self.file_path.exists()
-            && std::fs::read(&self.file_path)
-                .ok()
-                .is_some_and(|b| !crate::pdf_security::inspect_pdf_signatures(&b).is_empty())
+            && doc.signatures().len() > 0
         {
             self.signed_save_warning_shown = true;
             self.status_notice = Some(
@@ -3232,7 +3244,8 @@ impl<'a> PdfViewerApp<'a> {
             return true;
         }
 
-        let bookmarks_to_write: &[crate::engine::Bookmark] = if self.outline.bookmarks_dirty {
+        let update_outlines = self.outline.bookmarks_dirty;
+        let bookmarks_to_write: &[crate::engine::Bookmark] = if update_outlines {
             &self.outline.bookmarks
         } else {
             &[]
@@ -3243,6 +3256,7 @@ impl<'a> PdfViewerApp<'a> {
             self.outline.roman_end,
             self.outline.skip_pages > 0 || self.outline.roman_end > 0,
             bookmarks_to_write,
+            update_outlines,
             self.history.redacted,
             self.history.pdf_password.as_ref().map(|p| p.as_str()),
         ) {
@@ -3335,6 +3349,18 @@ impl<'a> PdfViewerApp<'a> {
         raw_bytes: Vec<u8>,
         save_path: std::path::PathBuf,
     ) {
+        let fname = save_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "document.pdf".to_string());
+        if self.in_flight_saves.iter().any(|(_, _, p)| p == &save_path) {
+            self.status_notice = Some(format!(
+                "A background save for '{fname}' is already in progress. Please wait a moment."
+            ));
+            self.update_title_bar();
+            self.request_redraw();
+            return;
+        }
         let tab_id = self
             .tabs
             .get(self.active_tab)
@@ -3344,7 +3370,8 @@ impl<'a> PdfViewerApp<'a> {
         let skip_pages = self.outline.skip_pages;
         let roman_end = self.outline.roman_end;
         let has_labels = skip_pages > 0 || roman_end > 0;
-        let bookmarks = if self.outline.bookmarks_dirty {
+        let update_outlines = self.outline.bookmarks_dirty;
+        let bookmarks = if update_outlines {
             self.outline.bookmarks.clone()
         } else {
             Vec::new()
@@ -3354,12 +3381,10 @@ impl<'a> PdfViewerApp<'a> {
         let pdf_password = self.history.pdf_password.clone();
         let save_incremental = self.save_incremental;
         let source_path_bg = self.file_path.clone();
-        let fname = save_path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "document.pdf".to_string());
         let save_path_bg = save_path.clone();
 
+        self.in_flight_saves
+            .push((tab_id, saved_generation, save_path.clone()));
         self.pending_save_jobs += 1;
         self.status_notice = Some(format!("Saving '{fname}' in background..."));
         self.update_title_bar();
@@ -3372,6 +3397,7 @@ impl<'a> PdfViewerApp<'a> {
                 roman_end,
                 has_labels,
                 &bookmarks,
+                update_outlines,
                 redacted,
                 pdf_password.as_ref().map(|p| p.as_str()),
             ) {
@@ -3436,6 +3462,15 @@ impl<'a> PdfViewerApp<'a> {
         saved_generation: u64,
         result: anyhow::Result<(std::path::PathBuf, Option<String>)>,
     ) {
+        if let Some(pos) = self
+            .in_flight_saves
+            .iter()
+            .position(|(tid, saved_gen, p)| {
+                *tid == tab_id && *saved_gen == saved_generation && p == &save_path
+            })
+        {
+            self.in_flight_saves.remove(pos);
+        }
         self.pending_save_jobs = self.pending_save_jobs.saturating_sub(1);
         let active_matches = self
             .tabs
@@ -3579,7 +3614,11 @@ impl<'a> PdfViewerApp<'a> {
         let mut reopen_error = None;
         let still_dirty = self.history.undo_generation != saved_generation;
         if !still_dirty {
-            match self.engine.load_pdf_safe(&save_path) {
+            self.outline.bookmarks_dirty = false;
+            match self
+                .engine
+                .load_pdf_safe_with_password(&save_path, self.history.pdf_password.as_deref())
+            {
                 Ok(reloaded) => {
                     self.doc = Some(reloaded);
                     self.invalidate_page_caches();
@@ -5212,7 +5251,7 @@ impl<'a> PdfViewerApp<'a> {
                     {
                         let opts = crate::pdf_security::PdfEncryptionOptions {
                             user_password: password_input,
-                            owner_password: crate::pdf_security::generate_random_owner_password(),
+                            owner_password: String::new(),
                             allow_print,
                             allow_copy,
                             allow_modify,
@@ -5438,94 +5477,18 @@ impl<'a> PdfViewerApp<'a> {
             self.handle_stamp_manager_key(&logical_key, text);
             return;
         }
-        // 0a9. Focused text field inside Docubench Right Inspector
-        if self.handle_inspector_key(&logical_key, text) {
+        // 0a8b. Batch Optimize PDFs modal
+        if self.batch_optimize.is_some() {
+            if matches!(logical_key, Key::Named(NamedKey::Escape)) {
+                self.batch_optimize = None;
+                self.request_redraw();
+            }
             return;
         }
         // 0b. Print Preview modal takes top keyboard priority
         if self.print_preview.is_some() {
             self.handle_print_preview_key(logical_key, text);
             return;
-        }
-        // 0b2. Deskew control bar focused text fields (Angle / Range)
-        if let Some(ref mut bar) = self.deskew_bar {
-            use super::deskew::DeskewTextFocus;
-            if bar.focus != DeskewTextFocus::None {
-                match logical_key {
-                    Key::Named(NamedKey::Escape) => {
-                        bar.focus = DeskewTextFocus::None;
-                        bar.angle_input = format!("{:.1}", bar.angle_deg);
-                        self.request_redraw();
-                        return;
-                    }
-                    Key::Named(NamedKey::Enter) => {
-                        if bar.focus == DeskewTextFocus::Angle {
-                            if let Ok(v) = bar.angle_input.trim().parse::<f32>() {
-                                bar.set_angle(v);
-                            } else {
-                                bar.angle_input = format!("{:.1}", bar.angle_deg);
-                            }
-                            bar.focus = DeskewTextFocus::None;
-                            self.request_redraw();
-                            return;
-                        } else {
-                            bar.focus = DeskewTextFocus::None;
-                            self.apply_deskew_from_bar();
-                            return;
-                        }
-                    }
-                    Key::Named(NamedKey::Backspace) | Key::Named(NamedKey::Delete) => {
-                        match bar.focus {
-                            DeskewTextFocus::Angle => {
-                                bar.angle_input.pop();
-                                if let Ok(v) = bar.angle_input.trim().parse::<f32>() {
-                                    let snapped = (v.clamp(-15.0, 15.0) * 10.0).round() / 10.0;
-                                    bar.angle_deg = if snapped.abs() < 0.05 { 0.0 } else { snapped };
-                                    bar.preview_cache = None;
-                                }
-                            }
-                            DeskewTextFocus::Range => {
-                                bar.range_input.pop();
-                            }
-                            DeskewTextFocus::None => {}
-                        }
-                        self.request_redraw();
-                        return;
-                    }
-                    _ => {
-                        if let Some(t) = text {
-                            match bar.focus {
-                                DeskewTextFocus::Angle => {
-                                    for ch in t.chars() {
-                                        if (ch.is_ascii_digit() || ch == '.' || ch == '-' || ch == '+')
-                                            && bar.angle_input.len() < 7
-                                        {
-                                            bar.angle_input.push(ch);
-                                        }
-                                    }
-                                    if let Ok(v) = bar.angle_input.trim().parse::<f32>() {
-                                        let snapped = (v.clamp(-15.0, 15.0) * 10.0).round() / 10.0;
-                                        bar.angle_deg = if snapped.abs() < 0.05 { 0.0 } else { snapped };
-                                        bar.preview_cache = None;
-                                    }
-                                }
-                                DeskewTextFocus::Range => {
-                                    for ch in t.chars() {
-                                        if (ch.is_ascii_digit() || ch == '-' || ch == ',' || ch == ' ')
-                                            && bar.range_input.len() < 24
-                                        {
-                                            bar.range_input.push(ch);
-                                        }
-                                    }
-                                }
-                                DeskewTextFocus::None => {}
-                            }
-                            self.request_redraw();
-                        }
-                        return;
-                    }
-                }
-            }
         }
         // 0c. Combine Multiple PDFs modal
         if self.combine_modal.is_some() {
@@ -5853,6 +5816,92 @@ impl<'a> PdfViewerApp<'a> {
                 self.request_redraw();
             }
             return;
+        }
+        // Focused text fields in non-modal side panels (Right Inspector / Deskew bar) run AFTER
+        // all blocking modals so modals always receive Escape/Enter/typing priority (H12).
+        if !self.has_blocking_modal() {
+            if self.handle_inspector_key(&logical_key, text) {
+                return;
+            }
+            if let Some(ref mut bar) = self.deskew_bar {
+                use super::deskew::DeskewTextFocus;
+                if bar.focus != DeskewTextFocus::None {
+                    match logical_key {
+                        Key::Named(NamedKey::Escape) => {
+                            bar.focus = DeskewTextFocus::None;
+                            bar.angle_input = format!("{:.1}", bar.angle_deg);
+                            self.request_redraw();
+                            return;
+                        }
+                        Key::Named(NamedKey::Enter) => {
+                            if bar.focus == DeskewTextFocus::Angle {
+                                if let Ok(v) = bar.angle_input.trim().parse::<f32>() {
+                                    bar.set_angle(v);
+                                } else {
+                                    bar.angle_input = format!("{:.1}", bar.angle_deg);
+                                }
+                                bar.focus = DeskewTextFocus::None;
+                                self.request_redraw();
+                                return;
+                            } else {
+                                bar.focus = DeskewTextFocus::None;
+                                self.apply_deskew_from_bar();
+                                return;
+                            }
+                        }
+                        Key::Named(NamedKey::Backspace) | Key::Named(NamedKey::Delete) => {
+                            match bar.focus {
+                                DeskewTextFocus::Angle => {
+                                    bar.angle_input.pop();
+                                    if let Ok(v) = bar.angle_input.trim().parse::<f32>() {
+                                        let snapped = (v.clamp(-15.0, 15.0) * 10.0).round() / 10.0;
+                                        bar.angle_deg = if snapped.abs() < 0.05 { 0.0 } else { snapped };
+                                        bar.preview_cache = None;
+                                    }
+                                }
+                                DeskewTextFocus::Range => {
+                                    bar.range_input.pop();
+                                }
+                                DeskewTextFocus::None => {}
+                            }
+                            self.request_redraw();
+                            return;
+                        }
+                        _ => {
+                            if let Some(t) = text {
+                                match bar.focus {
+                                    DeskewTextFocus::Angle => {
+                                        for ch in t.chars() {
+                                            if (ch.is_ascii_digit() || ch == '.' || ch == '-' || ch == '+')
+                                                && bar.angle_input.len() < 7
+                                            {
+                                                bar.angle_input.push(ch);
+                                            }
+                                        }
+                                        if let Ok(v) = bar.angle_input.trim().parse::<f32>() {
+                                            let snapped = (v.clamp(-15.0, 15.0) * 10.0).round() / 10.0;
+                                            bar.angle_deg = if snapped.abs() < 0.05 { 0.0 } else { snapped };
+                                            bar.preview_cache = None;
+                                        }
+                                    }
+                                    DeskewTextFocus::Range => {
+                                        for ch in t.chars() {
+                                            if (ch.is_ascii_digit() || ch == '-' || ch == ',' || ch == ' ')
+                                                && bar.range_input.len() < 24
+                                            {
+                                                bar.range_input.push(ch);
+                                            }
+                                        }
+                                    }
+                                    DeskewTextFocus::None => {}
+                                }
+                                self.request_redraw();
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
         }
 
         // 1. If in an interactive command/dialog prompt mode, handle typing, Backspace, Delete, Ctrl+A/V, F3, Enter, Esc.
@@ -7839,6 +7888,12 @@ impl<'a> ApplicationHandler<super::a11y::AppUserEvent> for PdfViewerApp<'a> {
                 self.request_redraw();
                 return;
             }
+            if self.has_any_dirty_tab() {
+                self.pending_app_exit = false;
+                if !self.request_close_action(super::doc_props_modal::PendingCloseAction::ExitApp) {
+                    return;
+                }
+            }
             self.flush_dirty_session_ini();
             self.close_editor_popout(false);
             self.invalidate_page_caches();
@@ -8027,11 +8082,7 @@ impl<'a> ApplicationHandler<super::a11y::AppUserEvent> for PdfViewerApp<'a> {
         }
         match event {
             WindowEvent::CloseRequested => {
-                if self.pending_save_jobs > 0 {
-                    self.pending_app_exit = true;
-                    self.status_notice = Some("Saving before exit...".to_string());
-                    self.request_redraw();
-                } else if self.request_close_action(super::doc_props_modal::PendingCloseAction::ExitApp) {
+                if self.request_close_action(super::doc_props_modal::PendingCloseAction::ExitApp) {
                     if self.pending_save_jobs > 0 {
                         self.pending_app_exit = true;
                         self.status_notice = Some("Saving before exit...".to_string());
