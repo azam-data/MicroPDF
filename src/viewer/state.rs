@@ -138,9 +138,7 @@ impl MenuCategory {
                 "Obfuscate Portable Config (micropdf.ini)",
                 "Edit Metadata (Title | Author | Subject | Keywords)...",
                 "Protect / Encrypt PDF (AES-128 Password)...",
-                "Sign PDF with Certificate (.pfx / .p12)...",
-                "Verify Digital Signatures",
-                "Save Mode: Incremental (Fast / Preserves Signatures)",
+                "Show Signature Details",
             ],
             MenuCategory::View => &[
                 "Fit Full Page (1)",
@@ -966,6 +964,8 @@ pub(super) struct TabHistoryState {
     pub(super) redo_stack: VecDeque<UndoSnapshot>,
     pub(super) undo_generation: u64,
     pub(super) saved_undo_generation: u64,
+    /// Strictly monotonic counter so Edit -> Save -> Undo -> New Edit never reuses a saved generation.
+    pub(super) next_undo_generation: u64,
     /// True once any redaction has been applied; forces the strict save path.
     pub(super) redacted: bool,
     /// True once any unsaved edit has been made to this tab since load/save.
@@ -973,6 +973,18 @@ pub(super) struct TabHistoryState {
     /// Last observed disk modification time of `file_path` for 1s auto-reload polling.
     pub(super) last_file_mtime: Option<std::time::SystemTime>,
     pub(super) bw_pages: HashSet<u16>,
+}
+
+impl TabHistoryState {
+    #[inline]
+    pub(super) fn bump_generation(&mut self) {
+        self.next_undo_generation = self
+            .next_undo_generation
+            .max(self.undo_generation)
+            .wrapping_add(1);
+        self.undo_generation = self.next_undo_generation;
+        self.has_unsaved_edits = self.undo_generation != self.saved_undo_generation;
+    }
 }
 
 /// Per-tab outline bookmarks & page-numbering metadata —
@@ -1945,6 +1957,8 @@ pub(super) enum InputMode {
         allow_copy: bool,
         allow_modify: bool,
     },
+    /// Reserved for pure-Rust PKCS#12 signing (post-v1.9.7 roadmap).
+    #[allow(dead_code)]
     SignPdfPassphrasePrompt {
         p12_path: PathBuf,
         passphrase_input: String,
@@ -4929,9 +4943,7 @@ impl<'a> PdfViewerApp<'a> {
             self.history.redo_stack.shrink_to_fit();
             self.history.undo_stack.push_back(snap);
             Self::trim_snapshot_stack(&mut self.history.undo_stack);
-            self.history.undo_generation = self.history.undo_generation.wrapping_add(1);
-            self.history.has_unsaved_edits =
-                self.history.undo_generation != self.history.saved_undo_generation;
+            self.history.bump_generation();
         }
     }
 
@@ -4943,8 +4955,7 @@ impl<'a> PdfViewerApp<'a> {
             self.history.redo_stack.shrink_to_fit();
             self.history.undo_stack.push_back(snap);
             Self::trim_snapshot_stack(&mut self.history.undo_stack);
-            self.history.undo_generation = self.history.undo_generation.wrapping_add(1);
-            self.history.has_unsaved_edits = self.history.undo_generation != self.history.saved_undo_generation;
+            self.history.bump_generation();
         }
     }
 
@@ -4956,8 +4967,7 @@ impl<'a> PdfViewerApp<'a> {
             self.history.redo_stack.shrink_to_fit();
             self.history.undo_stack.push_back(snap);
             Self::trim_snapshot_stack(&mut self.history.undo_stack);
-            self.history.undo_generation = self.history.undo_generation.wrapping_add(1);
-            self.history.has_unsaved_edits = self.history.undo_generation != self.history.saved_undo_generation;
+            self.history.bump_generation();
         }
     }
 

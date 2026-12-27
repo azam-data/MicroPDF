@@ -435,7 +435,7 @@ impl<'a> PdfViewerApp<'a> {
             buffer, buf_w, buf_h, lay.hero_text_x, lay.hero_text_y, lay.hero_text_right,
             hl, h1_sz, theme.text_primary, true,
         );
-        let sub = "100% offline CPU-rendered Rust engine · Zero GPU · UiSkin::Docubench";
+        let sub = "100% offline CPU-rendered Rust engine · Zero GPU · Docubench Workspace";
         draw_text_clipped(
             buffer, buf_w, buf_h, lay.hero_text_x, lay.hero_text_y + (23.0 * s).round() as i32,
             lay.hero_text_right, sub, sub_sz, theme.text_muted, false,

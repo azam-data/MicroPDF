@@ -6,7 +6,7 @@
 
 ---
 
-## Screenshots (`v1.9.6` — Distinct UI Skin)
+## Screenshots (`v1.9.7` — Distinct & Docubench UI)
 
 | EPUB Book Reader (Light · 2-Page Spread & Book Drawer) | EPUB `Aa` Typography & Reading Popover |
 | :---: | :---: |
@@ -22,7 +22,7 @@
 
 ---
 
-## Download & Portable Install (`v1.9.6`)
+## Download & Portable Install (`v1.9.7`)
 
 Grab the latest portable release from **[GitHub Releases](https://github.com/azam-data/MicroPDF/releases/latest)**:
 
@@ -30,8 +30,10 @@ Grab the latest portable release from **[GitHub Releases](https://github.com/aza
 2. Extract to any folder (or USB drive) — no installation or admin rights needed:
    ```text
    MicroPDF/
-   ├── micro_pdf.exe          # Portable executable (~2 MB; `micro_pdf` on macOS/Linux)
+   ├── micro_pdf.exe          # Portable single-file executable (`micro_pdf` on macOS/Linux)
    ├── pdfium.dll             # Bundled PDFium engine (~7.8 MB; optional for non-PDF formats)
+   ├── LICENSE                # MIT License
+   ├── THIRD_PARTY_NOTICES.md # Third-party component notices
    ├── micropdf.ini           # Auto-created portable settings, favorites & history
    ├── micropdf_books.ini     # Auto-created portable EPUB highlights, notes & bookmarks
    ├── micropdf_assets/       # Auto-created portable signatures & stamps
@@ -51,7 +53,7 @@ Grab the latest portable release from **[GitHub Releases](https://github.com/aza
 
 ---
 
-## What's New in v1.9.6
+## What's New in v1.9.7
 
 - **Data Scrape (Recipe Book) — Teach Once, Extract Sentences & Tables to Excel (`Tools -> Data Scrape`, `Ctrl+K`):** Visually teach MicroPDF how to extract recurring attributes and values from any PDF page — from sentences or detected tables (`R3·C4` / `Table Header` / `Auto Anchor` / `After Attr` / `Fixed Box`) — using distinct per-attribute live canvas highlight colors (`DN`, `A1`, `V1`, …) and multi-part composite names (`+Part` + separator, e.g., `September-2026`). Save, switch, import, or export portable `.json` Recipe Books in `micropdf_recipes/`, run on a single PDF or batch of PDFs with Green/Amber/Red confidence indicators, toggle **Horizontal** or **Vertical** layout, and export styled multi-worksheet `.xlsx` workbooks (one worksheet per Recipe).
 - **Docubench 5-Zone Document-Processor Workspace (New Default UI Skin — `Docubench / Distinct / Classic`):** Launches in **`UiSkin::Docubench`** (`#[default]`, switchable anytime via the **`UI 100%`** popover or **`≡ -> Preferences`**; persisted as `ui_skin=docubench|distinct|classic` in `micropdf.ini`) with a sleek **`30px` Row 1** (cascading 9-category **`≡` App Menu**, tabs, **`UI 100%`** popover, Light/Dark toggle; **`Ctrl+K` / `Ctrl+Shift+P` Command Palette** always ready), **`32px` center-aligned contextual Row 2** (`Read / Annotate / Edit / Pages / Tools` on PDF with toggle-to-close side panels and always-visible `Save · Undo · Redo · Print` + accent `Export`, plus tailored strips for EPUB, Markdown, LaTeX, Word, and Comic), **`34px` Left Navigation Rail** (`Thumbnails`, `Bookmarks`, `Layers`, `Annotations`, and **`Ctrl+F` Left Search Sidebar** with clickable snippets), **`280px` Right Contextual Inspector** (mutually exclusive, `0 B` idle RAM across 9 panels: **Export [6 engines]**, **OCR**, **Data Scrape**, **Smart MRC Optimize**, **Edit Objects**, **Watermark [Live Preview]**, **Deskew**, **Stamps & Signatures** + full-size Signature Drawing Pad modal, and **Sign & Protect**), and contextual **Bottom Bar** (`28px` docs with **5-mode Page Flow popover** incl. `Two-Page Spread (4)` + `Text View (T)`, `22px` Start Hub, `0px` default on Today/Quran). **`Header & Footer (H)`** and **`Page Numbering (N)`** stamp with transparent backgrounds, and **Print Preview** uses clickable **Printer** and **Paper Size** dropdown menus.
@@ -61,7 +63,7 @@ Grab the latest portable release from **[GitHub Releases](https://github.com/aza
 - **Direct Page-Object Editing, Image Insertion & Link Editor (`Edit -> Edit Page Objects`, `Insert Image onto Page...`, `Add Link...`):** Select text blocks, images, or vector paths with 60 FPS selection boxes, 8 resize handles (`Shift` aspect lock), rotation (`Shift` 15° snap), Arrow nudge (`1 pt` / `10 pt`), `Delete`, zero-RAM command-pattern Undo/Redo, **Rich Text Style editing** (`E`/double-click with `Tab` font, `↑`/`↓` size, `F2` color), **Copy/Paste/Duplicate (`Ctrl+C`/`V`/`D`)** across pages, **Bring to Front (`]`)**, **`Shift+Click` Multi-Select + Alignment (`L`/`C`/`R`/`T`/`M`/`B`)**, lossless JPEG/PNG/WebP/BMP insertion, and clickable URL / Page-Jump link creation.
 - **Whiteout & Type Over + Annotation Polish (`Edit -> Whiteout & Type Over`, `Circle / Ellipse`, `Straight Line`):** Cover scanned/broken-font regions using median border background color sampling and type crisp replacement text on top (clearly labeled as visual cover-up, not cryptographic redaction), plus **Circle/Ellipse** and **Straight Line** (`Shift` 45° snap) annotations with guaranteed `/AP` appearance streams and **Ramer–Douglas–Peucker** freehand ink stroke smoothing.
 - **Forms Builder, Dropdowns, Stroke Width & Annotations Summary (`Edit -> Form Builder`, `Cycle Stroke Width`, `Tools -> Export Annotations Summary (.md)...`):** Fill interactive AcroForm **Dropdowns / ListBoxes** alongside Text/Checkbox/Radio fields, draw new fillable **Text Fields & Checkboxes** onto any static PDF, cycle pen/shape stroke thickness (`1 / 2 / 3.5 / 5 pt`), and export a page-grouped Markdown review report of all document highlights and comments.
-- **PDF Security, Metadata Editor, Incremental Save & Digital Signatures (`File -> Edit Metadata...`, `Protect / Encrypt PDF...`, `Sign PDF (.pfx/.p12)...`, `Verify Digital Signatures`, `Save Mode: Incremental`):** Edit `/Info` Title/Author/Subject/Keywords inline, encrypt PDFs with pure-Rust standard **AES-128-CBC (V=4/R=4)** open passwords and Print/Copy/Edit permissions (0 new crates), sign & verify PDFs with PKCS#12 (`.pfx`/`.p12`) detached SHA-256 digital signatures, and toggle between Compact Full Rewrite and Fast Incremental Save modes.
+- **PDF Security, Unicode Metadata Editor & Signature Inspection (`File -> Edit Metadata...`, `Protect / Encrypt PDF...`, `Show Signature Details`):** Edit `/Info` Title/Author/Subject/Keywords inline with full UTF-16BE Bangla/Unicode support (preserved across normal saves), encrypt PDFs with pure-Rust **AES-128-CBC (V=4/R=4)** open passwords and strictly enforced Print/Copy/Edit permissions (distinct OS-random owner password, 0 new crates), and inspect embedded digital signature fields & ByteRange coverage on disk.
 - **PDF Layers — Optional Content Groups (`View -> PDF Layers (Show / Hide)...`):** Inspect and toggle PDF OCG layers (CAD blueprints, maps, multi-language brochures) live with zero idle RAM, `Show All (A)` / `Hide All (H)` controls, full `Ctrl+Z` undo, and saveable default layer visibility.
 
 ## What's New in v1.9.4
@@ -230,6 +232,18 @@ cargo test --locked
 cargo test --release ram_realistic -- --ignored --nocapture --test-threads=1
 cargo test --release ram_print -- --ignored --nocapture --test-threads=1
 ```
+
+---
+
+## Post-Release Roadmap (`v1.9.8+`)
+
+Items intentionally deferred from `v1.9.7` to keep the release clean, reliable, and dependency-disciplined:
+
+- **Pure-Rust Digital Signing & Cryptographic Verification:** Replace the hidden experimental `openssl` CLI signer with native pure-Rust PKCS#12/CMS signing and X.509 certificate chain + digest verification (and re-expose `"Sign PDF (.pfx/.p12)..."` and verified signature status once complete).
+- **True PDF Incremental Save:** Implement append-only PDF incremental updates (preserving existing xref tables and prior digital signatures) before re-exposing the Incremental Save mode toggle.
+- **Dependency & Security Hygiene:** Upgrade `lopdf` to `0.42+` (addressing `RUSTSEC-2026-0187` / malformed PDF decompression limits), adopt AES-256 (PDF 2.0 / R=6) encryption, and migrate `rustybuzz` / `ttf-parser` to their maintained successors (`harfrust` / `skrifa` or `read-fonts`) when ready.
+- **Large-File Editing & Crash Resilience:** Background non-blocking save for large (100+ MB) PDFs, delta-based undo snapshots (instead of full serialized PDF bytes per undo step), and opt-in crash-recovery autosave for unsaved edits.
+- **Distribution & Accessibility:** Windows Authenticode code signing and macOS notarization for zero SmartScreen / Gatekeeper prompts, plus `accesskit` screen-reader accessibility integration.
 
 ---
 

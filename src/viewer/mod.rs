@@ -5992,7 +5992,6 @@ By probing image headers during layout and decoding visible figures into a bound
         app.execute_inspector_hit(InspectorHit::SecTogglePrint);
         app.execute_inspector_hit(InspectorHit::SecToggleCopy);
         app.execute_inspector_hit(InspectorHit::SecToggleModify);
-        app.execute_inspector_hit(InspectorHit::SecToggleIncremental);
         app.execute_inspector_hit(InspectorHit::SecVerifySigs);
         assert!(matches!(
             &app.inspector_panel,
@@ -6507,6 +6506,27 @@ By probing image headers during layout and decoding visible figures into a bound
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
         Ok(())
+    }
+
+    #[test]
+    fn test_monotonic_undo_generation_after_save_undo_new_edit() {
+        let mut hist = super::state::TabHistoryState::default();
+        assert_eq!(hist.undo_generation, 0);
+        // Edit 1
+        hist.bump_generation();
+        assert_eq!(hist.undo_generation, 1);
+        // Save at generation 1
+        let saved_gen = hist.undo_generation;
+        // Undo back to generation 0
+        hist.undo_generation = 0;
+        assert_ne!(hist.undo_generation, saved_gen);
+        // New edit after Undo: must NOT collide with saved_gen (1), must advance to 2!
+        hist.bump_generation();
+        assert_eq!(hist.undo_generation, 2);
+        assert_ne!(
+            hist.undo_generation, saved_gen,
+            "Edit -> Save -> Undo -> New Edit must not collide with saved generation"
+        );
     }
 }
 

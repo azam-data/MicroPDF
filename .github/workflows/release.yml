@@ -136,6 +136,13 @@ jobs:
             $env:PATH = $savedPath
           }
 
+      - name: Run unit tests
+        shell: pwsh
+        env:
+          MICROPDF_PDFIUM_DIR: ${{ github.workspace }}\pdfium_dir
+          MICROPDF_OCR_DIR: ${{ github.workspace }}\ocr_dir
+        run: cargo test --locked -- --test-threads=1
+
       - name: Package portable ZIP and generate SHA256SUMS.txt
         shell: pwsh
         run: |
@@ -145,6 +152,8 @@ jobs:
           Copy-Item "target/release/micro_pdf.exe" -Destination "$stage/micro_pdf.exe"
           Copy-Item "pdfium_dir/pdfium.dll" -Destination "$stage/pdfium.dll"
           Copy-Item "ocr_dir" -Destination "$stage/ocr" -Recurse -Force
+          Copy-Item "LICENSE" -Destination "$stage/LICENSE"
+          Copy-Item "THIRD_PARTY_NOTICES.md" -Destination "$stage/THIRD_PARTY_NOTICES.md"
           if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
           Push-Location $stage
           try {
@@ -306,6 +315,12 @@ jobs:
           ./ocr_dir/jbig2 -p jbig2_tmp/smoke.pbm > jbig2_tmp/smoke.jb2
           test "$(wc -c < jbig2_tmp/smoke.jb2)" -ge 16
 
+      - name: Run unit tests
+        env:
+          MICROPDF_PDFIUM_DIR: ${{ github.workspace }}/pdfium_dir
+          MICROPDF_OCR_DIR: ${{ github.workspace }}/ocr_dir
+        run: cargo test --locked -- --test-threads=1
+
       - name: Package portable ZIP and generate SHA256SUMS
         run: |
           STAGE="dist/MicroPDF-macos-arm64"
@@ -314,6 +329,8 @@ jobs:
           chmod +x "$STAGE/micro_pdf"
           cp pdfium_dir/libpdfium.dylib "$STAGE/libpdfium.dylib"
           cp -R ocr_dir "$STAGE/ocr"
+          cp LICENSE "$STAGE/LICENSE"
+          cp THIRD_PARTY_NOTICES.md "$STAGE/THIRD_PARTY_NOTICES.md"
           (cd dist && zip -r MicroPDF-macos-arm64.zip MicroPDF-macos-arm64)
           BIN_HASH=$(shasum -a 256 "$STAGE/micro_pdf" | awk '{print $1}')
           ZIP_HASH=$(shasum -a 256 "dist/MicroPDF-macos-arm64.zip" | awk '{print $1}')
@@ -363,6 +380,8 @@ jobs:
           cp target/x86_64-apple-darwin/release/micro_pdf "$STAGE/micro_pdf"
           chmod +x "$STAGE/micro_pdf"
           cp pdfium_dir/libpdfium.dylib "$STAGE/libpdfium.dylib"
+          cp LICENSE "$STAGE/LICENSE"
+          cp THIRD_PARTY_NOTICES.md "$STAGE/THIRD_PARTY_NOTICES.md"
           (cd dist && zip -r MicroPDF-macos-x64.zip MicroPDF-macos-x64)
           BIN_HASH=$(shasum -a 256 "$STAGE/micro_pdf" | awk '{print $1}')
           ZIP_HASH=$(shasum -a 256 "dist/MicroPDF-macos-x64.zip" | awk '{print $1}')

@@ -767,11 +767,11 @@ impl<'a> PdfViewerApp<'a> {
             all.insert(key, self.epub_book_data.clone());
         }
         let text = serialize_books_ini(&all);
-        if std::fs::write(&primary, text.as_bytes()).is_err() {
+        if crate::engine::PdfEngine::write_atomic(&primary, text.as_bytes()).is_err() {
             if let Some(parent) = fallback.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            let _ = std::fs::write(&fallback, text.as_bytes());
+            let _ = crate::engine::PdfEngine::write_atomic(&fallback, text.as_bytes());
         }
     }
 
