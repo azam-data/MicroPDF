@@ -1237,10 +1237,10 @@ fn apply_crop_boxes_to_temp_pdf(pdf_path: &Path, crop_boxes: &[(f32, f32, f32, f
             dict.set(
                 "CropBox",
                 lopdf::Object::Array(vec![
-                    lopdf::Object::Real(x0),
-                    lopdf::Object::Real(y0),
-                    lopdf::Object::Real(x1),
-                    lopdf::Object::Real(y1),
+                    lopdf::Object::Real(x0 as f64),
+                    lopdf::Object::Real(y0 as f64),
+                    lopdf::Object::Real(x1 as f64),
+                    lopdf::Object::Real(y1 as f64),
                 ]),
             );
         }

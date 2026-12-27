@@ -154,7 +154,7 @@ impl<'a> PdfViewerApp<'a> {
             } => {
                 let masked: String = "*".repeat(password_input.chars().count());
                 Some(format!(
-                    "PROTECT PDF (AES-128) [F2 Print:{} F3 Copy:{} F4 Edit:{}]: {}_  (Enter Save As, Esc cancel)",
+                    "PROTECT PDF (AES-256) [F2 Print:{} F3 Copy:{} F4 Edit:{}]: {}_  (Enter Save As, Esc cancel)",
                     if *allow_print { "ON" } else { "OFF" },
                     if *allow_copy { "ON" } else { "OFF" },
                     if *allow_modify { "ON" } else { "OFF" },

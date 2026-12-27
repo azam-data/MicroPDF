@@ -137,7 +137,7 @@ impl MenuCategory {
                 "Close All Tabs",
                 "Obfuscate Portable Config (micropdf.ini)",
                 "Edit Metadata (Title | Author | Subject | Keywords)...",
-                "Protect / Encrypt PDF (AES-128 Password)...",
+                "Protect / Encrypt PDF (AES-256 Password)...",
                 "Show Signature Details",
             ],
             MenuCategory::View => &[

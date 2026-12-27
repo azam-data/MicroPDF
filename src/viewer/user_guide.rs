@@ -638,7 +638,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Heading("Password-Protecting PDFs & Checking Digital Signatures"),
             GuideBlock::Step {
                 number: 1,
-                text: "Click Tools -> Sign & Protect on Row 2 (opens the Sign & Protect Right Inspector in Docubench). Type an open password, check Allow Printing / Copying / Modifying as needed, and click 'Protect & Save Copy...' to create an AES-128 encrypted PDF with enforced permissions.",
+                text: "Click Tools -> Sign & Protect on Row 2 (opens the Sign & Protect Right Inspector in Docubench). Type an open password, check Allow Printing / Copying / Modifying as needed, and click 'Protect & Save Copy...' to create an AES-256 (PDF 2.0) encrypted PDF with enforced permissions.",
             },
             GuideBlock::Step {
                 number: 2,

@@ -1442,14 +1442,14 @@ impl<'a> PdfViewerApp<'a> {
             } => {
                 let masked: String = "*".repeat(password_input.chars().count());
                 let sub = format!(
-                    "AES-128 Open Password  •  F2 Print:{}  F3 Copy:{}  F4 Edit:{}",
+                    "AES-256 Open Password  •  F2 Print:{}  F3 Copy:{}  F4 Edit:{}",
                     if *allow_print { "ON" } else { "OFF" },
                     if *allow_copy { "ON" } else { "OFF" },
                     if *allow_modify { "ON" } else { "OFF" },
                 );
                 return self.draw_prompt_card_inner(
                     buffer, buf_w, buf_h, cx, cy, cw, ch, &hits, sf,
-                    "Protect / Encrypt PDF (AES-128)",
+                    "Protect / Encrypt PDF (AES-256)",
                     &sub,
                     &masked,
                     "Encrypt & Save",
