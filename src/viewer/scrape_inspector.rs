@@ -283,6 +283,9 @@ impl<'a> PdfViewerApp<'a> {
             .set_fixed_height(bmp_h as i32);
         let min_y_bound = top_bars_h as i32;
         let max_y_bound = (buf_h.saturating_sub(status_bar_h)) as i32;
+        if max_y_bound <= min_y_bound {
+            return;
+        }
         let s = sf as f32;
         let tag_sz = (8.8 * s).clamp(8.0, 15.0);
 
