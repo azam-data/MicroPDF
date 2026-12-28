@@ -234,6 +234,7 @@ impl<'a> PdfViewerApp<'a> {
                 logical_page: format!("H{}", h.level),
                 page_index: h.block_idx,
                 level: h.level.saturating_sub(1),
+                uri: None,
             })
             .collect()
     }
@@ -1120,7 +1121,7 @@ impl<'a> PdfViewerApp<'a> {
         self.history.pdf_password = password.map(|s| super::state::ZeroizedPassword::new(s.to_string()));
         self.history.has_unsaved_edits = false;
         self.outline.bookmarks_dirty = false;
-        self.signed_save_warning_shown = false;
+        self.history.signed_save_warning_shown = false;
         self.history.last_file_mtime = file_mtime;
         self.flatten_confirm_at = None;
         self.input_mode = InputMode::Normal;
@@ -1350,7 +1351,7 @@ impl<'a> PdfViewerApp<'a> {
         self.history.metadata_scrubbed = false;
         self.history.pdf_password = password.map(|s| super::state::ZeroizedPassword::new(s.to_string()));
         self.history.has_unsaved_edits = false;
-        self.signed_save_warning_shown = false;
+        self.history.signed_save_warning_shown = false;
         self.history.last_file_mtime = file_mtime;
         self.flatten_confirm_at = None;
         self.grid.selected_thumbs.clear();
@@ -1372,7 +1373,19 @@ impl<'a> PdfViewerApp<'a> {
 
     /// Opens an in-memory PDF byte vector in a brand-new tab named `virtual_path` (used by Combine Multiple PDFs & Create PDF from Images).
     pub fn open_bytes_in_new_tab(&mut self, bytes: Vec<u8>, virtual_path: PathBuf) -> Result<()> {
-        let loaded = self.engine.load_pdf_from_bytes_safe(bytes)?;
+        self.open_bytes_in_new_tab_with_password(bytes, virtual_path, None)
+    }
+
+    /// Opens an in-memory (optionally password-protected) PDF byte vector in a brand-new tab.
+    pub fn open_bytes_in_new_tab_with_password(
+        &mut self,
+        bytes: Vec<u8>,
+        virtual_path: PathBuf,
+        password: Option<&str>,
+    ) -> Result<()> {
+        let loaded = self
+            .engine
+            .load_pdf_from_bytes_safe_with_password(bytes, password)?;
         self.sync_active_tab_to_slot();
         self.invalidate_page_caches();
         self.grid.thumbnail_cache.clear();
@@ -1406,6 +1419,7 @@ impl<'a> PdfViewerApp<'a> {
                 saved_undo_generation: 0,
                 next_undo_generation: 1,
                 redacted: false,
+                pdf_password: password.map(|p| super::state::ZeroizedPassword::new(p.to_string())),
                 has_unsaved_edits: true,
                 last_file_mtime: None,
                 bw_pages: HashSet::new(),
@@ -1450,6 +1464,8 @@ impl<'a> PdfViewerApp<'a> {
         self.history.redo_stack.clear();
         self.history.undo_generation = 1;
         self.history.saved_undo_generation = 0;
+        self.history.pdf_password =
+            password.map(|p| super::state::ZeroizedPassword::new(p.to_string()));
         self.history.redacted = false;
         self.history.has_unsaved_edits = true;
         self.history.last_file_mtime = None;

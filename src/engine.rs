@@ -340,6 +340,8 @@ pub struct Bookmark {
     pub logical_page: String,
     pub page_index: usize,
     pub level: u8,
+    /// Optional external URI action (`/A << /S /URI /URI (...) >>`) for web-link bookmarks.
+    pub uri: Option<String>,
 }
 
 /// A single text search match on a specific 0-based page, holding one or more line-level bounding boxes.
@@ -1551,6 +1553,7 @@ impl PdfEngine {
                         logical_page: page_str,
                         page_index,
                         level,
+                        uri: None,
                     });
                     continue;
                 }
@@ -1571,6 +1574,7 @@ impl PdfEngine {
                             logical_page,
                             page_index: page_idx,
                             level: 0,
+                            uri: None,
                         });
                     }
                 }
@@ -1747,6 +1751,148 @@ impl PdfEngine {
         (embedded_files, scripts)
     }
 
+    /// Strips embedded file attachments (`/EmbeddedFiles`, `/EF`, `/FileAttachment` annotations)
+    /// and JavaScript actions (`/JavaScript`, `/JS`, `/OpenAction`, `/AA`) from `pdf_bytes`,
+    /// preserving encryption and `/P` permissions if the document is password-protected.
+    pub fn strip_pdf_embedded_files_and_scripts(
+        pdf_bytes: &[u8],
+        password: Option<&str>,
+    ) -> Result<Vec<u8>> {
+        let probe_doc = lopdf::Document::load_mem(pdf_bytes)
+            .context("Failed to parse PDF to strip embedded files and scripts")?;
+        let was_encrypted = probe_doc.is_encrypted() || probe_doc.was_encrypted();
+        let (orig_allow_print, orig_allow_copy, orig_allow_modify) = if was_encrypted {
+            if let Some(ref enc_st) = probe_doc.encryption_state {
+                let perms = enc_st.permissions();
+                (
+                    perms.contains(lopdf::Permissions::PRINTABLE),
+                    perms.contains(lopdf::Permissions::COPYABLE),
+                    perms.contains(lopdf::Permissions::MODIFIABLE),
+                )
+            } else {
+                let p_flags = probe_doc
+                    .trailer
+                    .get(b"Encrypt")
+                    .ok()
+                    .and_then(|o| match o {
+                        lopdf::Object::Reference(id) => probe_doc.get_dictionary(*id).ok(),
+                        lopdf::Object::Dictionary(d) => Some(d),
+                        _ => None,
+                    })
+                    .and_then(|d| d.get(b"P").ok())
+                    .and_then(|o| o.as_i64().ok());
+                if let Some(p) = p_flags {
+                    ((p & 0x0004) != 0, (p & 0x0010) != 0, (p & 0x0008) != 0)
+                } else {
+                    (true, true, true)
+                }
+            }
+        } else {
+            (true, true, true)
+        };
+        let pw_used = password.unwrap_or("");
+        let mut ldoc = if probe_doc.is_encrypted() {
+            lopdf::Document::load_mem_with_options(
+                pdf_bytes,
+                lopdf::LoadOptions {
+                    password: Some(pw_used.to_string()),
+                    ..Default::default()
+                },
+            )
+            .context("Failed to decrypt PDF to strip embedded files and scripts")?
+        } else {
+            probe_doc
+        };
+        let expected_pages = ldoc.get_pages().len();
+
+        // Remove /OpenAction and /AA from Catalog, and strip /EmbeddedFiles & /JavaScript from /Names
+        let names_ref = ldoc
+            .catalog()
+            .ok()
+            .and_then(|cat| cat.get(b"Names").ok().and_then(|o| o.as_reference().ok()));
+        if let Ok(cat_mut) = ldoc.catalog_mut() {
+            cat_mut.remove(b"OpenAction");
+            cat_mut.remove(b"AA");
+            if let Ok(lopdf::Object::Dictionary(names_dict)) = cat_mut.get_mut(b"Names") {
+                names_dict.remove(b"EmbeddedFiles");
+                names_dict.remove(b"JavaScript");
+            }
+        }
+        if let Some(nid) = names_ref {
+            if let Ok(names_dict) = ldoc.get_dictionary_mut(nid) {
+                names_dict.remove(b"EmbeddedFiles");
+                names_dict.remove(b"JavaScript");
+            }
+        }
+
+        // Remove /JS, /JavaScript, /AA, /EF from all dictionaries and drop FileAttachment annotations
+        let mut attachment_annots: std::collections::HashSet<lopdf::ObjectId> =
+            std::collections::HashSet::new();
+        for (&id, obj) in &ldoc.objects {
+            if let lopdf::Object::Dictionary(d) = obj {
+                if d.get(b"Subtype")
+                    .ok()
+                    .and_then(|o| o.as_name().ok())
+                    .is_some_and(|n| n == b"FileAttachment")
+                {
+                    attachment_annots.insert(id);
+                }
+            }
+        }
+        for obj in ldoc.objects.values_mut() {
+            if let lopdf::Object::Dictionary(d) = obj {
+                d.remove(b"JS");
+                d.remove(b"JavaScript");
+                d.remove(b"AA");
+                d.remove(b"EF");
+                d.remove(b"EmbeddedFiles");
+                if d.get(b"S")
+                    .ok()
+                    .and_then(|o| o.as_name().ok())
+                    .is_some_and(|n| n == b"JavaScript")
+                {
+                    d.remove(b"S");
+                }
+                if !attachment_annots.is_empty() {
+                    if let Ok(lopdf::Object::Array(annots)) = d.get_mut(b"Annots") {
+                        annots.retain(|item| {
+                            !item
+                                .as_reference()
+                                .ok()
+                                .is_some_and(|r| attachment_annots.contains(&r))
+                        });
+                    }
+                }
+            }
+        }
+        ldoc.prune_objects();
+
+        let mut out_bytes = Vec::with_capacity(pdf_bytes.len() + 512);
+        ldoc.save_to(&mut out_bytes)
+            .context("Failed to write PDF after stripping embedded files and scripts")?;
+        if was_encrypted {
+            let owner_pw = if pw_used.is_empty() {
+                crate::pdf_security::generate_random_owner_password()?
+            } else {
+                String::new()
+            };
+            let re_enc_opts = crate::pdf_security::PdfEncryptionOptions {
+                user_password: pw_used.to_string(),
+                owner_password: owner_pw,
+                allow_print: orig_allow_print,
+                allow_copy: orig_allow_copy,
+                allow_modify: orig_allow_modify,
+            };
+            out_bytes = crate::pdf_security::encrypt_pdf_bytes_aes256(&out_bytes, &re_enc_opts)?;
+        }
+        Self::verify_saved_pdf_bytes(
+            &out_bytes,
+            expected_pages,
+            if was_encrypted { Some(pw_used) } else { None },
+        )?;
+        Ok(out_bytes)
+    }
+
     pub fn embed_metadata_in_pdf_bytes_with_skip(
         pdf_bytes: &[u8],
         skip_pages: usize,
@@ -1767,6 +1913,42 @@ impl PdfEngine {
         )
     }
 
+    /// Sanity-checks serialized PDF bytes before replacing a file on disk: verifies that `lopdf`
+    /// can parse the output (decrypting with `password` or `""` when encrypted) and that the
+    /// resulting page count matches `expected_pages`. Prevents a silent 0-page or truncated save
+    /// from ever overwriting a valid document.
+    pub fn verify_saved_pdf_bytes(
+        pdf_bytes: &[u8],
+        expected_pages: usize,
+        password: Option<&str>,
+    ) -> Result<()> {
+        if pdf_bytes.is_empty() {
+            anyhow::bail!("Saved PDF verification failed: output is empty");
+        }
+        let probe = lopdf::Document::load_mem(pdf_bytes)
+            .context("Saved PDF verification failed: output is not a valid PDF")?;
+        let doc = if probe.is_encrypted() {
+            let pw = password.unwrap_or("");
+            lopdf::Document::load_mem_with_options(
+                pdf_bytes,
+                lopdf::LoadOptions {
+                    password: Some(pw.to_string()),
+                    ..Default::default()
+                },
+            )
+            .context("Saved PDF verification failed: encrypted output could not be reopened")?
+        } else {
+            probe
+        };
+        let actual_pages = doc.get_pages().len();
+        if expected_pages > 0 && actual_pages != expected_pages {
+            anyhow::bail!(
+                "Saved PDF verification failed: expected {expected_pages} page(s), found {actual_pages}"
+            );
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn embed_metadata_in_pdf_bytes_with_password(
         pdf_bytes: &[u8],
@@ -1778,17 +1960,59 @@ impl PdfEngine {
         deep_clean: bool,
         password: Option<&str>,
     ) -> Result<Vec<u8>> {
-        let mut ldoc = lopdf::Document::load_mem(pdf_bytes)
+        let probe_doc = lopdf::Document::load_mem(pdf_bytes)
             .context("lopdf could not parse the document for metadata sanitizing")?;
-        let was_encrypted = ldoc.is_encrypted();
-        if was_encrypted {
-            if let Some(pw) = password {
-                ldoc.decrypt(pw)
-                    .context("Failed to decrypt password-protected PDF for metadata/redaction cleanup")?;
+        let was_encrypted = probe_doc.is_encrypted() || probe_doc.was_encrypted();
+        let (orig_allow_print, orig_allow_copy, orig_allow_modify) = if was_encrypted {
+            if let Some(ref enc_st) = probe_doc.encryption_state {
+                let perms = enc_st.permissions();
+                (
+                    perms.contains(lopdf::Permissions::PRINTABLE),
+                    perms.contains(lopdf::Permissions::COPYABLE),
+                    perms.contains(lopdf::Permissions::MODIFIABLE),
+                )
             } else {
-                anyhow::bail!("Encrypted PDF cannot have plaintext metadata/outlines injected without decryption");
+                let p_flags = probe_doc
+                    .trailer
+                    .get(b"Encrypt")
+                    .ok()
+                    .and_then(|o| match o {
+                        lopdf::Object::Reference(id) => probe_doc.get_dictionary(*id).ok(),
+                        lopdf::Object::Dictionary(d) => Some(d),
+                        _ => None,
+                    })
+                    .and_then(|d| d.get(b"P").ok())
+                    .and_then(|o| o.as_i64().ok());
+                if let Some(p) = p_flags {
+                    let allow_print = (p & 0x0004) != 0;
+                    let allow_modify = (p & 0x0008) != 0;
+                    let allow_copy = (p & 0x0010) != 0;
+                    (allow_print, allow_copy, allow_modify)
+                } else {
+                    (true, true, true)
+                }
             }
-        }
+        } else {
+            (true, true, true)
+        };
+        let pw_used: &str = password.unwrap_or("");
+        let mut ldoc = if probe_doc.is_encrypted() {
+            // Must use `load_mem_with_options` with password rather than `load_mem` + `decrypt`,
+            // because `load_mem` skips encrypted object/xref streams and leaves an empty document.
+            lopdf::Document::load_mem_with_options(
+                pdf_bytes,
+                lopdf::LoadOptions {
+                    password: Some(pw_used.to_string()),
+                    ..Default::default()
+                },
+            )
+            .context(
+                "Failed to decrypt password-protected PDF for metadata/redaction cleanup",
+            )?
+        } else {
+            probe_doc
+        };
+        let expected_pages = ldoc.get_pages().len();
 
         // 1. Build `/PageLabels` dictionary only when active or explicitly updated
         let page_labels_id_opt = if skip_pages > 0 || roman_end > 0 || update_page_labels {
@@ -1817,122 +2041,149 @@ impl PdfEngine {
             None
         };
 
-        // 2. Build hierarchical `/Outlines` tree only when outlines were modified (`update_outlines`)
+        // 2. Build hierarchical `/Outlines` tree only when outlines were modified (`update_outlines`).
+        // Preserves arbitrary nesting depth (not just 2 levels) and external URI web-link bookmarks.
         let outlines_id_opt = if update_outlines && !bookmarks.is_empty() {
             let pages_map = ldoc.get_pages();
             let page_ids: Vec<lopdf::ObjectId> = pages_map.values().copied().collect();
             if !page_ids.is_empty() {
                 let outlines_root_id = ldoc.new_object_id();
 
-                struct ChapterNode {
+                struct OutlineTreeNode {
                     bm: Bookmark,
                     obj_id: lopdf::ObjectId,
-                    children: Vec<(Bookmark, lopdf::ObjectId)>,
+                    children: Vec<usize>,
                 }
 
-                let mut chapters: Vec<ChapterNode> = Vec::new();
+                let mut nodes: Vec<OutlineTreeNode> = Vec::with_capacity(bookmarks.len());
+                let mut root_children: Vec<usize> = Vec::new();
+                // Stack of (level, node_index) representing the active ancestor chain.
+                let mut stack: Vec<(u8, usize)> = Vec::new();
+
                 for bm in bookmarks {
-                    if bm.level == 0 || chapters.is_empty() {
-                        chapters.push(ChapterNode {
-                            bm: bm.clone(),
-                            obj_id: ldoc.new_object_id(),
-                            children: Vec::new(),
-                        });
-                    } else if let Some(last_chap) = chapters.last_mut() {
-                        last_chap.children.push((bm.clone(), ldoc.new_object_id()));
+                    let idx = nodes.len();
+                    nodes.push(OutlineTreeNode {
+                        bm: bm.clone(),
+                        obj_id: ldoc.new_object_id(),
+                        children: Vec::new(),
+                    });
+                    while let Some(&(top_lvl, _)) = stack.last() {
+                        if top_lvl >= bm.level {
+                            stack.pop();
+                        } else {
+                            break;
+                        }
                     }
+                    if let Some(&(_, parent_idx)) = stack.last() {
+                        nodes[parent_idx].children.push(idx);
+                    } else {
+                        root_children.push(idx);
+                    }
+                    stack.push((bm.level, idx));
                 }
 
-                let format_bm_title = |b: &Bookmark| -> String {
+                fn format_bm_title(b: &Bookmark) -> String {
                     if b.serial.is_empty() {
                         b.title.clone()
                     } else {
                         format!("{}. {}", b.serial, b.title)
                     }
-                };
+                }
 
-                let mut total_outline_items = 0i64;
-                for i in 0..chapters.len() {
-                    total_outline_items += 1 + (chapters[i].children.len() as i64);
-                    let chap_id = chapters[i].obj_id;
-                    let page_obj_id = page_ids[chapters[i]
-                        .bm
-                        .page_index
-                        .min(page_ids.len().saturating_sub(1))];
-
-                    let mut chap_dict = lopdf::Dictionary::new();
-                    chap_dict.set(
-                        "Title",
-                        Self::pdf_text_string(format_bm_title(&chapters[i].bm)),
-                    );
-                    chap_dict.set("Parent", lopdf::Object::Reference(outlines_root_id));
-                    chap_dict.set(
-                        "Dest",
-                        lopdf::Object::Array(vec![
-                            lopdf::Object::Reference(page_obj_id),
-                            lopdf::Object::Name(b"XYZ".to_vec()),
-                            lopdf::Object::Null,
-                            lopdf::Object::Null,
-                            lopdf::Object::Null,
-                        ]),
-                    );
-
-                    if i > 0 {
-                        chap_dict.set("Prev", lopdf::Object::Reference(chapters[i - 1].obj_id));
-                    }
-                    if i + 1 < chapters.len() {
-                        chap_dict.set("Next", lopdf::Object::Reference(chapters[i + 1].obj_id));
-                    }
-
-                    let children = &chapters[i].children;
-                    if !children.is_empty() {
-                        chap_dict.set("First", lopdf::Object::Reference(children[0].1));
-                        chap_dict.set(
-                            "Last",
-                            lopdf::Object::Reference(children[children.len() - 1].1),
-                        );
-                        chap_dict.set("Count", lopdf::Object::Integer(children.len() as i64));
-
-                        for c_idx in 0..children.len() {
-                            let (ref c_bm, c_id) = children[c_idx];
-                            let c_page_id = page_ids
-                                [c_bm.page_index.min(page_ids.len().saturating_sub(1))];
-                            let mut c_dict = lopdf::Dictionary::new();
-                            c_dict.set(
-                                "Title",
-                                Self::pdf_text_string(format_bm_title(c_bm)),
+                fn emit_outline_siblings(
+                    ldoc: &mut lopdf::Document,
+                    nodes: &[OutlineTreeNode],
+                    siblings: &[usize],
+                    parent_obj_id: lopdf::ObjectId,
+                    page_ids: &[lopdf::ObjectId],
+                ) -> i64 {
+                    let mut total = 0i64;
+                    for (pos, &node_idx) in siblings.iter().enumerate() {
+                        let node = &nodes[node_idx];
+                        let mut dict = lopdf::Dictionary::new();
+                        dict.set("Title", PdfEngine::pdf_text_string(format_bm_title(&node.bm)));
+                        dict.set("Parent", lopdf::Object::Reference(parent_obj_id));
+                        if let Some(ref uri) = node.bm.uri {
+                            let mut action = lopdf::Dictionary::new();
+                            action.set("Type", lopdf::Object::Name(b"Action".to_vec()));
+                            action.set("S", lopdf::Object::Name(b"URI".to_vec()));
+                            action.set(
+                                "URI",
+                                lopdf::Object::String(
+                                    uri.as_bytes().to_vec(),
+                                    lopdf::StringFormat::Literal,
+                                ),
                             );
-                            c_dict.set("Parent", lopdf::Object::Reference(chap_id));
-                            c_dict.set(
+                            dict.set("A", lopdf::Object::Dictionary(action));
+                        } else {
+                            let page_obj_id = page_ids
+                                [node.bm.page_index.min(page_ids.len().saturating_sub(1))];
+                            dict.set(
                                 "Dest",
                                 lopdf::Object::Array(vec![
-                                    lopdf::Object::Reference(c_page_id),
+                                    lopdf::Object::Reference(page_obj_id),
                                     lopdf::Object::Name(b"XYZ".to_vec()),
                                     lopdf::Object::Null,
                                     lopdf::Object::Null,
                                     lopdf::Object::Null,
                                 ]),
                             );
-                            if c_idx > 0 {
-                                c_dict.set("Prev", lopdf::Object::Reference(children[c_idx - 1].1));
-                            }
-                            if c_idx + 1 < children.len() {
-                                c_dict.set("Next", lopdf::Object::Reference(children[c_idx + 1].1));
-                            }
-                            ldoc.objects.insert(c_id, lopdf::Object::Dictionary(c_dict));
                         }
+                        if pos > 0 {
+                            dict.set("Prev", lopdf::Object::Reference(nodes[siblings[pos - 1]].obj_id));
+                        }
+                        if pos + 1 < siblings.len() {
+                            dict.set("Next", lopdf::Object::Reference(nodes[siblings[pos + 1]].obj_id));
+                        }
+                        let desc_count = if !node.children.is_empty() {
+                            dict.set(
+                                "First",
+                                lopdf::Object::Reference(nodes[node.children[0]].obj_id),
+                            );
+                            dict.set(
+                                "Last",
+                                lopdf::Object::Reference(
+                                    nodes[node.children[node.children.len() - 1]].obj_id,
+                                ),
+                            );
+                            let c = emit_outline_siblings(
+                                ldoc,
+                                nodes,
+                                &node.children,
+                                node.obj_id,
+                                page_ids,
+                            );
+                            dict.set("Count", lopdf::Object::Integer(c));
+                            c
+                        } else {
+                            0
+                        };
+                        ldoc.objects
+                            .insert(node.obj_id, lopdf::Object::Dictionary(dict));
+                        total += 1 + desc_count;
                     }
-
-                    ldoc.objects
-                        .insert(chap_id, lopdf::Object::Dictionary(chap_dict));
+                    total
                 }
+
+                let total_outline_items = emit_outline_siblings(
+                    &mut ldoc,
+                    &nodes,
+                    &root_children,
+                    outlines_root_id,
+                    &page_ids,
+                );
 
                 let mut root_outlines = lopdf::Dictionary::new();
                 root_outlines.set("Type", lopdf::Object::Name(b"Outlines".to_vec()));
-                root_outlines.set("First", lopdf::Object::Reference(chapters[0].obj_id));
+                root_outlines.set(
+                    "First",
+                    lopdf::Object::Reference(nodes[root_children[0]].obj_id),
+                );
                 root_outlines.set(
                     "Last",
-                    lopdf::Object::Reference(chapters[chapters.len() - 1].obj_id),
+                    lopdf::Object::Reference(
+                        nodes[root_children[root_children.len() - 1]].obj_id,
+                    ),
                 );
                 root_outlines.set("Count", lopdf::Object::Integer(total_outline_items));
                 ldoc.objects
@@ -2151,18 +2402,26 @@ impl PdfEngine {
             anyhow::bail!("lopdf produced an empty file while sanitizing");
         }
         if was_encrypted {
-            if let Some(pw) = password {
-                let re_enc_opts = crate::pdf_security::PdfEncryptionOptions {
-                    user_password: pw.to_string(),
-                    owner_password: String::new(),
-                    allow_print: true,
-                    allow_copy: true,
-                    allow_modify: true,
-                };
-                out_bytes = crate::pdf_security::encrypt_pdf_bytes_aes256(&out_bytes, &re_enc_opts)
-                    .context("Failed to re-encrypt password-protected PDF after metadata cleanup")?;
-            }
+            let owner_pw = if pw_used.is_empty() {
+                crate::pdf_security::generate_random_owner_password()?
+            } else {
+                String::new()
+            };
+            let re_enc_opts = crate::pdf_security::PdfEncryptionOptions {
+                user_password: pw_used.to_string(),
+                owner_password: owner_pw,
+                allow_print: orig_allow_print,
+                allow_copy: orig_allow_copy,
+                allow_modify: orig_allow_modify,
+            };
+            out_bytes = crate::pdf_security::encrypt_pdf_bytes_aes256(&out_bytes, &re_enc_opts)
+                .context("Failed to re-encrypt password-protected PDF after metadata cleanup")?;
         }
+        Self::verify_saved_pdf_bytes(
+            &out_bytes,
+            expected_pages,
+            if was_encrypted { Some(pw_used) } else { None },
+        )?;
         Ok(out_bytes)
     }
 
@@ -2303,6 +2562,10 @@ impl PdfEngine {
                 .unwrap_or_else(|| "Untitled".to_string())
                 .trim()
                 .to_string();
+            let uri_opt = bm
+                .action()
+                .and_then(|act| act.as_uri_action().and_then(|u| u.uri().ok()))
+                .filter(|u| !u.trim().is_empty());
             let page_opt = bm
                 .destination()
                 .and_then(|d| d.page_index().ok())
@@ -2312,10 +2575,18 @@ impl PdfEngine {
                     let dest = ld.destination().ok()?;
                     dest.page_index().ok()
                 });
+            let mut depth: u8 = 0;
+            let mut cur_parent = bm.parent();
+            while let Some(p) = cur_parent {
+                depth = depth.saturating_add(1);
+                if depth >= 32 {
+                    break;
+                }
+                cur_parent = p.parent();
+            }
             if let Some(page_idx) = page_opt {
                 let idx = page_idx as usize;
                 if total_pages == 0 || idx < total_pages {
-                    let has_parent = bm.parent().is_some();
                     let (serial, title, level) =
                         if let Some((prefix, rest)) = raw_title.split_once(". ") {
                             let p_trim = prefix.trim();
@@ -2325,14 +2596,16 @@ impl PdfEngine {
                                 && (p_trim.chars().all(|c| c.is_ascii_digit())
                                     || (p_trim.len() == 1 && first_c.is_ascii_lowercase()));
                             if valid_serial {
-                                let lvl = if has_parent || first_c.is_ascii_alphabetic() {
+                                let lvl = if depth > 0 {
+                                    depth
+                                } else if first_c.is_ascii_alphabetic() {
                                     1
                                 } else {
                                     0
                                 };
                                 (p_trim.to_string(), rest.trim().to_string(), lvl)
                             } else {
-                                (String::new(), raw_title, if has_parent { 1 } else { 0 })
+                                (String::new(), raw_title, depth)
                             }
                         } else {
                             (
@@ -2342,7 +2615,7 @@ impl PdfEngine {
                                 } else {
                                     raw_title
                                 },
-                                if has_parent { 1 } else { 0 },
+                                depth,
                             )
                         };
                     let logical_page =
@@ -2353,8 +2626,22 @@ impl PdfEngine {
                         logical_page,
                         page_index: idx,
                         level,
+                        uri: uri_opt,
                     });
                 }
+            } else if let Some(uri) = uri_opt {
+                list.push(Bookmark {
+                    serial: String::new(),
+                    title: if raw_title.is_empty() {
+                        uri.clone()
+                    } else {
+                        raw_title
+                    },
+                    logical_page: "URL".to_string(),
+                    page_index: 0,
+                    level: depth,
+                    uri: Some(uri),
+                });
             }
         }
         if !list.is_empty() {
@@ -7248,6 +7535,7 @@ mod tests {
                 logical_page: "i".to_string(),
                 page_index: 0,
                 level: 0,
+                uri: None,
             },
             Bookmark {
                 serial: "2".to_string(),
@@ -7255,6 +7543,7 @@ mod tests {
                 logical_page: "1".to_string(),
                 page_index: 2,
                 level: 0,
+                uri: None,
             },
         ];
 
@@ -7401,6 +7690,7 @@ mod tests {
             logical_page: "i".to_string(),
             page_index: 2,
             level: 0,
+            uri: None,
         }];
         let embedded = PdfEngine::embed_metadata_in_pdf_bytes_with_skip(
             &raw, 2, 3, true, &bms, false,
@@ -7441,6 +7731,7 @@ mod tests {
                 logical_page: "1".to_string(),
                 page_index: 0,
                 level: 0,
+                uri: None,
             },
             Bookmark {
                 serial: "2".to_string(),
@@ -7448,6 +7739,7 @@ mod tests {
                 logical_page: "4".to_string(),
                 page_index: 3,
                 level: 0,
+                uri: None,
             },
             Bookmark {
                 serial: "2.1".to_string(),
@@ -7455,6 +7747,7 @@ mod tests {
                 logical_page: "6".to_string(),
                 page_index: 5,
                 level: 1,
+                uri: None,
             },
         ];
 
@@ -8005,17 +8298,58 @@ mod tests {
         let mut raw = Vec::new();
         doc.save_to(&mut raw)?;
 
-        // C1: Embed bookmarks, then run normal save with update_outlines=false & bookmarks=&[]
-        let bms = vec![Bookmark {
-            serial: "1".to_string(),
-            title: "Chapter One".to_string(),
-            logical_page: "1".to_string(),
-            page_index: 0,
-            level: 0,
-        }];
+        // C1 + Review 3: Embed deep (3-level) + URI bookmarks, verify /A /URI and normal save preservation
+        let bms = vec![
+            Bookmark {
+                serial: "1".to_string(),
+                title: "Chapter One".to_string(),
+                logical_page: "1".to_string(),
+                page_index: 0,
+                level: 0,
+                uri: None,
+            },
+            Bookmark {
+                serial: "1.1".to_string(),
+                title: "Section One".to_string(),
+                logical_page: "1".to_string(),
+                page_index: 0,
+                level: 1,
+                uri: None,
+            },
+            Bookmark {
+                serial: "1.1.1".to_string(),
+                title: "Deep Subsection".to_string(),
+                logical_page: "1".to_string(),
+                page_index: 0,
+                level: 2,
+                uri: None,
+            },
+            Bookmark {
+                serial: String::new(),
+                title: "Project Website".to_string(),
+                logical_page: "URL".to_string(),
+                page_index: 0,
+                level: 0,
+                uri: Some("https://example.com".to_string()),
+            },
+        ];
         let with_bm = PdfEngine::embed_metadata_in_pdf_bytes_with_password(
             &raw, 0, 0, false, &bms, true, false, None,
         )?;
+        let with_bm_doc = lopdf::Document::load_mem(&with_bm)?;
+        let has_uri_action = with_bm_doc.objects.values().any(|o| {
+            if let lopdf::Object::Dictionary(d) = o {
+                d.get(b"A")
+                    .ok()
+                    .and_then(|a| a.as_dict().ok())
+                    .and_then(|ad| ad.get(b"URI").ok())
+                    .is_some()
+            } else {
+                false
+            }
+        });
+        assert!(has_uri_action, "URI web-link bookmark must be written as /A /URI");
+
         let after_normal_save = PdfEngine::embed_metadata_in_pdf_bytes_with_password(
             &with_bm, 0, 0, false, &[], false, false, None,
         )?;
@@ -8039,12 +8373,13 @@ mod tests {
         assert!(t1.exists() && t2.exists(), "C2: second save must not unlink first temp file");
         let _ = std::fs::remove_dir_all(&dir);
 
-        // C3: Saving an AES-256 encrypted PDF with its password must remain encrypted
+        // C3 + Review 3 #1: Saving an AES-256 encrypted PDF with its password must remain
+        // encrypted, keep all pages & text (never wipe to 0 pages), and preserve /P permissions.
         let enc_opts = crate::pdf_security::PdfEncryptionOptions {
             user_password: "secret-user-pw".to_string(),
             owner_password: String::new(),
-            allow_print: true,
-            allow_copy: true,
+            allow_print: false,
+            allow_copy: false,
             allow_modify: true,
         };
         let enc_bytes = crate::pdf_security::encrypt_pdf_bytes_aes256(&raw, &enc_opts)?;
@@ -8058,10 +8393,104 @@ mod tests {
             false,
             Some("secret-user-pw"),
         )?;
-        let reloaded_enc = lopdf::Document::load_mem(&saved_enc)?;
+        let reloaded_probe = lopdf::Document::load_mem(&saved_enc)?;
         assert!(
-            reloaded_enc.is_encrypted(),
+            reloaded_probe.is_encrypted(),
             "C3: saving an encrypted PDF must preserve encryption instead of writing plaintext"
+        );
+        let p_flags = reloaded_probe
+            .trailer
+            .get(b"Encrypt")
+            .ok()
+            .and_then(|o| match o {
+                lopdf::Object::Reference(id) => reloaded_probe.get_dictionary(*id).ok(),
+                lopdf::Object::Dictionary(d) => Some(d),
+                _ => None,
+            })
+            .and_then(|d| d.get(b"P").ok())
+            .and_then(|o| o.as_i64().ok())
+            .expect("encrypted PDF must have /Encrypt /P permissions");
+        assert_eq!(p_flags & 0x0004, 0, "allow_print=false must be preserved");
+        assert_eq!(p_flags & 0x0010, 0, "allow_copy=false must be preserved");
+        assert_ne!(p_flags & 0x0008, 0, "allow_modify=true must be preserved");
+        let reloaded_dec = lopdf::Document::load_mem_with_options(
+            &saved_enc,
+            lopdf::LoadOptions {
+                password: Some("secret-user-pw".to_string()),
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(
+            reloaded_dec.get_pages().len(),
+            2,
+            "Review 3 #1: saving an encrypted PDF must not wipe its pages"
+        );
+
+        // Owner-only encrypted PDF (empty user password, restricted print/copy) must also stay
+        // encrypted with its restrictions intact when saved with password = None.
+        let owner_only_opts = crate::pdf_security::PdfEncryptionOptions {
+            user_password: String::new(),
+            owner_password: "owner-only-secret".to_string(),
+            allow_print: false,
+            allow_copy: false,
+            allow_modify: false,
+        };
+        let owner_enc = crate::pdf_security::encrypt_pdf_bytes_aes256(&raw, &owner_only_opts)?;
+        let saved_owner = PdfEngine::embed_metadata_in_pdf_bytes_with_password(
+            &owner_enc,
+            0,
+            0,
+            false,
+            &[],
+            false,
+            false,
+            None,
+        )?;
+        let owner_probe = lopdf::Document::load_mem(&saved_owner)?;
+        assert!(
+            owner_probe.is_encrypted() || owner_probe.was_encrypted(),
+            "Owner-only encrypted PDF must remain encrypted after save"
+        );
+        if let Some(ref enc_st) = owner_probe.encryption_state {
+            assert!(
+                !enc_st.permissions().contains(lopdf::Permissions::PRINTABLE),
+                "Owner-only allow_print=false must be preserved"
+            );
+            assert!(
+                !enc_st.permissions().contains(lopdf::Permissions::COPYABLE),
+                "Owner-only allow_copy=false must be preserved"
+            );
+        }
+        let owner_dec = lopdf::Document::load_mem_with_options(
+            &saved_owner,
+            lopdf::LoadOptions {
+                password: Some(String::new()),
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(
+            owner_dec.get_pages().len(),
+            2,
+            "Owner-only encrypted PDF must preserve its pages after save"
+        );
+
+        // Strip embedded attachments & JavaScript actions helper
+        let mut js_doc = lopdf::Document::load_mem(&raw)?;
+        let mut js_action = lopdf::Dictionary::new();
+        js_action.set("S", lopdf::Object::Name(b"JavaScript".to_vec()));
+        js_action.set("JS", lopdf::Object::string_literal("app.alert('hi')"));
+        let js_id = js_doc.add_object(lopdf::Object::Dictionary(js_action));
+        js_doc
+            .catalog_mut()?
+            .set("OpenAction", lopdf::Object::Reference(js_id));
+        let mut js_raw = Vec::new();
+        js_doc.save_to(&mut js_raw)?;
+        assert!(PdfEngine::inspect_pdf_embedded_files_and_scripts(&js_raw).1 > 0);
+        let stripped = PdfEngine::strip_pdf_embedded_files_and_scripts(&js_raw, None)?;
+        assert_eq!(
+            PdfEngine::inspect_pdf_embedded_files_and_scripts(&stripped),
+            (0, 0),
+            "strip_pdf_embedded_files_and_scripts must remove scripts"
         );
         Ok(())
     }

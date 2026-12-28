@@ -1061,6 +1061,8 @@ pub(super) struct TabHistoryState {
     pub(super) pdf_password: Option<ZeroizedPassword>,
     /// True once any unsaved edit has been made to this tab since load/save.
     pub(super) has_unsaved_edits: bool,
+    /// True once the user has confirmed overwriting a digitally signed PDF in this tab.
+    pub(super) signed_save_warning_shown: bool,
     /// Last observed disk modification time of `file_path` for 1s auto-reload polling.
     pub(super) last_file_mtime: Option<std::time::SystemTime>,
     pub(super) bw_pages: HashSet<u16>,
@@ -2903,8 +2905,6 @@ pub struct PdfViewerApp<'a> {
     pub(super) in_flight_saves: Vec<(u64, u64, std::path::PathBuf)>,
     /// Deferred tab/app close action waiting for background save jobs to finish cleanly.
     pub(super) pending_close_after_save: Option<super::doc_props_modal::PendingCloseAction>,
-    /// True once the user has been warned that normal Save will invalidate digital signatures.
-    pub(super) signed_save_warning_shown: bool,
     /// Cached extracted blocks for `ViewMode::TextView` (0 bytes when not in Text View).
     pub(super) cached_text_view: Option<CachedTextViewPage>,
     /// Reading font size in logical pixels for `ViewMode::TextView`.
@@ -2977,6 +2977,8 @@ pub struct PdfViewerApp<'a> {
     pub(super) recovery_dir: PathBuf,
     pub(super) recovery_session_id: String,
     pub(super) pending_recovery: Vec<crate::recovery::RecoveryEntry>,
+    /// Queued encrypted PDF crash-recovery entry waiting for user password entry.
+    pub(super) pending_encrypted_recovery: Option<crate::recovery::RecoveryEntry>,
     pub(super) last_recovery_autosave: Instant,
     pub(super) last_window_title: std::cell::RefCell<String>,
     pub(super) last_hover_probe_pos: (f64, f64),
@@ -3397,7 +3399,6 @@ impl<'a> PdfViewerApp<'a> {
             pending_save_jobs: 0,
             in_flight_saves: Vec::new(),
             pending_close_after_save: None,
-            signed_save_warning_shown: false,
             cached_text_view: None,
             text_view_font_size: 14.5,
             text_view_max_scroll: 0.0,
@@ -3455,6 +3456,7 @@ impl<'a> PdfViewerApp<'a> {
             recovery_dir: crate::recovery::default_recovery_dir(),
             recovery_session_id: crate::recovery::new_session_id(),
             pending_recovery: Vec::new(),
+            pending_encrypted_recovery: None,
             last_recovery_autosave: Instant::now(),
             last_window_title: std::cell::RefCell::new(String::new()),
             last_hover_probe_pos: (-1e9, -1e9),
@@ -5211,30 +5213,61 @@ impl<'a> PdfViewerApp<'a> {
                     } else {
                         entry.orig_path.clone()
                     };
-                    if self.open_bytes_in_new_tab(payload, target_path).is_ok() {
-                        self.history.redacted = entry.redacted;
-                        self.history.metadata_scrubbed = entry.metadata_scrubbed;
-                        restored += 1;
-                        crate::recovery::clear_recovery_entry(&self.recovery_dir, &entry);
+                    match self.open_bytes_in_new_tab(payload, target_path) {
+                        Ok(()) => {
+                            self.history.redacted = entry.redacted;
+                            self.history.metadata_scrubbed = entry.metadata_scrubbed;
+                            restored += 1;
+                            crate::recovery::clear_recovery_entry(&self.recovery_dir, &entry);
+                        }
+                        Err(e) if PdfEngine::is_password_error(&e) => {
+                            if self.pending_encrypted_recovery.is_none() {
+                                self.pending_encrypted_recovery = Some(entry.clone());
+                                self.input_mode = InputMode::PasswordPrompt {
+                                    path: entry.payload_path.clone(),
+                                    password_input: String::new(),
+                                    attempts_left: 3,
+                                    open_in_new_tab: true,
+                                };
+                            } else {
+                                self.pending_recovery.push(entry);
+                            }
+                        }
+                        Err(_) => {}
                     }
                 }
                 _ => {}
             }
         }
-        self.status_notice = Some(if restored > 0 {
-            format!("Restored {restored} recovered document(s) — review and press Ctrl+S to save")
+        if self.pending_encrypted_recovery.is_some() {
+            let fname = self
+                .pending_encrypted_recovery
+                .as_ref()
+                .map(|e| e.tab_title.clone())
+                .unwrap_or_else(|| "recovered.pdf".to_string());
+            self.status_notice = Some(format!(
+                "Enter password to restore encrypted recovery backup '{fname}'"
+            ));
         } else {
-            "Could not restore any crash-recovery snapshots".to_string()
-        });
+            self.status_notice = Some(if restored > 0 {
+                format!("Restored {restored} recovered document(s) — review and press Ctrl+S to save")
+            } else {
+                "Could not restore any crash-recovery snapshots".to_string()
+            });
+        }
         self.update_title_bar();
         self.request_redraw();
         restored
     }
 
-    /// Discards all pending crash-recovery snapshots from disk.
+    /// Discards all stale crash-recovery snapshots from disk (preserving live sessions of other windows).
     pub(super) fn dismiss_pending_recovery(&mut self) {
         self.pending_recovery.clear();
-        crate::recovery::clear_all_recovery_snapshots(&self.recovery_dir);
+        self.pending_encrypted_recovery = None;
+        crate::recovery::dismiss_stale_recovery_snapshots(
+            &self.recovery_dir,
+            Some(&self.recovery_session_id),
+        );
         self.status_notice = Some("Dismissed crash-recovery snapshots".to_string());
         self.request_redraw();
     }
@@ -5333,7 +5366,7 @@ impl<'a> PdfViewerApp<'a> {
 
     /// Exports a single page (`page_idx`) into a tiny standalone PDF byte buffer (~1/N RAM, ~15 ms)
     /// so single-page edits never serialize a 180 MB document for Undo/Redo.
-    fn export_single_page_bytes(&self, page_idx: u16) -> Option<Vec<u8>> {
+    pub(super) fn export_single_page_bytes(&self, page_idx: u16) -> Option<Vec<u8>> {
         let doc = self.doc.as_ref()?;
         if page_idx >= doc.pages().len() {
             return None;
@@ -5417,29 +5450,72 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     /// Captures a single-page delta before deleting `page_idx` (Undo re-inserts it).
-    pub(super) fn push_page_deleted_undo(&mut self, page_idx: u16) {
-        if let Some(single_page_pdf) = self.export_single_page_bytes(page_idx) {
-            self.push_delta_snapshot(UndoDelta::PageDeleted {
-                page_idx,
-                single_page_pdf,
-            });
-        } else {
-            self.push_undo_snapshot();
+    /// Returns `true` only when single-page delta undo (`PageSnapshot` / `PageDeleted`) is safe:
+    /// the file on disk is very large (`>= 16 MB`) AND has no bookmarks, AcroForm fields, or
+    /// internal links whose page object references would be broken by replacing a page copy.
+    /// Normal-sized files always use full-document undo so bookmarks, links, and forms stay intact.
+    fn can_use_single_page_delta_undo(&self) -> bool {
+        const SINGLE_PAGE_DELTA_MIN_BYTES: usize = 16 * 1024 * 1024;
+        let is_very_large = !self.file_path.as_os_str().is_empty()
+            && std::fs::metadata(&self.file_path)
+                .map(|m| m.len() as usize >= SINGLE_PAGE_DELTA_MIN_BYTES)
+                .unwrap_or(false);
+        if !is_very_large {
+            return false;
         }
+        if !self.outline.bookmarks.is_empty() {
+            return false;
+        }
+        let Some(doc) = self.doc.as_ref() else {
+            return false;
+        };
+        if doc.bookmarks().iter().next().is_some() {
+            return false;
+        }
+        if doc.form().is_some() {
+            return false;
+        }
+        for page in doc.pages().iter() {
+            for link in page.links().iter() {
+                if matches!(
+                    link.action(),
+                    Some(pdfium_render::prelude::PdfAction::LocalDestination(_))
+                ) {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
-    /// Captures a lightweight single-page PDF snapshot (~1/N RAM, ~15 ms) before editing
-    /// `page_idx` (highlights, notes, ink, shapes, whiteout, redaction, crop, deskew, stamps,
-    /// text/form edits). Falls back to full-document snapshot only if single-page export fails.
-    pub(super) fn push_page_undo_snapshot(&mut self, page_idx: u16) {
-        if let Some(single_page_pdf) = self.export_single_page_bytes(page_idx) {
-            self.push_delta_snapshot(UndoDelta::PageSnapshot {
-                page_idx,
-                single_page_pdf,
-            });
-        } else {
-            self.push_undo_snapshot();
+    pub(super) fn push_page_deleted_undo(&mut self, page_idx: u16) {
+        if self.can_use_single_page_delta_undo() {
+            if let Some(single_page_pdf) = self.export_single_page_bytes(page_idx) {
+                self.push_delta_snapshot(UndoDelta::PageDeleted {
+                    page_idx,
+                    single_page_pdf,
+                });
+                return;
+            }
         }
+        self.push_undo_snapshot();
+    }
+
+    /// Captures an undo snapshot before editing `page_idx`. Uses full-document undo for normal
+    /// files (and any file with bookmarks, internal links, or form fields) so cross-page
+    /// references are never orphaned; uses lightweight single-page delta undo only on very large
+    /// (`>= 16 MB`) documents without bookmarks, links, or forms.
+    pub(super) fn push_page_undo_snapshot(&mut self, page_idx: u16) {
+        if self.can_use_single_page_delta_undo() {
+            if let Some(single_page_pdf) = self.export_single_page_bytes(page_idx) {
+                self.push_delta_snapshot(UndoDelta::PageSnapshot {
+                    page_idx,
+                    single_page_pdf,
+                });
+                return;
+            }
+        }
+        self.push_undo_snapshot();
     }
 
     /// Captures the current document's serialized PDF bytes AND metadata (`bookmarks`, `bw_pages`,
@@ -5452,11 +5528,19 @@ impl<'a> PdfViewerApp<'a> {
                 .map(|m| m.len() as usize > UNDO_BYTES_BUDGET)
                 .unwrap_or(false);
         if too_large_for_full_snap {
+            let had_history =
+                !self.history.undo_stack.is_empty() || !self.history.redo_stack.is_empty();
             self.history.undo_stack.clear();
             self.history.undo_stack.shrink_to_fit();
             self.history.redo_stack.clear();
             self.history.redo_stack.shrink_to_fit();
             self.history.bump_generation();
+            if had_history {
+                self.status_notice = Some(
+                    "Note: File exceeds 64 MB — undo history was cleared before this whole-document edit."
+                        .to_string(),
+                );
+            }
             return;
         }
         if let Some(snap) = self.capture_snapshot(true) {
@@ -5624,7 +5708,11 @@ impl<'a> PdfViewerApp<'a> {
         if self.mouse_mode == MouseMode::EditObject {
             self.refresh_object_editor_index();
         }
+        let bookmarks_changed = self.outline.bookmarks != snap.bookmarks;
         self.outline.bookmarks = snap.bookmarks;
+        if bookmarks_changed {
+            self.outline.bookmarks_dirty = true;
+        }
         self.outline.selected_bookmark = self
             .outline
             .selected_bookmark

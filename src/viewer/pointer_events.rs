@@ -4683,17 +4683,58 @@ impl<'a> PdfViewerApp<'a> {
                                         ) {
                                             Ok(removed) => {
                                                 self.history.redacted = true;
-                                                let extra_warn = doc
-                                                    .save_to_bytes()
-                                                    .ok()
-                                                    .map(|b| PdfEngine::inspect_pdf_embedded_files_and_scripts(&b))
-                                                    .filter(|&(ef, js)| ef > 0 || js > 0)
-                                                    .map(|(ef, js)| {
-                                                        format!(
-                                                            " WARNING: PDF also contains {ef} embedded file(s) and {js} script(s) — inspect before sharing."
+                                                let saved_bytes_opt = doc.save_to_bytes().ok();
+                                                let ef_js = saved_bytes_opt
+                                                    .as_deref()
+                                                    .map(PdfEngine::inspect_pdf_embedded_files_and_scripts)
+                                                    .filter(|&(ef, js)| ef > 0 || js > 0);
+                                                let mut extra_warn = String::new();
+                                                if let (Some((ef, js)), Some(raw_bytes)) =
+                                                    (ef_js, saved_bytes_opt)
+                                                {
+                                                    let remove_now = rfd::MessageDialog::new()
+                                                        .set_level(rfd::MessageLevel::Warning)
+                                                        .set_title("Attachments & Scripts Detected")
+                                                        .set_description(format!(
+                                                            "This PDF also contains {ef} embedded file attachment(s) and {js} JavaScript action(s) that are not removed by visual redaction.\n\nRemove them too?"
+                                                        ))
+                                                        .set_buttons(rfd::MessageButtons::YesNo)
+                                                        .show()
+                                                        == rfd::MessageDialogResult::Yes;
+                                                    if remove_now {
+                                                        let pw = self
+                                                            .history
+                                                            .pdf_password
+                                                            .as_ref()
+                                                            .map(|p| p.as_str().to_string());
+                                                        match PdfEngine::strip_pdf_embedded_files_and_scripts(
+                                                            &raw_bytes,
+                                                            pw.as_deref(),
                                                         )
-                                                    })
-                                                    .unwrap_or_default();
+                                                        .and_then(|cleaned| {
+                                                            self.engine.load_pdf_from_bytes_safe_with_password(
+                                                                cleaned,
+                                                                pw.as_deref(),
+                                                            )
+                                                        }) {
+                                                            Ok(new_doc) => {
+                                                                self.doc = Some(new_doc);
+                                                                extra_warn = format!(
+                                                                    " Removed {ef} attachment(s) and {js} script(s)."
+                                                                );
+                                                            }
+                                                            Err(e) => {
+                                                                extra_warn = format!(
+                                                                    " WARNING: Could not remove attachments/scripts ({e})."
+                                                                );
+                                                            }
+                                                        }
+                                                    } else {
+                                                        extra_warn = format!(
+                                                            " WARNING: PDF still contains {ef} embedded file(s) and {js} script(s)."
+                                                        );
+                                                    }
+                                                }
                                                 self.invalidate_page_caches();
                                                 self.grid.thumbnail_cache.remove(&page_idx);
                                                 self.status_notice = Some(format!(
