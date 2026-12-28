@@ -7297,6 +7297,109 @@ By probing image headers during layout and decoding visible figures into a bound
         let _ = std::fs::remove_dir_all(&tmp_dir);
         Ok(())
     }
+
+    #[test]
+    fn test_review6_split_word_search_and_bookmark_txt_roundtrip() -> Result<()> {
+        let engine = PdfEngine::new()?;
+        let tmp_dir = std::env::temp_dir().join("micropdf_review6_test");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir)?;
+
+        // 1. Split-Tj word search: "(Inv) Tj (oi) Tj (ce) Tj" must match "Invoice" on both
+        //    normal and 90-degree rotated pages.
+        use lopdf::dictionary;
+        let mut ldoc = lopdf::Document::with_version("1.4");
+        let pages_id = ldoc.new_object_id();
+        let font_id = ldoc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        let resources_id = ldoc.add_object(dictionary! {
+            "Font" => dictionary! { "F1" => font_id },
+        });
+        let content_bytes = b"BT /F1 18 Tf 72 720 Td (Inv) Tj (oi) Tj (ce) Tj ET".to_vec();
+        let content_id = ldoc.add_object(lopdf::Stream::new(dictionary! {}, content_bytes));
+        let page_id = ldoc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+            "Resources" => resources_id,
+            "Contents" => content_id,
+        });
+        ldoc.objects.insert(
+            pages_id,
+            lopdf::Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = ldoc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        ldoc.trailer.set("Root", catalog_id);
+        let mut pdf_bytes = Vec::new();
+        ldoc.save_to(&mut pdf_bytes)?;
+
+        let mut doc = engine.load_pdf_from_bytes_safe(pdf_bytes)?;
+        let q: Vec<char> = "invoice".chars().collect();
+        let matches_normal = PdfEngine::search_text_on_single_page_opts(&doc, 0, &q, false, false);
+        assert!(
+            !matches_normal.is_empty(),
+            "Search must find split-Tj word 'Invoice' on normal page"
+        );
+        doc.pages_mut()
+            .get(0)?
+            .set_rotation(pdfium_render::prelude::PdfPageRenderRotation::Degrees90);
+        let matches_rot = PdfEngine::search_text_on_single_page_opts(&doc, 0, &q, false, false);
+        assert!(
+            !matches_rot.is_empty(),
+            "Search must find split-Tj word 'Invoice' on 90-degree rotated page"
+        );
+
+        // 2. Bookmark .txt export/import round-trip for normal page, title-only heading, and URI
+        let original = vec![
+            crate::engine::Bookmark {
+                serial: "1".to_string(),
+                title: "Part I (Section Heading)".to_string(),
+                logical_page: String::new(),
+                page_index: usize::MAX,
+                level: 0,
+                uri: None,
+            },
+            crate::engine::Bookmark {
+                serial: "1.1".to_string(),
+                title: "Chapter One".to_string(),
+                logical_page: "3".to_string(),
+                page_index: 2,
+                level: 1,
+                uri: None,
+            },
+            crate::engine::Bookmark {
+                serial: "2".to_string(),
+                title: "Reference Website".to_string(),
+                logical_page: "URL".to_string(),
+                page_index: usize::MAX,
+                level: 0,
+                uri: Some("https://example.org/docs".to_string()),
+            },
+        ];
+        let txt = PdfEngine::format_bookmarks_as_txt(&original);
+        assert!(txt.contains("https://example.org/docs"));
+        let parsed = PdfEngine::parse_bookmarks_txt_with_skip(&txt, 0, 0, 10);
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].page_index, usize::MAX);
+        assert_eq!(parsed[0].uri, None);
+        assert_eq!(parsed[1].page_index, 2);
+        assert_eq!(parsed[1].uri, None);
+        assert_eq!(parsed[2].page_index, usize::MAX);
+        assert_eq!(parsed[2].uri.as_deref(), Some("https://example.org/docs"));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        Ok(())
+    }
 }
 
 
