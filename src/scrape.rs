@@ -322,46 +322,53 @@ impl ScrapePageData {
         mut words: Vec<WordBox>,
         tables: Vec<ExcelTableGrid>,
     ) -> Self {
-        // Sort words into visual reading order: top-to-bottom (higher Y first in PDF coords),
-        // grouping words on the same line (within 40% of typical line height) left-to-right.
+        // Pass 1: strict total-order sort top-to-bottom (center-Y descending), then left-to-right.
+        // Never use a tolerance-based comparator directly inside `sort_by`, because Rust 1.81+
+        // driftsort panics on non-transitive comparators (e.g. subscripts/skewed baselines).
         words.sort_by(|a, b| {
             let ay = (a.bottom + a.top) * 0.5;
             let by = (b.bottom + b.top) * 0.5;
-            let tol = ((a.top - a.bottom).abs().max((b.top - b.bottom).abs()) * 0.45).max(3.0);
-            if (ay - by).abs() <= tol {
-                a.left
-                    .partial_cmp(&b.left)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            } else {
-                by.partial_cmp(&ay).unwrap_or(std::cmp::Ordering::Equal)
-            }
+            by.total_cmp(&ay).then_with(|| a.left.total_cmp(&b.left))
         });
 
-        let mut full_text = String::new();
-        for (i, w) in words.iter().enumerate() {
-            if i > 0 {
-                let prev = &words[i - 1];
-                let prev_cy = (prev.bottom + prev.top) * 0.5;
-                let cur_cy = (w.bottom + w.top) * 0.5;
-                let tol = ((prev.top - prev.bottom)
-                    .abs()
-                    .max((w.top - w.bottom).abs())
-                    * 0.55)
-                    .max(4.0);
-                if (prev_cy - cur_cy).abs() > tol {
-                    full_text.push('\n');
-                } else {
-                    full_text.push(' ');
+        // Pass 2: group consecutive words into visual lines, sort each line left-to-right,
+        // and flatten back into reading order while building `full_text`.
+        let mut lines: Vec<(f32, f32, Vec<WordBox>)> = Vec::new();
+        for w in words {
+            let w_cy = (w.bottom + w.top) * 0.5;
+            let w_h = (w.top - w.bottom).abs();
+            if let Some((ref_cy, ref_h, line_words)) = lines.last_mut() {
+                let tol = (ref_h.max(w_h) * 0.45).max(3.0);
+                if (*ref_cy - w_cy).abs() <= tol {
+                    *ref_h = ref_h.max(w_h);
+                    line_words.push(w);
+                    continue;
                 }
             }
-            full_text.push_str(w.text.trim());
+            lines.push((w_cy, w_h, vec![w]));
+        }
+
+        let mut ordered_words = Vec::new();
+        let mut full_text = String::new();
+        for (li, (_, _, mut line_words)) in lines.into_iter().enumerate() {
+            line_words.sort_by(|a, b| a.left.total_cmp(&b.left));
+            if li > 0 {
+                full_text.push('\n');
+            }
+            for (wi, w) in line_words.into_iter().enumerate() {
+                if wi > 0 {
+                    full_text.push(' ');
+                }
+                full_text.push_str(w.text.trim());
+                ordered_words.push(w);
+            }
         }
 
         Self {
             page_index,
             page_w: page_w.max(1.0),
             page_h: page_h.max(1.0),
-            words,
+            words: ordered_words,
             tables,
             full_text,
         }
@@ -2292,5 +2299,23 @@ mod tests {
         let deep = format!("{}{}", "[".repeat(128), "]".repeat(128));
         let res = recipe_book_from_json(&deep);
         assert!(res.is_err(), "deeply nested JSON should return Err cleanly");
+    }
+
+    #[test]
+    fn test_scrape_page_data_staggered_y_does_not_panic_driftsort() {
+        // Staggered baselines (2.5pt steps with reversed X) previously violated strict weak
+        // ordering in `words.sort_by` and triggered Rust 1.81+ driftsort panics on real PDFs.
+        let mut words = Vec::new();
+        for i in 0..60 {
+            let y = 700.0 - (i as f32) * 2.5;
+            let x = 500.0 - ((i * 37) % 450) as f32;
+            words.push(mk_word(&format!("W{i}"), x, x + 28.0, y, y + 12.0));
+        }
+        // Also include a NaN-safe / degenerate word box
+        words.push(mk_word("Top", 40.0, 70.0, 750.0, 762.0));
+        let page = ScrapePageData::from_words_and_tables(0, 600.0, 800.0, words, Vec::new());
+        assert_eq!(page.words.len(), 61);
+        assert_eq!(page.words[0].text, "Top");
+        assert!(page.full_text.starts_with("Top"));
     }
 }

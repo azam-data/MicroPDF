@@ -2740,19 +2740,31 @@ pub fn isolate_table_components(
         components.push((comp_h, comp_v, (min_x, max_x, min_y, max_y)));
     }
 
-    components.sort_by(|a, b| {
-        let (ax0, _, ay0, ay1) = a.2;
-        let (bx0, _, by0, by1) = b.2;
-        let y_overlap = (ay1.min(by1) - ay0.max(by0)).max(0.0);
-        let min_h = (ay1 - ay0).min(by1 - by0).max(1.0);
-        if y_overlap >= 0.4 * min_h {
-            ax0.total_cmp(&bx0)
-        } else {
-            by1.total_cmp(&ay1)
+    // Strict total-order sort top-to-bottom (top Y desc, then left X asc), followed by
+    // band grouping so side-by-side tables stay left-to-right without a non-transitive comparator.
+    components.sort_by(|a, b| b.2 .3.total_cmp(&a.2 .3).then_with(|| a.2 .0.total_cmp(&b.2 .0)));
+    let mut bands: Vec<(f32, f32, Vec<_>)> = Vec::new();
+    for comp in components {
+        let (_, _, ay0, ay1) = comp.2;
+        if let Some((by0, by1, band)) = bands.last_mut() {
+            let y_overlap = (ay1.min(*by1) - ay0.max(*by0)).max(0.0);
+            let min_h = (ay1 - ay0).min(*by1 - *by0).max(1.0);
+            if y_overlap >= 0.4 * min_h {
+                *by0 = by0.min(ay0);
+                *by1 = by1.max(ay1);
+                band.push(comp);
+                continue;
+            }
         }
-    });
+        bands.push((ay0, ay1, vec![comp]));
+    }
+    let mut ordered = Vec::new();
+    for (_, _, mut band) in bands {
+        band.sort_by(|a, b| a.2 .0.total_cmp(&b.2 .0));
+        ordered.extend(band);
+    }
 
-    components
+    ordered
 }
 
 fn format_cell_words(mut cell_words: Vec<&WordBox>) -> String {
