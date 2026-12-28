@@ -1603,6 +1603,9 @@ impl PdfEngine {
             return;
         }
         for bm in bookmarks.iter_mut() {
+            if bm.uri.is_some() || bm.page_index == usize::MAX {
+                continue;
+            }
             if let Some(new_idx) = Self::resolve_logical_page_str_with_skip(
                 &bm.logical_page,
                 skip_pages,
@@ -2657,7 +2660,11 @@ impl PdfEngine {
                 letter.to_string()
             };
             let page_str = if bm.logical_page.is_empty() || bm.logical_page == "—" {
-                format!("#{}", bm.page_index + 1)
+                if bm.page_index == usize::MAX {
+                    String::new()
+                } else {
+                    format!("#{}", bm.page_index + 1)
+                }
             } else {
                 bm.logical_page.clone()
             };
@@ -2890,7 +2897,11 @@ impl PdfEngine {
                 bm.serial.trim().to_string()
             };
             let logical = if bm.logical_page.trim().is_empty() {
-                format!("#{}", bm.page_index + 1)
+                if bm.page_index == usize::MAX {
+                    String::new()
+                } else {
+                    format!("#{}", bm.page_index + 1)
+                }
             } else {
                 bm.logical_page.trim().to_string()
             };
@@ -5364,6 +5375,27 @@ impl PdfEngine {
         ranges
     }
 
+    /// Extracts the full text of a PDFium `PdfPageText` via `segments()` (falling back to
+    /// `all()` only if segments yield nothing). Unlike `text_page.all()`, `segments()` does not
+    /// clip text near the top/sides of 90°/270° rotated pages.
+    pub fn extract_text_page_segments_all(text_page: &pdfium_render::prelude::PdfPageText) -> String {
+        let mut out = String::new();
+        for seg in text_page.segments().iter() {
+            let t = seg.text();
+            if !t.is_empty() {
+                if !out.is_empty() {
+                    out.push(' ');
+                }
+                out.push_str(&t);
+            }
+        }
+        if out.is_empty() {
+            text_page.all()
+        } else {
+            out
+        }
+    }
+
     /// Searches a single page for `q_chars`, collapsing `\r\n` / consecutive line breaks into a
     /// single space so phrases wrapped across lines match cleanly. Supports optional
     /// `case_sensitive` and `whole_word` matching.
@@ -5384,8 +5416,9 @@ impl PdfEngine {
             return Vec::new();
         };
 
-        // Fast bulk pre-filter: avoid per-character `loose_bounds()` FFI calls on non-matching pages.
-        let bulk = text_page.all();
+        // Fast bulk pre-filter: build from `text_page.segments()` rather than `text_page.all()`,
+        // because `all()` clips text outside the rotated bounding box on 90/270-degree pages.
+        let bulk = Self::extract_text_page_segments_all(&text_page);
         if bulk.is_empty() {
             return Vec::new();
         }

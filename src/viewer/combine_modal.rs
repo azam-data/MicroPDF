@@ -1047,9 +1047,16 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             if let Some(err) = insert_err {
-                // Roll back any partially inserted pages from the popped undo snapshot.
+                // Roll back any partially inserted pages from the popped undo snapshot
+                // (supports both in-memory bytes and disk-backed snapshots for >= 16 MB files).
                 if let Some(snap) = self.history.undo_stack.pop_back() {
-                    if let Some(prev_bytes) = snap.pdf_bytes {
+                    let restore_bytes = snap.pdf_bytes.or_else(|| match snap.delta {
+                        Some(super::state::UndoDelta::DiskSnapshot(ref disk_file)) => {
+                            std::fs::read(&disk_file.path).ok()
+                        }
+                        _ => None,
+                    });
+                    if let Some(prev_bytes) = restore_bytes {
                         if let Ok(restored) = self.engine.load_pdf_from_bytes_safe_with_password(
                             prev_bytes,
                             self.history.pdf_password.as_deref(),
@@ -1060,7 +1067,8 @@ impl<'a> PdfViewerApp<'a> {
                         }
                     }
                     self.history.undo_generation = snap.generation;
-                    self.history.has_unsaved_edits = self.history.undo_generation != self.history.saved_undo_generation;
+                    self.history.has_unsaved_edits =
+                        self.history.undo_generation != self.history.saved_undo_generation;
                 }
                 self.status_notice = Some(format!("Insert PDF failed (rolled back): {err}"));
             } else {

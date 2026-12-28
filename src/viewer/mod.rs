@@ -7229,6 +7229,74 @@ By probing image headers during layout and decoding visible figures into a bound
         let _ = std::fs::remove_dir_all(&tmp_dir);
         Ok(())
     }
+
+    #[test]
+    fn test_review5_disk_undo_eviction_and_rotated_search() -> Result<()> {
+        let engine = PdfEngine::new()?;
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "micropdf_review5_tests_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir)?;
+
+        // 1. DiskSnapshot eviction must drop the evicted DiskSnapshot AND all older deltas
+        // before it (`drain(..=pos)`), so an earlier PageRotate can never replay on a later base.
+        let mut stack: std::collections::VecDeque<super::state::UndoSnapshot> =
+            std::collections::VecDeque::new();
+        let make_delta_snap = |delta: super::state::UndoDelta, gen_id: u64| super::state::UndoSnapshot {
+            pdf_bytes: None,
+            delta: Some(delta),
+            bookmarks: Vec::new(),
+            bw_pages: std::collections::HashSet::new(),
+            roman_end: 0,
+            skip_pages: 0,
+            redacted: false,
+            generation: gen_id,
+        };
+        stack.push_back(make_delta_snap(
+            super::state::UndoDelta::PageRotate {
+                page_idx: 2,
+                old_rot: pdfium_render::prelude::PdfPageRenderRotation::None,
+                new_rot: pdfium_render::prelude::PdfPageRenderRotation::Degrees90,
+            },
+            0,
+        ));
+        for i in 1..=4u64 {
+            let p = tmp_dir.join(format!("fake_disk_{i}.pdf"));
+            std::fs::write(&p, b"%PDF-1.4")?;
+            stack.push_back(make_delta_snap(
+                super::state::UndoDelta::DiskSnapshot(std::sync::Arc::new(
+                    super::state::DiskUndoFile { path: p },
+                )),
+                i,
+            ));
+        }
+        PdfViewerApp::trim_snapshot_stack(&mut stack);
+        assert_eq!(
+            stack.len(),
+            3,
+            "Evicting oldest DiskSnapshot must also drop older PageRotate delta before it"
+        );
+        assert_eq!(stack.front().unwrap().generation, 2);
+
+        // 2. Rotated-page search: rotating an A4 page 90 degrees must still find text near top
+        let pdf_path = tmp_dir.join("rotated_search.pdf");
+        engine.create_sample_pdf(&pdf_path, 1)?;
+        let mut doc = engine.load_pdf_safe(&pdf_path)?;
+        doc.pages_mut()
+            .get(0)?
+            .set_rotation(pdfium_render::prelude::PdfPageRenderRotation::Degrees90);
+        let q: Vec<char> = "page 1".chars().collect();
+        let matches = PdfEngine::search_text_on_single_page_opts(&doc, 0, &q, false, false);
+        assert!(
+            !matches.is_empty(),
+            "Search must find text on a 90-degree rotated page"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        Ok(())
+    }
 }
 
 

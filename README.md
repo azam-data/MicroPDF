@@ -22,7 +22,7 @@
 
 ---
 
-## Download & Portable Install (`v1.9.8`)
+## Download & Portable Install (`v1.9.9`)
 
 Grab the latest portable release from **[GitHub Releases](https://github.com/azam-data/MicroPDF/releases/latest)**:
 
@@ -53,6 +53,15 @@ Grab the latest portable release from **[GitHub Releases](https://github.com/aza
    ```
 
 > **Linux:** Build natively from source with `cargo build --release --locked` and place `libpdfium.so` from [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) next to the `micro_pdf` binary. Non-PDF formats (Word, EPUB, Comic, Markdown, LaTeX, Today, and Quran) also launch without PDFium.
+
+---
+
+## What's New in v1.9.9
+
+- **Hardened Encrypted PDF Saving & Post-Save Verification:** Normal saves of password-protected PDFs preserve both reader and owner passwords plus all permission flags intact, and every save path verifies the output with PDFium before replacing the original file.
+- **Large-File Disk-Backed Undo & Direct Streaming Save:** Keeps full Undo/Redo on 16 MB–200+ MB PDFs (including bookmarked, linked, and form PDFs) using 0-RAM temporary disk snapshots with automatic cleanup, plus direct-to-temp streaming saves for large clean PDFs.
+- **Non-Destructive Multi-Signing & Redaction Safety:** Counter-signing preserves prior signatures verbatim (writing a classic XRef table on first signature), signed incremental-save fallbacks prompt before rewriting, expired certificates report `"Certificate expired"`, and **Sign** / **Protect** run fail-closed post-redaction deep cleanup plus optional embedded attachment/script removal.
+- **Full-Depth Bookmarks, Web-Link Clicks & Rotated-Page Search:** Preserves arbitrary bookmark nesting depth (>2 levels), title-only headings, >4,000-entry outlines, and clickable web-link bookmarks; fixes text search on 90°/270° rotated pages; and hardens multi-window crash recovery (including encrypted backups).
 
 ---
 

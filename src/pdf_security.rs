@@ -29,6 +29,11 @@ pub fn update_document_metadata_bytes(
 ) -> Result<Vec<u8>> {
     let mut ldoc = lopdf::Document::load_mem(pdf_bytes)
         .context("Failed to parse PDF for metadata update")?;
+    if ldoc.is_encrypted() || ldoc.was_encrypted() {
+        anyhow::bail!(
+            "This PDF is password-protected. Remove the password first before editing properties."
+        );
+    }
 
     let info_id = match ldoc.trailer.get(b"Info").ok().and_then(|o| o.as_reference().ok()) {
         Some(id) => id,

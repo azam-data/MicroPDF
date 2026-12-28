@@ -1147,7 +1147,7 @@ pub fn extract_document_blocks(doc: &PdfDocument) -> Vec<Vec<ExportBlock>> {
                 let raw = page
                     .text()
                     .ok()
-                    .map(|t| t.all())
+                    .map(|t| crate::engine::PdfEngine::extract_text_page_segments_all(&t))
                     .filter(|s| !s.trim().is_empty());
                 page_lines.push(Vec::new());
                 fallback_text.push(raw);
@@ -3769,9 +3769,9 @@ pub fn extract_page_text_blocks(page: &PdfPage) -> Vec<ExportBlock> {
         let body = estimate_body_font_size(std::slice::from_ref(&lines));
         return classify_lines_into_blocks(&lines, body);
     }
-    // Fallback to PDFium's `page.text().all()` if objects returned nothing
+    // Fallback to PDFium's `text_page.segments()` if objects returned nothing
     if let Ok(tp) = page.text() {
-        let all = tp.all();
+        let all = crate::engine::PdfEngine::extract_text_page_segments_all(&tp);
         let trimmed = all.trim();
         if !trimmed.is_empty() {
             return trimmed

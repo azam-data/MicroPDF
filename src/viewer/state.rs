@@ -3491,6 +3491,7 @@ impl<'a> PdfViewerApp<'a> {
             window: None,
         };
         app.record_status_notice_if_new();
+        Self::sweep_stale_disk_undo_files();
         #[cfg(not(test))]
         app.load_session_from_ini(initial_path.is_none());
         #[cfg(not(test))]
@@ -5367,6 +5368,8 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
         // Keep at most MAX_DISK_UNDO_FILES temporary disk-backed undo files per stack.
+        // Drop the evicted DiskSnapshot AND everything older than it (`..=pos`) so earlier
+        // relative deltas (PageRotate/PageMove) can never replay against the wrong base revision.
         let mut disk_count = stack
             .iter()
             .filter(|s| matches!(s.delta, Some(UndoDelta::DiskSnapshot(_))))
@@ -5376,8 +5379,11 @@ impl<'a> PdfViewerApp<'a> {
                 .iter()
                 .position(|s| matches!(s.delta, Some(UndoDelta::DiskSnapshot(_))))
             {
-                stack.remove(pos);
-                disk_count -= 1;
+                stack.drain(..=pos);
+                disk_count = stack
+                    .iter()
+                    .filter(|s| matches!(s.delta, Some(UndoDelta::DiskSnapshot(_))))
+                    .count();
             } else {
                 break;
             }
@@ -5567,6 +5573,31 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
         self.push_undo_snapshot();
+    }
+
+    /// Removes leftover `micropdf-undo.micropdf-save-<pid>-*` temp files from prior crashed
+    /// MicroPDF processes while preserving files owned by currently running windows.
+    pub(super) fn sweep_stale_disk_undo_files() {
+        let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+            return;
+        };
+        let my_pid = std::process::id();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let Some(rest) = name.strip_prefix("micropdf-undo.micropdf-save-") else {
+                continue;
+            };
+            let pid_opt = rest.split('-').next().and_then(|s| s.parse::<u32>().ok());
+            match pid_opt {
+                Some(pid) if pid == my_pid || crate::recovery::is_process_alive(pid) => continue,
+                _ => {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
     }
 
     /// Streams the active PDF directly to a private temporary file on disk (0 B RAM) for
