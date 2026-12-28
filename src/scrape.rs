@@ -594,7 +594,11 @@ fn score_table_against_anchor(
     }
 
     let rh_l = normalize_ws(row_header).to_ascii_lowercase();
-    if rh_l.len() >= 2 {
+    let is_generic_rh = matches!(
+        rh_l.as_str(),
+        "particulars" | "sl" | "sl." | "no" | "no." | "item" | "items" | "description" | "indicator" | "indicators" | "name" | "total" | "period" | "month" | "year"
+    );
+    if rh_l.len() >= 2 && !is_generic_rh {
         let rh_hit = table.rows.iter().any(|r| {
             r.first()
                 .map(|c| normalize_ws(c).to_ascii_lowercase())
@@ -1340,44 +1344,215 @@ fn find_anchor_in_line(line: &str, prefix: &str, suffix: &str) -> Option<String>
     None
 }
 
-fn extract_by_auto_anchor(pages: &[ScrapePageData], cap: &FieldCapture) -> Option<ExtractedField> {
+/// Normalizes a token for date/number-tolerant sentence anchor matching so changing months,
+/// years, or figures in surrounding context (e.g. `"in September 2026"` -> `"in October 2026"`)
+/// still match accurately when a sentence shifts to another page.
+fn normalize_anchor_token(raw: &str) -> String {
+    let trimmed = raw
+        .trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '(' | ')' | '[' | ']' | '"'))
+        .to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let clean_num = trimmed.trim_matches(|c: char| matches!(c, '.' | '%' | '+' | '-' | '−' | '–'));
+    if !clean_num.is_empty()
+        && clean_num.chars().any(|c| c.is_ascii_digit())
+        && clean_num
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '%' | '+' | '-' | 'p' | 'r'))
+    {
+        return "<num>".to_string();
+    }
+    if is_volatile_date_or_num_token(&trimmed) {
+        return "<date>".to_string();
+    }
+    trimmed
+}
+
+/// Token-based date/number-tolerant anchor matcher on `line` (returns extracted original-case text).
+fn find_fuzzy_anchor_in_line(line: &str, prefix: &str, suffix: &str) -> Option<String> {
+    let line_words: Vec<&str> = line.split_whitespace().collect();
+    if line_words.is_empty() {
+        return None;
+    }
+    let line_norm: Vec<String> = line_words.iter().map(|w| normalize_anchor_token(w)).collect();
+    let pre_norm: Vec<String> = prefix
+        .split_whitespace()
+        .map(normalize_anchor_token)
+        .filter(|t| !t.is_empty())
+        .collect();
+    let suf_norm: Vec<String> = suffix
+        .split_whitespace()
+        .map(normalize_anchor_token)
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    if pre_norm.is_empty() && suf_norm.is_empty() {
+        return None;
+    }
+    // Require at least one non-volatile word in prefix or suffix so we don't match arbitrary numbers.
+    let has_solid = pre_norm
+        .iter()
+        .chain(suf_norm.iter())
+        .any(|t| t != "<num>" && t != "<date>" && t.len() >= 2);
+    if !has_solid {
+        return None;
+    }
+
+    let find_subseq = |hay: &[String], needle: &[String], from: usize| -> Option<usize> {
+        if needle.is_empty() || from + needle.len() > hay.len() {
+            return None;
+        }
+        (from..=hay.len() - needle.len()).find(|&i| hay[i..i + needle.len()] == *needle)
+    };
+
+    if !pre_norm.is_empty() {
+        let p_pos = find_subseq(&line_norm, &pre_norm, 0)?;
+        let val_start = p_pos + pre_norm.len();
+        if val_start >= line_words.len() {
+            return None;
+        }
+        if !suf_norm.is_empty() {
+            if let Some(s_pos) = find_subseq(&line_norm, &suf_norm, val_start) {
+                if s_pos > val_start {
+                    let extracted = normalize_ws(&line_words[val_start..s_pos].join(" "));
+                    if !extracted.is_empty() {
+                        return Some(extracted);
+                    }
+                }
+            }
+            return None;
+        }
+        let extracted = normalize_ws(&line_words[val_start..].join(" "));
+        if !extracted.is_empty() {
+            return Some(extracted);
+        }
+    } else if !suf_norm.is_empty() {
+        let s_pos = find_subseq(&line_norm, &suf_norm, 0)?;
+        if s_pos > 0 {
+            let extracted = normalize_ws(&line_words[..s_pos].join(" "));
+            if !extracted.is_empty() {
+                return Some(extracted);
+            }
+        }
+    }
+    None
+}
+
+fn find_exact_both_anchors_in_line(line: &str, prefix: &str, suffix: &str) -> Option<String> {
+    let pre_l = normalize_ws(prefix).to_ascii_lowercase();
+    let suf_l = normalize_ws(suffix).to_ascii_lowercase();
+    if pre_l.is_empty() || suf_l.is_empty() {
+        return None;
+    }
+    let line_l = line.to_ascii_lowercase();
+    let pos = line_l.find(&pre_l)?;
+    let after_start = (pos + pre_l.len()).min(line.len());
+    let after = &line[after_start..];
+    let after_trimmed = after.trim_start_matches(|c: char| c.is_whitespace() || c == ':' || c == '-');
+    let after_l = after_trimmed.to_ascii_lowercase();
+    let end_pos = after_l.find(&suf_l)?;
+    let extracted = normalize_ws(&after_trimmed[..end_pos]);
+    if extracted.is_empty() {
+        None
+    } else {
+        Some(extracted)
+    }
+}
+
+fn extract_by_auto_anchor(
+    pages: &[ScrapePageData],
+    cap: &FieldCapture,
+    hint_page: u16,
+) -> Option<ExtractedField> {
     if cap.prefix.trim().is_empty() && cap.suffix.trim().is_empty() {
         return None;
     }
-    for pi in ordered_page_indices(pages, cap.page_index, cap.search_scope) {
-        let page = &pages[pi];
-        // First search line-by-line (cleanest for sentences & key-value lines).
-        for line in page.full_text.lines() {
-            if let Some(found) = find_anchor_in_line(line, &cap.prefix, &cap.suffix) {
-                let conf = if page.page_index == cap.page_index {
-                    MatchConfidence::Exact
-                } else {
-                    MatchConfidence::Fallback
-                };
-                return Some(ExtractedField {
-                    text: found,
-                    confidence: conf,
-                    matched_page: Some(page.page_index),
-                    matched_rects_norm: if page.page_index == cap.page_index {
-                        cap.rects_norm.clone()
-                    } else {
-                        Vec::new()
-                    },
-                });
+    let page_order = ordered_page_indices(pages, hint_page, cap.search_scope);
+    let make_hit = |page: &ScrapePageData, text: String, exact_ok: bool| ExtractedField {
+        text,
+        confidence: if exact_ok && page.page_index == cap.page_index {
+            MatchConfidence::Exact
+        } else {
+            MatchConfidence::Fallback
+        },
+        matched_page: Some(page.page_index),
+        matched_rects_norm: if page.page_index == cap.page_index {
+            cap.rects_norm.clone()
+        } else {
+            Vec::new()
+        },
+    };
+
+    // Pass 1: Strict BOTH prefix + suffix match across all scoped pages (nearest-first).
+    if !cap.prefix.trim().is_empty() && !cap.suffix.trim().is_empty() {
+        for &pi in &page_order {
+            let page = &pages[pi];
+            for line in page.full_text.lines() {
+                if let Some(found) = find_exact_both_anchors_in_line(line, &cap.prefix, &cap.suffix)
+                {
+                    return Some(make_hit(page, found, true));
+                }
+            }
+            let flat = normalize_ws(&page.full_text);
+            if let Some(found) = find_exact_both_anchors_in_line(&flat, &cap.prefix, &cap.suffix) {
+                if found.len() <= 240 {
+                    return Some(make_hit(page, found, false));
+                }
             }
         }
-        // Fallback: search flattened page text if prefix & suffix span a wrapped line.
-        let flat = normalize_ws(&page.full_text);
+    }
+
+    // Pass 2: Date/number-tolerant prefix + suffix match across all scoped pages
+    // (handles changing months/years/numbers in surrounding sentence text).
+    for &pi in &page_order {
+        let page = &pages[pi];
+        for line in page.full_text.lines() {
+            if let Some(found) = find_fuzzy_anchor_in_line(line, &cap.prefix, &cap.suffix) {
+                return Some(make_hit(page, found, true));
+            }
+        }
         if !cap.prefix.trim().is_empty() && !cap.suffix.trim().is_empty() {
-            if let Some(found) = find_anchor_in_line(&flat, &cap.prefix, &cap.suffix) {
+            let flat = normalize_ws(&page.full_text);
+            if let Some(found) = find_fuzzy_anchor_in_line(&flat, &cap.prefix, &cap.suffix) {
                 if found.len() <= 240 {
-                    return Some(ExtractedField {
-                        text: found,
-                        confidence: MatchConfidence::Fallback,
-                        matched_page: Some(page.page_index),
-                        matched_rects_norm: Vec::new(),
-                    });
+                    return Some(make_hit(page, found, false));
                 }
+            }
+        }
+    }
+
+    // Pass 3: Shorter inner anchor (last 2 words of prefix + first 2 words of suffix)
+    // in case earlier/later words in the 4-word window changed across documents.
+    let pre_words: Vec<&str> = cap.prefix.split_whitespace().collect();
+    let suf_words: Vec<&str> = cap.suffix.split_whitespace().collect();
+    if pre_words.len() > 2 || suf_words.len() > 2 {
+        let short_pre = if pre_words.len() > 2 {
+            pre_words[pre_words.len() - 2..].join(" ")
+        } else {
+            cap.prefix.clone()
+        };
+        let short_suf = if suf_words.len() > 2 {
+            suf_words[..2].join(" ")
+        } else {
+            cap.suffix.clone()
+        };
+        for &pi in &page_order {
+            let page = &pages[pi];
+            for line in page.full_text.lines() {
+                if let Some(found) = find_fuzzy_anchor_in_line(line, &short_pre, &short_suf) {
+                    return Some(make_hit(page, found, false));
+                }
+            }
+        }
+    }
+
+    // Pass 4: Original single-sided prefix-or-suffix fallback across all scoped pages.
+    for &pi in &page_order {
+        let page = &pages[pi];
+        for line in page.full_text.lines() {
+            if let Some(found) = find_anchor_in_line(line, &cap.prefix, &cap.suffix) {
+                return Some(make_hit(page, found, true));
             }
         }
     }
@@ -1388,12 +1563,13 @@ fn extract_after_attribute(
     pages: &[ScrapePageData],
     cap: &FieldCapture,
     paired_attr_text: Option<&str>,
+    hint_page: u16,
 ) -> Option<ExtractedField> {
     let attr = paired_attr_text?.trim();
     if attr.is_empty() {
         return None;
     }
-    for pi in ordered_page_indices(pages, cap.page_index, cap.search_scope) {
+    for pi in ordered_page_indices(pages, hint_page, cap.search_scope) {
         let page = &pages[pi];
         for line in page.full_text.lines() {
             if let Some(found) = find_anchor_in_line(line, attr, &cap.suffix) {
@@ -1418,11 +1594,18 @@ fn extract_after_attribute(
     None
 }
 
-fn extract_by_fixed_region(pages: &[ScrapePageData], cap: &FieldCapture) -> Option<ExtractedField> {
+fn extract_by_fixed_region(
+    pages: &[ScrapePageData],
+    cap: &FieldCapture,
+    hint_page: u16,
+) -> Option<ExtractedField> {
     if cap.rects_norm.is_empty() {
         return None;
     }
-    let page = pages.iter().find(|p| p.page_index == cap.page_index)?;
+    let page = pages
+        .iter()
+        .find(|p| p.page_index == hint_page)
+        .or_else(|| pages.iter().find(|p| p.page_index == cap.page_index))?;
     let mut matched_words = Vec::new();
     for w in &page.words {
         let wcx = ((w.left + w.right) * 0.5) / page.page_w;
@@ -1442,7 +1625,8 @@ fn extract_by_fixed_region(pages: &[ScrapePageData], cap: &FieldCapture) -> Opti
     }
     Some(ExtractedField {
         text,
-        confidence: if cap.match_mode == MatchMode::FixedRegion {
+        confidence: if cap.match_mode == MatchMode::FixedRegion && page.page_index == cap.page_index
+        {
             MatchConfidence::Exact
         } else {
             MatchConfidence::Fallback
@@ -1452,21 +1636,29 @@ fn extract_by_fixed_region(pages: &[ScrapePageData], cap: &FieldCapture) -> Opti
     })
 }
 
-/// Extracts a single `FieldCapture` using its primary `match_mode`, with graceful fallback.
-pub fn extract_field_capture(
+fn extract_field_capture_with_hint(
     pages: &[ScrapePageData],
     cap: &FieldCapture,
     paired_attr_text: Option<&str>,
+    hint_override: Option<u16>,
 ) -> ExtractedField {
+    let hint_page = if cap.search_scope == PageScope::AnyPage {
+        hint_override.unwrap_or(cap.page_index)
+    } else {
+        cap.page_index
+    };
+    let mut effective_cap = cap.clone();
+    effective_cap.page_index = hint_page;
+
     let primary = match cap.match_mode {
-        MatchMode::TableRowColIndex => extract_from_table_index(pages, cap)
-            .or_else(|| extract_from_table_headers(pages, cap)),
-        MatchMode::TableRowColHeader => extract_from_table_headers(pages, cap)
-            .or_else(|| extract_from_table_index(pages, cap)),
-        MatchMode::AfterAttribute => extract_after_attribute(pages, cap, paired_attr_text)
-            .or_else(|| extract_by_auto_anchor(pages, cap)),
-        MatchMode::AutoAnchor => extract_by_auto_anchor(pages, cap),
-        MatchMode::FixedRegion => extract_by_fixed_region(pages, cap),
+        MatchMode::TableRowColIndex => extract_from_table_index(pages, &effective_cap)
+            .or_else(|| extract_from_table_headers(pages, &effective_cap)),
+        MatchMode::TableRowColHeader => extract_from_table_headers(pages, &effective_cap)
+            .or_else(|| extract_from_table_index(pages, &effective_cap)),
+        MatchMode::AfterAttribute => extract_after_attribute(pages, cap, paired_attr_text, hint_page)
+            .or_else(|| extract_by_auto_anchor(pages, cap, hint_page)),
+        MatchMode::AutoAnchor => extract_by_auto_anchor(pages, cap, hint_page),
+        MatchMode::FixedRegion => extract_by_fixed_region(pages, cap, hint_page),
     };
 
     if let Some(hit) = primary {
@@ -1474,7 +1666,7 @@ pub fn extract_field_capture(
     }
     // Graceful fallback to FixedRegion if the primary anchor/table mode missed.
     if cap.match_mode != MatchMode::FixedRegion {
-        if let Some(mut fb) = extract_by_fixed_region(pages, cap) {
+        if let Some(mut fb) = extract_by_fixed_region(pages, cap, hint_page) {
             fb.confidence = MatchConfidence::Fallback;
             return fb;
         }
@@ -1487,11 +1679,21 @@ pub fn extract_field_capture(
     }
 }
 
-/// Evaluates a `CompositeField` (1 or more parts joined by `separator`, or `static_text`).
-pub fn extract_composite_field(
+/// Extracts a single `FieldCapture` using its primary `match_mode`, with graceful fallback.
+#[allow(dead_code)]
+pub fn extract_field_capture(
+    pages: &[ScrapePageData],
+    cap: &FieldCapture,
+    paired_attr_text: Option<&str>,
+) -> ExtractedField {
+    extract_field_capture_with_hint(pages, cap, paired_attr_text, None)
+}
+
+fn extract_composite_field_with_shifts(
     pages: &[ScrapePageData],
     field: &CompositeField,
     paired_attr_text: Option<&str>,
+    page_shifts: &std::collections::HashMap<u16, u16>,
 ) -> ExtractedField {
     if let Some(ref st) = field.static_text {
         if !st.trim().is_empty() {
@@ -1518,7 +1720,8 @@ pub fn extract_composite_field(
     let mut all_rects = Vec::new();
 
     for part in &field.parts {
-        let res = extract_field_capture(pages, part, paired_attr_text);
+        let hint_override = page_shifts.get(&part.page_index).copied();
+        let res = extract_field_capture_with_hint(pages, part, paired_attr_text, hint_override);
         if first_page.is_none() {
             first_page = res.matched_page;
         }
@@ -1550,6 +1753,17 @@ pub fn extract_composite_field(
         matched_page: first_page,
         matched_rects_norm: all_rects,
     }
+}
+
+/// Evaluates a `CompositeField` (1 or more parts joined by `separator`, or `static_text`).
+#[allow(dead_code)]
+pub fn extract_composite_field(
+    pages: &[ScrapePageData],
+    field: &CompositeField,
+    paired_attr_text: Option<&str>,
+) -> ExtractedField {
+    let empty = std::collections::HashMap::new();
+    extract_composite_field_with_shifts(pages, field, paired_attr_text, &empty)
 }
 
 fn extract_whole_table_from_pages(
@@ -1598,16 +1812,82 @@ fn extract_whole_table_from_pages(
     }
 }
 
+/// Infers `template_page -> matched_page` shifts from strong table & anchor matches across
+/// the recipe book so co-located attributes, headers, and FixedRegion fallbacks follow
+/// shifted pages automatically (e.g. page 5 -> page 6 or page 4).
+fn infer_book_page_shifts(
+    book: &RecipeBook,
+    pages: &[ScrapePageData],
+) -> std::collections::HashMap<u16, u16> {
+    let mut shifts = std::collections::HashMap::new();
+    for recipe in &book.recipes {
+        if let Some(ref wt) = recipe.whole_table {
+            if wt.search_scope == PageScope::AnyPage && !wt.table_anchor.trim().is_empty() {
+                let expected_cols = (wt.sample_cols > 0).then_some(wt.sample_cols);
+                if let Some((pi, _)) = find_best_table_across_pages(
+                    pages,
+                    wt.page_index,
+                    wt.search_scope,
+                    &wt.table_anchor,
+                    "",
+                    wt.table_index,
+                    expected_cols,
+                ) {
+                    let matched_p = pages[pi].page_index;
+                    if matched_p != wt.page_index {
+                        shifts.entry(wt.page_index).or_insert(matched_p);
+                    }
+                }
+            }
+        }
+        for rule in &recipe.attributes {
+            for part in rule.value_field.parts.iter().chain(rule.name_field.parts.iter()) {
+                if part.search_scope != PageScope::AnyPage {
+                    continue;
+                }
+                if let Some(ref hint) = part.table_hint {
+                    if !hint.table_anchor.trim().is_empty() || !hint.row_header.trim().is_empty() {
+                        if let Some((pi, _)) = find_best_table_across_pages(
+                            pages,
+                            part.page_index,
+                            part.search_scope,
+                            &hint.table_anchor,
+                            &hint.row_header,
+                            hint.table_index,
+                            None,
+                        ) {
+                            let matched_p = pages[pi].page_index;
+                            if matched_p != part.page_index {
+                                shifts.entry(part.page_index).or_insert(matched_p);
+                            }
+                        }
+                    }
+                } else if part.match_mode == MatchMode::AutoAnchor {
+                    if let Some(hit) = extract_by_auto_anchor(pages, part, part.page_index) {
+                        if let Some(matched_p) = hit.matched_page {
+                            if matched_p != part.page_index {
+                                shifts.entry(part.page_index).or_insert(matched_p);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    shifts
+}
+
 /// Runs every recipe in `book` against the extracted pages of one PDF.
 pub fn run_recipe_book_on_pages(
     book: &RecipeBook,
     source_file: &str,
     pages: &[ScrapePageData],
 ) -> ScrapeRunResult {
+    let book_shifts = infer_book_page_shifts(book, pages);
     let mut recipes = Vec::with_capacity(book.recipes.len());
     for recipe in &book.recipes {
         let data_name = if let Some(ref nf) = recipe.name_field {
-            let ex = extract_composite_field(pages, nf, None);
+            let ex = extract_composite_field_with_shifts(pages, nf, None, &book_shifts);
             if !ex.text.is_empty() {
                 ex.text
             } else {
@@ -1643,7 +1923,8 @@ pub fn run_recipe_book_on_pages(
 
         let mut attrs = Vec::with_capacity(recipe.attributes.len());
         for (idx, rule) in recipe.attributes.iter().enumerate() {
-            let mut attr_name = extract_composite_field(pages, &rule.name_field, None);
+            let mut attr_name =
+                extract_composite_field_with_shifts(pages, &rule.name_field, None, &book_shifts);
             if attr_name.text.is_empty() {
                 let fallback = rule.name_field.sample_display();
                 attr_name.text = if fallback.is_empty() {
@@ -1652,8 +1933,12 @@ pub fn run_recipe_book_on_pages(
                     fallback
                 };
             }
-            let attr_val =
-                extract_composite_field(pages, &rule.value_field, Some(attr_name.text.as_str()));
+            let attr_val = extract_composite_field_with_shifts(
+                pages,
+                &rule.value_field,
+                Some(attr_name.text.as_str()),
+                &book_shifts,
+            );
             attrs.push(ExtractedAttribute {
                 name: attr_name,
                 value: attr_val,
@@ -3453,5 +3738,85 @@ mod tests {
         assert_eq!(run_p4.recipes[0].tables[0].matched_page, Some(3), "Must match shifted table on page 4 over decoy on page 5");
         assert_eq!(run_p4.recipes[0].tables[0].rows[1][1], "221500");
     }
+
+    #[test]
+    fn test_field_recipe_page_shift_sentence_and_table_parts() {
+        // 1. Sentence-based Field Recipe captured on page 5 (idx 4) where surrounding month changes
+        //    from "September 2026" to "October 2026" AND the sentence moves to page 6 (idx 5).
+        let mut book = RecipeBook::new("Field Shift Book");
+        book.recipes.clear();
+        let mut rec = ScrapeRecipe::new("Inflation", 2);
+        rec.attributes[0].name_field = CompositeField::from_static("Headline CPI");
+        rec.attributes[0].value_field = CompositeField {
+            parts: vec![FieldCapture {
+                page_index: 4,
+                rects_norm: vec![[0.4, 0.2, 0.5, 0.25]],
+                sample_text: "9.92".into(),
+                prefix: "headline inflation stood at".into(),
+                suffix: "percent in September 2026".into(),
+                match_mode: MatchMode::AutoAnchor,
+                search_scope: PageScope::AnyPage,
+                table_hint: None,
+            }],
+            separator: " ".into(),
+            static_text: None,
+        };
+        // 2. Co-located FixedRegion attribute on the same page 5 (idx 4) that should follow
+        //    page 5 -> page 6 automatically once the sentence on page 5 is detected on page 6.
+        rec.attributes[1].name_field = CompositeField::from_static("Period");
+        rec.attributes[1].value_field = CompositeField {
+            parts: vec![FieldCapture {
+                page_index: 4,
+                rects_norm: vec![[0.1, 0.85, 0.35, 0.92]],
+                sample_text: "Sep 2026".into(),
+                prefix: String::new(),
+                suffix: String::new(),
+                match_mode: MatchMode::FixedRegion,
+                search_scope: PageScope::AnyPage,
+                table_hint: None,
+            }],
+            separator: " ".into(),
+            static_text: None,
+        };
+        book.recipes.push(rec);
+
+        let p4_other = ScrapePageData::from_words_and_tables(
+            4,
+            600.0,
+            800.0,
+            vec![
+                WordBox { text: "Unrelated".into(), left: 65.0, right: 140.0, bottom: 690.0, top: 710.0 },
+                WordBox { text: "text".into(), left: 145.0, right: 185.0, bottom: 690.0, top: 710.0 },
+                WordBox { text: "here".into(), left: 190.0, right: 230.0, bottom: 690.0, top: 710.0 },
+            ],
+            Vec::new(),
+        );
+        let p5_shifted = ScrapePageData::from_words_and_tables(
+            5,
+            600.0,
+            800.0,
+            vec![
+                WordBox { text: "Oct".into(), left: 70.0, right: 100.0, bottom: 690.0, top: 710.0 },
+                WordBox { text: "2026".into(), left: 105.0, right: 145.0, bottom: 690.0, top: 710.0 },
+                WordBox { text: "Headline".into(), left: 50.0, right: 110.0, bottom: 400.0, top: 414.0 },
+                WordBox { text: "inflation".into(), left: 115.0, right: 170.0, bottom: 400.0, top: 414.0 },
+                WordBox { text: "stood".into(), left: 175.0, right: 210.0, bottom: 400.0, top: 414.0 },
+                WordBox { text: "at".into(), left: 215.0, right: 230.0, bottom: 400.0, top: 414.0 },
+                WordBox { text: "10.87".into(), left: 235.0, right: 275.0, bottom: 400.0, top: 414.0 },
+                WordBox { text: "percent".into(), left: 280.0, right: 330.0, bottom: 400.0, top: 414.0 },
+                WordBox { text: "in".into(), left: 335.0, right: 350.0, bottom: 400.0, top: 414.0 },
+                WordBox { text: "October".into(), left: 355.0, right: 410.0, bottom: 400.0, top: 414.0 },
+                WordBox { text: "2026".into(), left: 415.0, right: 455.0, bottom: 400.0, top: 414.0 },
+            ],
+            Vec::new(),
+        );
+
+        let run = run_recipe_book_on_pages(&book, "10.Oct2026.pdf", &[p4_other, p5_shifted]);
+        assert_eq!(run.recipes[0].rows[0].attributes[0].value.matched_page, Some(5));
+        assert_eq!(run.recipes[0].rows[0].attributes[0].value.text, "10.87");
+        assert_eq!(run.recipes[0].rows[0].attributes[1].value.matched_page, Some(5));
+        assert_eq!(run.recipes[0].rows[0].attributes[1].value.text, "Oct 2026");
+    }
 }
+
 
