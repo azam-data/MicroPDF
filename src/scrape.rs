@@ -469,19 +469,151 @@ fn normalize_ws(s: &str) -> String {
 fn table_anchor_signature(table: &ExcelTableGrid) -> String {
     let mut parts = Vec::new();
     if let Some(first_row) = table.rows.first() {
-        for cell in first_row.iter().take(4) {
+        for cell in first_row.iter().take(6) {
             let t = normalize_ws(cell);
             if !t.is_empty() {
                 parts.push(t);
             }
         }
     }
+    // Include up to 6 first-column row labels (rows 1..=6) that contain alphabetic text;
+    // these stay stable across monthly/yearly reports even when column date headers change.
+    for row in table.rows.iter().skip(1).take(6) {
+        if let Some(first_cell) = row.first() {
+            let t = normalize_ws(first_cell);
+            if t.chars().filter(|c| c.is_alphabetic()).count() >= 2 && !parts.contains(&t) {
+                parts.push(t);
+            }
+        }
+    }
     let joined = parts.join(" | ");
-    if joined.chars().count() > 64 {
-        joined.chars().take(64).collect()
+    if joined.chars().count() > 220 {
+        joined.chars().take(220).collect()
     } else {
         joined
     }
+}
+
+/// Builds a rich table fingerprint including the nearest heading/title line above the table
+/// (within ~48 pt above `table.bbox.3`), row-0 headers, and first-column row labels.
+fn table_anchor_signature_for_page(page: &ScrapePageData, table: &ExcelTableGrid) -> String {
+    let (tx0, tx1, _, ty1) = table.bbox;
+    // Find words in a narrow horizontal band right above the table's top edge (`ty1`).
+    let word_cy = |w: &WordBox| (w.bottom + w.top) * 0.5;
+    let mut above: Vec<&WordBox> = page
+        .words
+        .iter()
+        .filter(|w| {
+            let cy = word_cy(w);
+            cy > ty1 + 1.0 && cy <= ty1 + 48.0 && w.right >= tx0 - 40.0 && w.left <= tx1 + 40.0
+        })
+        .collect();
+    let mut title_part = String::new();
+    if !above.is_empty() {
+        // Pick the closest line directly above `ty1` (smallest `cy`).
+        above.sort_by(|a, b| word_cy(a).total_cmp(&word_cy(b)));
+        let nearest_cy = word_cy(above[0]);
+        let line_h = (above[0].top - above[0].bottom).max(8.0);
+        let mut line_words: Vec<&WordBox> = above
+            .into_iter()
+            .filter(|w| (word_cy(w) - nearest_cy).abs() <= line_h * 0.7)
+            .collect();
+        line_words.sort_by(|a, b| a.left.total_cmp(&b.left));
+        let candidate = normalize_ws(
+            &line_words
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+        if candidate.chars().filter(|c| c.is_alphabetic()).count() >= 3 {
+            title_part = candidate;
+        }
+    }
+    let body_sig = table_anchor_signature(table);
+    let combined = if title_part.is_empty() {
+        body_sig
+    } else if body_sig.is_empty() {
+        title_part
+    } else {
+        format!("{title_part} | {body_sig}")
+    };
+    if combined.chars().count() > 240 {
+        combined.chars().take(240).collect()
+    } else {
+        combined
+    }
+}
+
+fn is_volatile_date_or_num_token(tok: &str) -> bool {
+    if tok.bytes().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    if tok.starts_with("fy") && tok[2..].bytes().all(|b| b.is_ascii_digit() || b == b'p' || b == b'r') {
+        return true;
+    }
+    matches!(
+        tok,
+        "jan" | "feb" | "mar" | "apr" | "may" | "jun" | "jul" | "aug" | "sep" | "sept" | "oct" | "nov" | "dec"
+            | "january" | "february" | "march" | "april" | "june" | "july" | "august"
+            | "september" | "october" | "november" | "december"
+    )
+}
+
+/// Scores how strongly `table` on `page` matches a saved `anchor` (+ optional `row_header` / `expected_cols`).
+/// Structural/domain words carry 4x weight while volatile month/year/number tokens carry 1x weight,
+/// so a table that shifted from page 5 to page 4 or 6 easily outscores a decoy table on page 5.
+fn score_table_against_anchor(
+    page: &ScrapePageData,
+    table: &ExcelTableGrid,
+    anchor: &str,
+    row_header: &str,
+    expected_cols: Option<usize>,
+) -> usize {
+    if table.rows.is_empty() {
+        return 0;
+    }
+    let sig = table_anchor_signature_for_page(page, table).to_ascii_lowercase();
+    let mut score = 0usize;
+
+    let anchor_l = anchor.to_ascii_lowercase();
+    if !anchor_l.is_empty() {
+        let mut seen = Vec::<&str>::new();
+        for tok in anchor_l
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|t| t.len() >= 2)
+        {
+            if seen.contains(&tok) {
+                continue;
+            }
+            seen.push(tok);
+            if sig.contains(tok) {
+                score += if is_volatile_date_or_num_token(tok) { 1 } else { 4 };
+            }
+        }
+    }
+
+    let rh_l = normalize_ws(row_header).to_ascii_lowercase();
+    if rh_l.len() >= 2 {
+        let rh_hit = table.rows.iter().any(|r| {
+            r.first()
+                .map(|c| normalize_ws(c).to_ascii_lowercase())
+                .is_some_and(|h| h == rh_l || h.contains(&rh_l))
+        });
+        if rh_hit {
+            score += 12;
+        }
+    }
+
+    if score > 0 {
+        if let Some(exp_c) = expected_cols {
+            let cols = table.rows.iter().map(|r| r.len()).max().unwrap_or(0);
+            if cols.abs_diff(exp_c) <= 1 {
+                score += 2;
+            }
+        }
+    }
+    score
 }
 
 /// Computes optional sub-cell token slice + inner prefix/suffix stripping when the user
@@ -749,7 +881,7 @@ fn detect_table_cell_hint(
 
         return Some(TableCellHint {
             table_index: t_idx,
-            table_anchor: table_anchor_signature(table),
+            table_anchor: table_anchor_signature_for_page(page_data, table),
             row_index,
             col_index,
             row_header,
@@ -923,7 +1055,7 @@ pub fn build_whole_table_capture_from_selection(
     Some(WholeTableCapture {
         page_index: page_data.page_index,
         table_index: t_idx,
-        table_anchor: table_anchor_signature(table),
+        table_anchor: table_anchor_signature_for_page(page_data, table),
         bbox_norm,
         sample_rows,
         sample_cols,
@@ -991,48 +1123,64 @@ pub struct ScrapeRunResult {
 }
 
 fn ordered_page_indices(pages: &[ScrapePageData], hint_page: u16, scope: PageScope) -> Vec<usize> {
-    let mut order = Vec::new();
-    if let Some(pos) = pages.iter().position(|p| p.page_index == hint_page) {
-        order.push(pos);
+    if scope == PageScope::ExactPage {
+        return pages
+            .iter()
+            .position(|p| p.page_index == hint_page)
+            .into_iter()
+            .collect();
     }
-    if scope == PageScope::AnyPage {
-        for i in 0..pages.len() {
-            if !order.contains(&i) {
-                order.push(i);
-            }
-        }
-    }
-    order
+    // AnyPage: search nearest pages to `hint_page` first (e.g. 5 -> 4, 6 -> 3, 7 -> ...),
+    // breaking ties by page index so shifted tables/sentences are found deterministically.
+    let mut indices: Vec<usize> = (0..pages.len()).collect();
+    indices.sort_by_key(|&i| {
+        let p = pages[i].page_index;
+        (p.abs_diff(hint_page), p)
+    });
+    indices
 }
 
-fn find_matching_table<'a>(
-    page: &'a ScrapePageData,
-    hint: &TableCellHint,
-) -> Option<&'a ExcelTableGrid> {
-    if page.tables.is_empty() {
-        return None;
-    }
-    let anchor_l = hint.table_anchor.to_ascii_lowercase();
-    if !anchor_l.is_empty() {
-        let anchor_tokens: Vec<&str> = anchor_l
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|t| t.len() >= 2)
-            .collect();
-        if !anchor_tokens.is_empty() {
-            let mut best: Option<(usize, usize)> = None;
-            for (i, t) in page.tables.iter().enumerate() {
-                let sig = table_anchor_signature(t).to_ascii_lowercase();
-                let score = anchor_tokens.iter().filter(|tok| sig.contains(**tok)).count();
-                if score > 0 && best.is_none_or(|b| score > b.1) {
-                    best = Some((i, score));
+/// Finds the highest-scoring table across all scoped pages (nearest page to `hint_page` wins ties).
+/// Only falls back to `table_index` on `hint_page` (or first table on nearest page) if no table
+/// anywhere in the scoped pages matches the anchor/row_header at all.
+fn find_best_table_across_pages(
+    pages: &[ScrapePageData],
+    hint_page: u16,
+    scope: PageScope,
+    table_anchor: &str,
+    row_header: &str,
+    table_index: usize,
+    expected_cols: Option<usize>,
+) -> Option<(usize, usize)> {
+    let page_order = ordered_page_indices(pages, hint_page, scope);
+    let has_criteria = !table_anchor.trim().is_empty() || !row_header.trim().is_empty();
+    if has_criteria {
+        let mut best: Option<(usize, usize, usize)> = None; // (page_pos, table_idx, score)
+        for &pi in &page_order {
+            let page = &pages[pi];
+            for (ti, t) in page.tables.iter().enumerate() {
+                let score =
+                    score_table_against_anchor(page, t, table_anchor, row_header, expected_cols);
+                if score > 0 && best.is_none_or(|b| score > b.2) {
+                    best = Some((pi, ti, score));
                 }
             }
-            if let Some((best_i, _)) = best {
-                return page.tables.get(best_i);
-            }
+        }
+        if let Some((pi, ti, _)) = best {
+            return Some((pi, ti));
         }
     }
-    page.tables.get(hint.table_index).or_else(|| page.tables.first())
+    // Fallback: pick `table_index` (or first non-empty table) on the closest scoped page.
+    for pi in page_order {
+        let page = &pages[pi];
+        if page.tables.get(table_index).is_some_and(|t| !t.rows.is_empty()) {
+            return Some((pi, table_index));
+        }
+        if let Some(ti) = page.tables.iter().position(|t| !t.rows.is_empty()) {
+            return Some((pi, ti));
+        }
+    }
+    None
 }
 
 fn table_bbox_norm(page: &ScrapePageData, table: &ExcelTableGrid) -> Vec<[f32; 4]> {
@@ -1050,33 +1198,38 @@ fn extract_from_table_index(
     cap: &FieldCapture,
 ) -> Option<ExtractedField> {
     let hint = cap.table_hint.as_ref()?;
-    for pi in ordered_page_indices(pages, cap.page_index, cap.search_scope) {
-        let page = &pages[pi];
-        let Some(table) = find_matching_table(page, hint) else {
-            continue;
+    let (pi, ti) = find_best_table_across_pages(
+        pages,
+        cap.page_index,
+        cap.search_scope,
+        &hint.table_anchor,
+        &hint.row_header,
+        hint.table_index,
+        None,
+    )?;
+    let page = &pages[pi];
+    let table = page.tables.get(ti)?;
+    if let Some(cell) = table
+        .rows
+        .get(hint.row_index)
+        .and_then(|r| r.get(hint.col_index))
+    {
+        let text = apply_sub_cell_slice(cell, hint);
+        let conf = if page.page_index == cap.page_index {
+            MatchConfidence::Exact
+        } else {
+            MatchConfidence::Fallback
         };
-        if let Some(cell) = table
-            .rows
-            .get(hint.row_index)
-            .and_then(|r| r.get(hint.col_index))
-        {
-            let text = apply_sub_cell_slice(cell, hint);
-            let conf = if page.page_index == cap.page_index {
-                MatchConfidence::Exact
+        return Some(ExtractedField {
+            text,
+            confidence: conf,
+            matched_page: Some(page.page_index),
+            matched_rects_norm: if page.page_index == cap.page_index && !cap.rects_norm.is_empty() {
+                cap.rects_norm.clone()
             } else {
-                MatchConfidence::Fallback
-            };
-            return Some(ExtractedField {
-                text,
-                confidence: conf,
-                matched_page: Some(page.page_index),
-                matched_rects_norm: if page.page_index == cap.page_index && !cap.rects_norm.is_empty() {
-                    cap.rects_norm.clone()
-                } else {
-                    table_bbox_norm(page, table)
-                },
-            });
-        }
+                table_bbox_norm(page, table)
+            },
+        });
     }
     None
 }
@@ -1088,9 +1241,31 @@ fn extract_from_table_headers(
     let hint = cap.table_hint.as_ref()?;
     let rh_l = hint.row_header.trim().to_ascii_lowercase();
     let ch_l = hint.col_header.trim().to_ascii_lowercase();
+
+    // First try the highest-scoring table across all scoped pages, then scan remaining tables if needed.
+    let mut candidates: Vec<(usize, usize)> = Vec::new();
+    if let Some(best) = find_best_table_across_pages(
+        pages,
+        cap.page_index,
+        cap.search_scope,
+        &hint.table_anchor,
+        &hint.row_header,
+        hint.table_index,
+        None,
+    ) {
+        candidates.push(best);
+    }
     for pi in ordered_page_indices(pages, cap.page_index, cap.search_scope) {
+        for ti in 0..pages[pi].tables.len() {
+            if !candidates.contains(&(pi, ti)) {
+                candidates.push((pi, ti));
+            }
+        }
+    }
+
+    for (pi, ti) in candidates {
         let page = &pages[pi];
-        let Some(table) = find_matching_table(page, hint) else {
+        let Some(table) = page.tables.get(ti) else {
             continue;
         };
         let row_idx = if !rh_l.is_empty() {
@@ -1383,82 +1558,33 @@ fn extract_whole_table_from_pages(
     source_file: &str,
     table_name: String,
 ) -> ExtractedWholeTable {
-    let dummy_hint = TableCellHint {
-        table_index: cap.table_index,
-        table_anchor: cap.table_anchor.clone(),
-        row_index: 0,
-        col_index: 0,
-        row_header: String::new(),
-        col_header: String::new(),
-        word_start: None,
-        word_count: None,
-        strip_prefix: String::new(),
-        strip_suffix: String::new(),
-    };
-    let anchor_l = cap.table_anchor.to_ascii_lowercase();
-    let anchor_tokens: Vec<&str> = anchor_l
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|t| t.len() >= 2)
-        .collect();
-
-    // Pass 1: if we have header anchor tokens, pick the highest-scoring table across scoped pages
-    // (preferring the hint page on ties) so tables that shift pages still match accurately.
-    if !anchor_tokens.is_empty() {
-        let mut best: Option<(usize, usize, usize)> = None; // (page_pos, table_idx, score)
-        for pi in ordered_page_indices(pages, cap.page_index, cap.search_scope) {
-            let page = &pages[pi];
-            for (ti, t) in page.tables.iter().enumerate() {
-                if t.rows.is_empty() {
-                    continue;
-                }
-                let sig = table_anchor_signature(t).to_ascii_lowercase();
-                let score = anchor_tokens.iter().filter(|tok| sig.contains(**tok)).count();
-                if score > 0 && best.is_none_or(|b| score > b.2) {
-                    best = Some((pi, ti, score));
-                }
-            }
-        }
-        if let Some((pi, ti, _)) = best {
-            let page = &pages[pi];
-            let table = &page.tables[ti];
-            let bbox = table_bbox_norm(page, table).into_iter().next();
-            let conf = if page.page_index == cap.page_index {
-                MatchConfidence::Exact
-            } else {
-                MatchConfidence::Fallback
-            };
-            return ExtractedWholeTable {
-                source_file: source_file.to_string(),
-                table_name,
-                confidence: conf,
-                matched_page: Some(page.page_index),
-                matched_bbox_norm: bbox,
-                rows: table.rows.clone(),
-                merges: table.merges.clone(),
-            };
-        }
-    }
-
-    // Pass 2: fallback to `table_index` on the hint page (or first table on any scoped page).
-    for pi in ordered_page_indices(pages, cap.page_index, cap.search_scope) {
+    let expected_cols = (cap.sample_cols > 0).then_some(cap.sample_cols);
+    if let Some((pi, ti)) = find_best_table_across_pages(
+        pages,
+        cap.page_index,
+        cap.search_scope,
+        &cap.table_anchor,
+        "",
+        cap.table_index,
+        expected_cols,
+    ) {
         let page = &pages[pi];
-        if let Some(table) = find_matching_table(page, &dummy_hint) {
-            let bbox = table_bbox_norm(page, table).into_iter().next();
-            let conf = if page.page_index == cap.page_index {
-                MatchConfidence::Exact
-            } else {
-                MatchConfidence::Fallback
-            };
-            return ExtractedWholeTable {
-                source_file: source_file.to_string(),
-                table_name,
-                confidence: conf,
-                matched_page: Some(page.page_index),
-                matched_bbox_norm: bbox,
-                rows: table.rows.clone(),
-                merges: table.merges.clone(),
-            };
-        }
+        let table = &page.tables[ti];
+        let bbox = table_bbox_norm(page, table).into_iter().next();
+        let conf = if page.page_index == cap.page_index {
+            MatchConfidence::Exact
+        } else {
+            MatchConfidence::Fallback
+        };
+        return ExtractedWholeTable {
+            source_file: source_file.to_string(),
+            table_name,
+            confidence: conf,
+            matched_page: Some(page.page_index),
+            matched_bbox_norm: bbox,
+            rows: table.rows.clone(),
+            merges: table.merges.clone(),
+        };
     }
 
     ExtractedWholeTable {
@@ -3261,4 +3387,71 @@ mod tests {
         let _ = std::fs::remove_file(&tmp_xlsx);
         Ok(())
     }
+
+    #[test]
+    fn test_page_shift_with_decoy_table_on_hint_page() {
+        // Template PDF: Monetary Survey table is on page 5 (0-based index 4).
+        let target_template = ExcelTableGrid {
+            rows: vec![
+                vec!["Particulars".into(), "Sep 2026".into(), "Aug 2026".into()],
+                vec!["Broad Money (M2)".into(), "215000".into(), "210000".into()],
+                vec!["Reserve Money".into(), "38500".into(), "37900".into()],
+            ],
+            merges: Vec::new(),
+            page_num: 5,
+            is_lattice: true,
+            bbox: (40.0, 540.0, 480.0, 680.0),
+            col_bounds: vec![(40.0, 240.0), (240.0, 390.0), (390.0, 540.0)],
+            row_bounds: vec![(620.0, 680.0), (550.0, 620.0), (480.0, 550.0)],
+        };
+        let p4_tpl = ScrapePageData::from_words_and_tables(4, 600.0, 800.0, Vec::new(), vec![target_template]);
+        let whole_cap = build_whole_table_capture_from_selection(&p4_tpl, &[[260.0, 560.0, 360.0, 610.0]]).unwrap();
+        let mut book = RecipeBook::new("Monthly Report");
+        book.recipes.clear();
+        let mut t_rec = ScrapeRecipe::new_table_recipe("Monetary Survey");
+        t_rec.whole_table = Some(whole_cap);
+        book.recipes.push(t_rec);
+
+        // New PDF: Page 5 (idx 4) now holds a DECOY table with similar date headers,
+        // while the real Monetary Survey table shifted to Page 6 (idx 5)!
+        let decoy_p5 = ExcelTableGrid {
+            rows: vec![
+                vec!["Particulars".into(), "Oct 2026".into(), "Sep 2026".into()],
+                vec!["Export Receipts".into(), "4200".into(), "4100".into()],
+                vec!["Import Payments".into(), "5300".into(), "5150".into()],
+            ],
+            merges: Vec::new(),
+            page_num: 5,
+            is_lattice: true,
+            bbox: (40.0, 540.0, 480.0, 680.0),
+            col_bounds: vec![(40.0, 240.0), (240.0, 390.0), (390.0, 540.0)],
+            row_bounds: vec![(620.0, 680.0), (550.0, 620.0), (480.0, 550.0)],
+        };
+        let target_shifted_p6 = ExcelTableGrid {
+            rows: vec![
+                vec!["Particulars".into(), "Oct 2026".into(), "Sep 2026".into()],
+                vec!["Broad Money (M2)".into(), "221500".into(), "215000".into()],
+                vec!["Reserve Money".into(), "39400".into(), "38500".into()],
+            ],
+            merges: Vec::new(),
+            page_num: 6,
+            is_lattice: true,
+            bbox: (40.0, 540.0, 480.0, 680.0),
+            col_bounds: vec![(40.0, 240.0), (240.0, 390.0), (390.0, 540.0)],
+            row_bounds: vec![(620.0, 680.0), (550.0, 620.0), (480.0, 550.0)],
+        };
+        let p4_decoy = ScrapePageData::from_words_and_tables(4, 600.0, 800.0, Vec::new(), vec![decoy_p5.clone()]);
+        let p5_real = ScrapePageData::from_words_and_tables(5, 600.0, 800.0, Vec::new(), vec![target_shifted_p6.clone()]);
+        let run_p6 = run_recipe_book_on_pages(&book, "10.Oct2026.pdf", &[p4_decoy, p5_real]);
+        assert_eq!(run_p6.recipes[0].tables[0].matched_page, Some(5), "Must match shifted table on page 6 over decoy on page 5");
+        assert_eq!(run_p6.recipes[0].tables[0].rows[1][1], "221500");
+
+        // Also test shifting backward to Page 4 (idx 3) while decoy sits on Page 5 (idx 4)
+        let p3_real = ScrapePageData::from_words_and_tables(3, 600.0, 800.0, Vec::new(), vec![target_shifted_p6]);
+        let p4_decoy2 = ScrapePageData::from_words_and_tables(4, 600.0, 800.0, Vec::new(), vec![decoy_p5]);
+        let run_p4 = run_recipe_book_on_pages(&book, "10.Oct2026_short.pdf", &[p3_real, p4_decoy2]);
+        assert_eq!(run_p4.recipes[0].tables[0].matched_page, Some(3), "Must match shifted table on page 4 over decoy on page 5");
+        assert_eq!(run_p4.recipes[0].tables[0].rows[1][1], "221500");
+    }
 }
+

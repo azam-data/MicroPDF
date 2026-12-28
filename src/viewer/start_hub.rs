@@ -344,13 +344,12 @@ impl<'a> PdfViewerApp<'a> {
             hits.push(open_r);
             hits.push(pin_r);
         }
-        #[cfg(test)]
-        let content_bottom = {
-            let rec_rows_count = rec_count.max(1).div_ceil(2) as i32;
-            y + rec_rows_count * (rec_h as i32) + (rec_rows_count - 1).max(0) * rec_gap_y + pad_outer_y
-        };
+        let rec_rows_count = rec_count.max(1).div_ceil(2) as i32;
+        let content_bottom_raw =
+            y + rec_rows_count * (rec_h as i32) + (rec_rows_count - 1).max(0) * rec_gap_y;
+        let mut content_bottom = content_bottom_raw + pad_outer_y;
 
-        StartHubLayout {
+        let mut layout = StartHubLayout {
             hero,
             hero_split_x,
             badge,
@@ -367,7 +366,43 @@ impl<'a> PdfViewerApp<'a> {
             #[cfg(test)]
             content_bottom,
             hits,
+        };
+
+        if self.start_hub_valign == super::state::StartHubVAlign::Center {
+            let viewport_top = top_bars_h as i32;
+            let viewport_bottom = buf_h.saturating_sub(status_bar_h) as i32;
+            let avail_h = (viewport_bottom - viewport_top).max(0);
+            let content_h = (content_bottom_raw - layout.hero.1).max(0);
+            let target_top = viewport_top + ((avail_h - content_h) / 2).max(pad_outer_y);
+            let dy = (target_top - layout.hero.1).max(0);
+            if dy > 0 {
+                layout.hero.1 += dy;
+                layout.badge.1 += dy;
+                layout.hero_text_y += dy;
+                if let Some(ref mut rc) = layout.restore_chip {
+                    rc.1 += dy;
+                }
+                layout.wf_hdr_y += dy;
+                for r in &mut layout.wf_cards {
+                    r.y += dy;
+                }
+                layout.rec_hdr_y += dy;
+                for (open_r, pin_r, _) in &mut layout.rec_rows {
+                    open_r.y += dy;
+                    pin_r.y += dy;
+                }
+                for h in &mut layout.hits {
+                    h.y += dy;
+                }
+                content_bottom += dy;
+                #[cfg(test)]
+                {
+                    layout.content_bottom = content_bottom;
+                }
+            }
         }
+        let _ = content_bottom;
+        layout
     }
 
     #[inline(never)]

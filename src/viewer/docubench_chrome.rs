@@ -10,7 +10,7 @@
 
 use super::render::{blend_rect_rgba, fill_rect_clipped};
 use super::screen::ActiveScreen;
-use super::state::{MenuCategory, PdfViewerApp, StartHubHeroSize, StartupView, UiHit, WindowControlAction};
+use super::state::{MenuCategory, PdfViewerApp, StartHubHeroSize, StartHubVAlign, StartupView, UiHit, WindowControlAction};
 use super::theme::{UiSkin, UiThemeMode};
 use super::ui_draw::*;
 
@@ -126,9 +126,15 @@ pub(super) enum PreferencesHit {
     ScaleReset,
     ScaleDropdownToggle,
     ScalePreset(u16),
+    MenubarDown,
+    MenubarUp,
+    MenubarReset,
+    MenubarDropdownToggle,
+    MenubarPreset(u16),
     StartupDropdownToggle,
     StartupOption(StartupView),
     StartHubHero(StartHubHeroSize),
+    StartHubVAlign(StartHubVAlign),
     ToggleBottomBarTodayQuran,
     ToggleIncrementalSave,
     ToggleEncryptConfig,
@@ -1260,7 +1266,7 @@ impl<'a> PdfViewerApp<'a> {
     fn preferences_modal_rect(buf_w: u32, buf_h: u32, sf: f64) -> (i32, i32, u32, u32) {
         let s = sf as f32;
         let mw = ((500.0 * s).round() as u32).min(buf_w.saturating_sub(28));
-        let mh = ((488.0 * s).round() as u32).min(buf_h.saturating_sub(28));
+        let mh = ((544.0 * s).round() as u32).min(buf_h.saturating_sub(28));
         (((buf_w.saturating_sub(mw)) / 2) as i32, ((buf_h.saturating_sub(mh)) / 2) as i32, mw, mh)
     }
 
@@ -1305,9 +1311,9 @@ impl<'a> PdfViewerApp<'a> {
         let div_y = my + (62.0 * s).round() as i32;
         fill_rect_clipped(buffer, buf_w, buf_h, mx + 1, div_y, mw.saturating_sub(2), 1, theme.divider);
 
-        let row_h = (39.0 * s).round() as u32;
+        let row_h = (37.0 * s).round() as u32;
         let ctrl_w = (196.0 * s).round() as u32;
-        let mut ry = div_y + (10.0 * s).round() as i32;
+        let mut ry = div_y + (8.0 * s).round() as i32;
 
         // Helper for toggle switch
         let draw_toggle = |buf: &mut [u32], on: bool, hov: bool, ry_i: i32| {
@@ -1364,7 +1370,6 @@ impl<'a> PdfViewerApp<'a> {
             let tw = measure_text(txt, btn_sz, false);
             draw_text_vcenter(buffer, buf_w, buf_h, r.0 + ((r.2 as f32 - tw) * 0.5).round() as i32, r.1, r.3, r.0 + r.2 as i32, txt, btn_sz, theme.text_primary, false);
         }
-        // Center dropdown button (`110% ▾`)
         let sc_dd_hov = self.hovered_widget == Some(UiHit::PreferencesModal(PreferencesHit::ScaleDropdownToggle));
         fill_rounded_rect(buffer, buf_w, buf_h, sc_dd_r.0, sc_dd_r.1, sc_dd_r.2, sc_dd_r.3, 4.0, if sc_dd_hov { theme.hover_bg } else { theme.input_bg });
         stroke_rounded_rect(buffer, buf_w, buf_h, sc_dd_r.0, sc_dd_r.1, sc_dd_r.2, sc_dd_r.3, 4.0, if self.prefs_scale_dropdown_open { theme.accent } else { theme.input_border });
@@ -1372,7 +1377,30 @@ impl<'a> PdfViewerApp<'a> {
         draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronDown, sc_dd_r.0 + sc_dd_r.2 as i32 - 14, sc_dd_r.1 + ((sc_dd_r.3.saturating_sub(9)) / 2) as i32, 9, theme.text_muted);
         ry += row_h as i32;
 
-        // Row 3: Startup Workspace Dropdown
+        // Row 3: Menubar Height (100%–200% dropdown + - / + / Reset)
+        draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, ry, row_h, mx + mw as i32 - pad - ctrl_w as i32 - 8, "Menubar Height", lbl_sz, theme.text_primary, false);
+        let mb_r = Self::prefs_row_control_rect(mx, mw, ry, row_h, ctrl_w, pad);
+        let mb_dd_r = (mb_r.0 + bw as i32 + 4, mb_r.1, vw, mb_r.3);
+        let mb_pct = format!("{}%", (self.menubar_height_scale * 100.0).round() as i32);
+        for (r, hit, txt) in [
+            ((mb_r.0, mb_r.1, bw, mb_r.3), PreferencesHit::MenubarDown, "-"),
+            ((mb_r.0 + bw as i32 + vw as i32 + 8, mb_r.1, bw, mb_r.3), PreferencesHit::MenubarUp, "+"),
+            ((mb_r.0 + mb_r.2 as i32 - rw_rst as i32, mb_r.1, rw_rst, mb_r.3), PreferencesHit::MenubarReset, "Reset"),
+        ] {
+            let hov = self.hovered_widget == Some(UiHit::PreferencesModal(hit));
+            fill_rounded_rect(buffer, buf_w, buf_h, r.0, r.1, r.2, r.3, 4.0, if hov { theme.hover_bg } else { theme.surface_elevated });
+            stroke_rounded_rect(buffer, buf_w, buf_h, r.0, r.1, r.2, r.3, 4.0, theme.border_subtle);
+            let tw = measure_text(txt, btn_sz, false);
+            draw_text_vcenter(buffer, buf_w, buf_h, r.0 + ((r.2 as f32 - tw) * 0.5).round() as i32, r.1, r.3, r.0 + r.2 as i32, txt, btn_sz, theme.text_primary, false);
+        }
+        let mb_dd_hov = self.hovered_widget == Some(UiHit::PreferencesModal(PreferencesHit::MenubarDropdownToggle));
+        fill_rounded_rect(buffer, buf_w, buf_h, mb_dd_r.0, mb_dd_r.1, mb_dd_r.2, mb_dd_r.3, 4.0, if mb_dd_hov { theme.hover_bg } else { theme.input_bg });
+        stroke_rounded_rect(buffer, buf_w, buf_h, mb_dd_r.0, mb_dd_r.1, mb_dd_r.2, mb_dd_r.3, 4.0, if self.prefs_menubar_dropdown_open { theme.accent } else { theme.input_border });
+        draw_text_vcenter(buffer, buf_w, buf_h, mb_dd_r.0 + 6, mb_dd_r.1, mb_dd_r.3, mb_dd_r.0 + mb_dd_r.2 as i32 - 16, &mb_pct, btn_sz, theme.text_primary, true);
+        draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronDown, mb_dd_r.0 + mb_dd_r.2 as i32 - 14, mb_dd_r.1 + ((mb_dd_r.3.saturating_sub(9)) / 2) as i32, 9, theme.text_muted);
+        ry += row_h as i32;
+
+        // Row 4: Startup Workspace Dropdown
         draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, ry, row_h, mx + mw as i32 - pad - ctrl_w as i32 - 8, "Startup Workspace", lbl_sz, theme.text_primary, false);
         let st_r = Self::prefs_row_control_rect(mx, mw, ry, row_h, ctrl_w, pad);
         fill_rounded_rect(buffer, buf_w, buf_h, st_r.0, st_r.1, st_r.2, st_r.3, 5.0, theme.input_bg);
@@ -1381,7 +1409,7 @@ impl<'a> PdfViewerApp<'a> {
         draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronDown, st_r.0 + st_r.2 as i32 - 18, st_r.1 + ((st_r.3.saturating_sub(10)) / 2) as i32, 10, theme.text_muted);
         ry += row_h as i32;
 
-        // Row 4: Start Hub Banner Height
+        // Row 5: Start Hub Banner Height
         draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, ry, row_h, mx + mw as i32 - pad - ctrl_w as i32 - 8, "Start Hub Banner", lbl_sz, theme.text_primary, false);
         let hb_r = Self::prefs_row_control_rect(mx, mw, ry, row_h, ctrl_w, pad);
         let hb_seg_w = (hb_r.2.saturating_sub(4)) / 3;
@@ -1392,6 +1420,20 @@ impl<'a> PdfViewerApp<'a> {
             stroke_rounded_rect(buffer, buf_w, buf_h, sr.0, sr.1, sr.2, sr.3, 4.0, if act { theme.accent } else { theme.border_subtle });
             let tw = measure_text(sz.label(), btn_sz, act);
             draw_text_vcenter(buffer, buf_w, buf_h, sr.0 + ((sr.2 as f32 - tw) * 0.5).round() as i32, sr.1, sr.3, sr.0 + sr.2 as i32, sz.label(), btn_sz, if act { theme.text_on_accent } else { theme.text_primary }, act);
+        }
+        ry += row_h as i32;
+
+        // Row 6: Landing Page Vertical Alignment (Top | Center)
+        draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, ry, row_h, mx + mw as i32 - pad - ctrl_w as i32 - 8, "Landing Page Alignment", lbl_sz, theme.text_primary, false);
+        let va_r = Self::prefs_row_control_rect(mx, mw, ry, row_h, ctrl_w, pad);
+        let va_half = va_r.2 / 2;
+        for (i, align) in StartHubVAlign::ALL.iter().enumerate() {
+            let sr = (va_r.0 + (i as u32 * va_half) as i32, va_r.1, va_half.saturating_sub(2), va_r.3);
+            let act = self.start_hub_valign == *align;
+            fill_rounded_rect(buffer, buf_w, buf_h, sr.0, sr.1, sr.2, sr.3, 5.0, if act { theme.accent } else { theme.surface_elevated });
+            stroke_rounded_rect(buffer, buf_w, buf_h, sr.0, sr.1, sr.2, sr.3, 5.0, if act { theme.accent } else { theme.border_subtle });
+            let tw = measure_text(align.label(), btn_sz, act);
+            draw_text_vcenter(buffer, buf_w, buf_h, sr.0 + ((sr.2 as f32 - tw) * 0.5).round() as i32, sr.1, sr.3, sr.0 + sr.2 as i32, align.label(), btn_sz, if act { theme.text_on_accent } else { theme.text_primary }, act);
         }
         ry += row_h as i32;
 
@@ -1472,6 +1514,27 @@ impl<'a> PdfViewerApp<'a> {
                 draw_text_vcenter(buffer, buf_w, buf_h, or.0 + 8, or.1, or.3, or.0 + or.2 as i32 - 6, &lbl, btn_sz, if hov { theme.text_on_accent } else if act { theme.accent_soft_fg } else { theme.text_primary }, act);
             }
         }
+        if self.prefs_menubar_dropdown_open {
+            const MENUBAR_PRESETS: [u16; 6] = [100, 110, 125, 150, 175, 200];
+            let opt_h = (24.0 * s).round() as u32;
+            let dd_w = mb_dd_r.2.max((88.0 * s).round() as u32);
+            let dd_y = mb_dd_r.1 + mb_dd_r.3 as i32 + 2;
+            let dd_h = opt_h * (MENUBAR_PRESETS.len() as u32) + 6;
+            draw_soft_shadow(buffer, buf_w, buf_h, mb_dd_r.0, dd_y, dd_w, dd_h, 6.0, 8, 3, theme.shadow_rgb, theme.shadow_max_alpha);
+            fill_rounded_rect(buffer, buf_w, buf_h, mb_dd_r.0, dd_y, dd_w, dd_h, 6.0, theme.surface_bg);
+            stroke_rounded_rect(buffer, buf_w, buf_h, mb_dd_r.0, dd_y, dd_w, dd_h, 6.0, theme.accent);
+            let cur_pct = (self.menubar_height_scale * 100.0).round() as u16;
+            for (i, &p) in MENUBAR_PRESETS.iter().enumerate() {
+                let or = (mb_dd_r.0 + 3, dd_y + 3 + (i as u32 * opt_h) as i32, dd_w - 6, opt_h);
+                let hov = self.hovered_widget == Some(UiHit::PreferencesModal(PreferencesHit::MenubarPreset(p)));
+                let act = cur_pct == p;
+                if hov || act {
+                    fill_rounded_rect(buffer, buf_w, buf_h, or.0, or.1, or.2, or.3, 4.0, if hov { theme.accent } else { theme.accent_soft_bg });
+                }
+                let lbl = format!("{p}%");
+                draw_text_vcenter(buffer, buf_w, buf_h, or.0 + 8, or.1, or.3, or.0 + or.2 as i32 - 6, &lbl, btn_sz, if hov { theme.text_on_accent } else if act { theme.accent_soft_fg } else { theme.text_primary }, act);
+            }
+        }
         if self.prefs_startup_dropdown_open {
             let opt_h = (25.0 * s).round() as u32;
             let dd_y = st_r.1 + st_r.3 as i32 + 2;
@@ -1511,16 +1574,18 @@ impl<'a> PdfViewerApp<'a> {
         }
         let pad = (22.0 * s).round() as i32;
         let div_y = my0 + (62.0 * s).round() as i32;
-        let row_h = (39.0 * s).round() as u32;
+        let row_h = (37.0 * s).round() as u32;
         let ctrl_w = (196.0 * s).round() as u32;
-        let ry0 = div_y + (10.0 * s).round() as i32;
+        let ry0 = div_y + (8.0 * s).round() as i32;
         let skin_r = Self::prefs_row_control_rect(mx0, mw, ry0, row_h, ctrl_w, pad);
         let sc_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * 2, row_h, ctrl_w, pad);
         let bw = (28.0 * s).round() as u32;
         let rw_rst = (46.0 * s).round() as u32;
         let vw = sc_r.2.saturating_sub(bw * 2 + rw_rst + 12);
         let sc_dd_r = (sc_r.0 + bw as i32 + 4, sc_r.1, vw, sc_r.3);
-        let st_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * 3, row_h, ctrl_w, pad);
+        let mb_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * 3, row_h, ctrl_w, pad);
+        let mb_dd_r = (mb_r.0 + bw as i32 + 4, mb_r.1, vw, mb_r.3);
+        let st_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * 4, row_h, ctrl_w, pad);
 
         // Open dropdown hit-tests have top priority
         if self.prefs_skin_dropdown_open {
@@ -1542,6 +1607,18 @@ impl<'a> PdfViewerApp<'a> {
                 let or = (sc_dd_r.0 + 3, dd_y + 3 + (i as u32 * opt_h) as i32, dd_w - 6, opt_h);
                 if pt_in(ix, iy, or) {
                     return Some(PreferencesHit::ScalePreset(p));
+                }
+            }
+        }
+        if self.prefs_menubar_dropdown_open {
+            const MENUBAR_PRESETS: [u16; 6] = [100, 110, 125, 150, 175, 200];
+            let opt_h = (24.0 * s).round() as u32;
+            let dd_w = mb_dd_r.2.max((88.0 * s).round() as u32);
+            let dd_y = mb_dd_r.1 + mb_dd_r.3 as i32 + 2;
+            for (i, &p) in MENUBAR_PRESETS.iter().enumerate() {
+                let or = (mb_dd_r.0 + 3, dd_y + 3 + (i as u32 * opt_h) as i32, dd_w - 6, opt_h);
+                if pt_in(ix, iy, or) {
+                    return Some(PreferencesHit::MenubarPreset(p));
                 }
             }
         }
@@ -1591,28 +1668,48 @@ impl<'a> PdfViewerApp<'a> {
         if pt_in(ix, iy, (sc_r.0 + sc_r.2 as i32 - rw_rst as i32, sc_r.1, rw_rst, sc_r.3)) {
             return Some(PreferencesHit::ScaleReset);
         }
+        if pt_in(ix, iy, (mb_r.0, mb_r.1, bw, mb_r.3)) {
+            return Some(PreferencesHit::MenubarDown);
+        }
+        if pt_in(ix, iy, mb_dd_r) {
+            return Some(PreferencesHit::MenubarDropdownToggle);
+        }
+        if pt_in(ix, iy, (mb_r.0 + bw as i32 + vw as i32 + 8, mb_r.1, bw, mb_r.3)) {
+            return Some(PreferencesHit::MenubarUp);
+        }
+        if pt_in(ix, iy, (mb_r.0 + mb_r.2 as i32 - rw_rst as i32, mb_r.1, rw_rst, mb_r.3)) {
+            return Some(PreferencesHit::MenubarReset);
+        }
         if pt_in(ix, iy, st_r) {
             return Some(PreferencesHit::StartupDropdownToggle);
         }
-        let hb_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * 4, row_h, ctrl_w, pad);
+        let hb_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * 5, row_h, ctrl_w, pad);
         let hb_seg_w = (hb_r.2.saturating_sub(4)) / 3;
         for (i, sz) in StartHubHeroSize::ALL.iter().enumerate() {
             if pt_in(ix, iy, (hb_r.0 + (i as u32 * (hb_seg_w + 2)) as i32, hb_r.1, hb_seg_w, hb_r.3)) {
                 return Some(PreferencesHit::StartHubHero(*sz));
             }
         }
+        let va_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * 6, row_h, ctrl_w, pad);
+        let va_half = va_r.2 / 2;
+        if pt_in(ix, iy, (va_r.0, va_r.1, va_half, va_r.3)) {
+            return Some(PreferencesHit::StartHubVAlign(StartHubVAlign::Top));
+        }
+        if pt_in(ix, iy, (va_r.0 + va_half as i32, va_r.1, va_half, va_r.3)) {
+            return Some(PreferencesHit::StartHubVAlign(StartHubVAlign::Center));
+        }
         let tg_w = (54.0 * s).round() as u32;
         for (row_i, hit) in [
-            (5, PreferencesHit::ToggleBottomBarTodayQuran),
-            (6, PreferencesHit::ToggleIncrementalSave),
-            (7, PreferencesHit::ToggleEncryptConfig),
+            (7, PreferencesHit::ToggleBottomBarTodayQuran),
+            (8, PreferencesHit::ToggleIncrementalSave),
+            (9, PreferencesHit::ToggleEncryptConfig),
         ] {
             let rr = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * row_i, row_h, tg_w, pad);
             if pt_in(ix, iy, rr) {
                 return Some(hit);
             }
         }
-        let sp_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * 8, row_h, ctrl_w, pad);
+        let sp_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * 10, row_h, ctrl_w, pad);
         let seg_w = (sp_r.2.saturating_sub(6)) / 4;
         for (i, ms) in [0u64, 250, 450, 750].iter().enumerate() {
             if pt_in(ix, iy, (sp_r.0 + (i as u32 * (seg_w + 2)) as i32, sp_r.1, seg_w, sp_r.3)) {
@@ -1627,11 +1724,13 @@ impl<'a> PdfViewerApp<'a> {
             PreferencesHit::InsideModal => {
                 self.prefs_skin_dropdown_open = false;
                 self.prefs_scale_dropdown_open = false;
+                self.prefs_menubar_dropdown_open = false;
                 self.prefs_startup_dropdown_open = false;
                 self.request_redraw();
             }
             PreferencesHit::SkinDropdownToggle => {
                 self.prefs_scale_dropdown_open = false;
+                self.prefs_menubar_dropdown_open = false;
                 self.prefs_startup_dropdown_open = false;
                 self.prefs_skin_dropdown_open = !self.prefs_skin_dropdown_open;
                 self.request_redraw();
@@ -1648,18 +1747,22 @@ impl<'a> PdfViewerApp<'a> {
             }
             PreferencesHit::ScaleDown => {
                 self.prefs_scale_dropdown_open = false;
+                self.prefs_menubar_dropdown_open = false;
                 self.adjust_ui_font_scale(-0.10);
             }
             PreferencesHit::ScaleUp => {
                 self.prefs_scale_dropdown_open = false;
+                self.prefs_menubar_dropdown_open = false;
                 self.adjust_ui_font_scale(0.10);
             }
             PreferencesHit::ScaleReset => {
                 self.prefs_scale_dropdown_open = false;
+                self.prefs_menubar_dropdown_open = false;
                 self.reset_ui_font_scale();
             }
             PreferencesHit::ScaleDropdownToggle => {
                 self.prefs_skin_dropdown_open = false;
+                self.prefs_menubar_dropdown_open = false;
                 self.prefs_startup_dropdown_open = false;
                 self.prefs_scale_dropdown_open = !self.prefs_scale_dropdown_open;
                 self.request_redraw();
@@ -1668,9 +1771,36 @@ impl<'a> PdfViewerApp<'a> {
                 self.prefs_scale_dropdown_open = false;
                 self.set_ui_font_scale((pct as f32) / 100.0);
             }
+            PreferencesHit::MenubarDown => {
+                self.prefs_scale_dropdown_open = false;
+                self.prefs_menubar_dropdown_open = false;
+                self.adjust_menubar_height_scale(-0.10);
+            }
+            PreferencesHit::MenubarUp => {
+                self.prefs_scale_dropdown_open = false;
+                self.prefs_menubar_dropdown_open = false;
+                self.adjust_menubar_height_scale(0.10);
+            }
+            PreferencesHit::MenubarReset => {
+                self.prefs_scale_dropdown_open = false;
+                self.prefs_menubar_dropdown_open = false;
+                self.reset_menubar_height_scale();
+            }
+            PreferencesHit::MenubarDropdownToggle => {
+                self.prefs_skin_dropdown_open = false;
+                self.prefs_scale_dropdown_open = false;
+                self.prefs_startup_dropdown_open = false;
+                self.prefs_menubar_dropdown_open = !self.prefs_menubar_dropdown_open;
+                self.request_redraw();
+            }
+            PreferencesHit::MenubarPreset(pct) => {
+                self.prefs_menubar_dropdown_open = false;
+                self.set_menubar_height_scale((pct as f32) / 100.0);
+            }
             PreferencesHit::StartupDropdownToggle => {
                 self.prefs_skin_dropdown_open = false;
                 self.prefs_scale_dropdown_open = false;
+                self.prefs_menubar_dropdown_open = false;
                 self.prefs_startup_dropdown_open = !self.prefs_startup_dropdown_open;
                 self.request_redraw();
             }
@@ -1685,6 +1815,12 @@ impl<'a> PdfViewerApp<'a> {
                 self.start_hub_hero_size = sz;
                 self.save_session_to_ini();
                 self.status_notice = Some(format!("Start Hub Banner: {}", sz.label()));
+                self.request_redraw();
+            }
+            PreferencesHit::StartHubVAlign(align) => {
+                self.start_hub_valign = align;
+                self.save_session_to_ini();
+                self.status_notice = Some(format!("Landing Page Alignment: {}", align.label()));
                 self.request_redraw();
             }
             PreferencesHit::ToggleBottomBarTodayQuran => {
@@ -1710,6 +1846,7 @@ impl<'a> PdfViewerApp<'a> {
                 self.show_preferences_modal = false;
                 self.prefs_skin_dropdown_open = false;
                 self.prefs_scale_dropdown_open = false;
+                self.prefs_menubar_dropdown_open = false;
                 self.prefs_startup_dropdown_open = false;
                 self.request_redraw();
             }

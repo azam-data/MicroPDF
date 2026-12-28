@@ -2079,6 +2079,7 @@ impl<'a> PdfViewerApp<'a> {
                         self.show_preferences_modal = false;
                         self.prefs_skin_dropdown_open = false;
                         self.prefs_scale_dropdown_open = false;
+                        self.prefs_menubar_dropdown_open = false;
                         self.prefs_startup_dropdown_open = false;
                         self.request_redraw();
                     }

@@ -162,7 +162,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Heading("Switching Between Docubench, Distinct, and Classic UI Skins"),
             GuideBlock::Step {
                 number: 1,
-                text: "Click 'UI 100%' on the top-right bar to scale the whole interface, or open '≡ -> Preferences' to choose the UI Skin (Docubench, Distinct, or Classic) and increase UI Font Size (text only, 100% to 200%) using the percentage dropdown or '-' and '+' buttons.",
+                text: "Click 'UI 100%' on the top-right bar to scale the whole interface, or open '≡ -> Preferences' to choose the UI Skin (Docubench, Distinct, or Classic), adjust UI Font Size (text only, 100% to 200%) and Menubar Height (100% to 200%) via dropdown or '-' and '+', and set Landing Page Alignment to Top or Center.",
             },
             GuideBlock::Step {
                 number: 2,
