@@ -1071,8 +1071,8 @@ impl<'a> PdfViewerApp<'a> {
         }
         let loaded = self.engine.load_pdf_with_password(&path, password)?;
         let (skip_pages, roman_end) = PdfEngine::read_page_labels_skip_and_roman_from_doc(&loaded);
-        let loaded_bookmarks =
-            PdfEngine::load_bookmarks_with_skip(&loaded, &path, skip_pages, roman_end);
+        let (loaded_bookmarks, bookmarks_truncated) =
+            PdfEngine::load_bookmarks_with_skip_and_truncated(&loaded, &path, skip_pages, roman_end);
 
         // Strictly drop previous cached page bitmaps, thumbnail cache, and previous document
         self.invalidate_page_caches();
@@ -1121,6 +1121,7 @@ impl<'a> PdfViewerApp<'a> {
         self.history.pdf_password = password.map(|s| super::state::ZeroizedPassword::new(s.to_string()));
         self.history.has_unsaved_edits = false;
         self.outline.bookmarks_dirty = false;
+        self.outline.bookmarks_truncated = bookmarks_truncated;
         self.history.signed_save_warning_shown = false;
         self.history.last_file_mtime = file_mtime;
         self.flatten_confirm_at = None;
@@ -1245,8 +1246,8 @@ impl<'a> PdfViewerApp<'a> {
         }
         let loaded = self.engine.load_pdf_with_password(&path, password)?;
         let (skip_pages, roman_end) = PdfEngine::read_page_labels_skip_and_roman_from_doc(&loaded);
-        let loaded_bookmarks =
-            PdfEngine::load_bookmarks_with_skip(&loaded, &path, skip_pages, roman_end);
+        let (loaded_bookmarks, bookmarks_truncated) =
+            PdfEngine::load_bookmarks_with_skip_and_truncated(&loaded, &path, skip_pages, roman_end);
         let selected_bookmark = if loaded_bookmarks.is_empty() {
             None
         } else {
@@ -1341,6 +1342,7 @@ impl<'a> PdfViewerApp<'a> {
         self.outline.selected_bookmark = selected_bookmark;
         self.outline.bookmark_scroll_y = 0;
         self.outline.bookmarks_dirty = false;
+        self.outline.bookmarks_truncated = bookmarks_truncated;
         self.grid.scroll_y = 0.0;
         self.history.bw_pages.clear();
         self.history.undo_stack.clear();

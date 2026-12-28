@@ -3342,27 +3342,54 @@ impl<'a> PdfViewerApp<'a> {
                 return false;
             }
         };
+        let update_outlines = self.outline.bookmarks_dirty && !self.outline.bookmarks_truncated;
+        let has_labels = self.outline.skip_pages > 0 || self.outline.roman_end > 0;
+        let needs_lopdf_rewrite =
+            self.history.redacted || self.history.metadata_scrubbed || update_outlines || has_labels;
+        let is_encrypted_pdf = self.history.pdf_password.is_some()
+            || lopdf::Document::load_mem(&raw_bytes)
+                .is_ok_and(|d| d.is_encrypted() || d.was_encrypted());
+
+        // When a lopdf rewrite (redaction, metadata scrub, bookmark/label edit) is required on a
+        // password-protected PDF, lopdf re-encrypts with only the opened password. Warn before
+        // overwriting so the user knows any separate owner/reader password will be replaced.
+        if is_encrypted_pdf && needs_lopdf_rewrite {
+            let proceed = rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Warning)
+                .set_title("Password-Protected PDF")
+                .set_description(
+                    "Saving redactions, metadata cleanup, or bookmark changes to a password-protected PDF will re-encrypt it using only the password used to open it (replacing any separate owner or reader password).\n\nContinue?",
+                )
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show()
+                == rfd::MessageDialogResult::Yes;
+            if !proceed {
+                self.status_notice = Some("Save cancelled.".to_string());
+                self.update_title_bar();
+                self.request_redraw();
+                return false;
+            }
+        }
+
         if raw_bytes.len() >= BG_PDF_SAVE_THRESHOLD_BYTES {
             return self.spawn_pdf_save_in_background(
                 raw_bytes,
                 save_path,
                 expected_pages,
                 has_signatures,
+                is_encrypted_pdf,
             );
         }
 
-        let update_outlines = self.outline.bookmarks_dirty;
         let bookmarks_to_write: &[crate::engine::Bookmark] = if update_outlines {
             &self.outline.bookmarks
         } else {
             &[]
         };
-        let has_labels = self.outline.skip_pages > 0 || self.outline.roman_end > 0;
-        let skip_metadata_rewrite = self.save_incremental
-            && !self.history.redacted
-            && !self.history.metadata_scrubbed
-            && !update_outlines
-            && !has_labels;
+        // Skip lopdf rewrite for normal saves of encrypted PDFs (preserves both user & owner
+        // passwords + permissions via PDFium's own output) and clean incremental saves.
+        let skip_metadata_rewrite =
+            (self.save_incremental || is_encrypted_pdf) && !needs_lopdf_rewrite;
         let (final_bytes, warning) = if skip_metadata_rewrite {
             (raw_bytes, None)
         } else {
@@ -3444,52 +3471,74 @@ impl<'a> PdfViewerApp<'a> {
         } else {
             (final_bytes, warning, false)
         };
-        if let Err(e) = PdfEngine::verify_saved_pdf_bytes(
-            &final_bytes,
-            expected_pages,
-            self.history.pdf_password.as_ref().map(|p| p.as_str()),
-        ) {
-            self.status_notice = Some(format!(
-                "Save aborted: {e:#}. Original file was left untouched."
-            ));
-            self.update_title_bar();
-            self.request_redraw();
-            return false;
-        }
         let saved_gen = self.history.undo_generation;
+        let pw_opt = self.history.pdf_password.as_ref().map(|p| p.as_str().to_string());
         let temp = PdfEngine::write_temp_next_to(&save_path, &final_bytes).map(|t| (t, warning));
         let saved_ok = match temp {
             Err(e) => {
                 self.status_notice = Some(format!("Save error: {e:#}"));
                 false
             }
-            Ok((temp, warning)) => match self.replace_with_saved_temp(&temp, &save_path) {
-                Ok(()) => {
-                    self.finish_successful_save_at_generation(save_path, warning, saved_gen);
-                    self.history.signed_save_warning_shown = false;
-                    if !used_incremental {
-                        self.history.metadata_scrubbed = false;
+            Ok((temp, warning)) => {
+                // Verify saved file with PDFium (the same library that counted `expected_pages`)
+                // before replacing the original so both counts always agree and 0-page/corrupt
+                // writes are caught before touching the user's file.
+                let verified = self
+                    .engine
+                    .load_pdf_with_password(&temp, pw_opt.as_deref())
+                    .map(|d| d.pages().len() as usize);
+                match verified {
+                    Ok(actual) if expected_pages == 0 || actual == expected_pages => {
+                        match self.replace_with_saved_temp(&temp, &save_path) {
+                            Ok(()) => {
+                                self.finish_successful_save_at_generation(
+                                    save_path,
+                                    warning,
+                                    saved_gen,
+                                );
+                                self.history.signed_save_warning_shown = false;
+                                if !used_incremental {
+                                    self.history.metadata_scrubbed = false;
+                                }
+                                if used_incremental {
+                                    self.status_notice = Some(
+                                        "Saved PDF incrementally (original bytes & signatures preserved)"
+                                            .to_string(),
+                                    );
+                                } else if is_encrypted_pdf && skip_metadata_rewrite {
+                                    self.status_notice = Some("Saved PDF".to_string());
+                                }
+                                true
+                            }
+                            Err(e) => {
+                                let fname = save_path
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_default();
+                                self.status_notice = Some(format!(
+                                    "Could not replace '{fname}' ({e}). The original is unchanged; your saved copy is {}",
+                                    temp.display()
+                                ));
+                                false
+                            }
+                        }
                     }
-                    if used_incremental {
-                        self.status_notice = Some(
-                            "Saved PDF incrementally (original bytes & signatures preserved)"
-                                .to_string(),
-                        );
+                    Ok(actual) => {
+                        let _ = std::fs::remove_file(&temp);
+                        self.status_notice = Some(format!(
+                            "Save aborted: verification found {actual} page(s) instead of {expected_pages}. Original file was left untouched."
+                        ));
+                        false
                     }
-                    true
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&temp);
+                        self.status_notice = Some(format!(
+                            "Save aborted: saved file failed verification ({e:#}). Original file was left untouched."
+                        ));
+                        false
+                    }
                 }
-                Err(e) => {
-                    let fname = save_path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    self.status_notice = Some(format!(
-                        "Could not replace '{fname}' ({e}). The original is unchanged; your saved copy is {}",
-                        temp.display()
-                    ));
-                    false
-                }
-            },
+            }
         };
         self.update_title_bar();
         self.request_redraw();
@@ -3505,6 +3554,7 @@ impl<'a> PdfViewerApp<'a> {
         save_path: std::path::PathBuf,
         expected_pages: usize,
         has_signatures: bool,
+        is_encrypted_pdf: bool,
     ) -> bool {
         let fname = save_path
             .file_name()
@@ -3527,7 +3577,7 @@ impl<'a> PdfViewerApp<'a> {
         let skip_pages = self.outline.skip_pages;
         let roman_end = self.outline.roman_end;
         let has_labels = skip_pages > 0 || roman_end > 0;
-        let update_outlines = self.outline.bookmarks_dirty;
+        let update_outlines = self.outline.bookmarks_dirty && !self.outline.bookmarks_truncated;
         let bookmarks = if update_outlines {
             self.outline.bookmarks.clone()
         } else {
@@ -3548,11 +3598,10 @@ impl<'a> PdfViewerApp<'a> {
         self.request_redraw();
 
         self.spawn_background_job(format!("Saving {fname}"), move || {
-            let skip_metadata_rewrite = save_incremental
-                && !redacted
-                && !metadata_scrubbed
-                && !update_outlines
-                && !has_labels;
+            let needs_lopdf_rewrite =
+                redacted || metadata_scrubbed || update_outlines || has_labels;
+            let skip_metadata_rewrite =
+                (save_incremental || is_encrypted_pdf) && !needs_lopdf_rewrite;
             let (final_bytes, warning) = if skip_metadata_rewrite {
                 (raw_bytes, None)
             } else {
@@ -3572,6 +3621,7 @@ impl<'a> PdfViewerApp<'a> {
                             tab_id,
                             save_path: save_path_bg,
                             saved_generation,
+                            expected_pages,
                             result: Err(anyhow::anyhow!(
                                 "Post-redaction cleanup failed ({e:#}). Nothing was written."
                             )),
@@ -3600,6 +3650,7 @@ impl<'a> PdfViewerApp<'a> {
                             tab_id,
                             save_path: save_path_bg,
                             saved_generation,
+                            expected_pages,
                             result: Err(anyhow::anyhow!(
                                 "Signed PDF cannot be saved incrementally ({e}). Disable File -> Save Mode: Incremental to perform a full rewrite."
                             )),
@@ -3617,17 +3668,14 @@ impl<'a> PdfViewerApp<'a> {
             } else {
                 (final_bytes, warning)
             };
-            if let Err(e) = PdfEngine::verify_saved_pdf_bytes(
-                &final_bytes,
-                expected_pages,
-                pdf_password.as_ref().map(|p| p.as_str()),
-            ) {
+            if final_bytes.is_empty() {
                 return BackgroundJobResult::PdfSaveTempReady {
                     tab_id,
                     save_path: save_path_bg,
                     saved_generation,
+                    expected_pages,
                     result: Err(anyhow::anyhow!(
-                        "{e:#}. Original file was left untouched."
+                        "Saved PDF output is empty. Original file was left untouched."
                     )),
                 };
             }
@@ -3637,20 +3685,22 @@ impl<'a> PdfViewerApp<'a> {
                 tab_id,
                 save_path: save_path_bg,
                 saved_generation,
+                expected_pages,
                 result: res,
             }
         });
         true
     }
 
-    /// Finalizes a completed background PDF save on the main thread (performs cross-tab-safe
-    /// atomic rename, reloads the streaming handle if still on the same tab, and preserves
-    /// `has_unsaved_edits` if the user edited the document again while saving was in flight).
+    /// Finalizes a completed background PDF save on the main thread (performs PDFium page-count
+    /// verification, cross-tab-safe atomic rename, reloads the streaming handle if still on the
+    /// same tab, and preserves `has_unsaved_edits` if the user edited while saving was in flight).
     pub(super) fn complete_background_pdf_save(
         &mut self,
         tab_id: u64,
         save_path: std::path::PathBuf,
         saved_generation: u64,
+        expected_pages: usize,
         result: anyhow::Result<(std::path::PathBuf, Option<String>)>,
     ) {
         if let Some(pos) = self
@@ -3667,6 +3717,14 @@ impl<'a> PdfViewerApp<'a> {
             .tabs
             .get(self.active_tab)
             .is_some_and(|t| t.tab_id == tab_id);
+        let pw_opt = if active_matches {
+            self.history.pdf_password.as_ref().map(|p| p.as_str().to_string())
+        } else {
+            self.tabs
+                .iter()
+                .find(|t| t.tab_id == tab_id)
+                .and_then(|t| t.history.pdf_password.as_ref().map(|p| p.as_str().to_string()))
+        };
         let mut save_succeeded = false;
         match result {
             Err(e) => {
@@ -3675,16 +3733,23 @@ impl<'a> PdfViewerApp<'a> {
                 self.confirmed_discard_exit = false;
                 self.pending_close_after_save = None;
             }
-            Ok((temp, warning)) => match self.replace_with_saved_temp(&temp, &save_path) {
-                Ok(()) => {
-                    save_succeeded = true;
-                    if active_matches {
-                        self.finish_successful_save_at_generation(
-                            save_path,
-                            warning,
-                            saved_generation,
-                        );
-                        self.history.signed_save_warning_shown = false;
+            Ok((temp, warning)) => {
+                let verified = self
+                    .engine
+                    .load_pdf_with_password(&temp, pw_opt.as_deref())
+                    .map(|d| d.pages().len() as usize);
+                match verified {
+                    Ok(actual) if expected_pages == 0 || actual == expected_pages => {
+                        match self.replace_with_saved_temp(&temp, &save_path) {
+                            Ok(()) => {
+                                save_succeeded = true;
+                                if active_matches {
+                                    self.finish_successful_save_at_generation(
+                                        save_path,
+                                        warning,
+                                        saved_generation,
+                                    );
+                                    self.history.signed_save_warning_shown = false;
                     } else {
                         let saved_mtime = Self::read_file_mtime(&save_path);
                         self.record_recent_file(&save_path);
@@ -3726,6 +3791,7 @@ impl<'a> PdfViewerApp<'a> {
                 }
                 Err(e) => {
                     self.pending_app_exit = false;
+                    self.confirmed_discard_exit = false;
                     self.pending_close_after_save = None;
                     let fname = save_path
                         .file_name()
@@ -3736,7 +3802,28 @@ impl<'a> PdfViewerApp<'a> {
                         temp.display()
                     ));
                 }
-            },
+                        }
+                    }
+                    Ok(actual) => {
+                        let _ = std::fs::remove_file(&temp);
+                        self.pending_app_exit = false;
+                        self.confirmed_discard_exit = false;
+                        self.pending_close_after_save = None;
+                        self.status_notice = Some(format!(
+                            "Save aborted: verification found {actual} page(s) instead of {expected_pages}. Original file was left untouched."
+                        ));
+                    }
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&temp);
+                        self.pending_app_exit = false;
+                        self.confirmed_discard_exit = false;
+                        self.pending_close_after_save = None;
+                        self.status_notice = Some(format!(
+                            "Save aborted: saved file failed verification ({e:#}). Original file was left untouched."
+                        ));
+                    }
+                }
+            }
         }
         if save_succeeded && self.pending_save_jobs == 0 {
             if let Some(act) = self.pending_close_after_save.take() {

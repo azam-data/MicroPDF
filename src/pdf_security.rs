@@ -127,6 +127,11 @@ pub fn encrypt_pdf_bytes_aes256(
     }
     let mut ldoc = lopdf::Document::load_mem(pdf_bytes)
         .context("Failed to parse PDF for AES-256 encryption")?;
+    if ldoc.is_encrypted() || ldoc.was_encrypted() {
+        anyhow::bail!(
+            "This PDF is password-protected. Remove the password first before re-encrypting."
+        );
+    }
 
     // Map user-facing permission toggles to ISO 32000-2 Table 22 permission flags
     let mut permissions = Permissions::COPYABLE_FOR_ACCESSIBILITY;
@@ -1050,6 +1055,11 @@ pub fn sign_pdf_with_pkcs12(
 
     let mut ldoc = lopdf::Document::load_mem(pdf_bytes)
         .context("Failed to parse PDF for digital signing")?;
+    if ldoc.is_encrypted() || ldoc.was_encrypted() {
+        anyhow::bail!(
+            "This PDF is password-protected. Remove the password first before signing."
+        );
+    }
 
     // Reserve fixed-width /ByteRange and 8192-byte /Contents hex slot inside a clean /Sig object
     const SIG_BYTES: usize = 8192;
@@ -1240,6 +1250,11 @@ pub fn sign_pdf_with_pkcs12(
     // If existing signatures are present, NEVER silently fall back to a full rewrite (which would
     // invalidate all prior signatures — e.g. on PDF 1.5+ cross-reference stream documents).
     let had_existing_sigs = !inspect_pdf_signatures(pdf_bytes).is_empty();
+    if !had_existing_sigs {
+        // Write a classic cross-reference table for the first signature so any subsequent
+        // counter-signature or incremental save in MicroPDF can append cleanly.
+        ldoc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
+    }
     let mut edited_bytes = Vec::with_capacity(pdf_bytes.len() + SIG_BYTES * 2 + 1024);
     ldoc.save_to(&mut edited_bytes)?;
     let mut out = match build_incremental_pdf_update(pdf_bytes, &edited_bytes) {

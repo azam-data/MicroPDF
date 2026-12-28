@@ -3504,15 +3504,32 @@ impl<'a> PdfViewerApp<'a> {
                                     self.scroll_to_md_heading(block_idx);
                                 } else {
                                     self.outline.selected_bookmark = Some(bm_idx);
-                                    let target_page =
-                                        self.outline.bookmarks[bm_idx].page_index as u16;
-                                    self.push_nav_history();
-                                    self.view.current_page_index = target_page
-                                        .min(self.total_pages().saturating_sub(1));
-                                    self.view.scroll_y = 0.0;
-                                    self.invalidate_page_caches();
-                                    self.update_title_bar();
-                                    self.request_redraw();
+                                    if let Some(uri) = self.outline.bookmarks[bm_idx].uri.clone() {
+                                        match Self::open_external_url_in_browser(&uri) {
+                                            Ok(()) => {
+                                                self.status_notice =
+                                                    Some(format!("Opened link '{uri}'"));
+                                            }
+                                            Err(e) => {
+                                                self.status_notice =
+                                                    Some(format!("Could not open link: {e}"));
+                                            }
+                                        }
+                                        self.request_redraw();
+                                    } else if self.outline.bookmarks[bm_idx].page_index != usize::MAX
+                                    {
+                                        let target_page =
+                                            self.outline.bookmarks[bm_idx].page_index as u16;
+                                        self.push_nav_history();
+                                        self.view.current_page_index = target_page
+                                            .min(self.total_pages().saturating_sub(1));
+                                        self.view.scroll_y = 0.0;
+                                        self.invalidate_page_caches();
+                                        self.update_title_bar();
+                                        self.request_redraw();
+                                    } else {
+                                        self.request_redraw();
+                                    }
                                 }
                             }
                             MouseButton::Right => {
@@ -4684,9 +4701,19 @@ impl<'a> PdfViewerApp<'a> {
                                             Ok(removed) => {
                                                 self.history.redacted = true;
                                                 let saved_bytes_opt = doc.save_to_bytes().ok();
+                                                let pw_for_inspect = self
+                                                    .history
+                                                    .pdf_password
+                                                    .as_ref()
+                                                    .map(|p| p.as_str());
                                                 let ef_js = saved_bytes_opt
                                                     .as_deref()
-                                                    .map(PdfEngine::inspect_pdf_embedded_files_and_scripts)
+                                                    .map(|b| {
+                                                        PdfEngine::inspect_pdf_embedded_files_and_scripts_with_password(
+                                                            b,
+                                                            pw_for_inspect,
+                                                        )
+                                                    })
                                                     .filter(|&(ef, js)| ef > 0 || js > 0);
                                                 let mut extra_warn = String::new();
                                                 if let (Some((ef, js)), Some(raw_bytes)) =
