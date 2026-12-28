@@ -329,6 +329,7 @@ pub fn dismiss_stale_recovery_snapshots(dir: &Path, exclude_session_id: Option<&
 
 /// Removes all stale recovery snapshots (both legacy flat files and dead-process session subfolders).
 /// Skips session subfolders belonging to other still-running MicroPDF windows.
+#[cfg(test)]
 pub fn clear_all_recovery_snapshots(dir: &Path) {
     dismiss_stale_recovery_snapshots(dir, None);
 }
