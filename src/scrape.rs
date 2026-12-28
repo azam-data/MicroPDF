@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use crate::export::{
     extract_page_excel_tables_hybrid, extract_page_vector_segments, extract_page_word_boxes,
-    parse_excel_numeric_with_opts, ExcelExportMode, ExcelTableGrid, WordBox,
+    parse_excel_numeric_with_opts, CellMerge, ExcelExportMode, ExcelTableGrid, WordBox,
 };
 
 /// 10 distinct high-contrast attribute highlight colors: `(fill_rgba, border_rgb, badge_fg_rgb)`.
@@ -33,6 +33,9 @@ pub const ATTR_HIGHLIGHT_PALETTE: [(u32, u32, u32); 10] = [
 
 /// Highlight color for the Recipe Data Name capture (when highlighted from PDF).
 pub const DATA_NAME_HIGHLIGHT: (u32, u32, u32) = (0x523B_82F6, 0x0025_63EB, 0x00FF_FFFF);
+
+/// Highlight color for a Whole-Table Recipe (`table_recipe`) bounding box on Live Canvas.
+pub const TABLE_RECIPE_HIGHLIGHT: (u32, u32, u32) = (0x340D_9488, 0x000D_9488, 0x00FF_FFFF);
 
 #[inline]
 pub fn attr_highlight_color(attr_idx: usize) -> (u32, u32, u32) {
@@ -261,13 +264,56 @@ pub struct AttributeRule {
     pub value_field: CompositeField,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum ScrapeRecipeKind {
+    /// Normal field recipe: extracts specific attributes & values (all normal recipes export to
+    /// one combined Excel worksheet separated by their table names).
+    #[default]
+    Fields,
+    /// Whole-table recipe (`table_recipe`): captures an entire PDF table and reproduces it on
+    /// its own dedicated Excel worksheet.
+    Table,
+}
+
+impl ScrapeRecipeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fields => "fields",
+            Self::Table => "table",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "table" | "table_recipe" => Self::Table,
+            _ => Self::Fields,
+        }
+    }
+}
+
+/// Captures an entire detected PDF table so it can be reproduced verbatim in Excel on future PDFs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WholeTableCapture {
+    pub page_index: u16,
+    pub table_index: usize,
+    pub table_anchor: String,
+    /// Normalized PDF bounding box `[x0/W, y0/H, x1/W, y1/H]` (bottom-left origin).
+    pub bbox_norm: [f32; 4],
+    pub sample_rows: usize,
+    pub sample_cols: usize,
+    pub search_scope: PageScope,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScrapeRecipe {
     pub name: String,
+    pub kind: ScrapeRecipeKind,
     /// Optional highlighted Data Name from the PDF (when set, dynamically extracts the Data Name per PDF).
     pub name_field: Option<CompositeField>,
     pub layout_override: Option<ScrapeTableLayout>,
     pub attributes: Vec<AttributeRule>,
+    /// Populated when `kind == ScrapeRecipeKind::Table`.
+    pub whole_table: Option<WholeTableCapture>,
 }
 
 impl ScrapeRecipe {
@@ -275,10 +321,27 @@ impl ScrapeRecipe {
         let count = attr_count.clamp(1, 32);
         Self {
             name: name.into(),
+            kind: ScrapeRecipeKind::Fields,
             name_field: None,
             layout_override: None,
             attributes: (0..count).map(|_| AttributeRule::default()).collect(),
+            whole_table: None,
         }
+    }
+
+    pub fn new_table_recipe(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            kind: ScrapeRecipeKind::Table,
+            name_field: None,
+            layout_override: None,
+            attributes: Vec::new(),
+            whole_table: None,
+        }
+    }
+
+    pub fn is_table_recipe(&self) -> bool {
+        self.kind == ScrapeRecipeKind::Table
     }
 
     pub fn effective_layout(&self, book_default: ScrapeTableLayout) -> ScrapeTableLayout {
@@ -802,6 +865,72 @@ pub fn build_field_capture_from_selection(
     }
 }
 
+/// Detects the full `ExcelTableGrid` overlapped by a Live Canvas selection or drag box
+/// and returns a `WholeTableCapture` for a `Table` (`table_recipe`).
+pub fn build_whole_table_capture_from_selection(
+    page_data: &ScrapePageData,
+    sel_rects_pdf: &[[f32; 4]],
+) -> Option<WholeTableCapture> {
+    if sel_rects_pdf.is_empty() || page_data.tables.is_empty() {
+        return None;
+    }
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for r in sel_rects_pdf {
+        min_x = min_x.min(r[0].min(r[2]));
+        min_y = min_y.min(r[1].min(r[3]));
+        max_x = max_x.max(r[0].max(r[2]));
+        max_y = max_y.max(r[1].max(r[3]));
+    }
+    let cx = (min_x + max_x) * 0.5;
+    let cy = (min_y + max_y) * 0.5;
+
+    let mut best_idx: Option<(usize, f32)> = None; // (table_index, score)
+    for (ti, table) in page_data.tables.iter().enumerate() {
+        if table.rows.is_empty() {
+            continue;
+        }
+        let (tx0, tx1, ty0, ty1) = table.bbox;
+        let pad = 12.0;
+        let contains_center = cx >= tx0 - pad && cx <= tx1 + pad && cy >= ty0 - pad && cy <= ty1 + pad;
+        let ox = (max_x.min(tx1) - min_x.max(tx0)).max(0.0);
+        let oy = (max_y.min(ty1) - min_y.max(ty0)).max(0.0);
+        let overlap_area = ox * oy;
+        if contains_center || overlap_area > 0.0 {
+            let score = if contains_center { 1_000_000.0 + overlap_area } else { overlap_area };
+            if best_idx.is_none_or(|b| score > b.1) {
+                best_idx = Some((ti, score));
+            }
+        }
+    }
+
+    let (t_idx, _) = best_idx?;
+    let table = &page_data.tables[t_idx];
+    let pw = page_data.page_w.max(1.0);
+    let ph = page_data.page_h.max(1.0);
+    let (tx0, tx1, ty0, ty1) = table.bbox;
+    let bbox_norm = [
+        (tx0 / pw).clamp(0.0, 1.0),
+        (ty0 / ph).clamp(0.0, 1.0),
+        (tx1 / pw).clamp(0.0, 1.0),
+        (ty1 / ph).clamp(0.0, 1.0),
+    ];
+    let sample_rows = table.rows.len();
+    let sample_cols = table.rows.iter().map(|r| r.len()).max().unwrap_or(0);
+
+    Some(WholeTableCapture {
+        page_index: page_data.page_index,
+        table_index: t_idx,
+        table_anchor: table_anchor_signature(table),
+        bbox_norm,
+        sample_rows,
+        sample_cols,
+        search_scope: PageScope::AnyPage,
+    })
+}
+
 // ============================================================================
 // 3-Tier Hybrid + Table-Aware Extraction Engine
 // ============================================================================
@@ -834,11 +963,25 @@ pub struct ExtractedRecipeRow {
     pub attributes: Vec<ExtractedAttribute>,
 }
 
+/// Extracted full table for a `ScrapeRecipeKind::Table` (`table_recipe`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtractedWholeTable {
+    pub source_file: String,
+    pub table_name: String,
+    pub confidence: MatchConfidence,
+    pub matched_page: Option<u16>,
+    pub matched_bbox_norm: Option<[f32; 4]>,
+    pub rows: Vec<Vec<String>>,
+    pub merges: Vec<CellMerge>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExtractedRecipeResult {
     pub recipe_name: String,
+    pub kind: ScrapeRecipeKind,
     pub layout: ScrapeTableLayout,
     pub rows: Vec<ExtractedRecipeRow>,
+    pub tables: Vec<ExtractedWholeTable>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1234,6 +1377,101 @@ pub fn extract_composite_field(
     }
 }
 
+fn extract_whole_table_from_pages(
+    pages: &[ScrapePageData],
+    cap: &WholeTableCapture,
+    source_file: &str,
+    table_name: String,
+) -> ExtractedWholeTable {
+    let dummy_hint = TableCellHint {
+        table_index: cap.table_index,
+        table_anchor: cap.table_anchor.clone(),
+        row_index: 0,
+        col_index: 0,
+        row_header: String::new(),
+        col_header: String::new(),
+        word_start: None,
+        word_count: None,
+        strip_prefix: String::new(),
+        strip_suffix: String::new(),
+    };
+    let anchor_l = cap.table_anchor.to_ascii_lowercase();
+    let anchor_tokens: Vec<&str> = anchor_l
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| t.len() >= 2)
+        .collect();
+
+    // Pass 1: if we have header anchor tokens, pick the highest-scoring table across scoped pages
+    // (preferring the hint page on ties) so tables that shift pages still match accurately.
+    if !anchor_tokens.is_empty() {
+        let mut best: Option<(usize, usize, usize)> = None; // (page_pos, table_idx, score)
+        for pi in ordered_page_indices(pages, cap.page_index, cap.search_scope) {
+            let page = &pages[pi];
+            for (ti, t) in page.tables.iter().enumerate() {
+                if t.rows.is_empty() {
+                    continue;
+                }
+                let sig = table_anchor_signature(t).to_ascii_lowercase();
+                let score = anchor_tokens.iter().filter(|tok| sig.contains(**tok)).count();
+                if score > 0 && best.is_none_or(|b| score > b.2) {
+                    best = Some((pi, ti, score));
+                }
+            }
+        }
+        if let Some((pi, ti, _)) = best {
+            let page = &pages[pi];
+            let table = &page.tables[ti];
+            let bbox = table_bbox_norm(page, table).into_iter().next();
+            let conf = if page.page_index == cap.page_index {
+                MatchConfidence::Exact
+            } else {
+                MatchConfidence::Fallback
+            };
+            return ExtractedWholeTable {
+                source_file: source_file.to_string(),
+                table_name,
+                confidence: conf,
+                matched_page: Some(page.page_index),
+                matched_bbox_norm: bbox,
+                rows: table.rows.clone(),
+                merges: table.merges.clone(),
+            };
+        }
+    }
+
+    // Pass 2: fallback to `table_index` on the hint page (or first table on any scoped page).
+    for pi in ordered_page_indices(pages, cap.page_index, cap.search_scope) {
+        let page = &pages[pi];
+        if let Some(table) = find_matching_table(page, &dummy_hint) {
+            let bbox = table_bbox_norm(page, table).into_iter().next();
+            let conf = if page.page_index == cap.page_index {
+                MatchConfidence::Exact
+            } else {
+                MatchConfidence::Fallback
+            };
+            return ExtractedWholeTable {
+                source_file: source_file.to_string(),
+                table_name,
+                confidence: conf,
+                matched_page: Some(page.page_index),
+                matched_bbox_norm: bbox,
+                rows: table.rows.clone(),
+                merges: table.merges.clone(),
+            };
+        }
+    }
+
+    ExtractedWholeTable {
+        source_file: source_file.to_string(),
+        table_name,
+        confidence: MatchConfidence::Missing,
+        matched_page: None,
+        matched_bbox_norm: None,
+        rows: Vec::new(),
+        merges: Vec::new(),
+    }
+}
+
 /// Runs every recipe in `book` against the extracted pages of one PDF.
 pub fn run_recipe_book_on_pages(
     book: &RecipeBook,
@@ -1252,6 +1490,30 @@ pub fn run_recipe_book_on_pages(
         } else {
             recipe.name.clone()
         };
+
+        if recipe.is_table_recipe() {
+            let tbl = if let Some(ref wt) = recipe.whole_table {
+                extract_whole_table_from_pages(pages, wt, source_file, data_name)
+            } else {
+                ExtractedWholeTable {
+                    source_file: source_file.to_string(),
+                    table_name: data_name,
+                    confidence: MatchConfidence::Missing,
+                    matched_page: None,
+                    matched_bbox_norm: None,
+                    rows: Vec::new(),
+                    merges: Vec::new(),
+                }
+            };
+            recipes.push(ExtractedRecipeResult {
+                recipe_name: recipe.name.clone(),
+                kind: ScrapeRecipeKind::Table,
+                layout: recipe.effective_layout(book.default_layout),
+                rows: Vec::new(),
+                tables: vec![tbl],
+            });
+            continue;
+        }
 
         let mut attrs = Vec::with_capacity(recipe.attributes.len());
         for (idx, rule) in recipe.attributes.iter().enumerate() {
@@ -1274,12 +1536,14 @@ pub fn run_recipe_book_on_pages(
 
         recipes.push(ExtractedRecipeResult {
             recipe_name: recipe.name.clone(),
+            kind: ScrapeRecipeKind::Fields,
             layout: recipe.effective_layout(book.default_layout),
             rows: vec![ExtractedRecipeRow {
                 source_file: source_file.to_string(),
                 data_name,
                 attributes: attrs,
             }],
+            tables: Vec::new(),
         });
     }
 
@@ -1299,6 +1563,7 @@ pub fn merge_scrape_run_results(
         for (i, rec) in run.recipes.into_iter().enumerate() {
             if let Some(dst) = merged.get_mut(i) {
                 dst.rows.extend(rec.rows);
+                dst.tables.extend(rec.tables);
             } else {
                 merged.push(rec);
             }
@@ -1355,9 +1620,17 @@ fn write_smart_cell(
     Ok(())
 }
 
-/// Exports a `ScrapeRunResult` (single PDF or batch) to a styled multi-worksheet `.xlsx` workbook.
+/// Exports a `ScrapeRunResult` (single PDF or batch) to a styled multi-worksheet `.xlsx` workbook:
+/// - All normal field recipes are placed together on **one combined worksheet** separated by
+///   bold table-name section banners.
+/// - Each Whole-Table Recipe (`table_recipe`) gets its **own dedicated worksheet**.
 pub fn export_scrape_result_to_xlsx(result: &ScrapeRunResult) -> Result<Vec<u8>> {
     let mut workbook = Workbook::new();
+    let section_fmt = Format::new()
+        .set_bold()
+        .set_font_color(Color::RGB(0x0F172A))
+        .set_background_color(Color::RGB(0xE2E8F0))
+        .set_align(FormatAlign::Left);
     let header_fmt = Format::new()
         .set_bold()
         .set_font_color(Color::White)
@@ -1376,120 +1649,260 @@ pub fn export_scrape_result_to_xlsx(result: &ScrapeRunResult) -> Result<Vec<u8>>
         return Ok(workbook.save_to_buffer()?);
     }
 
-    for rec in &result.recipes {
+    let field_recipes: Vec<&ExtractedRecipeResult> = result
+        .recipes
+        .iter()
+        .filter(|r| r.kind == ScrapeRecipeKind::Fields)
+        .collect();
+    let table_recipes: Vec<&ExtractedRecipeResult> = result
+        .recipes
+        .iter()
+        .filter(|r| r.kind == ScrapeRecipeKind::Table)
+        .collect();
+
+    // 1. All normal Field Recipes -> ONE combined worksheet separated by table names.
+    if !field_recipes.is_empty() {
+        let ws = workbook.add_worksheet();
+        let sheet_title = if result.book_name.trim().is_empty() {
+            "Data Tables"
+        } else {
+            result.book_name.as_str()
+        };
+        let sheet_name = sanitize_excel_sheet_name(sheet_title, &mut used_names);
+        ws.set_name(&sheet_name)?;
+
+        let mut col_widths: Vec<usize> = vec![16, 18];
+        let mut cur_row: u32 = 0;
+
+        for (rec_idx, rec) in field_recipes.iter().enumerate() {
+            if rec_idx > 0 {
+                cur_row += 1; // blank separator row between recipes
+            }
+
+            // Section banner row with the recipe's table/data name
+            let banner_cols = match rec.layout {
+                ScrapeTableLayout::Horizontal => {
+                    let ac = rec.rows.first().map(|r| r.attributes.len()).unwrap_or(0);
+                    (ac + 2).max(2)
+                }
+                ScrapeTableLayout::Vertical => (rec.rows.len() + 1).max(2),
+            };
+            for c in 0..banner_cols {
+                let txt = if c == 0 { rec.recipe_name.as_str() } else { "" };
+                ws.write_string_with_format(cur_row, c as u16, txt, &section_fmt)?;
+            }
+            if !col_widths.is_empty() {
+                col_widths[0] = col_widths[0].max(rec.recipe_name.chars().count().min(36));
+            }
+            cur_row += 1;
+
+            match rec.layout {
+                ScrapeTableLayout::Horizontal => {
+                    let first_attrs = rec
+                        .rows
+                        .first()
+                        .map(|r| r.attributes.as_slice())
+                        .unwrap_or(&[]);
+                    ws.write_string_with_format(cur_row, 0, "Source File", &header_fmt)?;
+                    ws.write_string_with_format(cur_row, 1, "Data Name", &header_fmt)?;
+                    for (ai, attr) in first_attrs.iter().enumerate() {
+                        let hdr = if attr.name.text.is_empty() {
+                            format!("Attribute {}", ai + 1)
+                        } else {
+                            attr.name.text.clone()
+                        };
+                        let c_idx = ai + 2;
+                        while col_widths.len() <= c_idx {
+                            col_widths.push(12);
+                        }
+                        col_widths[c_idx] = col_widths[c_idx].max(hdr.chars().count());
+                        ws.write_string_with_format(cur_row, c_idx as u16, &hdr, &header_fmt)?;
+                    }
+                    cur_row += 1;
+
+                    for row in &rec.rows {
+                        ws.write_string_with_format(cur_row, 0, &row.source_file, &text_fmt)?;
+                        col_widths[0] = col_widths[0].max(row.source_file.chars().count());
+                        ws.write_string_with_format(cur_row, 1, &row.data_name, &text_fmt)?;
+                        col_widths[1] = col_widths[1].max(row.data_name.chars().count());
+
+                        for (ai, attr) in row.attributes.iter().enumerate() {
+                            let c_idx = ai + 2;
+                            while col_widths.len() <= c_idx {
+                                col_widths.push(12);
+                            }
+                            col_widths[c_idx] =
+                                col_widths[c_idx].max(attr.value.text.chars().count());
+                            write_smart_cell(
+                                ws,
+                                cur_row,
+                                c_idx as u16,
+                                &attr.value.text,
+                                &text_fmt,
+                                &num_fmt,
+                            )?;
+                        }
+                        cur_row += 1;
+                    }
+                }
+                ScrapeTableLayout::Vertical => {
+                    let multi = rec.rows.len() > 1;
+                    ws.write_string_with_format(cur_row, 0, "Attribute", &header_fmt)?;
+                    if multi {
+                        for (fi, row) in rec.rows.iter().enumerate() {
+                            let hdr = format!("{} ({})", row.data_name, row.source_file);
+                            let c_idx = fi + 1;
+                            while col_widths.len() <= c_idx {
+                                col_widths.push(14);
+                            }
+                            col_widths[c_idx] = col_widths[c_idx].max(hdr.chars().count());
+                            ws.write_string_with_format(cur_row, c_idx as u16, &hdr, &header_fmt)?;
+                        }
+                    } else {
+                        let hdr = rec
+                            .rows
+                            .first()
+                            .map(|r| r.data_name.as_str())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("Value");
+                        while col_widths.len() <= 1 {
+                            col_widths.push(16);
+                        }
+                        col_widths[1] = col_widths[1].max(hdr.chars().count());
+                        ws.write_string_with_format(cur_row, 1, hdr, &header_fmt)?;
+                    }
+                    cur_row += 1;
+
+                    let attr_count = rec
+                        .rows
+                        .iter()
+                        .map(|r| r.attributes.len())
+                        .max()
+                        .unwrap_or(0);
+                    for ai in 0..attr_count {
+                        let attr_label = rec
+                            .rows
+                            .first()
+                            .and_then(|r| r.attributes.get(ai))
+                            .map(|a| a.name.text.as_str())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("Attribute");
+                        ws.write_string_with_format(cur_row, 0, attr_label, &label_fmt)?;
+                        col_widths[0] = col_widths[0].max(attr_label.chars().count());
+
+                        for (fi, row) in rec.rows.iter().enumerate() {
+                            let val = row
+                                .attributes
+                                .get(ai)
+                                .map(|a| a.value.text.as_str())
+                                .unwrap_or("");
+                            let c_idx = fi + 1;
+                            while col_widths.len() <= c_idx {
+                                col_widths.push(14);
+                            }
+                            col_widths[c_idx] = col_widths[c_idx].max(val.chars().count());
+                            write_smart_cell(ws, cur_row, c_idx as u16, val, &text_fmt, &num_fmt)?;
+                        }
+                        cur_row += 1;
+                    }
+                }
+            }
+        }
+
+        for (ci, w) in col_widths.iter().enumerate() {
+            ws.set_column_width(ci as u16, (*w as f64 + 4.0).clamp(12.0, 56.0))?;
+        }
+    }
+
+    // 2. Each Whole-Table Recipe (`table_recipe`) -> its own separate worksheet.
+    for rec in table_recipes {
         let ws = workbook.add_worksheet();
         let sheet_name = sanitize_excel_sheet_name(&rec.recipe_name, &mut used_names);
         ws.set_name(&sheet_name)?;
-        ws.set_freeze_panes(1, 0)?;
+        if rec.tables.len() == 1 {
+            ws.set_freeze_panes(1, 0)?;
+        }
 
-        match rec.layout {
-            ScrapeTableLayout::Horizontal => {
-                // Columns: Source File | Data Name | Attr 1 | Attr 2 | ...
-                let first_attrs = rec
-                    .rows
-                    .first()
-                    .map(|r| r.attributes.as_slice())
-                    .unwrap_or(&[]);
-                let mut col_widths: Vec<usize> = vec![14, 14];
-                ws.write_string_with_format(0, 0, "Source File", &header_fmt)?;
-                ws.write_string_with_format(0, 1, "Data Name", &header_fmt)?;
-                for (ai, attr) in first_attrs.iter().enumerate() {
-                    let hdr = if attr.name.text.is_empty() {
-                        format!("Attribute {}", ai + 1)
+        let mut col_widths: Vec<usize> = Vec::new();
+        let mut cur_row: u32 = 0;
+        let multi = rec.tables.len() > 1;
+
+        for (ti, tbl) in rec.tables.iter().enumerate() {
+            if ti > 0 {
+                cur_row += 1;
+            }
+            if multi {
+                let ncols = tbl.rows.iter().map(|r| r.len()).max().unwrap_or(1).max(1);
+                let banner = format!("{} — {}", tbl.table_name, tbl.source_file);
+                for c in 0..ncols {
+                    let txt = if c == 0 { banner.as_str() } else { "" };
+                    ws.write_string_with_format(cur_row, c as u16, txt, &section_fmt)?;
+                }
+                cur_row += 1;
+            }
+            if tbl.rows.is_empty() {
+                ws.write_string_with_format(cur_row, 0, "(Table not found)", &text_fmt)?;
+                cur_row += 1;
+                continue;
+            }
+
+            let row_offset = cur_row;
+            let nrows = tbl.rows.len();
+            let ncols = tbl.rows.iter().map(|r| r.len()).max().unwrap_or(0);
+            while col_widths.len() < ncols {
+                col_widths.push(12);
+            }
+
+            for (ri, row) in tbl.rows.iter().enumerate() {
+                let r_u32 = row_offset + ri as u32;
+                let is_hdr = ri == 0;
+                for (ci, cell) in row.iter().enumerate() {
+                    let clean = normalize_ws(cell);
+                    if ci < col_widths.len() {
+                        col_widths[ci] = col_widths[ci].max(clean.chars().count());
+                    }
+                    if is_hdr {
+                        ws.write_string_with_format(r_u32, ci as u16, &clean, &header_fmt)?;
                     } else {
-                        attr.name.text.clone()
-                    };
-                    col_widths.push(hdr.chars().count().max(12));
-                    ws.write_string_with_format(0, (ai + 2) as u16, &hdr, &header_fmt)?;
-                }
-
-                for (ri, row) in rec.rows.iter().enumerate() {
-                    let r_u32 = (ri + 1) as u32;
-                    ws.write_string_with_format(r_u32, 0, &row.source_file, &text_fmt)?;
-                    col_widths[0] = col_widths[0].max(row.source_file.chars().count());
-                    ws.write_string_with_format(r_u32, 1, &row.data_name, &text_fmt)?;
-                    col_widths[1] = col_widths[1].max(row.data_name.chars().count());
-
-                    for (ai, attr) in row.attributes.iter().enumerate() {
-                        let c_idx = ai + 2;
-                        if c_idx >= col_widths.len() {
-                            col_widths.push(12);
-                        }
-                        col_widths[c_idx] = col_widths[c_idx].max(attr.value.text.chars().count());
-                        write_smart_cell(
-                            ws,
-                            r_u32,
-                            c_idx as u16,
-                            &attr.value.text,
-                            &text_fmt,
-                            &num_fmt,
-                        )?;
+                        write_smart_cell(ws, r_u32, ci as u16, &clean, &text_fmt, &num_fmt)?;
                     }
-                }
-
-                for (ci, w) in col_widths.iter().enumerate() {
-                    ws.set_column_width(ci as u16, (*w as f64 + 4.0).clamp(12.0, 52.0))?;
                 }
             }
-            ScrapeTableLayout::Vertical => {
-                // Rows: Attribute | Value (or Attribute | File 1 | File 2 ... for batch)
-                let multi = rec.rows.len() > 1;
-                let mut col_widths: Vec<usize> = vec![18];
-                ws.write_string_with_format(0, 0, "Attribute", &header_fmt)?;
-                if multi {
-                    for (fi, row) in rec.rows.iter().enumerate() {
-                        let hdr = format!("{} ({})", row.data_name, row.source_file);
-                        col_widths.push(hdr.chars().count().max(14));
-                        ws.write_string_with_format(0, (fi + 1) as u16, &hdr, &header_fmt)?;
-                    }
-                } else {
-                    let hdr = rec
-                        .rows
-                        .first()
-                        .map(|r| r.data_name.as_str())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("Value");
-                    col_widths.push(hdr.chars().count().max(16));
-                    ws.write_string_with_format(0, 1, hdr, &header_fmt)?;
-                }
 
-                let attr_count = rec
+            // Preserve detected merged cells safely (skipping out-of-bounds merges).
+            for m in &tbl.merges {
+                if m.row_span == 0 || m.col_span == 0 || (m.row_span == 1 && m.col_span == 1) {
+                    continue;
+                }
+                let r0 = m.row;
+                let c0 = m.col;
+                let r1 = m.row + m.row_span - 1;
+                let c1 = m.col + m.col_span - 1;
+                if r1 >= nrows || c1 >= ncols {
+                    continue;
+                }
+                let val = tbl
                     .rows
-                    .iter()
-                    .map(|r| r.attributes.len())
-                    .max()
-                    .unwrap_or(0);
-                for ai in 0..attr_count {
-                    let r_u32 = (ai + 1) as u32;
-                    let attr_label = rec
-                        .rows
-                        .first()
-                        .and_then(|r| r.attributes.get(ai))
-                        .map(|a| a.name.text.as_str())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("Attribute");
-                    ws.write_string_with_format(r_u32, 0, attr_label, &label_fmt)?;
-                    col_widths[0] = col_widths[0].max(attr_label.chars().count());
-
-                    for (fi, row) in rec.rows.iter().enumerate() {
-                        let val = row
-                            .attributes
-                            .get(ai)
-                            .map(|a| a.value.text.as_str())
-                            .unwrap_or("");
-                        let c_idx = fi + 1;
-                        if c_idx >= col_widths.len() {
-                            col_widths.push(14);
-                        }
-                        col_widths[c_idx] = col_widths[c_idx].max(val.chars().count());
-                        write_smart_cell(ws, r_u32, c_idx as u16, val, &text_fmt, &num_fmt)?;
-                    }
-                }
-
-                for (ci, w) in col_widths.iter().enumerate() {
-                    ws.set_column_width(ci as u16, (*w as f64 + 4.0).clamp(14.0, 56.0))?;
-                }
+                    .get(r0)
+                    .and_then(|r| r.get(c0))
+                    .map(|s| normalize_ws(s))
+                    .unwrap_or_default();
+                let fmt = if r0 == 0 { &header_fmt } else { &text_fmt };
+                let _ = ws.merge_range(
+                    row_offset + r0 as u32,
+                    c0 as u16,
+                    row_offset + r1 as u32,
+                    c1 as u16,
+                    &val,
+                    fmt,
+                );
             }
+
+            cur_row = row_offset + nrows as u32;
+        }
+
+        for (ci, w) in col_widths.iter().enumerate() {
+            ws.set_column_width(ci as u16, (*w as f64 + 4.0).clamp(10.0, 56.0))?;
         }
     }
 
@@ -1783,6 +2196,10 @@ pub fn recipe_book_to_json(book: &RecipeBook) -> String {
         for (ri, rec) in book.recipes.iter().enumerate() {
             out.push_str("    {\n");
             out.push_str(&format!("      \"name\": {},\n", json_escape(&rec.name)));
+            out.push_str(&format!(
+                "      \"kind\": {},\n",
+                json_escape(rec.kind.as_str())
+            ));
             if let Some(ref nf) = rec.name_field {
                 out.push_str("      \"name_field\": ");
                 write_composite_field_json(&mut out, nf, 3);
@@ -1797,6 +2214,28 @@ pub fn recipe_book_to_json(book: &RecipeBook) -> String {
                 ));
             } else {
                 out.push_str("      \"layout_override\": null,\n");
+            }
+            if let Some(ref wt) = rec.whole_table {
+                out.push_str("      \"whole_table\": {\n");
+                out.push_str(&format!("        \"page_index\": {},\n", wt.page_index));
+                out.push_str(&format!("        \"table_index\": {},\n", wt.table_index));
+                out.push_str(&format!(
+                    "        \"table_anchor\": {},\n",
+                    json_escape(&wt.table_anchor)
+                ));
+                out.push_str(&format!(
+                    "        \"bbox_norm\": [{:.5}, {:.5}, {:.5}, {:.5}],\n",
+                    wt.bbox_norm[0], wt.bbox_norm[1], wt.bbox_norm[2], wt.bbox_norm[3]
+                ));
+                out.push_str(&format!("        \"sample_rows\": {},\n", wt.sample_rows));
+                out.push_str(&format!("        \"sample_cols\": {},\n", wt.sample_cols));
+                out.push_str(&format!(
+                    "        \"search_scope\": {}\n",
+                    json_escape(wt.search_scope.as_str())
+                ));
+                out.push_str("      },\n");
+            } else {
+                out.push_str("      \"whole_table\": null,\n");
             }
             out.push_str("      \"attributes\": [");
             if !rec.attributes.is_empty() {
@@ -2226,6 +2665,11 @@ pub fn recipe_book_from_json(json: &str) -> Result<RecipeBook> {
                 .and_then(JsonVal::as_str)
                 .unwrap_or("Recipe")
                 .to_string();
+            let kind = r_val
+                .get("kind")
+                .and_then(JsonVal::as_str)
+                .map(ScrapeRecipeKind::from_str)
+                .unwrap_or_default();
             let name_field = match r_val.get("name_field") {
                 Some(nf) if !matches!(nf, JsonVal::Null) => Some(parse_composite_field_val(nf)?),
                 _ => None,
@@ -2234,6 +2678,57 @@ pub fn recipe_book_from_json(json: &str) -> Result<RecipeBook> {
                 .get("layout_override")
                 .and_then(JsonVal::as_str)
                 .map(ScrapeTableLayout::from_str);
+            let whole_table = r_val.get("whole_table").and_then(|wt| {
+                if matches!(wt, JsonVal::Null) {
+                    return None;
+                }
+                let bbox_norm = wt
+                    .get("bbox_norm")
+                    .and_then(JsonVal::as_arr)
+                    .filter(|a| a.len() >= 4)
+                    .map(|a| {
+                        [
+                            a[0].as_f64().unwrap_or(0.0) as f32,
+                            a[1].as_f64().unwrap_or(0.0) as f32,
+                            a[2].as_f64().unwrap_or(1.0) as f32,
+                            a[3].as_f64().unwrap_or(1.0) as f32,
+                        ]
+                    })
+                    .unwrap_or([0.0, 0.0, 1.0, 1.0]);
+                Some(WholeTableCapture {
+                    page_index: wt
+                        .get("page_index")
+                        .and_then(JsonVal::as_f64)
+                        .unwrap_or(0.0)
+                        .max(0.0) as u16,
+                    table_index: wt
+                        .get("table_index")
+                        .and_then(JsonVal::as_f64)
+                        .unwrap_or(0.0)
+                        .max(0.0) as usize,
+                    table_anchor: wt
+                        .get("table_anchor")
+                        .and_then(JsonVal::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    bbox_norm,
+                    sample_rows: wt
+                        .get("sample_rows")
+                        .and_then(JsonVal::as_f64)
+                        .unwrap_or(0.0)
+                        .max(0.0) as usize,
+                    sample_cols: wt
+                        .get("sample_cols")
+                        .and_then(JsonVal::as_f64)
+                        .unwrap_or(0.0)
+                        .max(0.0) as usize,
+                    search_scope: wt
+                        .get("search_scope")
+                        .and_then(JsonVal::as_str)
+                        .map(PageScope::from_str)
+                        .unwrap_or_default(),
+                })
+            });
             let mut attributes = Vec::new();
             if let Some(a_arr) = r_val.get("attributes").and_then(JsonVal::as_arr) {
                 for a_val in a_arr {
@@ -2255,9 +2750,11 @@ pub fn recipe_book_from_json(json: &str) -> Result<RecipeBook> {
             }
             recipes.push(ScrapeRecipe {
                 name: r_name,
+                kind,
                 name_field,
                 layout_override,
                 attributes,
+                whole_table,
             });
         }
     }
@@ -2676,6 +3173,92 @@ mod tests {
         assert_eq!(run_nov.recipes[0].rows[0].attributes[0].value.text, "+5.12");
         assert_eq!(run_nov.recipes[0].rows[0].attributes[1].name.text, "October-2025");
         assert_eq!(run_nov.recipes[0].rows[0].attributes[1].value.text, "+6.10");
+        Ok(())
+    }
+
+    #[test]
+    fn test_whole_table_recipe_and_combined_field_sheets_xlsx() -> Result<()> {
+        let table1 = ExcelTableGrid {
+            rows: vec![
+                vec!["Particulars".into(), "June 2025".into(), "Sep 2026".into()],
+                vec!["Private Sector".into(), "(+6.49)".into(), "(+4.09)".into()],
+                vec!["Broad Money".into(), "(+6.95)".into(), "(+12.97)".into()],
+            ],
+            merges: Vec::new(),
+            page_num: 1,
+            is_lattice: true,
+            bbox: (40.0, 540.0, 500.0, 700.0),
+            col_bounds: vec![(40.0, 240.0), (240.0, 390.0), (390.0, 540.0)],
+            row_bounds: vec![(640.0, 700.0), (570.0, 640.0), (500.0, 570.0)],
+        };
+        let p_oct = ScrapePageData::from_words_and_tables(0, 600.0, 800.0, Vec::new(), vec![table1]);
+
+        let wt = build_whole_table_capture_from_selection(&p_oct, &[[260.0, 580.0, 360.0, 620.0]])
+            .expect("must detect whole table");
+        assert_eq!(wt.sample_rows, 3);
+        assert_eq!(wt.sample_cols, 3);
+
+        // Book with 2 Normal Field Recipes + 1 Whole-Table Recipe
+        let mut book = RecipeBook::new("Indicators");
+        let mut f1 = ScrapeRecipe::new("Broad Money Growth", 1);
+        f1.attributes[0].name_field = CompositeField::from_static("Sep 2026");
+        f1.attributes[0].value_field = CompositeField::from_static("+12.97");
+        let mut f2 = ScrapeRecipe::new("Private Sector Credit Growth", 1);
+        f2.attributes[0].name_field = CompositeField::from_static("Sep 2026");
+        f2.attributes[0].value_field = CompositeField::from_static("+4.09");
+        let mut t1 = ScrapeRecipe::new_table_recipe("Money and Credit");
+        t1.whole_table = Some(wt);
+        book.recipes.push(f1);
+        book.recipes.push(f2);
+        book.recipes.push(t1);
+
+        // JSON round-trip preserves kind == Table and whole_table
+        let json = recipe_book_to_json(&book);
+        let parsed = recipe_book_from_json(&json)?;
+        assert_eq!(parsed.recipes.len(), 3);
+        assert_eq!(parsed.recipes[2].kind, ScrapeRecipeKind::Table);
+        assert!(parsed.recipes[2].whole_table.is_some());
+
+        // Run on a new month's PDF where the table shifted to page 1 (page 2 visually)
+        let table_nov = ExcelTableGrid {
+            rows: vec![
+                vec!["Particulars".into(), "June 2025".into(), "Oct 2026".into()],
+                vec!["Private Sector".into(), "(+6.49)".into(), "(+5.12)".into()],
+                vec!["Broad Money".into(), "(+6.95)".into(), "(+13.40)".into()],
+            ],
+            merges: Vec::new(),
+            page_num: 2,
+            is_lattice: true,
+            bbox: (40.0, 540.0, 480.0, 680.0),
+            col_bounds: vec![(40.0, 240.0), (240.0, 390.0), (390.0, 540.0)],
+            row_bounds: vec![(620.0, 680.0), (550.0, 620.0), (480.0, 550.0)],
+        };
+        let p_empty = ScrapePageData::from_words_and_tables(0, 600.0, 800.0, Vec::new(), Vec::new());
+        let p_nov = ScrapePageData::from_words_and_tables(1, 600.0, 800.0, Vec::new(), vec![table_nov]);
+        let run = run_recipe_book_on_pages(&parsed, "11.Nov2026.pdf", &[p_empty, p_nov]);
+        assert_eq!(run.recipes[2].tables.len(), 1);
+        assert_eq!(run.recipes[2].tables[0].matched_page, Some(1));
+        assert_eq!(run.recipes[2].tables[0].rows[1][2], "(+5.12)");
+
+        // Export Excel: 2 Field Recipes share Sheet 1 ("Indicators"), Table Recipe gets Sheet 2 ("Money and Credit")
+        let xlsx = export_scrape_result_to_xlsx(&run)?;
+        let tmp_xlsx = std::env::temp_dir().join(format!(
+            "micropdf_table_recipe_test_{}.xlsx",
+            std::process::id()
+        ));
+        std::fs::write(&tmp_xlsx, &xlsx)?;
+        let mut reader = crate::zip_mini::ZipFileReader::open(&tmp_xlsx)?;
+        let wb_xml = String::from_utf8(reader.read_entry("xl/workbook.xml")?)?;
+        assert!(wb_xml.contains("name=\"Indicators\""), "Field recipes must share combined sheet");
+        assert!(wb_xml.contains("name=\"Money and Credit\""), "Table recipe must get its own sheet");
+        assert!(!wb_xml.contains("name=\"Broad Money Growth\""), "Normal field recipes must not create separate sheets");
+        let s1_xml = String::from_utf8(reader.read_entry("xl/worksheets/sheet1.xml")?)?;
+        let shared_xml = String::from_utf8(reader.read_entry("xl/sharedStrings.xml")?)?;
+        assert!(shared_xml.contains("Broad Money Growth"));
+        assert!(shared_xml.contains("Private Sector Credit Growth"));
+        assert!(shared_xml.contains("Oct 2026"));
+        assert!(!s1_xml.is_empty());
+        let _ = std::fs::remove_file(&tmp_xlsx);
         Ok(())
     }
 }

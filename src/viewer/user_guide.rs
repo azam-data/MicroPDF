@@ -162,7 +162,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Heading("Switching Between Docubench, Distinct, and Classic UI Skins"),
             GuideBlock::Step {
                 number: 1,
-                text: "Click 'UI 100%' on the top-right bar (or open '≡ -> Preferences') and choose from the 3-way UI Skin dropdown: Docubench (default 5-zone document processor), Distinct (classic 2-row bar with per-format colors), or Classic (neutral slate).",
+                text: "Click 'UI 100%' on the top-right bar (or open '≡ -> Preferences') to choose from the 3-way UI Skin dropdown — Docubench (default 5-zone document processor), Distinct (classic 2-row bar with per-format colors), or Classic (neutral slate) — and adjust UI Font Size / Scale from 100% to 200% using the percentage dropdown or the '-' and '+' buttons.",
             },
             GuideBlock::Step {
                 number: 2,
@@ -589,19 +589,19 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Pick an existing saved Recipe Book with '<' / '>' (saved portably inside micropdf_recipes/ next to MicroPDF), or click '+ New' to start a fresh Recipe Book. You can also click 'Save', 'Import', or 'Export' (.json) anytime to share or back up a Recipe Book.",
+                text: "Pick an existing saved Recipe Book from the 'Saved Recipe Books' dropdown (stored portably inside micropdf_recipes/ next to MicroPDF), or click '+ New' to start a fresh Recipe Book. You can also click 'Save', 'Import', or 'Export' (.json) anytime to share or back up a Recipe Book.",
             },
             GuideBlock::Step {
                 number: 3,
-                text: "Click '+ New Recipe' to add a worksheet table. Type a Data Name — or click 'Highlight Data Name on PDF' to pick it straight from the page. Then drag-select each Attribute Name and its Value on any PDF page (sentences or table cells); every attribute uses its own highlight color on the live page.",
+                text: "Click '+ Field Recipe' to pick specific attributes and values (sentences or individual table cells), or click '+ Table Recipe' to capture an entire PDF table at once. For a Field Recipe, type or highlight a Data Name and drag-select each Attribute Name and Value on any page; for a Table Recipe, simply drag anywhere inside the target table on the PDF.",
             },
             GuideBlock::Step {
                 number: 4,
-                text: "Need a multi-part attribute name (for example, 'September' from a column header plus '2026' from the table title)? Click '+Part' beside that attribute to highlight additional parts and click the separator button ('-', ' ', ' / ', '_') to combine them into 'September-2026'. For table cells, click the match mode pill to switch between Table R·C (exact row/column), Table Header, Auto Anchor, After Attr, or Fixed Box.",
+                text: "Need a multi-part attribute name (for example, 'September' and '2026' without footnote letters)? Click '+Part' beside that attribute to highlight each part and click the separator button ('-', ' ', ' / ', '_') to combine them into 'September-2026'. Highlighting part of a table cell (such as '+4.09' inside '(+4.09)') automatically strips surrounding symbols on future PDFs too.",
             },
             GuideBlock::Step {
                 number: 5,
-                text: "Click 'Run Current PDF' to preview all extracted values (green = exact match, amber = shifted page/fallback, red = not found; click any row to jump to that page) or 'Batch PDFs...' to scrape multiple PDFs at once. Toggle Horizontal or Vertical layout, then click 'Export Excel (.xlsx)...' to save a styled workbook with one worksheet per Recipe.",
+                text: "Click 'Run Current PDF' to preview all extracted fields and tables (green = exact match, amber = shifted page/fallback, red = not found; click any item to jump to that page) or 'Batch PDFs...' to scrape multiple PDFs at once. Click 'Export Excel (.xlsx)...' to save a styled workbook: all Field Recipes are combined cleanly on one worksheet separated by their names, and each Whole-Table Recipe gets its own dedicated worksheet.",
             },
             GuideBlock::Tip(
                 "Editor shortcuts also work automatically: Ctrl+B (Bold), Ctrl+I (Italic), Ctrl+Shift+D (Duplicate line), Alt+Up/Down (Move line), Ctrl+/ (Toggle comment), Ctrl+Z (Undo), and Ctrl+S (Save). For the cleanest handwritten signature stamp, use a PNG image with a transparent background!",

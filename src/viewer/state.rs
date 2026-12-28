@@ -72,7 +72,7 @@ pub(super) const MAX_TILE_CACHE_ENTRIES: usize =
 pub(super) const MIN_ZOOM_LEVEL: f32 = 0.25;
 pub(super) const MAX_ZOOM_LEVEL: f32 = 8.0;
 pub(super) const MIN_UI_SCALE: f32 = 0.80;
-pub(super) const MAX_UI_SCALE: f32 = 1.60;
+pub(super) const MAX_UI_SCALE: f32 = 2.00;
 pub(super) const MAX_NAV_HISTORY: usize = 50;
 pub(super) const MAX_RECENT_FILES: usize = 10;
 pub(super) const MAX_LAST_POSITIONS: usize = 50;
@@ -2973,6 +2973,7 @@ pub struct PdfViewerApp<'a> {
     pub(super) show_preferences_modal: bool,
     pub(super) prefs_skin_dropdown_open: bool,
     pub(super) prefs_startup_dropdown_open: bool,
+    pub(super) prefs_scale_dropdown_open: bool,
     pub(super) pdf_mode: PdfWorkspaceMode,
     pub(super) active_row2_popover: Option<super::docubench_row2::Row2Popover>,
     pub(super) left_sidebar_panel: super::left_rail::LeftSidebarPanel,
@@ -3093,8 +3094,12 @@ impl<'a> PdfViewerApp<'a> {
 
     pub(super) fn adjust_ui_scale(&mut self, delta: f32) {
         let next = ((self.ui_scale + delta) * 20.0).round() / 20.0;
-        self.ui_scale = next.clamp(MIN_UI_SCALE, MAX_UI_SCALE);
-        self.status_notice = Some(format!("UI Scale: {}%", (self.ui_scale * 100.0).round() as i32));
+        self.set_ui_scale(next);
+    }
+
+    pub(super) fn set_ui_scale(&mut self, scale: f32) {
+        self.ui_scale = scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE);
+        self.status_notice = Some(format!("UI Font Size / Scale: {}%", (self.ui_scale * 100.0).round() as i32));
         self.save_session_to_ini();
         self.update_title_bar();
         self.request_redraw();
@@ -3452,6 +3457,7 @@ impl<'a> PdfViewerApp<'a> {
             show_preferences_modal: false,
             prefs_skin_dropdown_open: false,
             prefs_startup_dropdown_open: false,
+            prefs_scale_dropdown_open: false,
             pdf_mode: PdfWorkspaceMode::Read,
             active_row2_popover: None,
             left_sidebar_panel: super::left_rail::LeftSidebarPanel::Thumbnails,
