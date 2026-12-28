@@ -2030,6 +2030,7 @@ impl<'a> PdfViewerApp<'a> {
         height: u32,
         scale_factor: f64,
     ) {
+        super::ui_draw::set_ui_font_scale(self.ui_font_scale);
         self.record_status_notice_if_new();
         let sidebar_w = self
             .sidebar_width_px(scale_factor)

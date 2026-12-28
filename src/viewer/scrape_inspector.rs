@@ -14,12 +14,13 @@ use pdfium_render::prelude::PdfRenderConfig;
 use winit::keyboard::{Key, NamedKey};
 
 use crate::scrape::{
-    attr_highlight_color, build_field_capture_from_selection, default_recipes_dir,
-    delete_recipe_book_file, export_scrape_result_to_xlsx, extract_scrape_page_data,
-    list_saved_recipe_books, load_recipe_book_from_file, merge_scrape_run_results,
-    recipe_book_to_json, run_recipe_book_on_pages, save_recipe_book_to_dir, AttributeRule,
-    CompositeField, MatchConfidence, RecipeBook, ScrapePageData, ScrapeRecipe, ScrapeRunResult,
-    ScrapeTableLayout, DATA_NAME_HIGHLIGHT,
+    attr_highlight_color, build_field_capture_from_selection,
+    build_whole_table_capture_from_selection, default_recipes_dir, delete_recipe_book_file,
+    export_scrape_result_to_xlsx, extract_scrape_page_data, list_saved_recipe_books,
+    load_recipe_book_from_file, merge_scrape_run_results, recipe_book_to_json,
+    run_recipe_book_on_pages, save_recipe_book_to_dir, AttributeRule, CompositeField,
+    MatchConfidence, PageScope, RecipeBook, ScrapePageData, ScrapeRecipe, ScrapeRecipeKind,
+    ScrapeRunResult, ScrapeTableLayout, DATA_NAME_HIGHLIGHT, TABLE_RECIPE_HIGHLIGHT,
 };
 
 use super::inspector::{InspBox, InspDrawMetrics, InspLayoutMetrics, InspectorHit, InspectorPanel};
@@ -41,6 +42,7 @@ pub(super) enum ScrapeCaptureTarget {
     DataName { append_part: bool },
     AttrName { attr_idx: usize, append_part: bool },
     AttrValue { attr_idx: usize, append_part: bool },
+    WholeTable,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -53,8 +55,8 @@ pub(super) enum ScrapeTextFocus {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum ScrapeHit {
     // Library & BookHome
-    PrevSavedBook,
-    NextSavedBook,
+    ToggleBookDropdown,
+    SelectSavedBook(usize),
     NewBook,
     SaveBook,
     DeleteSavedBook,
@@ -63,6 +65,7 @@ pub(super) enum ScrapeHit {
     FocusBookName,
     BookLayout(ScrapeTableLayout),
     NewRecipe,
+    NewTableRecipe,
     EditRecipe(usize),
     DeleteRecipe(usize),
     RunCurrentPdf,
@@ -84,10 +87,15 @@ pub(super) enum ScrapeHit {
     AddAttrValuePart(usize),
     CycleValueMode(usize),
     JumpToAttrPage(usize),
+    // Whole-Table RecipeEditor
+    PickWholeTable,
+    CycleWholeTableScope,
+    JumpToWholeTablePage,
     // RunPreview
     SelectPreviewRecipe(usize),
     PreviewLayout(ScrapeTableLayout),
     JumpPreviewMatch(usize, usize),
+    JumpPreviewTable(usize),
     ExportXlsx,
 }
 
@@ -97,6 +105,7 @@ pub(super) struct ScrapeInspectorState {
     pub(super) recipes_dir: PathBuf,
     pub(super) saved_books: Vec<(PathBuf, String)>,
     pub(super) active_book_path: Option<PathBuf>,
+    pub(super) book_dropdown_open: bool,
     pub(super) book: RecipeBook,
     pub(super) capture_target: ScrapeCaptureTarget,
     pub(super) text_focus: ScrapeTextFocus,
@@ -121,6 +130,7 @@ impl ScrapeInspectorState {
             recipes_dir,
             saved_books,
             active_book_path,
+            book_dropdown_open: false,
             book,
             capture_target: ScrapeCaptureTarget::None,
             text_focus: ScrapeTextFocus::None,
@@ -244,6 +254,9 @@ impl<'a> PdfViewerApp<'a> {
                 let (fill, border, _) = attr_highlight_color(attr_idx);
                 Some((rgba_u32_to_tuple(fill), border))
             }
+            ScrapeCaptureTarget::WholeTable => {
+                Some((rgba_u32_to_tuple(TABLE_RECIPE_HIGHLIGHT.0), TABLE_RECIPE_HIGHLIGHT.1))
+            }
         }
     }
 
@@ -356,6 +369,29 @@ impl<'a> PdfViewerApp<'a> {
                 draw_cap(buffer, part, DATA_NAME_HIGHLIGHT.0, DATA_NAME_HIGHLIGHT.1, DATA_NAME_HIGHLIGHT.2, &tag);
             }
         }
+        if let Some(ref wt) = recipe.whole_table {
+            if wt.page_index == page_idx {
+                let dummy = crate::scrape::FieldCapture {
+                    page_index: wt.page_index,
+                    rects_norm: vec![wt.bbox_norm],
+                    sample_text: String::new(),
+                    prefix: String::new(),
+                    suffix: String::new(),
+                    match_mode: crate::scrape::MatchMode::TableRowColIndex,
+                    search_scope: wt.search_scope,
+                    table_hint: None,
+                };
+                let tag = format!("TABLE {}×{}", wt.sample_rows, wt.sample_cols);
+                draw_cap(
+                    buffer,
+                    &dummy,
+                    TABLE_RECIPE_HIGHLIGHT.0,
+                    TABLE_RECIPE_HIGHLIGHT.1,
+                    TABLE_RECIPE_HIGHLIGHT.2,
+                    &tag,
+                );
+            }
+        }
         for (ai, rule) in recipe.attributes.iter().enumerate() {
             let (fill, border, fg) = attr_highlight_color(ai);
             for (pi, part) in rule.name_field.parts.iter().enumerate() {
@@ -420,6 +456,38 @@ impl<'a> PdfViewerApp<'a> {
             extract_scrape_page_data(&page, page_idx)
         };
 
+        // Whole-Table Recipe capture path
+        if target == ScrapeCaptureTarget::WholeTable {
+            let notice = if let Some(wt) =
+                build_whole_table_capture_from_selection(&page_data, &sel_rects_pdf)
+            {
+                let rows = wt.sample_rows;
+                let cols = wt.sample_cols;
+                let pg = wt.page_index + 1;
+                if let InspectorPanel::Scrape(ref mut st) = self.inspector_panel {
+                    if let Some(rec) = st.book.recipes.get_mut(recipe_idx) {
+                        rec.kind = ScrapeRecipeKind::Table;
+                        rec.whole_table = Some(wt);
+                    }
+                    st.capture_target = ScrapeCaptureTarget::None;
+                }
+                Some(format!(
+                    "Captured Whole Table ({rows} rows × {cols} cols) on Page {pg} — ready to run!"
+                ))
+            } else {
+                Some("No table detected there — drag anywhere inside a table on the PDF".to_string())
+            };
+            if let Some(msg) = notice {
+                if let InspectorPanel::Scrape(ref mut st) = self.inspector_panel {
+                    st.status_msg = Some(msg.clone());
+                }
+                self.status_notice = Some(msg);
+            }
+            self.clear_text_selection();
+            self.request_redraw();
+            return true;
+        }
+
         let capture = build_field_capture_from_selection(
             &page_data,
             &sel_rects_pdf,
@@ -438,7 +506,7 @@ impl<'a> PdfViewerApp<'a> {
         let notice = if let InspectorPanel::Scrape(ref mut st) = self.inspector_panel {
             if let Some(rec) = st.book.recipes.get_mut(recipe_idx) {
                 match target {
-                    ScrapeCaptureTarget::None => None,
+                    ScrapeCaptureTarget::None | ScrapeCaptureTarget::WholeTable => None,
                     ScrapeCaptureTarget::DataName { append_part } => {
                         if append_part {
                             let nf = rec.name_field.get_or_insert_with(CompositeField::default);
@@ -558,12 +626,28 @@ impl<'a> PdfViewerApp<'a> {
 
         match st.screen {
             ScrapeScreen::BookHome => {
-                // 1. Saved Recipe Book Library switcher
+                // 1. Saved Recipe Book Library dropdown
                 y += lbl_h + (2.0 * s).round() as i32;
-                let nav_w = (24.0 * s).round().max(20.0) as u32;
-                hits.push(InspBox { x: ix, y, w: nav_w, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::PrevSavedBook), in_body: true });
-                hits.push(InspBox { x: ix + iw as i32 - nav_w as i32, y, w: nav_w, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::NextSavedBook), in_body: true });
-                y += sm_h as i32 + gap;
+                hits.push(InspBox { x: ix, y, w: iw, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::ToggleBookDropdown), in_body: true });
+                y += sm_h as i32 + (3.0 * s).round() as i32;
+                if st.book_dropdown_open {
+                    if st.saved_books.is_empty() {
+                        y += sm_h as i32 + (2.0 * s).round() as i32;
+                    } else {
+                        for (bi, _) in st.saved_books.iter().enumerate() {
+                            hits.push(InspBox {
+                                x: ix,
+                                y,
+                                w: iw,
+                                h: sm_h,
+                                hit: InspectorHit::Scrape(ScrapeHit::SelectSavedBook(bi)),
+                                in_body: true,
+                            });
+                            y += sm_h as i32 + (2.0 * s).round() as i32;
+                        }
+                    }
+                }
+                y += gap;
 
                 // 2. Book library actions: + New | Save | Import | Export
                 let bw4 = (iw.saturating_sub((gap * 3) as u32)) / 4;
@@ -596,9 +680,11 @@ impl<'a> PdfViewerApp<'a> {
                 hits.push(InspBox { x: ix + hw as i32 + gap, y, w: iw.saturating_sub(hw + gap as u32), h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::BookLayout(ScrapeTableLayout::Vertical)), in_body: true });
                 y += sm_h as i32 + gap + (6.0 * s).round() as i32;
 
-                // 5. Recipes list header + "+ New Recipe"
-                let add_w = (94.0 * s).round() as u32;
-                hits.push(InspBox { x: ix + iw as i32 - add_w as i32, y: y - (2.0 * s).round() as i32, w: add_w, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::NewRecipe), in_body: true });
+                // 5. Recipes list header + "+ Field Recipe" | "+ Table Recipe"
+                y += lbl_h + (3.0 * s).round() as i32;
+                let hw_add = (iw.saturating_sub(gap as u32)) / 2;
+                hits.push(InspBox { x: ix, y, w: hw_add, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::NewRecipe), in_body: true });
+                hits.push(InspBox { x: ix + hw_add as i32 + gap, y, w: iw.saturating_sub(hw_add + gap as u32), h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::NewTableRecipe), in_body: true });
                 y += sm_h as i32 + gap;
 
                 let card_h = (42.0 * s).round().max(36.0) as u32;
@@ -624,14 +710,31 @@ impl<'a> PdfViewerApp<'a> {
                 hits.push(InspBox { x: ix + run_w as i32 + gap, y: fy_btn, w: batch_w, h: btn_h, hit: InspectorHit::Scrape(ScrapeHit::RunBatchPdfs), in_body: false });
             }
             ScrapeScreen::RecipeEditor { recipe_idx } => {
-                // Top bar: ← Back | Layout override
+                let is_table = st
+                    .book
+                    .recipes
+                    .get(recipe_idx)
+                    .is_some_and(ScrapeRecipe::is_table_recipe);
+
+                // Top bar: ← Book | Layout override (Fields) OR Scope toggle (Table)
                 let back_w = (76.0 * s).round() as u32;
                 let lay_w = iw.saturating_sub(back_w + gap as u32);
                 hits.push(InspBox { x: ix, y, w: back_w, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::BackToBook), in_body: true });
-                hits.push(InspBox { x: ix + back_w as i32 + gap, y, w: lay_w, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::CycleRecipeLayout), in_body: true });
+                hits.push(InspBox {
+                    x: ix + back_w as i32 + gap,
+                    y,
+                    w: lay_w,
+                    h: sm_h,
+                    hit: InspectorHit::Scrape(if is_table {
+                        ScrapeHit::CycleWholeTableScope
+                    } else {
+                        ScrapeHit::CycleRecipeLayout
+                    }),
+                    in_body: true,
+                });
                 y += sm_h as i32 + gap + (2.0 * s).round() as i32;
 
-                // Data Name input + Pick PDF + (+Part / Clear)
+                // Data / Worksheet Name input + Pick PDF + (+Part / Clear)
                 y += lbl_h + (2.0 * s).round() as i32;
                 hits.push(InspBox { x: ix, y, w: iw, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::FocusRecipeName(recipe_idx)), in_body: true });
                 y += sm_h as i32 + (4.0 * s).round() as i32;
@@ -661,39 +764,61 @@ impl<'a> PdfViewerApp<'a> {
                     y += ban_h as i32 + gap;
                 }
 
-                // Attributes header + "+ Add Attr"
-                let add_aw = (86.0 * s).round() as u32;
-                hits.push(InspBox { x: ix + iw as i32 - add_aw as i32, y: y - (2.0 * s).round() as i32, w: add_aw, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::AddAttribute), in_body: true });
-                y += sm_h as i32 + gap;
+                if is_table {
+                    // Whole-Table capture card
+                    y += lbl_h + (2.0 * s).round() as i32;
+                    let has_wt = st
+                        .book
+                        .recipes
+                        .get(recipe_idx)
+                        .and_then(|r| r.whole_table.as_ref())
+                        .is_some();
+                    if has_wt {
+                        let info_h = (52.0 * s).round().max(44.0) as u32;
+                        y += info_h as i32 + (4.0 * s).round() as i32;
+                        let hw = (iw.saturating_sub(gap as u32)) / 2;
+                        hits.push(InspBox { x: ix, y, w: hw, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::PickWholeTable), in_body: true });
+                        hits.push(InspBox { x: ix + hw as i32 + gap, y, w: iw.saturating_sub(hw + gap as u32), h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::JumpToWholeTablePage), in_body: true });
+                        y += sm_h as i32 + gap;
+                    } else {
+                        hits.push(InspBox { x: ix, y, w: iw, h: btn_h, hit: InspectorHit::Scrape(ScrapeHit::PickWholeTable), in_body: true });
+                        y += btn_h as i32 + (22.0 * s).round() as i32;
+                    }
+                } else {
+                    // Attributes header + "+ Add Attr"
+                    let add_aw = (86.0 * s).round() as u32;
+                    hits.push(InspBox { x: ix + iw as i32 - add_aw as i32, y: y - (2.0 * s).round() as i32, w: add_aw, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::AddAttribute), in_body: true });
+                    y += sm_h as i32 + gap;
 
-                // Attribute cards (2 compact rows per attribute: Attr Name row + Value row)
-                let attr_count = st.book.recipes.get(recipe_idx).map(|r| r.attributes.len()).unwrap_or(0);
-                let pad_c = (6.0 * s).round() as i32;
-                let card_h = (pad_c * 2 + sm_h as i32 * 2 + (4.0 * s).round() as i32) as u32;
-                for ai in 0..attr_count {
-                    let row1_y = y + pad_c;
-                    let row2_y = row1_y + sm_h as i32 + (4.0 * s).round() as i32;
-                    let inner_x = ix + pad_c;
-                    let inner_w = iw.saturating_sub((pad_c * 2) as u32);
-                    let rm_w = (20.0 * s).round() as u32;
-                    let sep_w = (36.0 * s).round() as u32;
-                    let part_w = (42.0 * s).round() as u32;
-                    let name_w = inner_w.saturating_sub(rm_w + sep_w + part_w + (gap as u32) * 3).max(40);
+                    // Attribute cards (2 compact rows per attribute: Attr Name row + Value row)
+                    let attr_count = st.book.recipes.get(recipe_idx).map(|r| r.attributes.len()).unwrap_or(0);
+                    let pad_c = (6.0 * s).round() as i32;
+                    let card_h = (pad_c * 2 + sm_h as i32 * 2 + (4.0 * s).round() as i32) as u32;
+                    for ai in 0..attr_count {
+                        let row1_y = y + pad_c;
+                        let row2_y = row1_y + sm_h as i32 + (4.0 * s).round() as i32;
+                        let inner_x = ix + pad_c;
+                        let inner_w = iw.saturating_sub((pad_c * 2) as u32);
+                        let rm_w = (20.0 * s).round() as u32;
+                        let sep_w = (36.0 * s).round() as u32;
+                        let part_w = (42.0 * s).round() as u32;
+                        let name_w = inner_w.saturating_sub(rm_w + sep_w + part_w + (gap as u32) * 3).max(40);
 
-                    hits.push(InspBox { x: inner_x, y: row1_y, w: name_w, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::PickAttrName(ai)), in_body: true });
-                    hits.push(InspBox { x: inner_x + name_w as i32 + gap, y: row1_y, w: part_w, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::AddAttrNamePart(ai)), in_body: true });
-                    hits.push(InspBox { x: inner_x + (name_w + part_w) as i32 + gap * 2, y: row1_y, w: sep_w, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::CycleAttrSeparator(ai)), in_body: true });
-                    hits.push(InspBox { x: inner_x + inner_w as i32 - rm_w as i32, y: row1_y, w: rm_w, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::RemoveAttribute(ai)), in_body: true });
+                        hits.push(InspBox { x: inner_x, y: row1_y, w: name_w, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::PickAttrName(ai)), in_body: true });
+                        hits.push(InspBox { x: inner_x + name_w as i32 + gap, y: row1_y, w: part_w, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::AddAttrNamePart(ai)), in_body: true });
+                        hits.push(InspBox { x: inner_x + (name_w + part_w) as i32 + gap * 2, y: row1_y, w: sep_w, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::CycleAttrSeparator(ai)), in_body: true });
+                        hits.push(InspBox { x: inner_x + inner_w as i32 - rm_w as i32, y: row1_y, w: rm_w, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::RemoveAttribute(ai)), in_body: true });
 
-                    let mode_w = (70.0 * s).round() as u32;
-                    let pg_w = (30.0 * s).round() as u32;
-                    let val_w = inner_w.saturating_sub(part_w + mode_w + pg_w + (gap as u32) * 3).max(40);
-                    hits.push(InspBox { x: inner_x, y: row2_y, w: val_w, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::PickAttrValue(ai)), in_body: true });
-                    hits.push(InspBox { x: inner_x + val_w as i32 + gap, y: row2_y, w: part_w, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::AddAttrValuePart(ai)), in_body: true });
-                    hits.push(InspBox { x: inner_x + (val_w + part_w) as i32 + gap * 2, y: row2_y, w: mode_w, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::CycleValueMode(ai)), in_body: true });
-                    hits.push(InspBox { x: inner_x + inner_w as i32 - pg_w as i32, y: row2_y, w: pg_w, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::JumpToAttrPage(ai)), in_body: true });
+                        let mode_w = (70.0 * s).round() as u32;
+                        let pg_w = (30.0 * s).round() as u32;
+                        let val_w = inner_w.saturating_sub(part_w + mode_w + pg_w + (gap as u32) * 3).max(40);
+                        hits.push(InspBox { x: inner_x, y: row2_y, w: val_w, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::PickAttrValue(ai)), in_body: true });
+                        hits.push(InspBox { x: inner_x + val_w as i32 + gap, y: row2_y, w: part_w, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::AddAttrValuePart(ai)), in_body: true });
+                        hits.push(InspBox { x: inner_x + (val_w + part_w) as i32 + gap * 2, y: row2_y, w: mode_w, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::CycleValueMode(ai)), in_body: true });
+                        hits.push(InspBox { x: inner_x + inner_w as i32 - pg_w as i32, y: row2_y, w: pg_w, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::JumpToAttrPage(ai)), in_body: true });
 
-                    y += card_h as i32 + gap;
+                        y += card_h as i32 + gap;
+                    }
                 }
 
                 // Footer: Save Book | Run Preview
@@ -702,16 +827,23 @@ impl<'a> PdfViewerApp<'a> {
                 hits.push(InspBox { x: ix + hw as i32 + gap, y: fy_btn, w: iw.saturating_sub(hw + gap as u32), h: btn_h, hit: InspectorHit::Scrape(ScrapeHit::RunCurrentPdf), in_body: false });
             }
             ScrapeScreen::RunPreview => {
+                let is_table_preview = st
+                    .last_run
+                    .as_ref()
+                    .and_then(|r| r.recipes.get(st.preview_recipe_idx))
+                    .is_some_and(|r| r.kind == ScrapeRecipeKind::Table);
                 let back_w = (76.0 * s).round() as u32;
                 let lay_w = iw.saturating_sub(back_w + gap as u32);
                 hits.push(InspBox { x: ix, y, w: back_w, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::BackToBook), in_body: true });
-                let hw = (lay_w.saturating_sub(gap as u32)) / 2;
-                hits.push(InspBox { x: ix + back_w as i32 + gap, y, w: hw, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::PreviewLayout(ScrapeTableLayout::Horizontal)), in_body: true });
-                hits.push(InspBox { x: ix + back_w as i32 + gap * 2 + hw as i32, y, w: lay_w.saturating_sub(hw + gap as u32), h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::PreviewLayout(ScrapeTableLayout::Vertical)), in_body: true });
+                if !is_table_preview {
+                    let hw = (lay_w.saturating_sub(gap as u32)) / 2;
+                    hits.push(InspBox { x: ix + back_w as i32 + gap, y, w: hw, h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::PreviewLayout(ScrapeTableLayout::Horizontal)), in_body: true });
+                    hits.push(InspBox { x: ix + back_w as i32 + gap * 2 + hw as i32, y, w: lay_w.saturating_sub(hw + gap as u32), h: sm_h, hit: InspectorHit::Scrape(ScrapeHit::PreviewLayout(ScrapeTableLayout::Vertical)), in_body: true });
+                }
                 y += sm_h as i32 + gap;
 
                 if let Some(ref res) = st.last_run {
-                    // Worksheet selector tabs if > 1 recipe
+                    // Worksheet/recipe selector tabs if > 1 recipe
                     if res.recipes.len() > 1 {
                         let cols = res.recipes.len().min(3);
                         let tw = (iw.saturating_sub((gap as u32) * (cols as u32 - 1))) / cols as u32;
@@ -731,26 +863,48 @@ impl<'a> PdfViewerApp<'a> {
                         y += (tab_rows as i32) * (sm_h as i32 + gap) + (2.0 * s).round() as i32;
                     }
 
-                    // Rows for active preview recipe
+                    // Active preview recipe body
                     if let Some(rec_res) = res.recipes.get(st.preview_recipe_idx) {
                         y += lbl_h + (4.0 * s).round() as i32;
-                        let row_h = (28.0 * s).round().max(22.0) as u32;
-                        for (row_i, row) in rec_res.rows.iter().enumerate() {
-                            if rec_res.rows.len() > 1 {
-                                y += lbl_h + (2.0 * s).round() as i32;
-                            }
-                            for (ai, _) in row.attributes.iter().enumerate() {
+                        if rec_res.kind == ScrapeRecipeKind::Table {
+                            let row_h = (22.0 * s).round().max(18.0) as u32;
+                            for (ti, tbl) in rec_res.tables.iter().enumerate() {
+                                let hdr_h = (28.0 * s).round().max(22.0) as u32;
                                 hits.push(InspBox {
                                     x: ix,
                                     y,
                                     w: iw,
-                                    h: row_h,
-                                    hit: InspectorHit::Scrape(ScrapeHit::JumpPreviewMatch(row_i, ai)),
+                                    h: hdr_h,
+                                    hit: InspectorHit::Scrape(ScrapeHit::JumpPreviewTable(ti)),
                                     in_body: true,
                                 });
-                                y += row_h as i32 + (3.0 * s).round() as i32;
+                                y += hdr_h as i32 + (3.0 * s).round() as i32;
+                                let shown = tbl.rows.len().min(6);
+                                y += (shown as i32) * (row_h as i32 + (2.0 * s).round() as i32);
+                                if tbl.rows.len() > 6 {
+                                    y += lbl_h + (2.0 * s).round() as i32;
+                                }
+                                y += gap;
                             }
-                            y += gap;
+                        } else {
+                            let row_h = (28.0 * s).round().max(22.0) as u32;
+                            for (row_i, row) in rec_res.rows.iter().enumerate() {
+                                if rec_res.rows.len() > 1 {
+                                    y += lbl_h + (2.0 * s).round() as i32;
+                                }
+                                for (ai, _) in row.attributes.iter().enumerate() {
+                                    hits.push(InspBox {
+                                        x: ix,
+                                        y,
+                                        w: iw,
+                                        h: row_h,
+                                        hit: InspectorHit::Scrape(ScrapeHit::JumpPreviewMatch(row_i, ai)),
+                                        in_body: true,
+                                    });
+                                    y += row_h as i32 + (3.0 * s).round() as i32;
+                                }
+                                y += gap;
+                            }
                         }
                     }
                 }
@@ -777,37 +931,75 @@ impl<'a> PdfViewerApp<'a> {
         m: InspDrawMetrics,
         mut y: i32,
     ) {
-        let InspDrawMetrics { s, ix, iw, gap, rad, sec_sz, body_sz, hint_sz, sm_h, lbl_h, ct, cb, .. } = m;
+        let InspDrawMetrics { s, ix, iw, gap, rad, sec_sz, body_sz, hint_sz, btn_h, sm_h, lbl_h, ct, cb, .. } = m;
         let in_vis = |yy: i32, hh: u32| yy + hh as i32 > ct && yy < cb;
         let hov = |h: ScrapeHit| self.hovered_widget == Some(super::state::UiHit::Inspector(InspectorHit::Scrape(h)));
 
         match st.screen {
             ScrapeScreen::BookHome => {
-                // 1. Saved Recipe Book Library switcher
+                // 1. Saved Recipe Book Library dropdown
                 if in_vis(y, lbl_h as u32) {
                     let lib_lbl = format!("Saved Recipe Books ({})", st.saved_books.len());
                     draw_text(buffer, buf_w, buf_h, ix, y, &lib_lbl, sec_sz, theme.text_muted, true);
                 }
                 y += lbl_h + (2.0 * s).round() as i32;
                 if in_vis(y, sm_h) {
-                    let nav_w = (24.0 * s).round().max(20.0) as u32;
-                    draw_insp_btn(buffer, buf_w, buf_h, ix, y, nav_w, sm_h, rad, "<", body_sz, false, false, hov(ScrapeHit::PrevSavedBook), theme);
-                    draw_insp_btn(buffer, buf_w, buf_h, ix + iw as i32 - nav_w as i32, y, nav_w, sm_h, rad, ">", body_sz, false, false, hov(ScrapeHit::NextSavedBook), theme);
-                    let mid_x = ix + nav_w as i32 + (4.0 * s).round() as i32;
-                    let mid_w = iw.saturating_sub(nav_w * 2 + (8.0 * s).round() as u32);
-                    fill_rounded_rect(buffer, buf_w, buf_h, mid_x, y, mid_w, sm_h, rad, theme.surface_bg);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, mid_x, y, mid_w, sm_h, rad, theme.border_subtle);
+                    let is_h = hov(ScrapeHit::ToggleBookDropdown);
+                    let bg = if st.book_dropdown_open {
+                        theme.accent_soft_bg
+                    } else if is_h {
+                        theme.hover_bg
+                    } else {
+                        theme.surface_bg
+                    };
+                    let bd = if st.book_dropdown_open { theme.accent } else { theme.border_subtle };
+                    fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, sm_h, rad, bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, sm_h, rad, bd);
                     let cur_lbl = if st.active_book_path.is_some() {
                         st.book.name.as_str()
                     } else if st.saved_books.is_empty() {
                         "Unsaved (New Book)"
                     } else {
-                        "New Book (Unsaved)"
+                        "Select a Saved Book..."
                     };
-                    let trunc = truncate_ellipsis(cur_lbl, (mid_w as f32 - 10.0).max(20.0), body_sz, false);
-                    draw_text_vcenter(buffer, buf_w, buf_h, mid_x + (6.0 * s).round() as i32, y, sm_h, mid_x + mid_w as i32 - 4, &trunc, body_sz, theme.text_primary, false);
+                    let chev = if st.book_dropdown_open { "▴" } else { "▾" };
+                    let chev_w = (18.0 * s).round() as i32;
+                    let trunc = truncate_ellipsis(cur_lbl, (iw as f32 - chev_w as f32 - 14.0).max(20.0), body_sz, false);
+                    draw_text_vcenter(buffer, buf_w, buf_h, ix + (7.0 * s).round() as i32, y, sm_h, ix + iw as i32 - chev_w, &trunc, body_sz, theme.text_primary, false);
+                    draw_text_vcenter(buffer, buf_w, buf_h, ix + iw as i32 - chev_w, y, sm_h, ix + iw as i32 - 2, chev, body_sz, theme.text_muted, true);
                 }
-                y += sm_h as i32 + gap;
+                y += sm_h as i32 + (3.0 * s).round() as i32;
+                if st.book_dropdown_open {
+                    if st.saved_books.is_empty() {
+                        if in_vis(y, sm_h) {
+                            fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, sm_h, rad, theme.surface_elevated);
+                            stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, sm_h, rad, theme.border_subtle);
+                            draw_text_vcenter(buffer, buf_w, buf_h, ix + (8.0 * s).round() as i32, y, sm_h, ix + iw as i32 - 4, "No saved books yet — click Save", hint_sz, theme.text_muted, false);
+                        }
+                        y += sm_h as i32 + (2.0 * s).round() as i32;
+                    } else {
+                        for (bi, (path, label)) in st.saved_books.iter().enumerate() {
+                            if in_vis(y, sm_h) {
+                                let is_cur = st.active_book_path.as_ref() == Some(path);
+                                let is_h = hov(ScrapeHit::SelectSavedBook(bi));
+                                let bg = if is_cur {
+                                    theme.accent_soft_bg
+                                } else if is_h {
+                                    theme.hover_bg
+                                } else {
+                                    theme.surface_elevated
+                                };
+                                fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, sm_h, rad, bg);
+                                stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, sm_h, rad, if is_cur { theme.accent } else { theme.border_subtle });
+                                let item_lbl = if is_cur { format!("✓ {label}") } else { label.clone() };
+                                let trunc = truncate_ellipsis(&item_lbl, (iw as f32 - 14.0).max(20.0), hint_sz, is_cur);
+                                draw_text_vcenter(buffer, buf_w, buf_h, ix + (7.0 * s).round() as i32, y, sm_h, ix + iw as i32 - 4, &trunc, hint_sz, if is_cur { theme.accent_soft_fg } else { theme.text_primary }, is_cur);
+                            }
+                            y += sm_h as i32 + (2.0 * s).round() as i32;
+                        }
+                    }
+                }
+                y += gap;
 
                 // 2. + New | Save | Import | Export
                 if in_vis(y, sm_h) {
@@ -857,12 +1049,16 @@ impl<'a> PdfViewerApp<'a> {
                 }
                 y += sm_h as i32 + gap + (6.0 * s).round() as i32;
 
-                // 5. Recipes header + "+ New Recipe"
+                // 5. Recipes header + "+ Field Recipe" | "+ Table Recipe"
+                if in_vis(y, lbl_h as u32) {
+                    let rec_hdr = format!("Recipes ({})", st.book.recipes.len());
+                    draw_text(buffer, buf_w, buf_h, ix, y, &rec_hdr, sec_sz, theme.text_muted, true);
+                }
+                y += lbl_h + (3.0 * s).round() as i32;
                 if in_vis(y, sm_h) {
-                    let rec_hdr = format!("Recipes / Sheets ({})", st.book.recipes.len());
-                    draw_text_vcenter(buffer, buf_w, buf_h, ix, y - (2.0 * s).round() as i32, sm_h, ix + iw as i32 - (96.0 * s).round() as i32, &rec_hdr, sec_sz, theme.text_muted, true);
-                    let add_w = (94.0 * s).round() as u32;
-                    draw_insp_btn(buffer, buf_w, buf_h, ix + iw as i32 - add_w as i32, y - (2.0 * s).round() as i32, add_w, sm_h, rad, "+ New Recipe", hint_sz, true, false, hov(ScrapeHit::NewRecipe), theme);
+                    let hw_add = (iw.saturating_sub(gap as u32)) / 2;
+                    draw_insp_btn(buffer, buf_w, buf_h, ix, y, hw_add, sm_h, rad, "+ Field Recipe", hint_sz, true, false, hov(ScrapeHit::NewRecipe), theme);
+                    draw_insp_btn(buffer, buf_w, buf_h, ix + hw_add as i32 + gap, y, iw.saturating_sub(hw_add + gap as u32), sm_h, rad, "+ Table Recipe", hint_sz, true, false, hov(ScrapeHit::NewTableRecipe), theme);
                 }
                 y += sm_h as i32 + gap;
 
@@ -873,19 +1069,30 @@ impl<'a> PdfViewerApp<'a> {
                     if in_vis(y, (44.0 * s).round() as u32) {
                         fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, (42.0 * s).round() as u32, rad, theme.surface_bg);
                         stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, (42.0 * s).round() as u32, rad, theme.border_subtle);
-                        draw_text_vcenter(buffer, buf_w, buf_h, ix + (8.0 * s).round() as i32, y, (42.0 * s).round() as u32, ix + iw as i32 - 6, "Click '+ New Recipe' to teach MicroPDF.", hint_sz, theme.text_muted, false);
+                        draw_text_vcenter(buffer, buf_w, buf_h, ix + (8.0 * s).round() as i32, y, (42.0 * s).round() as u32, ix + iw as i32 - 6, "Add a Field Recipe or Whole-Table Recipe.", hint_sz, theme.text_muted, false);
                     }
                 } else {
                     for (ri, rec) in st.book.recipes.iter().enumerate() {
                         if in_vis(y, card_h) {
                             fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, card_h, rad, theme.surface_bg);
                             stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, card_h, rad, theme.border_subtle);
+                            if rec.is_table_recipe() {
+                                fill_rounded_rect(buffer, buf_w, buf_h, ix + 1, y + 2, (3.0 * s).round().max(3.0) as u32, card_h.saturating_sub(4), 1.5, TABLE_RECIPE_HIGHLIGHT.1);
+                            }
                             let rm_x = ix + iw as i32 - rm_w as i32 - (4.0 * s).round() as i32;
                             let ed_x = rm_x - act_w as i32 - (4.0 * s).round() as i32;
                             let max_tw = (ed_x - ix - (12.0 * s).round() as i32).max(24) as f32;
                             let t_trunc = truncate_ellipsis(&rec.name, max_tw, body_sz, true);
                             draw_text(buffer, buf_w, buf_h, ix + (8.0 * s).round() as i32, y + (6.0 * s).round() as i32, &t_trunc, body_sz, theme.text_primary, true);
-                            let sub = format!("{} attrs · {}", rec.attributes.len(), rec.effective_layout(st.book.default_layout).label());
+                            let sub = if rec.is_table_recipe() {
+                                if let Some(ref wt) = rec.whole_table {
+                                    format!("Table Sheet · {}×{} · p.{}", wt.sample_rows, wt.sample_cols, wt.page_index + 1)
+                                } else {
+                                    "Table Sheet · Not picked yet".to_string()
+                                }
+                            } else {
+                                format!("{} attrs · {}", rec.attributes.len(), rec.effective_layout(st.book.default_layout).label())
+                            };
                             draw_text(buffer, buf_w, buf_h, ix + (8.0 * s).round() as i32, y + (22.0 * s).round() as i32, &sub, hint_sz, theme.text_muted, false);
                             let btn_y = y + ((card_h.saturating_sub(sm_h)) / 2) as i32;
                             draw_insp_btn(buffer, buf_w, buf_h, ed_x, btn_y, act_w, sm_h, rad, "Edit", hint_sz, false, false, hov(ScrapeHit::EditRecipe(ri)), theme);
@@ -897,21 +1104,31 @@ impl<'a> PdfViewerApp<'a> {
             }
             ScrapeScreen::RecipeEditor { recipe_idx } => {
                 let Some(rec) = st.book.recipes.get(recipe_idx) else { return };
+                let is_table = rec.is_table_recipe();
                 if in_vis(y, sm_h) {
                     let back_w = (76.0 * s).round() as u32;
                     let lay_w = iw.saturating_sub(back_w + gap as u32);
                     draw_insp_btn(buffer, buf_w, buf_h, ix, y, back_w, sm_h, rad, "← Book", hint_sz, false, false, hov(ScrapeHit::BackToBook), theme);
-                    let lay_lbl = match rec.layout_override {
-                        None => format!("Layout: Auto ({})", st.book.default_layout.label()),
-                        Some(l) => format!("Layout: {}", l.label()),
-                    };
-                    draw_insp_btn(buffer, buf_w, buf_h, ix + back_w as i32 + gap, y, lay_w, sm_h, rad, &lay_lbl, hint_sz, rec.layout_override.is_some(), false, hov(ScrapeHit::CycleRecipeLayout), theme);
+                    if is_table {
+                        let scope_lbl = match rec.whole_table.as_ref().map(|w| w.search_scope).unwrap_or(PageScope::AnyPage) {
+                            PageScope::AnyPage => "Scope: Any Page",
+                            PageScope::ExactPage => "Scope: Exact Page",
+                        };
+                        draw_insp_btn(buffer, buf_w, buf_h, ix + back_w as i32 + gap, y, lay_w, sm_h, rad, scope_lbl, hint_sz, false, false, hov(ScrapeHit::CycleWholeTableScope), theme);
+                    } else {
+                        let lay_lbl = match rec.layout_override {
+                            None => format!("Layout: Auto ({})", st.book.default_layout.label()),
+                            Some(l) => format!("Layout: {}", l.label()),
+                        };
+                        draw_insp_btn(buffer, buf_w, buf_h, ix + back_w as i32 + gap, y, lay_w, sm_h, rad, &lay_lbl, hint_sz, rec.layout_override.is_some(), false, hov(ScrapeHit::CycleRecipeLayout), theme);
+                    }
                 }
                 y += sm_h as i32 + gap + (2.0 * s).round() as i32;
 
-                // Data Name
+                // Data / Worksheet Name
                 if in_vis(y, lbl_h as u32) {
-                    draw_text(buffer, buf_w, buf_h, ix, y, "Data / Worksheet Name", sec_sz, theme.text_muted, true);
+                    let hdr = if is_table { "Worksheet / Table Name" } else { "Data / Section Name" };
+                    draw_text(buffer, buf_w, buf_h, ix, y, hdr, sec_sz, theme.text_muted, true);
                 }
                 y += lbl_h + (2.0 * s).round() as i32;
                 if in_vis(y, sm_h) {
@@ -932,7 +1149,8 @@ impl<'a> PdfViewerApp<'a> {
                         draw_insp_btn(buffer, buf_w, buf_h, ix + w3 as i32 + gap, y, w3, sm_h, rad, "+ Part", hint_sz, false, false, hov(ScrapeHit::AddDataNamePart), theme);
                         draw_insp_btn(buffer, buf_w, buf_h, ix + (w3 as i32 + gap) * 2, y, iw.saturating_sub(w3 * 2 + (gap * 2) as u32), sm_h, rad, "Static", hint_sz, false, false, hov(ScrapeHit::ClearDataNameField), theme);
                     } else {
-                        draw_insp_btn(buffer, buf_w, buf_h, ix, y, iw, sm_h, rad, "Highlight Data Name on PDF", hint_sz, dn_active, false, hov(ScrapeHit::PickDataName), theme);
+                        let lbl = if is_table { "Highlight Table Title on PDF" } else { "Highlight Data Name on PDF" };
+                        draw_insp_btn(buffer, buf_w, buf_h, ix, y, iw, sm_h, rad, lbl, hint_sz, dn_active, false, hov(ScrapeHit::PickDataName), theme);
                     }
                 }
                 y += sm_h as i32 + gap + (2.0 * s).round() as i32;
@@ -945,6 +1163,7 @@ impl<'a> PdfViewerApp<'a> {
                             ScrapeCaptureTarget::DataName { .. } => DATA_NAME_HIGHLIGHT,
                             ScrapeCaptureTarget::AttrName { attr_idx, .. }
                             | ScrapeCaptureTarget::AttrValue { attr_idx, .. } => attr_highlight_color(attr_idx),
+                            ScrapeCaptureTarget::WholeTable => TABLE_RECIPE_HIGHLIGHT,
                             ScrapeCaptureTarget::None => DATA_NAME_HIGHLIGHT,
                         };
                         fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, ban_h, rad, theme.accent_soft_bg);
@@ -958,6 +1177,7 @@ impl<'a> PdfViewerApp<'a> {
                             ScrapeCaptureTarget::AttrName { attr_idx, append_part: true } => format!("Drag-select Attr {} extra Part", attr_idx + 1),
                             ScrapeCaptureTarget::AttrValue { attr_idx, append_part: false } => format!("Drag-select Attr {} Value on PDF", attr_idx + 1),
                             ScrapeCaptureTarget::AttrValue { attr_idx, append_part: true } => format!("Drag-select Attr {} Value Part", attr_idx + 1),
+                            ScrapeCaptureTarget::WholeTable => "Drag anywhere inside target Table".to_string(),
                             ScrapeCaptureTarget::None => String::new(),
                         };
                         let can_w = (48.0 * s).round() as u32;
@@ -969,83 +1189,127 @@ impl<'a> PdfViewerApp<'a> {
                     y += ban_h as i32 + gap;
                 }
 
-                // Attributes header + "+ Add Attr"
-                if in_vis(y, sm_h) {
-                    let hdr = format!("Attributes ({})", rec.attributes.len());
-                    draw_text_vcenter(buffer, buf_w, buf_h, ix, y - (2.0 * s).round() as i32, sm_h, ix + iw as i32 - (88.0 * s).round() as i32, &hdr, sec_sz, theme.text_muted, true);
-                    let add_aw = (86.0 * s).round() as u32;
-                    draw_insp_btn(buffer, buf_w, buf_h, ix + iw as i32 - add_aw as i32, y - (2.0 * s).round() as i32, add_aw, sm_h, rad, "+ Add Attr", hint_sz, false, false, hov(ScrapeHit::AddAttribute), theme);
-                }
-                y += sm_h as i32 + gap;
-
-                let pad_c = (6.0 * s).round() as i32;
-                let card_h = (pad_c * 2 + sm_h as i32 * 2 + (4.0 * s).round() as i32) as u32;
-                for (ai, rule) in rec.attributes.iter().enumerate() {
-                    if in_vis(y, card_h) {
-                        let (_, border_col, _) = attr_highlight_color(ai);
-                        fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, card_h, rad, theme.surface_bg);
-                        stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, card_h, rad, theme.border_subtle);
-                        // Left attribute color accent stripe
-                        fill_rounded_rect(buffer, buf_w, buf_h, ix + 1, y + 2, (3.0 * s).round().max(3.0) as u32, card_h.saturating_sub(4), 1.5, border_col);
-
-                        let row1_y = y + pad_c;
-                        let row2_y = row1_y + sm_h as i32 + (4.0 * s).round() as i32;
-                        let inner_x = ix + pad_c;
-                        let inner_w = iw.saturating_sub((pad_c * 2) as u32);
-                        let rm_w = (20.0 * s).round() as u32;
-                        let sep_w = (36.0 * s).round() as u32;
-                        let part_w = (42.0 * s).round() as u32;
-                        let name_w = inner_w.saturating_sub(rm_w + sep_w + part_w + (gap as u32) * 3).max(40);
-
-                        let name_active = matches!(st.capture_target, ScrapeCaptureTarget::AttrName { attr_idx, .. } if attr_idx == ai);
-                        let name_lbl = {
-                            let s_disp = rule.name_field.sample_display();
-                            if s_disp.is_empty() { format!("A{}: Pick Attr", ai + 1) } else { format!("A{}: {s_disp}", ai + 1) }
-                        };
-                        draw_insp_btn(buffer, buf_w, buf_h, inner_x, row1_y, name_w, sm_h, rad, &name_lbl, hint_sz, name_active, false, hov(ScrapeHit::PickAttrName(ai)), theme);
-                        draw_insp_btn(buffer, buf_w, buf_h, inner_x + name_w as i32 + gap, row1_y, part_w, sm_h, rad, "+Part", hint_sz, false, false, hov(ScrapeHit::AddAttrNamePart(ai)), theme);
-                        let sep_lbl = format!("\"{}\"", rule.name_field.separator);
-                        draw_insp_btn(buffer, buf_w, buf_h, inner_x + (name_w + part_w) as i32 + gap * 2, row1_y, sep_w, sm_h, rad, &sep_lbl, hint_sz, false, false, hov(ScrapeHit::CycleAttrSeparator(ai)), theme);
-                        draw_insp_btn(buffer, buf_w, buf_h, inner_x + inner_w as i32 - rm_w as i32, row1_y, rm_w, sm_h, rad, "×", hint_sz, false, false, hov(ScrapeHit::RemoveAttribute(ai)), theme);
-
-                        let mode_w = (70.0 * s).round() as u32;
-                        let pg_w = (30.0 * s).round() as u32;
-                        let val_w = inner_w.saturating_sub(part_w + mode_w + pg_w + (gap as u32) * 3).max(40);
-                        let val_active = matches!(st.capture_target, ScrapeCaptureTarget::AttrValue { attr_idx, .. } if attr_idx == ai);
-                        let val_lbl = {
-                            let s_disp = rule.value_field.sample_display();
-                            if s_disp.is_empty() { format!("V{}: Pick Val", ai + 1) } else { format!("V{}: {s_disp}", ai + 1) }
-                        };
-                        let mode_lbl = rule
-                            .value_field
-                            .parts
-                            .first()
-                            .map(|p| {
-                                if let Some(ref th) = p.table_hint {
-                                    if p.match_mode == crate::scrape::MatchMode::TableRowColIndex {
-                                        return format!("R{}·C{}", th.row_index + 1, th.col_index + 1);
-                                    }
-                                }
-                                p.match_mode.short_label().to_string()
-                            })
-                            .unwrap_or_else(|| "Auto".to_string());
-                        let pg_lbl = rule
-                            .value_field
-                            .parts
-                            .first()
-                            .or_else(|| rule.name_field.parts.first())
-                            .map(|p| format!("p.{}", p.page_index + 1))
-                            .unwrap_or_else(|| "—".to_string());
-
-                        draw_insp_btn(buffer, buf_w, buf_h, inner_x, row2_y, val_w, sm_h, rad, &val_lbl, hint_sz, val_active, false, hov(ScrapeHit::PickAttrValue(ai)), theme);
-                        draw_insp_btn(buffer, buf_w, buf_h, inner_x + val_w as i32 + gap, row2_y, part_w, sm_h, rad, "+Part", hint_sz, false, false, hov(ScrapeHit::AddAttrValuePart(ai)), theme);
-                        draw_insp_btn(buffer, buf_w, buf_h, inner_x + (val_w + part_w) as i32 + gap * 2, row2_y, mode_w, sm_h, rad, &mode_lbl, hint_sz, false, false, hov(ScrapeHit::CycleValueMode(ai)), theme);
-                        draw_insp_btn(buffer, buf_w, buf_h, inner_x + inner_w as i32 - pg_w as i32, row2_y, pg_w, sm_h, rad, &pg_lbl, hint_sz, false, false, hov(ScrapeHit::JumpToAttrPage(ai)), theme);
+                if is_table {
+                    if in_vis(y, lbl_h as u32) {
+                        draw_text(buffer, buf_w, buf_h, ix, y, "Captured Whole Table", sec_sz, theme.text_muted, true);
                     }
-                    y += card_h as i32 + gap;
+                    y += lbl_h + (2.0 * s).round() as i32;
+                    if let Some(ref wt) = rec.whole_table {
+                        let info_h = (52.0 * s).round().max(44.0) as u32;
+                        if in_vis(y, info_h) {
+                            fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, info_h, rad, theme.surface_bg);
+                            stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, info_h, rad, TABLE_RECIPE_HIGHLIGHT.1);
+                            fill_rounded_rect(buffer, buf_w, buf_h, ix + 1, y + 2, (3.0 * s).round().max(3.0) as u32, info_h.saturating_sub(4), 1.5, TABLE_RECIPE_HIGHLIGHT.1);
+                            let line1 = format!("Page {} · Table #{} · {}×{}", wt.page_index + 1, wt.table_index + 1, wt.sample_rows, wt.sample_cols);
+                            draw_text(buffer, buf_w, buf_h, ix + (10.0 * s).round() as i32, y + (7.0 * s).round() as i32, &line1, body_sz, theme.text_primary, true);
+                            let anc = if wt.table_anchor.is_empty() {
+                                "Matched by table index".to_string()
+                            } else {
+                                format!("Anchor: {}", wt.table_anchor)
+                            };
+                            let anc_t = truncate_ellipsis(&anc, (iw as f32 - 16.0).max(20.0), hint_sz, false);
+                            draw_text(buffer, buf_w, buf_h, ix + (10.0 * s).round() as i32, y + (26.0 * s).round() as i32, &anc_t, hint_sz, theme.text_muted, false);
+                        }
+                        y += info_h as i32 + (4.0 * s).round() as i32;
+                        if in_vis(y, sm_h) {
+                            let hw = (iw.saturating_sub(gap as u32)) / 2;
+                            let pg_lbl = format!("Go to p.{}", wt.page_index + 1);
+                            draw_insp_btn(buffer, buf_w, buf_h, ix, y, hw, sm_h, rad, "Re-Pick Table", hint_sz, st.capture_target == ScrapeCaptureTarget::WholeTable, false, hov(ScrapeHit::PickWholeTable), theme);
+                            draw_insp_btn(buffer, buf_w, buf_h, ix + hw as i32 + gap, y, iw.saturating_sub(hw + gap as u32), sm_h, rad, &pg_lbl, hint_sz, false, false, hov(ScrapeHit::JumpToWholeTablePage), theme);
+                        }
+                    } else {
+                        if in_vis(y, btn_h) {
+                            draw_insp_btn(buffer, buf_w, buf_h, ix, y, iw, btn_h, rad, "Pick Table on PDF", body_sz, st.capture_target == ScrapeCaptureTarget::WholeTable, true, hov(ScrapeHit::PickWholeTable), theme);
+                        }
+                        y += btn_h as i32 + (4.0 * s).round() as i32;
+                        if in_vis(y, lbl_h as u32) {
+                            draw_text(buffer, buf_w, buf_h, ix, y, "Drag across any cell in the target table.", hint_sz, theme.text_muted, false);
+                        }
+                    }
+                } else {
+                    // Attributes header + "+ Add Attr"
+                    if in_vis(y, sm_h) {
+                        let hdr = format!("Attributes ({})", rec.attributes.len());
+                        draw_text_vcenter(buffer, buf_w, buf_h, ix, y - (2.0 * s).round() as i32, sm_h, ix + iw as i32 - (88.0 * s).round() as i32, &hdr, sec_sz, theme.text_muted, true);
+                        let add_aw = (86.0 * s).round() as u32;
+                        draw_insp_btn(buffer, buf_w, buf_h, ix + iw as i32 - add_aw as i32, y - (2.0 * s).round() as i32, add_aw, sm_h, rad, "+ Add Attr", hint_sz, false, false, hov(ScrapeHit::AddAttribute), theme);
+                    }
+                    y += sm_h as i32 + gap;
+
+                    let pad_c = (6.0 * s).round() as i32;
+                    let card_h = (pad_c * 2 + sm_h as i32 * 2 + (4.0 * s).round() as i32) as u32;
+                    for (ai, rule) in rec.attributes.iter().enumerate() {
+                        if in_vis(y, card_h) {
+                            let (_, border_col, _) = attr_highlight_color(ai);
+                            fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, card_h, rad, theme.surface_bg);
+                            stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, card_h, rad, theme.border_subtle);
+                            // Left attribute color accent stripe
+                            fill_rounded_rect(buffer, buf_w, buf_h, ix + 1, y + 2, (3.0 * s).round().max(3.0) as u32, card_h.saturating_sub(4), 1.5, border_col);
+
+                            let row1_y = y + pad_c;
+                            let row2_y = row1_y + sm_h as i32 + (4.0 * s).round() as i32;
+                            let inner_x = ix + pad_c;
+                            let inner_w = iw.saturating_sub((pad_c * 2) as u32);
+                            let rm_w = (20.0 * s).round() as u32;
+                            let sep_w = (36.0 * s).round() as u32;
+                            let part_w = (42.0 * s).round() as u32;
+                            let name_w = inner_w.saturating_sub(rm_w + sep_w + part_w + (gap as u32) * 3).max(40);
+
+                            let name_active = matches!(st.capture_target, ScrapeCaptureTarget::AttrName { attr_idx, .. } if attr_idx == ai);
+                            let name_lbl = {
+                                let s_disp = rule.name_field.sample_display();
+                                if s_disp.is_empty() { format!("A{}: Pick Attr", ai + 1) } else { format!("A{}: {s_disp}", ai + 1) }
+                            };
+                            draw_insp_btn(buffer, buf_w, buf_h, inner_x, row1_y, name_w, sm_h, rad, &name_lbl, hint_sz, name_active, false, hov(ScrapeHit::PickAttrName(ai)), theme);
+                            draw_insp_btn(buffer, buf_w, buf_h, inner_x + name_w as i32 + gap, row1_y, part_w, sm_h, rad, "+Part", hint_sz, false, false, hov(ScrapeHit::AddAttrNamePart(ai)), theme);
+                            let sep_lbl = format!("\"{}\"", rule.name_field.separator);
+                            draw_insp_btn(buffer, buf_w, buf_h, inner_x + (name_w + part_w) as i32 + gap * 2, row1_y, sep_w, sm_h, rad, &sep_lbl, hint_sz, false, false, hov(ScrapeHit::CycleAttrSeparator(ai)), theme);
+                            draw_insp_btn(buffer, buf_w, buf_h, inner_x + inner_w as i32 - rm_w as i32, row1_y, rm_w, sm_h, rad, "×", hint_sz, false, false, hov(ScrapeHit::RemoveAttribute(ai)), theme);
+
+                            let mode_w = (70.0 * s).round() as u32;
+                            let pg_w = (30.0 * s).round() as u32;
+                            let val_w = inner_w.saturating_sub(part_w + mode_w + pg_w + (gap as u32) * 3).max(40);
+                            let val_active = matches!(st.capture_target, ScrapeCaptureTarget::AttrValue { attr_idx, .. } if attr_idx == ai);
+                            let val_lbl = {
+                                let s_disp = rule.value_field.sample_display();
+                                if s_disp.is_empty() { format!("V{}: Pick Val", ai + 1) } else { format!("V{}: {s_disp}", ai + 1) }
+                            };
+                            let mode_lbl = rule
+                                .value_field
+                                .parts
+                                .first()
+                                .map(|p| {
+                                    if let Some(ref th) = p.table_hint {
+                                        if p.match_mode == crate::scrape::MatchMode::TableRowColIndex {
+                                            return format!("R{}·C{}", th.row_index + 1, th.col_index + 1);
+                                        }
+                                    }
+                                    p.match_mode.short_label().to_string()
+                                })
+                                .unwrap_or_else(|| "Auto".to_string());
+                            let pg_lbl = rule
+                                .value_field
+                                .parts
+                                .first()
+                                .or_else(|| rule.name_field.parts.first())
+                                .map(|p| format!("p.{}", p.page_index + 1))
+                                .unwrap_or_else(|| "—".to_string());
+
+                            draw_insp_btn(buffer, buf_w, buf_h, inner_x, row2_y, val_w, sm_h, rad, &val_lbl, hint_sz, val_active, false, hov(ScrapeHit::PickAttrValue(ai)), theme);
+                            draw_insp_btn(buffer, buf_w, buf_h, inner_x + val_w as i32 + gap, row2_y, part_w, sm_h, rad, "+Part", hint_sz, false, false, hov(ScrapeHit::AddAttrValuePart(ai)), theme);
+                            draw_insp_btn(buffer, buf_w, buf_h, inner_x + (val_w + part_w) as i32 + gap * 2, row2_y, mode_w, sm_h, rad, &mode_lbl, hint_sz, false, false, hov(ScrapeHit::CycleValueMode(ai)), theme);
+                            draw_insp_btn(buffer, buf_w, buf_h, inner_x + inner_w as i32 - pg_w as i32, row2_y, pg_w, sm_h, rad, &pg_lbl, hint_sz, false, false, hov(ScrapeHit::JumpToAttrPage(ai)), theme);
+                        }
+                        y += card_h as i32 + gap;
+                    }
                 }
             }
             ScrapeScreen::RunPreview => {
+                let is_table_preview = st
+                    .last_run
+                    .as_ref()
+                    .and_then(|r| r.recipes.get(st.preview_recipe_idx))
+                    .is_some_and(|r| r.kind == ScrapeRecipeKind::Table);
                 let back_w = (76.0 * s).round() as u32;
                 let lay_w = iw.saturating_sub(back_w + gap as u32);
                 let hw = (lay_w.saturating_sub(gap as u32)) / 2;
@@ -1057,8 +1321,14 @@ impl<'a> PdfViewerApp<'a> {
                     .unwrap_or(st.book.default_layout);
                 if in_vis(y, sm_h) {
                     draw_insp_btn(buffer, buf_w, buf_h, ix, y, back_w, sm_h, rad, "← Book", hint_sz, false, false, hov(ScrapeHit::BackToBook), theme);
-                    draw_insp_btn(buffer, buf_w, buf_h, ix + back_w as i32 + gap, y, hw, sm_h, rad, "Horiz", hint_sz, cur_layout == ScrapeTableLayout::Horizontal, false, hov(ScrapeHit::PreviewLayout(ScrapeTableLayout::Horizontal)), theme);
-                    draw_insp_btn(buffer, buf_w, buf_h, ix + back_w as i32 + gap * 2 + hw as i32, y, lay_w.saturating_sub(hw + gap as u32), sm_h, rad, "Vert", hint_sz, cur_layout == ScrapeTableLayout::Vertical, false, hov(ScrapeHit::PreviewLayout(ScrapeTableLayout::Vertical)), theme);
+                    if is_table_preview {
+                        fill_rounded_rect(buffer, buf_w, buf_h, ix + back_w as i32 + gap, y, lay_w, sm_h, rad, theme.surface_bg);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, ix + back_w as i32 + gap, y, lay_w, sm_h, rad, TABLE_RECIPE_HIGHLIGHT.1);
+                        draw_text_vcenter(buffer, buf_w, buf_h, ix + back_w as i32 + gap + (8.0 * s).round() as i32, y, sm_h, ix + iw as i32 - 4, "Whole-Table Sheet", hint_sz, TABLE_RECIPE_HIGHLIGHT.1, true);
+                    } else {
+                        draw_insp_btn(buffer, buf_w, buf_h, ix + back_w as i32 + gap, y, hw, sm_h, rad, "Horiz", hint_sz, cur_layout == ScrapeTableLayout::Horizontal, false, hov(ScrapeHit::PreviewLayout(ScrapeTableLayout::Horizontal)), theme);
+                        draw_insp_btn(buffer, buf_w, buf_h, ix + back_w as i32 + gap * 2 + hw as i32, y, lay_w.saturating_sub(hw + gap as u32), sm_h, rad, "Vert", hint_sz, cur_layout == ScrapeTableLayout::Vertical, false, hov(ScrapeHit::PreviewLayout(ScrapeTableLayout::Vertical)), theme);
+                    }
                 }
                 y += sm_h as i32 + gap;
 
@@ -1079,44 +1349,91 @@ impl<'a> PdfViewerApp<'a> {
                     }
 
                     if let Some(rec_res) = res.recipes.get(st.preview_recipe_idx) {
-                        if in_vis(y, lbl_h as u32) {
-                            let hdr = format!("Sheet: {} ({} PDF{})", rec_res.recipe_name, rec_res.rows.len(), if rec_res.rows.len() == 1 { "" } else { "s" });
-                            draw_text(buffer, buf_w, buf_h, ix, y, &hdr, sec_sz, theme.text_muted, true);
-                        }
-                        y += lbl_h + (4.0 * s).round() as i32;
-                        let row_h = (28.0 * s).round().max(22.0) as u32;
-                        for (row_i, row) in rec_res.rows.iter().enumerate() {
-                            if rec_res.rows.len() > 1 {
-                                if in_vis(y, lbl_h as u32) {
-                                    let f_hdr = format!("{} · {}", row.source_file, row.data_name);
-                                    let f_trunc = truncate_ellipsis(&f_hdr, iw as f32, hint_sz, true);
-                                    draw_text(buffer, buf_w, buf_h, ix, y, &f_trunc, hint_sz, theme.accent, true);
-                                }
-                                y += lbl_h + (2.0 * s).round() as i32;
+                        if rec_res.kind == ScrapeRecipeKind::Table {
+                            if in_vis(y, lbl_h as u32) {
+                                let hdr = format!("Table Sheet: {} ({} PDF{})", rec_res.recipe_name, rec_res.tables.len(), if rec_res.tables.len() == 1 { "" } else { "s" });
+                                draw_text(buffer, buf_w, buf_h, ix, y, &hdr, sec_sz, theme.text_muted, true);
                             }
-                            for (ai, attr) in row.attributes.iter().enumerate() {
-                                if in_vis(y, row_h) {
-                                    let is_h = hov(ScrapeHit::JumpPreviewMatch(row_i, ai));
-                                    fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, row_h, rad, if is_h { theme.hover_bg } else { theme.surface_bg });
-                                    stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, row_h, rad, theme.border_subtle);
-                                    let dot_col = match attr.value.confidence {
+                            y += lbl_h + (4.0 * s).round() as i32;
+                            let row_h = (22.0 * s).round().max(18.0) as u32;
+                            for (ti, tbl) in rec_res.tables.iter().enumerate() {
+                                let hdr_h = (28.0 * s).round().max(22.0) as u32;
+                                if in_vis(y, hdr_h) {
+                                    let is_h = hov(ScrapeHit::JumpPreviewTable(ti));
+                                    fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, hdr_h, rad, if is_h { theme.hover_bg } else { theme.surface_bg });
+                                    stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, hdr_h, rad, TABLE_RECIPE_HIGHLIGHT.1);
+                                    let dot_col = match tbl.confidence {
                                         MatchConfidence::Exact => 0x0010_B981,
                                         MatchConfidence::Fallback => 0x00F5_9E0B,
                                         MatchConfidence::Missing => 0x00EF_4444,
                                     };
                                     let dot_sz = (7.0 * s).round() as u32;
-                                    fill_rounded_rect(buffer, buf_w, buf_h, ix + (6.0 * s).round() as i32, y + ((row_h.saturating_sub(dot_sz)) / 2) as i32, dot_sz, dot_sz, dot_sz as f32 * 0.5, dot_col);
-                                    let mid_x = ix + (iw * 46 / 100) as i32;
-                                    let n_trunc = truncate_ellipsis(&attr.name.text, (mid_x - ix - (18.0 * s).round() as i32).max(20) as f32, hint_sz, true);
-                                    draw_text_vcenter(buffer, buf_w, buf_h, ix + (17.0 * s).round() as i32, y, row_h, mid_x - 2, &n_trunc, hint_sz, theme.text_secondary, true);
-                                    let v_txt = if attr.value.text.is_empty() { "— (not found)" } else { attr.value.text.as_str() };
-                                    let v_col = if attr.value.text.is_empty() { theme.text_muted } else { theme.text_primary };
-                                    let v_trunc = truncate_ellipsis(v_txt, (ix + iw as i32 - mid_x - 8).max(20) as f32, hint_sz, false);
-                                    draw_text_vcenter(buffer, buf_w, buf_h, mid_x + 2, y, row_h, ix + iw as i32 - 4, &v_trunc, hint_sz, v_col, false);
+                                    fill_rounded_rect(buffer, buf_w, buf_h, ix + (6.0 * s).round() as i32, y + ((hdr_h.saturating_sub(dot_sz)) / 2) as i32, dot_sz, dot_sz, dot_sz as f32 * 0.5, dot_col);
+                                    let ncols = tbl.rows.iter().map(|r| r.len()).max().unwrap_or(0);
+                                    let pg_str = tbl.matched_page.map(|p| format!("p.{}", p + 1)).unwrap_or_else(|| "Missing".to_string());
+                                    let sum = format!("{} · {}×{} · {pg_str}", tbl.source_file, tbl.rows.len(), ncols);
+                                    let s_trunc = truncate_ellipsis(&sum, (iw as f32 - 24.0).max(20.0), hint_sz, true);
+                                    draw_text_vcenter(buffer, buf_w, buf_h, ix + (17.0 * s).round() as i32, y, hdr_h, ix + iw as i32 - 4, &s_trunc, hint_sz, theme.text_primary, true);
                                 }
-                                y += row_h as i32 + (3.0 * s).round() as i32;
+                                y += hdr_h as i32 + (3.0 * s).round() as i32;
+                                for (ri, r) in tbl.rows.iter().take(6).enumerate() {
+                                    if in_vis(y, row_h) {
+                                        fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, row_h, rad * 0.5, if ri == 0 { theme.accent_soft_bg } else { theme.surface_elevated });
+                                        let preview_line = r.iter().take(5).map(|c| c.trim()).collect::<Vec<_>>().join(" | ");
+                                        let trunc = truncate_ellipsis(&preview_line, (iw as f32 - 12.0).max(20.0), hint_sz, ri == 0);
+                                        draw_text_vcenter(buffer, buf_w, buf_h, ix + (6.0 * s).round() as i32, y, row_h, ix + iw as i32 - 4, &trunc, hint_sz, if ri == 0 { theme.accent_soft_fg } else { theme.text_secondary }, ri == 0);
+                                    }
+                                    y += row_h as i32 + (2.0 * s).round() as i32;
+                                }
+                                if tbl.rows.len() > 6 {
+                                    if in_vis(y, lbl_h as u32) {
+                                        let more = format!("… +{} more rows (full table in Excel)", tbl.rows.len() - 6);
+                                        draw_text(buffer, buf_w, buf_h, ix + (4.0 * s).round() as i32, y, &more, hint_sz, theme.text_muted, false);
+                                    }
+                                    y += lbl_h + (2.0 * s).round() as i32;
+                                }
+                                y += gap;
                             }
-                            y += gap;
+                        } else {
+                            if in_vis(y, lbl_h as u32) {
+                                let hdr = format!("Section: {} ({} PDF{})", rec_res.recipe_name, rec_res.rows.len(), if rec_res.rows.len() == 1 { "" } else { "s" });
+                                draw_text(buffer, buf_w, buf_h, ix, y, &hdr, sec_sz, theme.text_muted, true);
+                            }
+                            y += lbl_h + (4.0 * s).round() as i32;
+                            let row_h = (28.0 * s).round().max(22.0) as u32;
+                            for (row_i, row) in rec_res.rows.iter().enumerate() {
+                                if rec_res.rows.len() > 1 {
+                                    if in_vis(y, lbl_h as u32) {
+                                        let f_hdr = format!("{} · {}", row.source_file, row.data_name);
+                                        let f_trunc = truncate_ellipsis(&f_hdr, iw as f32, hint_sz, true);
+                                        draw_text(buffer, buf_w, buf_h, ix, y, &f_trunc, hint_sz, theme.accent, true);
+                                    }
+                                    y += lbl_h + (2.0 * s).round() as i32;
+                                }
+                                for (ai, attr) in row.attributes.iter().enumerate() {
+                                    if in_vis(y, row_h) {
+                                        let is_h = hov(ScrapeHit::JumpPreviewMatch(row_i, ai));
+                                        fill_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, row_h, rad, if is_h { theme.hover_bg } else { theme.surface_bg });
+                                        stroke_rounded_rect(buffer, buf_w, buf_h, ix, y, iw, row_h, rad, theme.border_subtle);
+                                        let dot_col = match attr.value.confidence {
+                                            MatchConfidence::Exact => 0x0010_B981,
+                                            MatchConfidence::Fallback => 0x00F5_9E0B,
+                                            MatchConfidence::Missing => 0x00EF_4444,
+                                        };
+                                        let dot_sz = (7.0 * s).round() as u32;
+                                        fill_rounded_rect(buffer, buf_w, buf_h, ix + (6.0 * s).round() as i32, y + ((row_h.saturating_sub(dot_sz)) / 2) as i32, dot_sz, dot_sz, dot_sz as f32 * 0.5, dot_col);
+                                        let mid_x = ix + (iw * 46 / 100) as i32;
+                                        let n_trunc = truncate_ellipsis(&attr.name.text, (mid_x - ix - (18.0 * s).round() as i32).max(20) as f32, hint_sz, true);
+                                        draw_text_vcenter(buffer, buf_w, buf_h, ix + (17.0 * s).round() as i32, y, row_h, mid_x - 2, &n_trunc, hint_sz, theme.text_secondary, true);
+                                        let v_txt = if attr.value.text.is_empty() { "— (not found)" } else { attr.value.text.as_str() };
+                                        let v_col = if attr.value.text.is_empty() { theme.text_muted } else { theme.text_primary };
+                                        let v_trunc = truncate_ellipsis(v_txt, (ix + iw as i32 - mid_x - 8).max(20) as f32, hint_sz, false);
+                                        draw_text_vcenter(buffer, buf_w, buf_h, mid_x + 2, y, row_h, ix + iw as i32 - 4, &v_trunc, hint_sz, v_col, false);
+                                    }
+                                    y += row_h as i32 + (3.0 * s).round() as i32;
+                                }
+                                y += gap;
+                            }
                         }
                     }
                 }
@@ -1160,24 +1477,17 @@ impl<'a> PdfViewerApp<'a> {
 
     pub(super) fn execute_scrape_hit(&mut self, hit: ScrapeHit) {
         match hit {
-            ScrapeHit::PrevSavedBook | ScrapeHit::NextSavedBook => {
+            ScrapeHit::ToggleBookDropdown => {
                 if let InspectorPanel::Scrape(ref mut st) = self.inspector_panel {
                     st.refresh_library();
-                    if st.saved_books.is_empty() {
-                        self.status_notice = Some("No saved Recipe Books yet — create one and click Save".to_string());
-                    } else {
-                        let cur_idx = st
-                            .active_book_path
-                            .as_ref()
-                            .and_then(|p| st.saved_books.iter().position(|(sp, _)| sp == p));
-                        let next_idx = match (cur_idx, hit) {
-                            (Some(i), ScrapeHit::NextSavedBook) => (i + 1) % st.saved_books.len(),
-                            (Some(i), ScrapeHit::PrevSavedBook) => {
-                                (i + st.saved_books.len() - 1) % st.saved_books.len()
-                            }
-                            _ => 0,
-                        };
-                        let path = st.saved_books[next_idx].0.clone();
+                    st.book_dropdown_open = !st.book_dropdown_open;
+                    st.text_focus = ScrapeTextFocus::None;
+                }
+            }
+            ScrapeHit::SelectSavedBook(idx) => {
+                if let InspectorPanel::Scrape(ref mut st) = self.inspector_panel {
+                    st.book_dropdown_open = false;
+                    if let Some((path, _)) = st.saved_books.get(idx).cloned() {
                         match load_recipe_book_from_file(&path) {
                             Ok(book) => {
                                 self.status_notice = Some(format!("Loaded Recipe Book \"{}\"", book.name));
@@ -1200,6 +1510,7 @@ impl<'a> PdfViewerApp<'a> {
                     let n = st.saved_books.len() + 1;
                     st.book = RecipeBook::new(format!("Recipe Book {n}"));
                     st.active_book_path = None;
+                    st.book_dropdown_open = false;
                     st.screen = ScrapeScreen::BookHome;
                     st.capture_target = ScrapeCaptureTarget::None;
                     st.text_focus = ScrapeTextFocus::BookName;
@@ -1218,6 +1529,7 @@ impl<'a> PdfViewerApp<'a> {
                                 }
                             }
                             st.active_book_path = Some(path.clone());
+                            st.book_dropdown_open = false;
                             st.refresh_library();
                             self.status_notice = Some(format!("Saved Recipe Book \"{}\"", st.book.name));
                         }
@@ -1232,6 +1544,7 @@ impl<'a> PdfViewerApp<'a> {
                     if let Some(path) = st.active_book_path.take() {
                         let _ = delete_recipe_book_file(&path);
                         st.refresh_library();
+                        st.book_dropdown_open = false;
                         st.book = RecipeBook::new("New Recipe Book");
                         st.screen = ScrapeScreen::BookHome;
                         self.status_notice = Some("Deleted saved Recipe Book".to_string());
@@ -1246,11 +1559,13 @@ impl<'a> PdfViewerApp<'a> {
             }
             ScrapeHit::FocusBookName => {
                 if let InspectorPanel::Scrape(ref mut st) = self.inspector_panel {
+                    st.book_dropdown_open = false;
                     st.text_focus = ScrapeTextFocus::BookName;
                 }
             }
             ScrapeHit::BookLayout(layout) => {
                 if let InspectorPanel::Scrape(ref mut st) = self.inspector_panel {
+                    st.book_dropdown_open = false;
                     st.book.default_layout = layout;
                 }
             }
@@ -1258,6 +1573,7 @@ impl<'a> PdfViewerApp<'a> {
                 if let InspectorPanel::Scrape(ref mut st) = self.inspector_panel {
                     let idx = st.book.recipes.len();
                     st.book.recipes.push(ScrapeRecipe::new(format!("Recipe {}", idx + 1), 3));
+                    st.book_dropdown_open = false;
                     st.screen = ScrapeScreen::RecipeEditor { recipe_idx: idx };
                     st.capture_target = ScrapeCaptureTarget::AttrName { attr_idx: 0, append_part: false };
                     st.text_focus = ScrapeTextFocus::None;
@@ -1266,9 +1582,24 @@ impl<'a> PdfViewerApp<'a> {
                     self.status_notice = Some("Drag-select Attribute 1 on the PDF (or edit Data Name first)".to_string());
                 }
             }
+            ScrapeHit::NewTableRecipe => {
+                if let InspectorPanel::Scrape(ref mut st) = self.inspector_panel {
+                    let idx = st.book.recipes.len();
+                    let tbl_num = st.book.recipes.iter().filter(|r| r.is_table_recipe()).count() + 1;
+                    st.book.recipes.push(ScrapeRecipe::new_table_recipe(format!("Table {tbl_num}")));
+                    st.book_dropdown_open = false;
+                    st.screen = ScrapeScreen::RecipeEditor { recipe_idx: idx };
+                    st.capture_target = ScrapeCaptureTarget::WholeTable;
+                    st.text_focus = ScrapeTextFocus::None;
+                    self.inspector_scroll_y = 0.0;
+                    self.mouse_mode = MouseMode::Select;
+                    self.status_notice = Some("Drag anywhere inside the target Table on the PDF to capture it".to_string());
+                }
+            }
             ScrapeHit::EditRecipe(ri) => {
                 if let InspectorPanel::Scrape(ref mut st) = self.inspector_panel {
                     if ri < st.book.recipes.len() {
+                        st.book_dropdown_open = false;
                         st.screen = ScrapeScreen::RecipeEditor { recipe_idx: ri };
                         st.capture_target = ScrapeCaptureTarget::None;
                         st.text_focus = ScrapeTextFocus::None;
@@ -1330,6 +1661,37 @@ impl<'a> PdfViewerApp<'a> {
                             Some(ScrapeTableLayout::Vertical) => None,
                         };
                     }
+                }
+            }
+            ScrapeHit::PickWholeTable => {
+                if let InspectorPanel::Scrape(ref mut st) = self.inspector_panel {
+                    st.capture_target = ScrapeCaptureTarget::WholeTable;
+                    st.text_focus = ScrapeTextFocus::None;
+                    self.mouse_mode = MouseMode::Select;
+                    self.status_notice = Some("Drag anywhere inside the target Table on the PDF to capture it".to_string());
+                }
+            }
+            ScrapeHit::CycleWholeTableScope => {
+                if let InspectorPanel::Scrape(ref mut st) = self.inspector_panel {
+                    if let Some(ri) = st.active_recipe_idx() {
+                        if let Some(ref mut wt) = st.book.recipes[ri].whole_table {
+                            wt.search_scope = match wt.search_scope {
+                                PageScope::AnyPage => PageScope::ExactPage,
+                                PageScope::ExactPage => PageScope::AnyPage,
+                            };
+                        }
+                    }
+                }
+            }
+            ScrapeHit::JumpToWholeTablePage => {
+                let target_pg = match &self.inspector_panel {
+                    InspectorPanel::Scrape(st) => st.active_recipe_idx().and_then(|ri| {
+                        st.book.recipes.get(ri)?.whole_table.as_ref().map(|w| w.page_index)
+                    }),
+                    _ => None,
+                };
+                if let Some(pg) = target_pg {
+                    self.navigate_to_page(pg);
                 }
             }
             ScrapeHit::CancelCapture => {
@@ -1458,6 +1820,20 @@ impl<'a> PdfViewerApp<'a> {
                         .and_then(|rec| rec.rows.get(row_i))
                         .and_then(|row| row.attributes.get(ai))
                         .and_then(|a| a.value.matched_page.or(a.name.matched_page)),
+                    _ => None,
+                };
+                if let Some(p) = pg {
+                    self.navigate_to_page(p);
+                }
+            }
+            ScrapeHit::JumpPreviewTable(ti) => {
+                let pg = match &self.inspector_panel {
+                    InspectorPanel::Scrape(st) => st
+                        .last_run
+                        .as_ref()
+                        .and_then(|r| r.recipes.get(st.preview_recipe_idx))
+                        .and_then(|rec| rec.tables.get(ti))
+                        .and_then(|t| t.matched_page),
                     _ => None,
                 };
                 if let Some(p) = pg {

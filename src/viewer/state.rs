@@ -72,7 +72,11 @@ pub(super) const MAX_TILE_CACHE_ENTRIES: usize =
 pub(super) const MIN_ZOOM_LEVEL: f32 = 0.25;
 pub(super) const MAX_ZOOM_LEVEL: f32 = 8.0;
 pub(super) const MIN_UI_SCALE: f32 = 0.80;
-pub(super) const MAX_UI_SCALE: f32 = 1.60;
+pub(super) const MAX_UI_SCALE: f32 = 2.00;
+pub(super) const MIN_UI_FONT_SCALE: f32 = 1.00;
+pub(super) const MAX_UI_FONT_SCALE: f32 = 2.00;
+pub(super) const MIN_MENUBAR_HEIGHT_SCALE: f32 = 1.00;
+pub(super) const MAX_MENUBAR_HEIGHT_SCALE: f32 = 2.00;
 pub(super) const MAX_NAV_HISTORY: usize = 50;
 pub(super) const MAX_RECENT_FILES: usize = 10;
 pub(super) const MAX_LAST_POSITIONS: usize = 50;
@@ -196,7 +200,7 @@ impl MenuCategory {
                 "Annotate: Straight Line",
                 "Whiteout & Type Over (Visual Cover-Up)",
                 "Add Link (URL or Page Jump)...",
-                "Cycle Stroke Width (1 / 2 / 3.5 / 5 pt)",
+                "Cycle Stroke Width (1 - 12 pt)",
                 "Form Builder: Add Text Field",
                 "Form Builder: Add Checkbox",
             ],
@@ -808,6 +812,8 @@ pub(super) struct SessionConfig {
     pub(super) ui_skin: UiSkin,
     pub(super) crash_recovery_enabled: bool,
     pub(super) ui_scale: f32,
+    pub(super) ui_font_scale: f32,
+    pub(super) menubar_height_scale: f32,
     pub(super) scroll_mode: ScrollMode,
     pub(super) page_turn_anim_ms: u64,
     pub(super) reading_filter: ReadingFilter,
@@ -826,6 +832,7 @@ pub(super) struct SessionConfig {
     pub(super) landing_page_mode: LandingPageMode,
     pub(super) startup_view: StartupView,
     pub(super) start_hub_hero_size: StartHubHeroSize,
+    pub(super) start_hub_valign: StartHubVAlign,
     pub(super) show_bottom_bar_in_home_and_quran: bool,
     pub(super) vault_setup_dismissed: bool,
     pub(super) vault_stealth_on_wrong_pw: bool,
@@ -843,6 +850,8 @@ impl Default for SessionConfig {
             ui_skin: UiSkin::Docubench,
             crash_recovery_enabled: true,
             ui_scale: 1.0,
+            ui_font_scale: 1.0,
+            menubar_height_scale: 1.0,
             scroll_mode: ScrollMode::SinglePage,
             page_turn_anim_ms: 450,
             reading_filter: ReadingFilter::Normal,
@@ -861,6 +870,7 @@ impl Default for SessionConfig {
             landing_page_mode: LandingPageMode::Classic,
             startup_view: StartupView::StartHub,
             start_hub_hero_size: StartHubHeroSize::Tall,
+            start_hub_valign: StartHubVAlign::Top,
             show_bottom_bar_in_home_and_quran: false,
             vault_setup_dismissed: false,
             vault_stealth_on_wrong_pw: false,
@@ -1440,6 +1450,39 @@ impl StartHubHeroSize {
             Self::Compact => 86.0,
             Self::Standard => 130.0,
             Self::Tall => 215.0,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub(super) enum StartHubVAlign {
+    #[default]
+    Top,
+    Center,
+}
+
+impl StartHubVAlign {
+    pub(super) const ALL: [Self; 2] = [Self::Top, Self::Center];
+
+    pub(super) fn to_ini_str(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Center => "center",
+        }
+    }
+
+    pub(super) fn from_ini_str(s: &str) -> Self {
+        if s.trim().eq_ignore_ascii_case("center") {
+            Self::Center
+        } else {
+            Self::Top
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Top => "Top",
+            Self::Center => "Center",
         }
     }
 }
@@ -2862,6 +2905,8 @@ pub struct PdfViewerApp<'a> {
     pub(super) ui_skin: UiSkin,
     /// User-adjustable UI interface scale multiplier (`0.80..=1.60`, persisted in `micropdf.ini`).
     pub(super) ui_scale: f32,
+    pub(super) ui_font_scale: f32,
+    pub(super) menubar_height_scale: f32,
     /// Inline icon toolbar beside the menus on the unified top bar (`View -> Show Toolbar`).
     pub(super) show_toolbar: bool,
     /// Per-button customization persisted in `micropdf.ini`.
@@ -2960,6 +3005,7 @@ pub struct PdfViewerApp<'a> {
     pub(super) landing_page_mode: LandingPageMode,
     pub(super) startup_view: StartupView,
     pub(super) start_hub_hero_size: StartHubHeroSize,
+    pub(super) start_hub_valign: StartHubVAlign,
     pub(super) show_bottom_bar_in_home_and_quran: bool,
     pub(super) last_titlebar_click: Option<std::time::Instant>,
     pub(super) showing_today_tab: bool,
@@ -2973,6 +3019,8 @@ pub struct PdfViewerApp<'a> {
     pub(super) show_preferences_modal: bool,
     pub(super) prefs_skin_dropdown_open: bool,
     pub(super) prefs_startup_dropdown_open: bool,
+    pub(super) prefs_scale_dropdown_open: bool,
+    pub(super) prefs_menubar_dropdown_open: bool,
     pub(super) pdf_mode: PdfWorkspaceMode,
     pub(super) active_row2_popover: Option<super::docubench_row2::Row2Popover>,
     pub(super) left_sidebar_panel: super::left_rail::LeftSidebarPanel,
@@ -3093,7 +3141,11 @@ impl<'a> PdfViewerApp<'a> {
 
     pub(super) fn adjust_ui_scale(&mut self, delta: f32) {
         let next = ((self.ui_scale + delta) * 20.0).round() / 20.0;
-        self.ui_scale = next.clamp(MIN_UI_SCALE, MAX_UI_SCALE);
+        self.set_ui_scale(next);
+    }
+
+    pub(super) fn set_ui_scale(&mut self, scale: f32) {
+        self.ui_scale = scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE);
         self.status_notice = Some(format!("UI Scale: {}%", (self.ui_scale * 100.0).round() as i32));
         self.save_session_to_ini();
         self.update_title_bar();
@@ -3105,6 +3157,52 @@ impl<'a> PdfViewerApp<'a> {
         self.status_notice = Some("UI Scale reset to 100%".to_string());
         self.save_session_to_ini();
         self.update_title_bar();
+        self.request_redraw();
+    }
+
+    pub(super) fn adjust_ui_font_scale(&mut self, delta: f32) {
+        let next = ((self.ui_font_scale + delta) * 20.0).round() / 20.0;
+        self.set_ui_font_scale(next);
+    }
+
+    pub(super) fn set_ui_font_scale(&mut self, scale: f32) {
+        self.ui_font_scale = scale.clamp(MIN_UI_FONT_SCALE, MAX_UI_FONT_SCALE);
+        super::ui_draw::set_ui_font_scale(self.ui_font_scale);
+        self.status_notice = Some(format!(
+            "UI Font Size: {}%",
+            (self.ui_font_scale * 100.0).round() as i32
+        ));
+        self.save_session_to_ini();
+        self.request_redraw();
+    }
+
+    pub(super) fn reset_ui_font_scale(&mut self) {
+        self.ui_font_scale = 1.0;
+        super::ui_draw::set_ui_font_scale(1.0);
+        self.status_notice = Some("UI Font Size reset to 100%".to_string());
+        self.save_session_to_ini();
+        self.request_redraw();
+    }
+
+    pub(super) fn adjust_menubar_height_scale(&mut self, delta: f32) {
+        let next = ((self.menubar_height_scale + delta) * 20.0).round() / 20.0;
+        self.set_menubar_height_scale(next);
+    }
+
+    pub(super) fn set_menubar_height_scale(&mut self, scale: f32) {
+        self.menubar_height_scale = scale.clamp(MIN_MENUBAR_HEIGHT_SCALE, MAX_MENUBAR_HEIGHT_SCALE);
+        self.status_notice = Some(format!(
+            "Menubar Height: {}%",
+            (self.menubar_height_scale * 100.0).round() as i32
+        ));
+        self.save_session_to_ini();
+        self.request_redraw();
+    }
+
+    pub(super) fn reset_menubar_height_scale(&mut self) {
+        self.menubar_height_scale = 1.0;
+        self.status_notice = Some("Menubar Height reset to 100%".to_string());
+        self.save_session_to_ini();
         self.request_redraw();
     }
 
@@ -3388,6 +3486,8 @@ impl<'a> PdfViewerApp<'a> {
             ui_theme_mode: UiThemeMode::Light,
             ui_skin: UiSkin::Docubench,
             ui_scale: 1.0,
+            ui_font_scale: 1.0,
+            menubar_height_scale: 1.0,
             show_toolbar: true,
             toolbar_config: ToolbarConfig::default(),
             hf_profiles: Vec::new(),
@@ -3439,6 +3539,7 @@ impl<'a> PdfViewerApp<'a> {
             landing_page_mode: LandingPageMode::Classic,
             startup_view: StartupView::StartHub,
             start_hub_hero_size: StartHubHeroSize::Tall,
+            start_hub_valign: StartHubVAlign::Top,
             show_bottom_bar_in_home_and_quran: false,
             last_titlebar_click: None,
             showing_today_tab: false,
@@ -3452,6 +3553,8 @@ impl<'a> PdfViewerApp<'a> {
             show_preferences_modal: false,
             prefs_skin_dropdown_open: false,
             prefs_startup_dropdown_open: false,
+            prefs_scale_dropdown_open: false,
+            prefs_menubar_dropdown_open: false,
             pdf_mode: PdfWorkspaceMode::Read,
             active_row2_popover: None,
             left_sidebar_panel: super::left_rail::LeftSidebarPanel::Thumbnails,
@@ -3671,6 +3774,8 @@ impl<'a> PdfViewerApp<'a> {
             if cfg.crash_recovery_enabled { 1 } else { 0 }
         ));
         out.push_str(&format!("ui_scale={:.2}\n", cfg.ui_scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE)));
+        out.push_str(&format!("ui_font_scale={:.2}\n", cfg.ui_font_scale.clamp(MIN_UI_FONT_SCALE, MAX_UI_FONT_SCALE)));
+        out.push_str(&format!("menubar_height_scale={:.2}\n", cfg.menubar_height_scale.clamp(MIN_MENUBAR_HEIGHT_SCALE, MAX_MENUBAR_HEIGHT_SCALE)));
         out.push_str(&format!("scroll_mode={}\n", cfg.scroll_mode.to_ini_str()));
         out.push_str(&format!("page_turn_anim_ms={}\n", cfg.page_turn_anim_ms.min(3000)));
         out.push_str(&format!("reading_filter={}\n", cfg.reading_filter.to_ini_str()));
@@ -3679,6 +3784,7 @@ impl<'a> PdfViewerApp<'a> {
         out.push_str(&format!("landing_page={}\n", cfg.landing_page_mode.to_ini_str()));
         out.push_str(&format!("startup_view={}\n", cfg.startup_view.to_ini_str()));
         out.push_str(&format!("start_hub_hero_size={}\n", cfg.start_hub_hero_size.to_ini_str()));
+        out.push_str(&format!("start_hub_valign={}\n", cfg.start_hub_valign.to_ini_str()));
         out.push_str(&format!(
             "bottom_bar_in_home_quran={}\n",
             if cfg.show_bottom_bar_in_home_and_quran { 1 } else { 0 }
@@ -3791,6 +3897,19 @@ impl<'a> PdfViewerApp<'a> {
                         cfg.ui_scale = sc.clamp(MIN_UI_SCALE, MAX_UI_SCALE);
                     }
                 }
+            } else if let Some(val) = line.strip_prefix("ui_font_scale=") {
+                if let Ok(sc) = val.trim().parse::<f32>() {
+                    if sc.is_finite() {
+                        cfg.ui_font_scale = sc.clamp(MIN_UI_FONT_SCALE, MAX_UI_FONT_SCALE);
+                    }
+                }
+            } else if let Some(val) = line.strip_prefix("menubar_height_scale=") {
+                if let Ok(sc) = val.trim().parse::<f32>() {
+                    if sc.is_finite() {
+                        cfg.menubar_height_scale =
+                            sc.clamp(MIN_MENUBAR_HEIGHT_SCALE, MAX_MENUBAR_HEIGHT_SCALE);
+                    }
+                }
             } else if let Some(val) = line.strip_prefix("scroll_mode=") {
                 cfg.scroll_mode = ScrollMode::from_ini_str(val);
             } else if let Some(val) = line.strip_prefix("page_turn_anim_ms=") {
@@ -3811,6 +3930,8 @@ impl<'a> PdfViewerApp<'a> {
                 cfg.startup_view = StartupView::from_ini_str(val);
             } else if let Some(val) = line.strip_prefix("start_hub_hero_size=") {
                 cfg.start_hub_hero_size = StartHubHeroSize::from_ini_str(val);
+            } else if let Some(val) = line.strip_prefix("start_hub_valign=") {
+                cfg.start_hub_valign = StartHubVAlign::from_ini_str(val);
             } else if let Some(val) = line.strip_prefix("bottom_bar_in_home_quran=") {
                 cfg.show_bottom_bar_in_home_and_quran = matches!(val.trim(), "1" | "true" | "yes" | "on");
             } else if let Some(val) = line.strip_prefix("quran_slots=") {
@@ -4159,6 +4280,8 @@ impl<'a> PdfViewerApp<'a> {
             ui_skin: self.ui_skin,
             crash_recovery_enabled: self.crash_recovery_enabled,
             ui_scale: self.ui_scale,
+            ui_font_scale: self.ui_font_scale,
+            menubar_height_scale: self.menubar_height_scale,
             scroll_mode: self.view.scroll_mode,
             page_turn_anim_ms: self.page_turn_anim_ms,
             reading_filter: self.reading_filter,
@@ -4170,6 +4293,7 @@ impl<'a> PdfViewerApp<'a> {
             landing_page_mode: self.landing_page_mode,
             startup_view: self.startup_view,
             start_hub_hero_size: self.start_hub_hero_size,
+            start_hub_valign: self.start_hub_valign,
             show_bottom_bar_in_home_and_quran: self.show_bottom_bar_in_home_and_quran,
             vault_setup_dismissed: self.vault.setup_dismissed,
             vault_stealth_on_wrong_pw: self.vault.stealth_on_wrong_pw,
@@ -4308,6 +4432,9 @@ impl<'a> PdfViewerApp<'a> {
         self.ui_skin = cfg.ui_skin;
         self.crash_recovery_enabled = cfg.crash_recovery_enabled;
         self.ui_scale = cfg.ui_scale;
+        self.ui_font_scale = cfg.ui_font_scale;
+        self.menubar_height_scale = cfg.menubar_height_scale;
+        super::ui_draw::set_ui_font_scale(self.ui_font_scale);
         self.view.scroll_mode = cfg.scroll_mode;
         self.page_turn_anim_ms = cfg.page_turn_anim_ms;
         self.reading_filter = cfg.reading_filter;
@@ -4316,6 +4443,7 @@ impl<'a> PdfViewerApp<'a> {
         self.landing_page_mode = cfg.landing_page_mode;
         self.startup_view = cfg.startup_view;
         self.start_hub_hero_size = cfg.start_hub_hero_size;
+        self.start_hub_valign = cfg.start_hub_valign;
         self.show_bottom_bar_in_home_and_quran = cfg.show_bottom_bar_in_home_and_quran;
         self.quran.pane_slots = cfg.quran_pane_slots;
         self.vault.setup_dismissed = cfg.vault_setup_dismissed;
@@ -6137,7 +6265,10 @@ impl<'a> PdfViewerApp<'a> {
         }
         if self.ui_skin.is_docubench() {
             if self.active_screen() == super::screen::ActiveScreen::Document {
-                ((DOCUBENCH_ROW2_HEIGHT_LOGICAL as f64) * scale_factor).round() as u32
+                ((DOCUBENCH_ROW2_HEIGHT_LOGICAL as f64)
+                    * (self.menubar_height_scale as f64)
+                    * scale_factor)
+                    .round() as u32
             } else {
                 0
             }

@@ -5282,7 +5282,7 @@ By probing image headers during layout and decoding visible figures into a bound
         assert_eq!(app.active_screen(), ActiveScreen::ClassicLanding);
         assert!(!app.showing_today_tab && !app.showing_quran_tab);
 
-        // 5. Document screen dims = 30/32/0/28
+        // 5. Document screen dims = 30/32/0/28 at 100% Menubar Height
         let pdf_path = tmp_dir.join("sample.pdf");
         engine.create_sample_pdf(&pdf_path, 2)?;
         app.open_document_in_new_tab(pdf_path)?;
@@ -5302,6 +5302,33 @@ By probing image headers during layout and decoding visible figures into a bound
         app.execute_app_menu_hit(AppMenuHit::OpenPreferences);
         assert!(!app.app_menu_open);
         assert!(app.show_preferences_modal);
+        // Verify text-only UI Font Size (100%–200%) does NOT alter overall UI scale or bar heights
+        app.execute_preferences_hit(PreferencesHit::ScalePreset(150));
+        assert!((app.ui_font_scale - 1.50).abs() < 0.01);
+        assert!((app.ui_scale - 1.00).abs() < 0.01);
+        assert_eq!(app.menu_bar_height_px(1.0), 30);
+        assert_eq!(app.tab_bar_height_px(1.0), 32);
+        app.execute_preferences_hit(PreferencesHit::ScaleReset);
+        assert!((app.ui_font_scale - 1.00).abs() < 0.01);
+        // Verify Menubar Height (100%–200%) scales Row 2 independently
+        app.execute_preferences_hit(PreferencesHit::MenubarPreset(150));
+        assert_eq!(app.tab_bar_height_px(1.0), 48);
+        app.execute_preferences_hit(PreferencesHit::MenubarPreset(200));
+        assert_eq!(app.tab_bar_height_px(1.0), 64);
+        app.execute_preferences_hit(PreferencesHit::MenubarReset);
+        assert_eq!(app.tab_bar_height_px(1.0), 32);
+        // Verify Landing Page Alignment (Top vs Center) shifts Start Hub vertically
+        let top_lay = app.compute_start_hub_layout(1440, 1000, 30, 22, 1.0);
+        app.execute_preferences_hit(PreferencesHit::StartHubVAlign(state::StartHubVAlign::Center));
+        let ctr_lay = app.compute_start_hub_layout(1440, 1000, 30, 22, 1.0);
+        assert!(ctr_lay.hero.1 > top_lay.hero.1, "Center alignment must shift Start Hub hero down");
+        app.execute_preferences_hit(PreferencesHit::StartHubVAlign(state::StartHubVAlign::Top));
+        assert!(
+            docubench_row2::STROKE_WIDTH_PRESETS
+                .iter()
+                .any(|&(w, _)| (w - 12.0).abs() < 0.01),
+            "Stroke width presets must reach 12 pt"
+        );
         app.prefs_skin_dropdown_open = true;
         app.ui_theme_mode = UiThemeMode::Dark;
         app.render_frame_into_buffer(&mut fb, w, h, 1.0);

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use crate::export::{
     extract_page_excel_tables_hybrid, extract_page_vector_segments, extract_page_word_boxes,
-    parse_excel_numeric_with_opts, ExcelExportMode, ExcelTableGrid, WordBox,
+    parse_excel_numeric_with_opts, CellMerge, ExcelExportMode, ExcelTableGrid, WordBox,
 };
 
 /// 10 distinct high-contrast attribute highlight colors: `(fill_rgba, border_rgb, badge_fg_rgb)`.
@@ -33,6 +33,9 @@ pub const ATTR_HIGHLIGHT_PALETTE: [(u32, u32, u32); 10] = [
 
 /// Highlight color for the Recipe Data Name capture (when highlighted from PDF).
 pub const DATA_NAME_HIGHLIGHT: (u32, u32, u32) = (0x523B_82F6, 0x0025_63EB, 0x00FF_FFFF);
+
+/// Highlight color for a Whole-Table Recipe (`table_recipe`) bounding box on Live Canvas.
+pub const TABLE_RECIPE_HIGHLIGHT: (u32, u32, u32) = (0x340D_9488, 0x000D_9488, 0x00FF_FFFF);
 
 #[inline]
 pub fn attr_highlight_color(attr_idx: usize) -> (u32, u32, u32) {
@@ -261,13 +264,56 @@ pub struct AttributeRule {
     pub value_field: CompositeField,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum ScrapeRecipeKind {
+    /// Normal field recipe: extracts specific attributes & values (all normal recipes export to
+    /// one combined Excel worksheet separated by their table names).
+    #[default]
+    Fields,
+    /// Whole-table recipe (`table_recipe`): captures an entire PDF table and reproduces it on
+    /// its own dedicated Excel worksheet.
+    Table,
+}
+
+impl ScrapeRecipeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fields => "fields",
+            Self::Table => "table",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "table" | "table_recipe" => Self::Table,
+            _ => Self::Fields,
+        }
+    }
+}
+
+/// Captures an entire detected PDF table so it can be reproduced verbatim in Excel on future PDFs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WholeTableCapture {
+    pub page_index: u16,
+    pub table_index: usize,
+    pub table_anchor: String,
+    /// Normalized PDF bounding box `[x0/W, y0/H, x1/W, y1/H]` (bottom-left origin).
+    pub bbox_norm: [f32; 4],
+    pub sample_rows: usize,
+    pub sample_cols: usize,
+    pub search_scope: PageScope,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScrapeRecipe {
     pub name: String,
+    pub kind: ScrapeRecipeKind,
     /// Optional highlighted Data Name from the PDF (when set, dynamically extracts the Data Name per PDF).
     pub name_field: Option<CompositeField>,
     pub layout_override: Option<ScrapeTableLayout>,
     pub attributes: Vec<AttributeRule>,
+    /// Populated when `kind == ScrapeRecipeKind::Table`.
+    pub whole_table: Option<WholeTableCapture>,
 }
 
 impl ScrapeRecipe {
@@ -275,10 +321,27 @@ impl ScrapeRecipe {
         let count = attr_count.clamp(1, 32);
         Self {
             name: name.into(),
+            kind: ScrapeRecipeKind::Fields,
             name_field: None,
             layout_override: None,
             attributes: (0..count).map(|_| AttributeRule::default()).collect(),
+            whole_table: None,
         }
+    }
+
+    pub fn new_table_recipe(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            kind: ScrapeRecipeKind::Table,
+            name_field: None,
+            layout_override: None,
+            attributes: Vec::new(),
+            whole_table: None,
+        }
+    }
+
+    pub fn is_table_recipe(&self) -> bool {
+        self.kind == ScrapeRecipeKind::Table
     }
 
     pub fn effective_layout(&self, book_default: ScrapeTableLayout) -> ScrapeTableLayout {
@@ -406,19 +469,155 @@ fn normalize_ws(s: &str) -> String {
 fn table_anchor_signature(table: &ExcelTableGrid) -> String {
     let mut parts = Vec::new();
     if let Some(first_row) = table.rows.first() {
-        for cell in first_row.iter().take(4) {
+        for cell in first_row.iter().take(6) {
             let t = normalize_ws(cell);
             if !t.is_empty() {
                 parts.push(t);
             }
         }
     }
+    // Include up to 6 first-column row labels (rows 1..=6) that contain alphabetic text;
+    // these stay stable across monthly/yearly reports even when column date headers change.
+    for row in table.rows.iter().skip(1).take(6) {
+        if let Some(first_cell) = row.first() {
+            let t = normalize_ws(first_cell);
+            if t.chars().filter(|c| c.is_alphabetic()).count() >= 2 && !parts.contains(&t) {
+                parts.push(t);
+            }
+        }
+    }
     let joined = parts.join(" | ");
-    if joined.chars().count() > 64 {
-        joined.chars().take(64).collect()
+    if joined.chars().count() > 220 {
+        joined.chars().take(220).collect()
     } else {
         joined
     }
+}
+
+/// Builds a rich table fingerprint including the nearest heading/title line above the table
+/// (within ~48 pt above `table.bbox.3`), row-0 headers, and first-column row labels.
+fn table_anchor_signature_for_page(page: &ScrapePageData, table: &ExcelTableGrid) -> String {
+    let (tx0, tx1, _, ty1) = table.bbox;
+    // Find words in a narrow horizontal band right above the table's top edge (`ty1`).
+    let word_cy = |w: &WordBox| (w.bottom + w.top) * 0.5;
+    let mut above: Vec<&WordBox> = page
+        .words
+        .iter()
+        .filter(|w| {
+            let cy = word_cy(w);
+            cy > ty1 + 1.0 && cy <= ty1 + 48.0 && w.right >= tx0 - 40.0 && w.left <= tx1 + 40.0
+        })
+        .collect();
+    let mut title_part = String::new();
+    if !above.is_empty() {
+        // Pick the closest line directly above `ty1` (smallest `cy`).
+        above.sort_by(|a, b| word_cy(a).total_cmp(&word_cy(b)));
+        let nearest_cy = word_cy(above[0]);
+        let line_h = (above[0].top - above[0].bottom).max(8.0);
+        let mut line_words: Vec<&WordBox> = above
+            .into_iter()
+            .filter(|w| (word_cy(w) - nearest_cy).abs() <= line_h * 0.7)
+            .collect();
+        line_words.sort_by(|a, b| a.left.total_cmp(&b.left));
+        let candidate = normalize_ws(
+            &line_words
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+        if candidate.chars().filter(|c| c.is_alphabetic()).count() >= 3 {
+            title_part = candidate;
+        }
+    }
+    let body_sig = table_anchor_signature(table);
+    let combined = if title_part.is_empty() {
+        body_sig
+    } else if body_sig.is_empty() {
+        title_part
+    } else {
+        format!("{title_part} | {body_sig}")
+    };
+    if combined.chars().count() > 240 {
+        combined.chars().take(240).collect()
+    } else {
+        combined
+    }
+}
+
+fn is_volatile_date_or_num_token(tok: &str) -> bool {
+    if tok.bytes().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    if tok.starts_with("fy") && tok[2..].bytes().all(|b| b.is_ascii_digit() || b == b'p' || b == b'r') {
+        return true;
+    }
+    matches!(
+        tok,
+        "jan" | "feb" | "mar" | "apr" | "may" | "jun" | "jul" | "aug" | "sep" | "sept" | "oct" | "nov" | "dec"
+            | "january" | "february" | "march" | "april" | "june" | "july" | "august"
+            | "september" | "october" | "november" | "december"
+    )
+}
+
+/// Scores how strongly `table` on `page` matches a saved `anchor` (+ optional `row_header` / `expected_cols`).
+/// Structural/domain words carry 4x weight while volatile month/year/number tokens carry 1x weight,
+/// so a table that shifted from page 5 to page 4 or 6 easily outscores a decoy table on page 5.
+fn score_table_against_anchor(
+    page: &ScrapePageData,
+    table: &ExcelTableGrid,
+    anchor: &str,
+    row_header: &str,
+    expected_cols: Option<usize>,
+) -> usize {
+    if table.rows.is_empty() {
+        return 0;
+    }
+    let sig = table_anchor_signature_for_page(page, table).to_ascii_lowercase();
+    let mut score = 0usize;
+
+    let anchor_l = anchor.to_ascii_lowercase();
+    if !anchor_l.is_empty() {
+        let mut seen = Vec::<&str>::new();
+        for tok in anchor_l
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|t| t.len() >= 2)
+        {
+            if seen.contains(&tok) {
+                continue;
+            }
+            seen.push(tok);
+            if sig.contains(tok) {
+                score += if is_volatile_date_or_num_token(tok) { 1 } else { 4 };
+            }
+        }
+    }
+
+    let rh_l = normalize_ws(row_header).to_ascii_lowercase();
+    let is_generic_rh = matches!(
+        rh_l.as_str(),
+        "particulars" | "sl" | "sl." | "no" | "no." | "item" | "items" | "description" | "indicator" | "indicators" | "name" | "total" | "period" | "month" | "year"
+    );
+    if rh_l.len() >= 2 && !is_generic_rh {
+        let rh_hit = table.rows.iter().any(|r| {
+            r.first()
+                .map(|c| normalize_ws(c).to_ascii_lowercase())
+                .is_some_and(|h| h == rh_l || h.contains(&rh_l))
+        });
+        if rh_hit {
+            score += 12;
+        }
+    }
+
+    if score > 0 {
+        if let Some(exp_c) = expected_cols {
+            let cols = table.rows.iter().map(|r| r.len()).max().unwrap_or(0);
+            if cols.abs_diff(exp_c) <= 1 {
+                score += 2;
+            }
+        }
+    }
+    score
 }
 
 /// Computes optional sub-cell token slice + inner prefix/suffix stripping when the user
@@ -686,7 +885,7 @@ fn detect_table_cell_hint(
 
         return Some(TableCellHint {
             table_index: t_idx,
-            table_anchor: table_anchor_signature(table),
+            table_anchor: table_anchor_signature_for_page(page_data, table),
             row_index,
             col_index,
             row_header,
@@ -802,6 +1001,72 @@ pub fn build_field_capture_from_selection(
     }
 }
 
+/// Detects the full `ExcelTableGrid` overlapped by a Live Canvas selection or drag box
+/// and returns a `WholeTableCapture` for a `Table` (`table_recipe`).
+pub fn build_whole_table_capture_from_selection(
+    page_data: &ScrapePageData,
+    sel_rects_pdf: &[[f32; 4]],
+) -> Option<WholeTableCapture> {
+    if sel_rects_pdf.is_empty() || page_data.tables.is_empty() {
+        return None;
+    }
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for r in sel_rects_pdf {
+        min_x = min_x.min(r[0].min(r[2]));
+        min_y = min_y.min(r[1].min(r[3]));
+        max_x = max_x.max(r[0].max(r[2]));
+        max_y = max_y.max(r[1].max(r[3]));
+    }
+    let cx = (min_x + max_x) * 0.5;
+    let cy = (min_y + max_y) * 0.5;
+
+    let mut best_idx: Option<(usize, f32)> = None; // (table_index, score)
+    for (ti, table) in page_data.tables.iter().enumerate() {
+        if table.rows.is_empty() {
+            continue;
+        }
+        let (tx0, tx1, ty0, ty1) = table.bbox;
+        let pad = 12.0;
+        let contains_center = cx >= tx0 - pad && cx <= tx1 + pad && cy >= ty0 - pad && cy <= ty1 + pad;
+        let ox = (max_x.min(tx1) - min_x.max(tx0)).max(0.0);
+        let oy = (max_y.min(ty1) - min_y.max(ty0)).max(0.0);
+        let overlap_area = ox * oy;
+        if contains_center || overlap_area > 0.0 {
+            let score = if contains_center { 1_000_000.0 + overlap_area } else { overlap_area };
+            if best_idx.is_none_or(|b| score > b.1) {
+                best_idx = Some((ti, score));
+            }
+        }
+    }
+
+    let (t_idx, _) = best_idx?;
+    let table = &page_data.tables[t_idx];
+    let pw = page_data.page_w.max(1.0);
+    let ph = page_data.page_h.max(1.0);
+    let (tx0, tx1, ty0, ty1) = table.bbox;
+    let bbox_norm = [
+        (tx0 / pw).clamp(0.0, 1.0),
+        (ty0 / ph).clamp(0.0, 1.0),
+        (tx1 / pw).clamp(0.0, 1.0),
+        (ty1 / ph).clamp(0.0, 1.0),
+    ];
+    let sample_rows = table.rows.len();
+    let sample_cols = table.rows.iter().map(|r| r.len()).max().unwrap_or(0);
+
+    Some(WholeTableCapture {
+        page_index: page_data.page_index,
+        table_index: t_idx,
+        table_anchor: table_anchor_signature_for_page(page_data, table),
+        bbox_norm,
+        sample_rows,
+        sample_cols,
+        search_scope: PageScope::AnyPage,
+    })
+}
+
 // ============================================================================
 // 3-Tier Hybrid + Table-Aware Extraction Engine
 // ============================================================================
@@ -834,11 +1099,25 @@ pub struct ExtractedRecipeRow {
     pub attributes: Vec<ExtractedAttribute>,
 }
 
+/// Extracted full table for a `ScrapeRecipeKind::Table` (`table_recipe`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtractedWholeTable {
+    pub source_file: String,
+    pub table_name: String,
+    pub confidence: MatchConfidence,
+    pub matched_page: Option<u16>,
+    pub matched_bbox_norm: Option<[f32; 4]>,
+    pub rows: Vec<Vec<String>>,
+    pub merges: Vec<CellMerge>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExtractedRecipeResult {
     pub recipe_name: String,
+    pub kind: ScrapeRecipeKind,
     pub layout: ScrapeTableLayout,
     pub rows: Vec<ExtractedRecipeRow>,
+    pub tables: Vec<ExtractedWholeTable>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -848,48 +1127,64 @@ pub struct ScrapeRunResult {
 }
 
 fn ordered_page_indices(pages: &[ScrapePageData], hint_page: u16, scope: PageScope) -> Vec<usize> {
-    let mut order = Vec::new();
-    if let Some(pos) = pages.iter().position(|p| p.page_index == hint_page) {
-        order.push(pos);
+    if scope == PageScope::ExactPage {
+        return pages
+            .iter()
+            .position(|p| p.page_index == hint_page)
+            .into_iter()
+            .collect();
     }
-    if scope == PageScope::AnyPage {
-        for i in 0..pages.len() {
-            if !order.contains(&i) {
-                order.push(i);
-            }
-        }
-    }
-    order
+    // AnyPage: search nearest pages to `hint_page` first (e.g. 5 -> 4, 6 -> 3, 7 -> ...),
+    // breaking ties by page index so shifted tables/sentences are found deterministically.
+    let mut indices: Vec<usize> = (0..pages.len()).collect();
+    indices.sort_by_key(|&i| {
+        let p = pages[i].page_index;
+        (p.abs_diff(hint_page), p)
+    });
+    indices
 }
 
-fn find_matching_table<'a>(
-    page: &'a ScrapePageData,
-    hint: &TableCellHint,
-) -> Option<&'a ExcelTableGrid> {
-    if page.tables.is_empty() {
-        return None;
-    }
-    let anchor_l = hint.table_anchor.to_ascii_lowercase();
-    if !anchor_l.is_empty() {
-        let anchor_tokens: Vec<&str> = anchor_l
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|t| t.len() >= 2)
-            .collect();
-        if !anchor_tokens.is_empty() {
-            let mut best: Option<(usize, usize)> = None;
-            for (i, t) in page.tables.iter().enumerate() {
-                let sig = table_anchor_signature(t).to_ascii_lowercase();
-                let score = anchor_tokens.iter().filter(|tok| sig.contains(**tok)).count();
-                if score > 0 && best.is_none_or(|b| score > b.1) {
-                    best = Some((i, score));
+/// Finds the highest-scoring table across all scoped pages (nearest page to `hint_page` wins ties).
+/// Only falls back to `table_index` on `hint_page` (or first table on nearest page) if no table
+/// anywhere in the scoped pages matches the anchor/row_header at all.
+fn find_best_table_across_pages(
+    pages: &[ScrapePageData],
+    hint_page: u16,
+    scope: PageScope,
+    table_anchor: &str,
+    row_header: &str,
+    table_index: usize,
+    expected_cols: Option<usize>,
+) -> Option<(usize, usize)> {
+    let page_order = ordered_page_indices(pages, hint_page, scope);
+    let has_criteria = !table_anchor.trim().is_empty() || !row_header.trim().is_empty();
+    if has_criteria {
+        let mut best: Option<(usize, usize, usize)> = None; // (page_pos, table_idx, score)
+        for &pi in &page_order {
+            let page = &pages[pi];
+            for (ti, t) in page.tables.iter().enumerate() {
+                let score =
+                    score_table_against_anchor(page, t, table_anchor, row_header, expected_cols);
+                if score > 0 && best.is_none_or(|b| score > b.2) {
+                    best = Some((pi, ti, score));
                 }
             }
-            if let Some((best_i, _)) = best {
-                return page.tables.get(best_i);
-            }
+        }
+        if let Some((pi, ti, _)) = best {
+            return Some((pi, ti));
         }
     }
-    page.tables.get(hint.table_index).or_else(|| page.tables.first())
+    // Fallback: pick `table_index` (or first non-empty table) on the closest scoped page.
+    for pi in page_order {
+        let page = &pages[pi];
+        if page.tables.get(table_index).is_some_and(|t| !t.rows.is_empty()) {
+            return Some((pi, table_index));
+        }
+        if let Some(ti) = page.tables.iter().position(|t| !t.rows.is_empty()) {
+            return Some((pi, ti));
+        }
+    }
+    None
 }
 
 fn table_bbox_norm(page: &ScrapePageData, table: &ExcelTableGrid) -> Vec<[f32; 4]> {
@@ -907,33 +1202,38 @@ fn extract_from_table_index(
     cap: &FieldCapture,
 ) -> Option<ExtractedField> {
     let hint = cap.table_hint.as_ref()?;
-    for pi in ordered_page_indices(pages, cap.page_index, cap.search_scope) {
-        let page = &pages[pi];
-        let Some(table) = find_matching_table(page, hint) else {
-            continue;
+    let (pi, ti) = find_best_table_across_pages(
+        pages,
+        cap.page_index,
+        cap.search_scope,
+        &hint.table_anchor,
+        &hint.row_header,
+        hint.table_index,
+        None,
+    )?;
+    let page = &pages[pi];
+    let table = page.tables.get(ti)?;
+    if let Some(cell) = table
+        .rows
+        .get(hint.row_index)
+        .and_then(|r| r.get(hint.col_index))
+    {
+        let text = apply_sub_cell_slice(cell, hint);
+        let conf = if page.page_index == cap.page_index {
+            MatchConfidence::Exact
+        } else {
+            MatchConfidence::Fallback
         };
-        if let Some(cell) = table
-            .rows
-            .get(hint.row_index)
-            .and_then(|r| r.get(hint.col_index))
-        {
-            let text = apply_sub_cell_slice(cell, hint);
-            let conf = if page.page_index == cap.page_index {
-                MatchConfidence::Exact
+        return Some(ExtractedField {
+            text,
+            confidence: conf,
+            matched_page: Some(page.page_index),
+            matched_rects_norm: if page.page_index == cap.page_index && !cap.rects_norm.is_empty() {
+                cap.rects_norm.clone()
             } else {
-                MatchConfidence::Fallback
-            };
-            return Some(ExtractedField {
-                text,
-                confidence: conf,
-                matched_page: Some(page.page_index),
-                matched_rects_norm: if page.page_index == cap.page_index && !cap.rects_norm.is_empty() {
-                    cap.rects_norm.clone()
-                } else {
-                    table_bbox_norm(page, table)
-                },
-            });
-        }
+                table_bbox_norm(page, table)
+            },
+        });
     }
     None
 }
@@ -945,9 +1245,31 @@ fn extract_from_table_headers(
     let hint = cap.table_hint.as_ref()?;
     let rh_l = hint.row_header.trim().to_ascii_lowercase();
     let ch_l = hint.col_header.trim().to_ascii_lowercase();
+
+    // First try the highest-scoring table across all scoped pages, then scan remaining tables if needed.
+    let mut candidates: Vec<(usize, usize)> = Vec::new();
+    if let Some(best) = find_best_table_across_pages(
+        pages,
+        cap.page_index,
+        cap.search_scope,
+        &hint.table_anchor,
+        &hint.row_header,
+        hint.table_index,
+        None,
+    ) {
+        candidates.push(best);
+    }
     for pi in ordered_page_indices(pages, cap.page_index, cap.search_scope) {
+        for ti in 0..pages[pi].tables.len() {
+            if !candidates.contains(&(pi, ti)) {
+                candidates.push((pi, ti));
+            }
+        }
+    }
+
+    for (pi, ti) in candidates {
         let page = &pages[pi];
-        let Some(table) = find_matching_table(page, hint) else {
+        let Some(table) = page.tables.get(ti) else {
             continue;
         };
         let row_idx = if !rh_l.is_empty() {
@@ -1022,44 +1344,215 @@ fn find_anchor_in_line(line: &str, prefix: &str, suffix: &str) -> Option<String>
     None
 }
 
-fn extract_by_auto_anchor(pages: &[ScrapePageData], cap: &FieldCapture) -> Option<ExtractedField> {
+/// Normalizes a token for date/number-tolerant sentence anchor matching so changing months,
+/// years, or figures in surrounding context (e.g. `"in September 2026"` -> `"in October 2026"`)
+/// still match accurately when a sentence shifts to another page.
+fn normalize_anchor_token(raw: &str) -> String {
+    let trimmed = raw
+        .trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '(' | ')' | '[' | ']' | '"'))
+        .to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let clean_num = trimmed.trim_matches(|c: char| matches!(c, '.' | '%' | '+' | '-' | '−' | '–'));
+    if !clean_num.is_empty()
+        && clean_num.chars().any(|c| c.is_ascii_digit())
+        && clean_num
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '%' | '+' | '-' | 'p' | 'r'))
+    {
+        return "<num>".to_string();
+    }
+    if is_volatile_date_or_num_token(&trimmed) {
+        return "<date>".to_string();
+    }
+    trimmed
+}
+
+/// Token-based date/number-tolerant anchor matcher on `line` (returns extracted original-case text).
+fn find_fuzzy_anchor_in_line(line: &str, prefix: &str, suffix: &str) -> Option<String> {
+    let line_words: Vec<&str> = line.split_whitespace().collect();
+    if line_words.is_empty() {
+        return None;
+    }
+    let line_norm: Vec<String> = line_words.iter().map(|w| normalize_anchor_token(w)).collect();
+    let pre_norm: Vec<String> = prefix
+        .split_whitespace()
+        .map(normalize_anchor_token)
+        .filter(|t| !t.is_empty())
+        .collect();
+    let suf_norm: Vec<String> = suffix
+        .split_whitespace()
+        .map(normalize_anchor_token)
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    if pre_norm.is_empty() && suf_norm.is_empty() {
+        return None;
+    }
+    // Require at least one non-volatile word in prefix or suffix so we don't match arbitrary numbers.
+    let has_solid = pre_norm
+        .iter()
+        .chain(suf_norm.iter())
+        .any(|t| t != "<num>" && t != "<date>" && t.len() >= 2);
+    if !has_solid {
+        return None;
+    }
+
+    let find_subseq = |hay: &[String], needle: &[String], from: usize| -> Option<usize> {
+        if needle.is_empty() || from + needle.len() > hay.len() {
+            return None;
+        }
+        (from..=hay.len() - needle.len()).find(|&i| hay[i..i + needle.len()] == *needle)
+    };
+
+    if !pre_norm.is_empty() {
+        let p_pos = find_subseq(&line_norm, &pre_norm, 0)?;
+        let val_start = p_pos + pre_norm.len();
+        if val_start >= line_words.len() {
+            return None;
+        }
+        if !suf_norm.is_empty() {
+            if let Some(s_pos) = find_subseq(&line_norm, &suf_norm, val_start) {
+                if s_pos > val_start {
+                    let extracted = normalize_ws(&line_words[val_start..s_pos].join(" "));
+                    if !extracted.is_empty() {
+                        return Some(extracted);
+                    }
+                }
+            }
+            return None;
+        }
+        let extracted = normalize_ws(&line_words[val_start..].join(" "));
+        if !extracted.is_empty() {
+            return Some(extracted);
+        }
+    } else if !suf_norm.is_empty() {
+        let s_pos = find_subseq(&line_norm, &suf_norm, 0)?;
+        if s_pos > 0 {
+            let extracted = normalize_ws(&line_words[..s_pos].join(" "));
+            if !extracted.is_empty() {
+                return Some(extracted);
+            }
+        }
+    }
+    None
+}
+
+fn find_exact_both_anchors_in_line(line: &str, prefix: &str, suffix: &str) -> Option<String> {
+    let pre_l = normalize_ws(prefix).to_ascii_lowercase();
+    let suf_l = normalize_ws(suffix).to_ascii_lowercase();
+    if pre_l.is_empty() || suf_l.is_empty() {
+        return None;
+    }
+    let line_l = line.to_ascii_lowercase();
+    let pos = line_l.find(&pre_l)?;
+    let after_start = (pos + pre_l.len()).min(line.len());
+    let after = &line[after_start..];
+    let after_trimmed = after.trim_start_matches(|c: char| c.is_whitespace() || c == ':' || c == '-');
+    let after_l = after_trimmed.to_ascii_lowercase();
+    let end_pos = after_l.find(&suf_l)?;
+    let extracted = normalize_ws(&after_trimmed[..end_pos]);
+    if extracted.is_empty() {
+        None
+    } else {
+        Some(extracted)
+    }
+}
+
+fn extract_by_auto_anchor(
+    pages: &[ScrapePageData],
+    cap: &FieldCapture,
+    hint_page: u16,
+) -> Option<ExtractedField> {
     if cap.prefix.trim().is_empty() && cap.suffix.trim().is_empty() {
         return None;
     }
-    for pi in ordered_page_indices(pages, cap.page_index, cap.search_scope) {
-        let page = &pages[pi];
-        // First search line-by-line (cleanest for sentences & key-value lines).
-        for line in page.full_text.lines() {
-            if let Some(found) = find_anchor_in_line(line, &cap.prefix, &cap.suffix) {
-                let conf = if page.page_index == cap.page_index {
-                    MatchConfidence::Exact
-                } else {
-                    MatchConfidence::Fallback
-                };
-                return Some(ExtractedField {
-                    text: found,
-                    confidence: conf,
-                    matched_page: Some(page.page_index),
-                    matched_rects_norm: if page.page_index == cap.page_index {
-                        cap.rects_norm.clone()
-                    } else {
-                        Vec::new()
-                    },
-                });
+    let page_order = ordered_page_indices(pages, hint_page, cap.search_scope);
+    let make_hit = |page: &ScrapePageData, text: String, exact_ok: bool| ExtractedField {
+        text,
+        confidence: if exact_ok && page.page_index == cap.page_index {
+            MatchConfidence::Exact
+        } else {
+            MatchConfidence::Fallback
+        },
+        matched_page: Some(page.page_index),
+        matched_rects_norm: if page.page_index == cap.page_index {
+            cap.rects_norm.clone()
+        } else {
+            Vec::new()
+        },
+    };
+
+    // Pass 1: Strict BOTH prefix + suffix match across all scoped pages (nearest-first).
+    if !cap.prefix.trim().is_empty() && !cap.suffix.trim().is_empty() {
+        for &pi in &page_order {
+            let page = &pages[pi];
+            for line in page.full_text.lines() {
+                if let Some(found) = find_exact_both_anchors_in_line(line, &cap.prefix, &cap.suffix)
+                {
+                    return Some(make_hit(page, found, true));
+                }
+            }
+            let flat = normalize_ws(&page.full_text);
+            if let Some(found) = find_exact_both_anchors_in_line(&flat, &cap.prefix, &cap.suffix) {
+                if found.len() <= 240 {
+                    return Some(make_hit(page, found, false));
+                }
             }
         }
-        // Fallback: search flattened page text if prefix & suffix span a wrapped line.
-        let flat = normalize_ws(&page.full_text);
+    }
+
+    // Pass 2: Date/number-tolerant prefix + suffix match across all scoped pages
+    // (handles changing months/years/numbers in surrounding sentence text).
+    for &pi in &page_order {
+        let page = &pages[pi];
+        for line in page.full_text.lines() {
+            if let Some(found) = find_fuzzy_anchor_in_line(line, &cap.prefix, &cap.suffix) {
+                return Some(make_hit(page, found, true));
+            }
+        }
         if !cap.prefix.trim().is_empty() && !cap.suffix.trim().is_empty() {
-            if let Some(found) = find_anchor_in_line(&flat, &cap.prefix, &cap.suffix) {
+            let flat = normalize_ws(&page.full_text);
+            if let Some(found) = find_fuzzy_anchor_in_line(&flat, &cap.prefix, &cap.suffix) {
                 if found.len() <= 240 {
-                    return Some(ExtractedField {
-                        text: found,
-                        confidence: MatchConfidence::Fallback,
-                        matched_page: Some(page.page_index),
-                        matched_rects_norm: Vec::new(),
-                    });
+                    return Some(make_hit(page, found, false));
                 }
+            }
+        }
+    }
+
+    // Pass 3: Shorter inner anchor (last 2 words of prefix + first 2 words of suffix)
+    // in case earlier/later words in the 4-word window changed across documents.
+    let pre_words: Vec<&str> = cap.prefix.split_whitespace().collect();
+    let suf_words: Vec<&str> = cap.suffix.split_whitespace().collect();
+    if pre_words.len() > 2 || suf_words.len() > 2 {
+        let short_pre = if pre_words.len() > 2 {
+            pre_words[pre_words.len() - 2..].join(" ")
+        } else {
+            cap.prefix.clone()
+        };
+        let short_suf = if suf_words.len() > 2 {
+            suf_words[..2].join(" ")
+        } else {
+            cap.suffix.clone()
+        };
+        for &pi in &page_order {
+            let page = &pages[pi];
+            for line in page.full_text.lines() {
+                if let Some(found) = find_fuzzy_anchor_in_line(line, &short_pre, &short_suf) {
+                    return Some(make_hit(page, found, false));
+                }
+            }
+        }
+    }
+
+    // Pass 4: Original single-sided prefix-or-suffix fallback across all scoped pages.
+    for &pi in &page_order {
+        let page = &pages[pi];
+        for line in page.full_text.lines() {
+            if let Some(found) = find_anchor_in_line(line, &cap.prefix, &cap.suffix) {
+                return Some(make_hit(page, found, true));
             }
         }
     }
@@ -1070,12 +1563,13 @@ fn extract_after_attribute(
     pages: &[ScrapePageData],
     cap: &FieldCapture,
     paired_attr_text: Option<&str>,
+    hint_page: u16,
 ) -> Option<ExtractedField> {
     let attr = paired_attr_text?.trim();
     if attr.is_empty() {
         return None;
     }
-    for pi in ordered_page_indices(pages, cap.page_index, cap.search_scope) {
+    for pi in ordered_page_indices(pages, hint_page, cap.search_scope) {
         let page = &pages[pi];
         for line in page.full_text.lines() {
             if let Some(found) = find_anchor_in_line(line, attr, &cap.suffix) {
@@ -1100,11 +1594,18 @@ fn extract_after_attribute(
     None
 }
 
-fn extract_by_fixed_region(pages: &[ScrapePageData], cap: &FieldCapture) -> Option<ExtractedField> {
+fn extract_by_fixed_region(
+    pages: &[ScrapePageData],
+    cap: &FieldCapture,
+    hint_page: u16,
+) -> Option<ExtractedField> {
     if cap.rects_norm.is_empty() {
         return None;
     }
-    let page = pages.iter().find(|p| p.page_index == cap.page_index)?;
+    let page = pages
+        .iter()
+        .find(|p| p.page_index == hint_page)
+        .or_else(|| pages.iter().find(|p| p.page_index == cap.page_index))?;
     let mut matched_words = Vec::new();
     for w in &page.words {
         let wcx = ((w.left + w.right) * 0.5) / page.page_w;
@@ -1124,7 +1625,8 @@ fn extract_by_fixed_region(pages: &[ScrapePageData], cap: &FieldCapture) -> Opti
     }
     Some(ExtractedField {
         text,
-        confidence: if cap.match_mode == MatchMode::FixedRegion {
+        confidence: if cap.match_mode == MatchMode::FixedRegion && page.page_index == cap.page_index
+        {
             MatchConfidence::Exact
         } else {
             MatchConfidence::Fallback
@@ -1134,21 +1636,29 @@ fn extract_by_fixed_region(pages: &[ScrapePageData], cap: &FieldCapture) -> Opti
     })
 }
 
-/// Extracts a single `FieldCapture` using its primary `match_mode`, with graceful fallback.
-pub fn extract_field_capture(
+fn extract_field_capture_with_hint(
     pages: &[ScrapePageData],
     cap: &FieldCapture,
     paired_attr_text: Option<&str>,
+    hint_override: Option<u16>,
 ) -> ExtractedField {
+    let hint_page = if cap.search_scope == PageScope::AnyPage {
+        hint_override.unwrap_or(cap.page_index)
+    } else {
+        cap.page_index
+    };
+    let mut effective_cap = cap.clone();
+    effective_cap.page_index = hint_page;
+
     let primary = match cap.match_mode {
-        MatchMode::TableRowColIndex => extract_from_table_index(pages, cap)
-            .or_else(|| extract_from_table_headers(pages, cap)),
-        MatchMode::TableRowColHeader => extract_from_table_headers(pages, cap)
-            .or_else(|| extract_from_table_index(pages, cap)),
-        MatchMode::AfterAttribute => extract_after_attribute(pages, cap, paired_attr_text)
-            .or_else(|| extract_by_auto_anchor(pages, cap)),
-        MatchMode::AutoAnchor => extract_by_auto_anchor(pages, cap),
-        MatchMode::FixedRegion => extract_by_fixed_region(pages, cap),
+        MatchMode::TableRowColIndex => extract_from_table_index(pages, &effective_cap)
+            .or_else(|| extract_from_table_headers(pages, &effective_cap)),
+        MatchMode::TableRowColHeader => extract_from_table_headers(pages, &effective_cap)
+            .or_else(|| extract_from_table_index(pages, &effective_cap)),
+        MatchMode::AfterAttribute => extract_after_attribute(pages, cap, paired_attr_text, hint_page)
+            .or_else(|| extract_by_auto_anchor(pages, cap, hint_page)),
+        MatchMode::AutoAnchor => extract_by_auto_anchor(pages, cap, hint_page),
+        MatchMode::FixedRegion => extract_by_fixed_region(pages, cap, hint_page),
     };
 
     if let Some(hit) = primary {
@@ -1156,7 +1666,7 @@ pub fn extract_field_capture(
     }
     // Graceful fallback to FixedRegion if the primary anchor/table mode missed.
     if cap.match_mode != MatchMode::FixedRegion {
-        if let Some(mut fb) = extract_by_fixed_region(pages, cap) {
+        if let Some(mut fb) = extract_by_fixed_region(pages, cap, hint_page) {
             fb.confidence = MatchConfidence::Fallback;
             return fb;
         }
@@ -1169,11 +1679,21 @@ pub fn extract_field_capture(
     }
 }
 
-/// Evaluates a `CompositeField` (1 or more parts joined by `separator`, or `static_text`).
-pub fn extract_composite_field(
+/// Extracts a single `FieldCapture` using its primary `match_mode`, with graceful fallback.
+#[allow(dead_code)]
+pub fn extract_field_capture(
+    pages: &[ScrapePageData],
+    cap: &FieldCapture,
+    paired_attr_text: Option<&str>,
+) -> ExtractedField {
+    extract_field_capture_with_hint(pages, cap, paired_attr_text, None)
+}
+
+fn extract_composite_field_with_shifts(
     pages: &[ScrapePageData],
     field: &CompositeField,
     paired_attr_text: Option<&str>,
+    page_shifts: &std::collections::HashMap<u16, u16>,
 ) -> ExtractedField {
     if let Some(ref st) = field.static_text {
         if !st.trim().is_empty() {
@@ -1200,7 +1720,8 @@ pub fn extract_composite_field(
     let mut all_rects = Vec::new();
 
     for part in &field.parts {
-        let res = extract_field_capture(pages, part, paired_attr_text);
+        let hint_override = page_shifts.get(&part.page_index).copied();
+        let res = extract_field_capture_with_hint(pages, part, paired_attr_text, hint_override);
         if first_page.is_none() {
             first_page = res.matched_page;
         }
@@ -1234,16 +1755,139 @@ pub fn extract_composite_field(
     }
 }
 
+/// Evaluates a `CompositeField` (1 or more parts joined by `separator`, or `static_text`).
+#[allow(dead_code)]
+pub fn extract_composite_field(
+    pages: &[ScrapePageData],
+    field: &CompositeField,
+    paired_attr_text: Option<&str>,
+) -> ExtractedField {
+    let empty = std::collections::HashMap::new();
+    extract_composite_field_with_shifts(pages, field, paired_attr_text, &empty)
+}
+
+fn extract_whole_table_from_pages(
+    pages: &[ScrapePageData],
+    cap: &WholeTableCapture,
+    source_file: &str,
+    table_name: String,
+) -> ExtractedWholeTable {
+    let expected_cols = (cap.sample_cols > 0).then_some(cap.sample_cols);
+    if let Some((pi, ti)) = find_best_table_across_pages(
+        pages,
+        cap.page_index,
+        cap.search_scope,
+        &cap.table_anchor,
+        "",
+        cap.table_index,
+        expected_cols,
+    ) {
+        let page = &pages[pi];
+        let table = &page.tables[ti];
+        let bbox = table_bbox_norm(page, table).into_iter().next();
+        let conf = if page.page_index == cap.page_index {
+            MatchConfidence::Exact
+        } else {
+            MatchConfidence::Fallback
+        };
+        return ExtractedWholeTable {
+            source_file: source_file.to_string(),
+            table_name,
+            confidence: conf,
+            matched_page: Some(page.page_index),
+            matched_bbox_norm: bbox,
+            rows: table.rows.clone(),
+            merges: table.merges.clone(),
+        };
+    }
+
+    ExtractedWholeTable {
+        source_file: source_file.to_string(),
+        table_name,
+        confidence: MatchConfidence::Missing,
+        matched_page: None,
+        matched_bbox_norm: None,
+        rows: Vec::new(),
+        merges: Vec::new(),
+    }
+}
+
+/// Infers `template_page -> matched_page` shifts from strong table & anchor matches across
+/// the recipe book so co-located attributes, headers, and FixedRegion fallbacks follow
+/// shifted pages automatically (e.g. page 5 -> page 6 or page 4).
+fn infer_book_page_shifts(
+    book: &RecipeBook,
+    pages: &[ScrapePageData],
+) -> std::collections::HashMap<u16, u16> {
+    let mut shifts = std::collections::HashMap::new();
+    for recipe in &book.recipes {
+        if let Some(ref wt) = recipe.whole_table {
+            if wt.search_scope == PageScope::AnyPage && !wt.table_anchor.trim().is_empty() {
+                let expected_cols = (wt.sample_cols > 0).then_some(wt.sample_cols);
+                if let Some((pi, _)) = find_best_table_across_pages(
+                    pages,
+                    wt.page_index,
+                    wt.search_scope,
+                    &wt.table_anchor,
+                    "",
+                    wt.table_index,
+                    expected_cols,
+                ) {
+                    let matched_p = pages[pi].page_index;
+                    if matched_p != wt.page_index {
+                        shifts.entry(wt.page_index).or_insert(matched_p);
+                    }
+                }
+            }
+        }
+        for rule in &recipe.attributes {
+            for part in rule.value_field.parts.iter().chain(rule.name_field.parts.iter()) {
+                if part.search_scope != PageScope::AnyPage {
+                    continue;
+                }
+                if let Some(ref hint) = part.table_hint {
+                    if !hint.table_anchor.trim().is_empty() || !hint.row_header.trim().is_empty() {
+                        if let Some((pi, _)) = find_best_table_across_pages(
+                            pages,
+                            part.page_index,
+                            part.search_scope,
+                            &hint.table_anchor,
+                            &hint.row_header,
+                            hint.table_index,
+                            None,
+                        ) {
+                            let matched_p = pages[pi].page_index;
+                            if matched_p != part.page_index {
+                                shifts.entry(part.page_index).or_insert(matched_p);
+                            }
+                        }
+                    }
+                } else if part.match_mode == MatchMode::AutoAnchor {
+                    if let Some(hit) = extract_by_auto_anchor(pages, part, part.page_index) {
+                        if let Some(matched_p) = hit.matched_page {
+                            if matched_p != part.page_index {
+                                shifts.entry(part.page_index).or_insert(matched_p);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    shifts
+}
+
 /// Runs every recipe in `book` against the extracted pages of one PDF.
 pub fn run_recipe_book_on_pages(
     book: &RecipeBook,
     source_file: &str,
     pages: &[ScrapePageData],
 ) -> ScrapeRunResult {
+    let book_shifts = infer_book_page_shifts(book, pages);
     let mut recipes = Vec::with_capacity(book.recipes.len());
     for recipe in &book.recipes {
         let data_name = if let Some(ref nf) = recipe.name_field {
-            let ex = extract_composite_field(pages, nf, None);
+            let ex = extract_composite_field_with_shifts(pages, nf, None, &book_shifts);
             if !ex.text.is_empty() {
                 ex.text
             } else {
@@ -1253,9 +1897,34 @@ pub fn run_recipe_book_on_pages(
             recipe.name.clone()
         };
 
+        if recipe.is_table_recipe() {
+            let tbl = if let Some(ref wt) = recipe.whole_table {
+                extract_whole_table_from_pages(pages, wt, source_file, data_name)
+            } else {
+                ExtractedWholeTable {
+                    source_file: source_file.to_string(),
+                    table_name: data_name,
+                    confidence: MatchConfidence::Missing,
+                    matched_page: None,
+                    matched_bbox_norm: None,
+                    rows: Vec::new(),
+                    merges: Vec::new(),
+                }
+            };
+            recipes.push(ExtractedRecipeResult {
+                recipe_name: recipe.name.clone(),
+                kind: ScrapeRecipeKind::Table,
+                layout: recipe.effective_layout(book.default_layout),
+                rows: Vec::new(),
+                tables: vec![tbl],
+            });
+            continue;
+        }
+
         let mut attrs = Vec::with_capacity(recipe.attributes.len());
         for (idx, rule) in recipe.attributes.iter().enumerate() {
-            let mut attr_name = extract_composite_field(pages, &rule.name_field, None);
+            let mut attr_name =
+                extract_composite_field_with_shifts(pages, &rule.name_field, None, &book_shifts);
             if attr_name.text.is_empty() {
                 let fallback = rule.name_field.sample_display();
                 attr_name.text = if fallback.is_empty() {
@@ -1264,8 +1933,12 @@ pub fn run_recipe_book_on_pages(
                     fallback
                 };
             }
-            let attr_val =
-                extract_composite_field(pages, &rule.value_field, Some(attr_name.text.as_str()));
+            let attr_val = extract_composite_field_with_shifts(
+                pages,
+                &rule.value_field,
+                Some(attr_name.text.as_str()),
+                &book_shifts,
+            );
             attrs.push(ExtractedAttribute {
                 name: attr_name,
                 value: attr_val,
@@ -1274,12 +1947,14 @@ pub fn run_recipe_book_on_pages(
 
         recipes.push(ExtractedRecipeResult {
             recipe_name: recipe.name.clone(),
+            kind: ScrapeRecipeKind::Fields,
             layout: recipe.effective_layout(book.default_layout),
             rows: vec![ExtractedRecipeRow {
                 source_file: source_file.to_string(),
                 data_name,
                 attributes: attrs,
             }],
+            tables: Vec::new(),
         });
     }
 
@@ -1299,6 +1974,7 @@ pub fn merge_scrape_run_results(
         for (i, rec) in run.recipes.into_iter().enumerate() {
             if let Some(dst) = merged.get_mut(i) {
                 dst.rows.extend(rec.rows);
+                dst.tables.extend(rec.tables);
             } else {
                 merged.push(rec);
             }
@@ -1355,9 +2031,17 @@ fn write_smart_cell(
     Ok(())
 }
 
-/// Exports a `ScrapeRunResult` (single PDF or batch) to a styled multi-worksheet `.xlsx` workbook.
+/// Exports a `ScrapeRunResult` (single PDF or batch) to a styled multi-worksheet `.xlsx` workbook:
+/// - All normal field recipes are placed together on **one combined worksheet** separated by
+///   bold table-name section banners.
+/// - Each Whole-Table Recipe (`table_recipe`) gets its **own dedicated worksheet**.
 pub fn export_scrape_result_to_xlsx(result: &ScrapeRunResult) -> Result<Vec<u8>> {
     let mut workbook = Workbook::new();
+    let section_fmt = Format::new()
+        .set_bold()
+        .set_font_color(Color::RGB(0x0F172A))
+        .set_background_color(Color::RGB(0xE2E8F0))
+        .set_align(FormatAlign::Left);
     let header_fmt = Format::new()
         .set_bold()
         .set_font_color(Color::White)
@@ -1376,120 +2060,260 @@ pub fn export_scrape_result_to_xlsx(result: &ScrapeRunResult) -> Result<Vec<u8>>
         return Ok(workbook.save_to_buffer()?);
     }
 
-    for rec in &result.recipes {
+    let field_recipes: Vec<&ExtractedRecipeResult> = result
+        .recipes
+        .iter()
+        .filter(|r| r.kind == ScrapeRecipeKind::Fields)
+        .collect();
+    let table_recipes: Vec<&ExtractedRecipeResult> = result
+        .recipes
+        .iter()
+        .filter(|r| r.kind == ScrapeRecipeKind::Table)
+        .collect();
+
+    // 1. All normal Field Recipes -> ONE combined worksheet separated by table names.
+    if !field_recipes.is_empty() {
+        let ws = workbook.add_worksheet();
+        let sheet_title = if result.book_name.trim().is_empty() {
+            "Data Tables"
+        } else {
+            result.book_name.as_str()
+        };
+        let sheet_name = sanitize_excel_sheet_name(sheet_title, &mut used_names);
+        ws.set_name(&sheet_name)?;
+
+        let mut col_widths: Vec<usize> = vec![16, 18];
+        let mut cur_row: u32 = 0;
+
+        for (rec_idx, rec) in field_recipes.iter().enumerate() {
+            if rec_idx > 0 {
+                cur_row += 1; // blank separator row between recipes
+            }
+
+            // Section banner row with the recipe's table/data name
+            let banner_cols = match rec.layout {
+                ScrapeTableLayout::Horizontal => {
+                    let ac = rec.rows.first().map(|r| r.attributes.len()).unwrap_or(0);
+                    (ac + 2).max(2)
+                }
+                ScrapeTableLayout::Vertical => (rec.rows.len() + 1).max(2),
+            };
+            for c in 0..banner_cols {
+                let txt = if c == 0 { rec.recipe_name.as_str() } else { "" };
+                ws.write_string_with_format(cur_row, c as u16, txt, &section_fmt)?;
+            }
+            if !col_widths.is_empty() {
+                col_widths[0] = col_widths[0].max(rec.recipe_name.chars().count().min(36));
+            }
+            cur_row += 1;
+
+            match rec.layout {
+                ScrapeTableLayout::Horizontal => {
+                    let first_attrs = rec
+                        .rows
+                        .first()
+                        .map(|r| r.attributes.as_slice())
+                        .unwrap_or(&[]);
+                    ws.write_string_with_format(cur_row, 0, "Source File", &header_fmt)?;
+                    ws.write_string_with_format(cur_row, 1, "Data Name", &header_fmt)?;
+                    for (ai, attr) in first_attrs.iter().enumerate() {
+                        let hdr = if attr.name.text.is_empty() {
+                            format!("Attribute {}", ai + 1)
+                        } else {
+                            attr.name.text.clone()
+                        };
+                        let c_idx = ai + 2;
+                        while col_widths.len() <= c_idx {
+                            col_widths.push(12);
+                        }
+                        col_widths[c_idx] = col_widths[c_idx].max(hdr.chars().count());
+                        ws.write_string_with_format(cur_row, c_idx as u16, &hdr, &header_fmt)?;
+                    }
+                    cur_row += 1;
+
+                    for row in &rec.rows {
+                        ws.write_string_with_format(cur_row, 0, &row.source_file, &text_fmt)?;
+                        col_widths[0] = col_widths[0].max(row.source_file.chars().count());
+                        ws.write_string_with_format(cur_row, 1, &row.data_name, &text_fmt)?;
+                        col_widths[1] = col_widths[1].max(row.data_name.chars().count());
+
+                        for (ai, attr) in row.attributes.iter().enumerate() {
+                            let c_idx = ai + 2;
+                            while col_widths.len() <= c_idx {
+                                col_widths.push(12);
+                            }
+                            col_widths[c_idx] =
+                                col_widths[c_idx].max(attr.value.text.chars().count());
+                            write_smart_cell(
+                                ws,
+                                cur_row,
+                                c_idx as u16,
+                                &attr.value.text,
+                                &text_fmt,
+                                &num_fmt,
+                            )?;
+                        }
+                        cur_row += 1;
+                    }
+                }
+                ScrapeTableLayout::Vertical => {
+                    let multi = rec.rows.len() > 1;
+                    ws.write_string_with_format(cur_row, 0, "Attribute", &header_fmt)?;
+                    if multi {
+                        for (fi, row) in rec.rows.iter().enumerate() {
+                            let hdr = format!("{} ({})", row.data_name, row.source_file);
+                            let c_idx = fi + 1;
+                            while col_widths.len() <= c_idx {
+                                col_widths.push(14);
+                            }
+                            col_widths[c_idx] = col_widths[c_idx].max(hdr.chars().count());
+                            ws.write_string_with_format(cur_row, c_idx as u16, &hdr, &header_fmt)?;
+                        }
+                    } else {
+                        let hdr = rec
+                            .rows
+                            .first()
+                            .map(|r| r.data_name.as_str())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("Value");
+                        while col_widths.len() <= 1 {
+                            col_widths.push(16);
+                        }
+                        col_widths[1] = col_widths[1].max(hdr.chars().count());
+                        ws.write_string_with_format(cur_row, 1, hdr, &header_fmt)?;
+                    }
+                    cur_row += 1;
+
+                    let attr_count = rec
+                        .rows
+                        .iter()
+                        .map(|r| r.attributes.len())
+                        .max()
+                        .unwrap_or(0);
+                    for ai in 0..attr_count {
+                        let attr_label = rec
+                            .rows
+                            .first()
+                            .and_then(|r| r.attributes.get(ai))
+                            .map(|a| a.name.text.as_str())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("Attribute");
+                        ws.write_string_with_format(cur_row, 0, attr_label, &label_fmt)?;
+                        col_widths[0] = col_widths[0].max(attr_label.chars().count());
+
+                        for (fi, row) in rec.rows.iter().enumerate() {
+                            let val = row
+                                .attributes
+                                .get(ai)
+                                .map(|a| a.value.text.as_str())
+                                .unwrap_or("");
+                            let c_idx = fi + 1;
+                            while col_widths.len() <= c_idx {
+                                col_widths.push(14);
+                            }
+                            col_widths[c_idx] = col_widths[c_idx].max(val.chars().count());
+                            write_smart_cell(ws, cur_row, c_idx as u16, val, &text_fmt, &num_fmt)?;
+                        }
+                        cur_row += 1;
+                    }
+                }
+            }
+        }
+
+        for (ci, w) in col_widths.iter().enumerate() {
+            ws.set_column_width(ci as u16, (*w as f64 + 4.0).clamp(12.0, 56.0))?;
+        }
+    }
+
+    // 2. Each Whole-Table Recipe (`table_recipe`) -> its own separate worksheet.
+    for rec in table_recipes {
         let ws = workbook.add_worksheet();
         let sheet_name = sanitize_excel_sheet_name(&rec.recipe_name, &mut used_names);
         ws.set_name(&sheet_name)?;
-        ws.set_freeze_panes(1, 0)?;
+        if rec.tables.len() == 1 {
+            ws.set_freeze_panes(1, 0)?;
+        }
 
-        match rec.layout {
-            ScrapeTableLayout::Horizontal => {
-                // Columns: Source File | Data Name | Attr 1 | Attr 2 | ...
-                let first_attrs = rec
-                    .rows
-                    .first()
-                    .map(|r| r.attributes.as_slice())
-                    .unwrap_or(&[]);
-                let mut col_widths: Vec<usize> = vec![14, 14];
-                ws.write_string_with_format(0, 0, "Source File", &header_fmt)?;
-                ws.write_string_with_format(0, 1, "Data Name", &header_fmt)?;
-                for (ai, attr) in first_attrs.iter().enumerate() {
-                    let hdr = if attr.name.text.is_empty() {
-                        format!("Attribute {}", ai + 1)
+        let mut col_widths: Vec<usize> = Vec::new();
+        let mut cur_row: u32 = 0;
+        let multi = rec.tables.len() > 1;
+
+        for (ti, tbl) in rec.tables.iter().enumerate() {
+            if ti > 0 {
+                cur_row += 1;
+            }
+            if multi {
+                let ncols = tbl.rows.iter().map(|r| r.len()).max().unwrap_or(1).max(1);
+                let banner = format!("{} — {}", tbl.table_name, tbl.source_file);
+                for c in 0..ncols {
+                    let txt = if c == 0 { banner.as_str() } else { "" };
+                    ws.write_string_with_format(cur_row, c as u16, txt, &section_fmt)?;
+                }
+                cur_row += 1;
+            }
+            if tbl.rows.is_empty() {
+                ws.write_string_with_format(cur_row, 0, "(Table not found)", &text_fmt)?;
+                cur_row += 1;
+                continue;
+            }
+
+            let row_offset = cur_row;
+            let nrows = tbl.rows.len();
+            let ncols = tbl.rows.iter().map(|r| r.len()).max().unwrap_or(0);
+            while col_widths.len() < ncols {
+                col_widths.push(12);
+            }
+
+            for (ri, row) in tbl.rows.iter().enumerate() {
+                let r_u32 = row_offset + ri as u32;
+                let is_hdr = ri == 0;
+                for (ci, cell) in row.iter().enumerate() {
+                    let clean = normalize_ws(cell);
+                    if ci < col_widths.len() {
+                        col_widths[ci] = col_widths[ci].max(clean.chars().count());
+                    }
+                    if is_hdr {
+                        ws.write_string_with_format(r_u32, ci as u16, &clean, &header_fmt)?;
                     } else {
-                        attr.name.text.clone()
-                    };
-                    col_widths.push(hdr.chars().count().max(12));
-                    ws.write_string_with_format(0, (ai + 2) as u16, &hdr, &header_fmt)?;
-                }
-
-                for (ri, row) in rec.rows.iter().enumerate() {
-                    let r_u32 = (ri + 1) as u32;
-                    ws.write_string_with_format(r_u32, 0, &row.source_file, &text_fmt)?;
-                    col_widths[0] = col_widths[0].max(row.source_file.chars().count());
-                    ws.write_string_with_format(r_u32, 1, &row.data_name, &text_fmt)?;
-                    col_widths[1] = col_widths[1].max(row.data_name.chars().count());
-
-                    for (ai, attr) in row.attributes.iter().enumerate() {
-                        let c_idx = ai + 2;
-                        if c_idx >= col_widths.len() {
-                            col_widths.push(12);
-                        }
-                        col_widths[c_idx] = col_widths[c_idx].max(attr.value.text.chars().count());
-                        write_smart_cell(
-                            ws,
-                            r_u32,
-                            c_idx as u16,
-                            &attr.value.text,
-                            &text_fmt,
-                            &num_fmt,
-                        )?;
+                        write_smart_cell(ws, r_u32, ci as u16, &clean, &text_fmt, &num_fmt)?;
                     }
-                }
-
-                for (ci, w) in col_widths.iter().enumerate() {
-                    ws.set_column_width(ci as u16, (*w as f64 + 4.0).clamp(12.0, 52.0))?;
                 }
             }
-            ScrapeTableLayout::Vertical => {
-                // Rows: Attribute | Value (or Attribute | File 1 | File 2 ... for batch)
-                let multi = rec.rows.len() > 1;
-                let mut col_widths: Vec<usize> = vec![18];
-                ws.write_string_with_format(0, 0, "Attribute", &header_fmt)?;
-                if multi {
-                    for (fi, row) in rec.rows.iter().enumerate() {
-                        let hdr = format!("{} ({})", row.data_name, row.source_file);
-                        col_widths.push(hdr.chars().count().max(14));
-                        ws.write_string_with_format(0, (fi + 1) as u16, &hdr, &header_fmt)?;
-                    }
-                } else {
-                    let hdr = rec
-                        .rows
-                        .first()
-                        .map(|r| r.data_name.as_str())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("Value");
-                    col_widths.push(hdr.chars().count().max(16));
-                    ws.write_string_with_format(0, 1, hdr, &header_fmt)?;
-                }
 
-                let attr_count = rec
+            // Preserve detected merged cells safely (skipping out-of-bounds merges).
+            for m in &tbl.merges {
+                if m.row_span == 0 || m.col_span == 0 || (m.row_span == 1 && m.col_span == 1) {
+                    continue;
+                }
+                let r0 = m.row;
+                let c0 = m.col;
+                let r1 = m.row + m.row_span - 1;
+                let c1 = m.col + m.col_span - 1;
+                if r1 >= nrows || c1 >= ncols {
+                    continue;
+                }
+                let val = tbl
                     .rows
-                    .iter()
-                    .map(|r| r.attributes.len())
-                    .max()
-                    .unwrap_or(0);
-                for ai in 0..attr_count {
-                    let r_u32 = (ai + 1) as u32;
-                    let attr_label = rec
-                        .rows
-                        .first()
-                        .and_then(|r| r.attributes.get(ai))
-                        .map(|a| a.name.text.as_str())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("Attribute");
-                    ws.write_string_with_format(r_u32, 0, attr_label, &label_fmt)?;
-                    col_widths[0] = col_widths[0].max(attr_label.chars().count());
-
-                    for (fi, row) in rec.rows.iter().enumerate() {
-                        let val = row
-                            .attributes
-                            .get(ai)
-                            .map(|a| a.value.text.as_str())
-                            .unwrap_or("");
-                        let c_idx = fi + 1;
-                        if c_idx >= col_widths.len() {
-                            col_widths.push(14);
-                        }
-                        col_widths[c_idx] = col_widths[c_idx].max(val.chars().count());
-                        write_smart_cell(ws, r_u32, c_idx as u16, val, &text_fmt, &num_fmt)?;
-                    }
-                }
-
-                for (ci, w) in col_widths.iter().enumerate() {
-                    ws.set_column_width(ci as u16, (*w as f64 + 4.0).clamp(14.0, 56.0))?;
-                }
+                    .get(r0)
+                    .and_then(|r| r.get(c0))
+                    .map(|s| normalize_ws(s))
+                    .unwrap_or_default();
+                let fmt = if r0 == 0 { &header_fmt } else { &text_fmt };
+                let _ = ws.merge_range(
+                    row_offset + r0 as u32,
+                    c0 as u16,
+                    row_offset + r1 as u32,
+                    c1 as u16,
+                    &val,
+                    fmt,
+                );
             }
+
+            cur_row = row_offset + nrows as u32;
+        }
+
+        for (ci, w) in col_widths.iter().enumerate() {
+            ws.set_column_width(ci as u16, (*w as f64 + 4.0).clamp(10.0, 56.0))?;
         }
     }
 
@@ -1783,6 +2607,10 @@ pub fn recipe_book_to_json(book: &RecipeBook) -> String {
         for (ri, rec) in book.recipes.iter().enumerate() {
             out.push_str("    {\n");
             out.push_str(&format!("      \"name\": {},\n", json_escape(&rec.name)));
+            out.push_str(&format!(
+                "      \"kind\": {},\n",
+                json_escape(rec.kind.as_str())
+            ));
             if let Some(ref nf) = rec.name_field {
                 out.push_str("      \"name_field\": ");
                 write_composite_field_json(&mut out, nf, 3);
@@ -1797,6 +2625,28 @@ pub fn recipe_book_to_json(book: &RecipeBook) -> String {
                 ));
             } else {
                 out.push_str("      \"layout_override\": null,\n");
+            }
+            if let Some(ref wt) = rec.whole_table {
+                out.push_str("      \"whole_table\": {\n");
+                out.push_str(&format!("        \"page_index\": {},\n", wt.page_index));
+                out.push_str(&format!("        \"table_index\": {},\n", wt.table_index));
+                out.push_str(&format!(
+                    "        \"table_anchor\": {},\n",
+                    json_escape(&wt.table_anchor)
+                ));
+                out.push_str(&format!(
+                    "        \"bbox_norm\": [{:.5}, {:.5}, {:.5}, {:.5}],\n",
+                    wt.bbox_norm[0], wt.bbox_norm[1], wt.bbox_norm[2], wt.bbox_norm[3]
+                ));
+                out.push_str(&format!("        \"sample_rows\": {},\n", wt.sample_rows));
+                out.push_str(&format!("        \"sample_cols\": {},\n", wt.sample_cols));
+                out.push_str(&format!(
+                    "        \"search_scope\": {}\n",
+                    json_escape(wt.search_scope.as_str())
+                ));
+                out.push_str("      },\n");
+            } else {
+                out.push_str("      \"whole_table\": null,\n");
             }
             out.push_str("      \"attributes\": [");
             if !rec.attributes.is_empty() {
@@ -2226,6 +3076,11 @@ pub fn recipe_book_from_json(json: &str) -> Result<RecipeBook> {
                 .and_then(JsonVal::as_str)
                 .unwrap_or("Recipe")
                 .to_string();
+            let kind = r_val
+                .get("kind")
+                .and_then(JsonVal::as_str)
+                .map(ScrapeRecipeKind::from_str)
+                .unwrap_or_default();
             let name_field = match r_val.get("name_field") {
                 Some(nf) if !matches!(nf, JsonVal::Null) => Some(parse_composite_field_val(nf)?),
                 _ => None,
@@ -2234,6 +3089,57 @@ pub fn recipe_book_from_json(json: &str) -> Result<RecipeBook> {
                 .get("layout_override")
                 .and_then(JsonVal::as_str)
                 .map(ScrapeTableLayout::from_str);
+            let whole_table = r_val.get("whole_table").and_then(|wt| {
+                if matches!(wt, JsonVal::Null) {
+                    return None;
+                }
+                let bbox_norm = wt
+                    .get("bbox_norm")
+                    .and_then(JsonVal::as_arr)
+                    .filter(|a| a.len() >= 4)
+                    .map(|a| {
+                        [
+                            a[0].as_f64().unwrap_or(0.0) as f32,
+                            a[1].as_f64().unwrap_or(0.0) as f32,
+                            a[2].as_f64().unwrap_or(1.0) as f32,
+                            a[3].as_f64().unwrap_or(1.0) as f32,
+                        ]
+                    })
+                    .unwrap_or([0.0, 0.0, 1.0, 1.0]);
+                Some(WholeTableCapture {
+                    page_index: wt
+                        .get("page_index")
+                        .and_then(JsonVal::as_f64)
+                        .unwrap_or(0.0)
+                        .max(0.0) as u16,
+                    table_index: wt
+                        .get("table_index")
+                        .and_then(JsonVal::as_f64)
+                        .unwrap_or(0.0)
+                        .max(0.0) as usize,
+                    table_anchor: wt
+                        .get("table_anchor")
+                        .and_then(JsonVal::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    bbox_norm,
+                    sample_rows: wt
+                        .get("sample_rows")
+                        .and_then(JsonVal::as_f64)
+                        .unwrap_or(0.0)
+                        .max(0.0) as usize,
+                    sample_cols: wt
+                        .get("sample_cols")
+                        .and_then(JsonVal::as_f64)
+                        .unwrap_or(0.0)
+                        .max(0.0) as usize,
+                    search_scope: wt
+                        .get("search_scope")
+                        .and_then(JsonVal::as_str)
+                        .map(PageScope::from_str)
+                        .unwrap_or_default(),
+                })
+            });
             let mut attributes = Vec::new();
             if let Some(a_arr) = r_val.get("attributes").and_then(JsonVal::as_arr) {
                 for a_val in a_arr {
@@ -2255,9 +3161,11 @@ pub fn recipe_book_from_json(json: &str) -> Result<RecipeBook> {
             }
             recipes.push(ScrapeRecipe {
                 name: r_name,
+                kind,
                 name_field,
                 layout_override,
                 attributes,
+                whole_table,
             });
         }
     }
@@ -2678,4 +3586,237 @@ mod tests {
         assert_eq!(run_nov.recipes[0].rows[0].attributes[1].value.text, "+6.10");
         Ok(())
     }
+
+    #[test]
+    fn test_whole_table_recipe_and_combined_field_sheets_xlsx() -> Result<()> {
+        let table1 = ExcelTableGrid {
+            rows: vec![
+                vec!["Particulars".into(), "June 2025".into(), "Sep 2026".into()],
+                vec!["Private Sector".into(), "(+6.49)".into(), "(+4.09)".into()],
+                vec!["Broad Money".into(), "(+6.95)".into(), "(+12.97)".into()],
+            ],
+            merges: Vec::new(),
+            page_num: 1,
+            is_lattice: true,
+            bbox: (40.0, 540.0, 500.0, 700.0),
+            col_bounds: vec![(40.0, 240.0), (240.0, 390.0), (390.0, 540.0)],
+            row_bounds: vec![(640.0, 700.0), (570.0, 640.0), (500.0, 570.0)],
+        };
+        let p_oct = ScrapePageData::from_words_and_tables(0, 600.0, 800.0, Vec::new(), vec![table1]);
+
+        let wt = build_whole_table_capture_from_selection(&p_oct, &[[260.0, 580.0, 360.0, 620.0]])
+            .expect("must detect whole table");
+        assert_eq!(wt.sample_rows, 3);
+        assert_eq!(wt.sample_cols, 3);
+
+        // Book with 2 Normal Field Recipes + 1 Whole-Table Recipe
+        let mut book = RecipeBook::new("Indicators");
+        let mut f1 = ScrapeRecipe::new("Broad Money Growth", 1);
+        f1.attributes[0].name_field = CompositeField::from_static("Sep 2026");
+        f1.attributes[0].value_field = CompositeField::from_static("+12.97");
+        let mut f2 = ScrapeRecipe::new("Private Sector Credit Growth", 1);
+        f2.attributes[0].name_field = CompositeField::from_static("Sep 2026");
+        f2.attributes[0].value_field = CompositeField::from_static("+4.09");
+        let mut t1 = ScrapeRecipe::new_table_recipe("Money and Credit");
+        t1.whole_table = Some(wt);
+        book.recipes.push(f1);
+        book.recipes.push(f2);
+        book.recipes.push(t1);
+
+        // JSON round-trip preserves kind == Table and whole_table
+        let json = recipe_book_to_json(&book);
+        let parsed = recipe_book_from_json(&json)?;
+        assert_eq!(parsed.recipes.len(), 3);
+        assert_eq!(parsed.recipes[2].kind, ScrapeRecipeKind::Table);
+        assert!(parsed.recipes[2].whole_table.is_some());
+
+        // Run on a new month's PDF where the table shifted to page 1 (page 2 visually)
+        let table_nov = ExcelTableGrid {
+            rows: vec![
+                vec!["Particulars".into(), "June 2025".into(), "Oct 2026".into()],
+                vec!["Private Sector".into(), "(+6.49)".into(), "(+5.12)".into()],
+                vec!["Broad Money".into(), "(+6.95)".into(), "(+13.40)".into()],
+            ],
+            merges: Vec::new(),
+            page_num: 2,
+            is_lattice: true,
+            bbox: (40.0, 540.0, 480.0, 680.0),
+            col_bounds: vec![(40.0, 240.0), (240.0, 390.0), (390.0, 540.0)],
+            row_bounds: vec![(620.0, 680.0), (550.0, 620.0), (480.0, 550.0)],
+        };
+        let p_empty = ScrapePageData::from_words_and_tables(0, 600.0, 800.0, Vec::new(), Vec::new());
+        let p_nov = ScrapePageData::from_words_and_tables(1, 600.0, 800.0, Vec::new(), vec![table_nov]);
+        let run = run_recipe_book_on_pages(&parsed, "11.Nov2026.pdf", &[p_empty, p_nov]);
+        assert_eq!(run.recipes[2].tables.len(), 1);
+        assert_eq!(run.recipes[2].tables[0].matched_page, Some(1));
+        assert_eq!(run.recipes[2].tables[0].rows[1][2], "(+5.12)");
+
+        // Export Excel: 2 Field Recipes share Sheet 1 ("Indicators"), Table Recipe gets Sheet 2 ("Money and Credit")
+        let xlsx = export_scrape_result_to_xlsx(&run)?;
+        let tmp_xlsx = std::env::temp_dir().join(format!(
+            "micropdf_table_recipe_test_{}.xlsx",
+            std::process::id()
+        ));
+        std::fs::write(&tmp_xlsx, &xlsx)?;
+        let mut reader = crate::zip_mini::ZipFileReader::open(&tmp_xlsx)?;
+        let wb_xml = String::from_utf8(reader.read_entry("xl/workbook.xml")?)?;
+        assert!(wb_xml.contains("name=\"Indicators\""), "Field recipes must share combined sheet");
+        assert!(wb_xml.contains("name=\"Money and Credit\""), "Table recipe must get its own sheet");
+        assert!(!wb_xml.contains("name=\"Broad Money Growth\""), "Normal field recipes must not create separate sheets");
+        let s1_xml = String::from_utf8(reader.read_entry("xl/worksheets/sheet1.xml")?)?;
+        let shared_xml = String::from_utf8(reader.read_entry("xl/sharedStrings.xml")?)?;
+        assert!(shared_xml.contains("Broad Money Growth"));
+        assert!(shared_xml.contains("Private Sector Credit Growth"));
+        assert!(shared_xml.contains("Oct 2026"));
+        assert!(!s1_xml.is_empty());
+        let _ = std::fs::remove_file(&tmp_xlsx);
+        Ok(())
+    }
+
+    #[test]
+    fn test_page_shift_with_decoy_table_on_hint_page() {
+        // Template PDF: Monetary Survey table is on page 5 (0-based index 4).
+        let target_template = ExcelTableGrid {
+            rows: vec![
+                vec!["Particulars".into(), "Sep 2026".into(), "Aug 2026".into()],
+                vec!["Broad Money (M2)".into(), "215000".into(), "210000".into()],
+                vec!["Reserve Money".into(), "38500".into(), "37900".into()],
+            ],
+            merges: Vec::new(),
+            page_num: 5,
+            is_lattice: true,
+            bbox: (40.0, 540.0, 480.0, 680.0),
+            col_bounds: vec![(40.0, 240.0), (240.0, 390.0), (390.0, 540.0)],
+            row_bounds: vec![(620.0, 680.0), (550.0, 620.0), (480.0, 550.0)],
+        };
+        let p4_tpl = ScrapePageData::from_words_and_tables(4, 600.0, 800.0, Vec::new(), vec![target_template]);
+        let whole_cap = build_whole_table_capture_from_selection(&p4_tpl, &[[260.0, 560.0, 360.0, 610.0]]).unwrap();
+        let mut book = RecipeBook::new("Monthly Report");
+        book.recipes.clear();
+        let mut t_rec = ScrapeRecipe::new_table_recipe("Monetary Survey");
+        t_rec.whole_table = Some(whole_cap);
+        book.recipes.push(t_rec);
+
+        // New PDF: Page 5 (idx 4) now holds a DECOY table with similar date headers,
+        // while the real Monetary Survey table shifted to Page 6 (idx 5)!
+        let decoy_p5 = ExcelTableGrid {
+            rows: vec![
+                vec!["Particulars".into(), "Oct 2026".into(), "Sep 2026".into()],
+                vec!["Export Receipts".into(), "4200".into(), "4100".into()],
+                vec!["Import Payments".into(), "5300".into(), "5150".into()],
+            ],
+            merges: Vec::new(),
+            page_num: 5,
+            is_lattice: true,
+            bbox: (40.0, 540.0, 480.0, 680.0),
+            col_bounds: vec![(40.0, 240.0), (240.0, 390.0), (390.0, 540.0)],
+            row_bounds: vec![(620.0, 680.0), (550.0, 620.0), (480.0, 550.0)],
+        };
+        let target_shifted_p6 = ExcelTableGrid {
+            rows: vec![
+                vec!["Particulars".into(), "Oct 2026".into(), "Sep 2026".into()],
+                vec!["Broad Money (M2)".into(), "221500".into(), "215000".into()],
+                vec!["Reserve Money".into(), "39400".into(), "38500".into()],
+            ],
+            merges: Vec::new(),
+            page_num: 6,
+            is_lattice: true,
+            bbox: (40.0, 540.0, 480.0, 680.0),
+            col_bounds: vec![(40.0, 240.0), (240.0, 390.0), (390.0, 540.0)],
+            row_bounds: vec![(620.0, 680.0), (550.0, 620.0), (480.0, 550.0)],
+        };
+        let p4_decoy = ScrapePageData::from_words_and_tables(4, 600.0, 800.0, Vec::new(), vec![decoy_p5.clone()]);
+        let p5_real = ScrapePageData::from_words_and_tables(5, 600.0, 800.0, Vec::new(), vec![target_shifted_p6.clone()]);
+        let run_p6 = run_recipe_book_on_pages(&book, "10.Oct2026.pdf", &[p4_decoy, p5_real]);
+        assert_eq!(run_p6.recipes[0].tables[0].matched_page, Some(5), "Must match shifted table on page 6 over decoy on page 5");
+        assert_eq!(run_p6.recipes[0].tables[0].rows[1][1], "221500");
+
+        // Also test shifting backward to Page 4 (idx 3) while decoy sits on Page 5 (idx 4)
+        let p3_real = ScrapePageData::from_words_and_tables(3, 600.0, 800.0, Vec::new(), vec![target_shifted_p6]);
+        let p4_decoy2 = ScrapePageData::from_words_and_tables(4, 600.0, 800.0, Vec::new(), vec![decoy_p5]);
+        let run_p4 = run_recipe_book_on_pages(&book, "10.Oct2026_short.pdf", &[p3_real, p4_decoy2]);
+        assert_eq!(run_p4.recipes[0].tables[0].matched_page, Some(3), "Must match shifted table on page 4 over decoy on page 5");
+        assert_eq!(run_p4.recipes[0].tables[0].rows[1][1], "221500");
+    }
+
+    #[test]
+    fn test_field_recipe_page_shift_sentence_and_table_parts() {
+        // 1. Sentence-based Field Recipe captured on page 5 (idx 4) where surrounding month changes
+        //    from "September 2026" to "October 2026" AND the sentence moves to page 6 (idx 5).
+        let mut book = RecipeBook::new("Field Shift Book");
+        book.recipes.clear();
+        let mut rec = ScrapeRecipe::new("Inflation", 2);
+        rec.attributes[0].name_field = CompositeField::from_static("Headline CPI");
+        rec.attributes[0].value_field = CompositeField {
+            parts: vec![FieldCapture {
+                page_index: 4,
+                rects_norm: vec![[0.4, 0.2, 0.5, 0.25]],
+                sample_text: "9.92".into(),
+                prefix: "headline inflation stood at".into(),
+                suffix: "percent in September 2026".into(),
+                match_mode: MatchMode::AutoAnchor,
+                search_scope: PageScope::AnyPage,
+                table_hint: None,
+            }],
+            separator: " ".into(),
+            static_text: None,
+        };
+        // 2. Co-located FixedRegion attribute on the same page 5 (idx 4) that should follow
+        //    page 5 -> page 6 automatically once the sentence on page 5 is detected on page 6.
+        rec.attributes[1].name_field = CompositeField::from_static("Period");
+        rec.attributes[1].value_field = CompositeField {
+            parts: vec![FieldCapture {
+                page_index: 4,
+                rects_norm: vec![[0.1, 0.85, 0.35, 0.92]],
+                sample_text: "Sep 2026".into(),
+                prefix: String::new(),
+                suffix: String::new(),
+                match_mode: MatchMode::FixedRegion,
+                search_scope: PageScope::AnyPage,
+                table_hint: None,
+            }],
+            separator: " ".into(),
+            static_text: None,
+        };
+        book.recipes.push(rec);
+
+        let p4_other = ScrapePageData::from_words_and_tables(
+            4,
+            600.0,
+            800.0,
+            vec![
+                WordBox { text: "Unrelated".into(), left: 65.0, right: 140.0, bottom: 690.0, top: 710.0 },
+                WordBox { text: "text".into(), left: 145.0, right: 185.0, bottom: 690.0, top: 710.0 },
+                WordBox { text: "here".into(), left: 190.0, right: 230.0, bottom: 690.0, top: 710.0 },
+            ],
+            Vec::new(),
+        );
+        let p5_shifted = ScrapePageData::from_words_and_tables(
+            5,
+            600.0,
+            800.0,
+            vec![
+                WordBox { text: "Oct".into(), left: 70.0, right: 100.0, bottom: 690.0, top: 710.0 },
+                WordBox { text: "2026".into(), left: 105.0, right: 145.0, bottom: 690.0, top: 710.0 },
+                WordBox { text: "Headline".into(), left: 50.0, right: 110.0, bottom: 400.0, top: 414.0 },
+                WordBox { text: "inflation".into(), left: 115.0, right: 170.0, bottom: 400.0, top: 414.0 },
+                WordBox { text: "stood".into(), left: 175.0, right: 210.0, bottom: 400.0, top: 414.0 },
+                WordBox { text: "at".into(), left: 215.0, right: 230.0, bottom: 400.0, top: 414.0 },
+                WordBox { text: "10.87".into(), left: 235.0, right: 275.0, bottom: 400.0, top: 414.0 },
+                WordBox { text: "percent".into(), left: 280.0, right: 330.0, bottom: 400.0, top: 414.0 },
+                WordBox { text: "in".into(), left: 335.0, right: 350.0, bottom: 400.0, top: 414.0 },
+                WordBox { text: "October".into(), left: 355.0, right: 410.0, bottom: 400.0, top: 414.0 },
+                WordBox { text: "2026".into(), left: 415.0, right: 455.0, bottom: 400.0, top: 414.0 },
+            ],
+            Vec::new(),
+        );
+
+        let run = run_recipe_book_on_pages(&book, "10.Oct2026.pdf", &[p4_other, p5_shifted]);
+        assert_eq!(run.recipes[0].rows[0].attributes[0].value.matched_page, Some(5));
+        assert_eq!(run.recipes[0].rows[0].attributes[0].value.text, "10.87");
+        assert_eq!(run.recipes[0].rows[0].attributes[1].value.matched_page, Some(5));
+        assert_eq!(run.recipes[0].rows[0].attributes[1].value.text, "Oct 2026");
+    }
 }
+
+
