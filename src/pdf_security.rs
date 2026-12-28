@@ -295,6 +295,8 @@ pub enum SignatureCryptoStatus {
     /// ByteRange digest matches and RSA PKCS#1 v1.5 signature verified against embedded cert
     /// (OS root CA trust store is not queried).
     ValidCert { issuer: String },
+    /// ByteRange digest and cryptographic signature verified, but the signing certificate has since expired.
+    CertificateExpired,
     /// ByteRange digest mismatch or cryptographic signature verification failed.
     Invalid(String),
     /// Signature uses an unsupported algorithm or could not be parsed.
@@ -318,6 +320,13 @@ impl SignatureCryptoStatus {
                     "Intact (signer identity not verified)".to_string()
                 } else {
                     "Intact (signer identity not verified; updated after sign)".to_string()
+                }
+            }
+            Self::CertificateExpired => {
+                if covers_whole_file {
+                    "Certificate expired (signature intact)".to_string()
+                } else {
+                    "Certificate expired (updated after sign)".to_string()
                 }
             }
             Self::Invalid(msg) => format!("INVALID ({msg})"),
@@ -467,7 +476,9 @@ fn verify_cms_detached_signature(
     let cert_issuer = cert.tbs_certificate().issuer().to_string();
     let is_self_signed = cert.tbs_certificate().subject() == cert.tbs_certificate().issuer();
 
-    // Check certificate validity window (notBefore ..= notAfter) against current system time
+    // Check certificate validity window (notBefore ..= notAfter) against current system time.
+    // Record expiry rather than returning Invalid early so cryptographically intact signatures
+    // made with a now-expired cert report "Certificate expired" (while tampered ones still report INVALID).
     let now = std::time::SystemTime::now();
     let validity = cert.tbs_certificate().validity();
     if now < validity.not_before.to_system_time() {
@@ -476,12 +487,7 @@ fn verify_cms_detached_signature(
             Some(cert_subject),
         );
     }
-    if now > validity.not_after.to_system_time() {
-        return (
-            SignatureCryptoStatus::Invalid("signing certificate has expired".to_string()),
-            Some(cert_subject),
-        );
-    }
+    let cert_expired = now > validity.not_after.to_system_time();
 
     let Ok(spki_der) = cert.tbs_certificate().subject_public_key_info().to_der() else {
         return (
@@ -663,7 +669,9 @@ fn verify_cms_detached_signature(
         );
     }
 
-    let status = if is_self_signed {
+    let status = if cert_expired {
+        SignatureCryptoStatus::CertificateExpired
+    } else if is_self_signed {
         SignatureCryptoStatus::ValidSelfSigned
     } else {
         SignatureCryptoStatus::ValidCert {

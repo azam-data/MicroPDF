@@ -413,6 +413,7 @@ impl<'a> PdfViewerApp<'a> {
                 logical_page,
                 page_index: page_idx,
                 level,
+                uri: None,
             });
         }
         let count = generated.len();

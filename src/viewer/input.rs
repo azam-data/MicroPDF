@@ -3163,26 +3163,99 @@ impl<'a> PdfViewerApp<'a> {
     /// open on `save_path` are closed and the rename is retried. If it still fails, the original
     /// is left untouched, the temp file stays next to it as the saved copy, and the active tab
     /// keeps working from that copy with its edits still marked unsaved.
+    /// Serializes the active PDF for Protect (AES-256 encryption). When any redaction has been
+    /// applied, runs the same deep-clean post-redaction pass that Save uses (fail-closed) so
+    /// redacted text or prior objects can never leak into the encrypted output.
+    pub(super) fn prepare_pdf_bytes_for_encrypt(&self) -> anyhow::Result<Vec<u8>> {
+        let doc = self
+            .doc
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("No PDF document open"))?;
+        let raw = doc
+            .save_to_bytes()
+            .map_err(|e| anyhow::anyhow!("Failed to serialize PDF bytes: {e}"))?;
+        if self.history.redacted {
+            let update_outlines = self.outline.bookmarks_dirty;
+            let bookmarks: &[crate::engine::Bookmark] = if update_outlines {
+                &self.outline.bookmarks
+            } else {
+                &[]
+            };
+            let has_labels = self.outline.skip_pages > 0 || self.outline.roman_end > 0;
+            PdfEngine::embed_metadata_in_pdf_bytes_with_password(
+                &raw,
+                self.outline.skip_pages,
+                self.outline.roman_end,
+                has_labels,
+                bookmarks,
+                update_outlines,
+                true,
+                self.history.pdf_password.as_ref().map(|p| p.as_str()),
+            )
+            .map_err(|e| anyhow::anyhow!("Post-redaction cleanup failed: {e:#}"))
+        } else {
+            Ok(raw)
+        }
+    }
+
+    /// Prepares the base PDF bytes for digital signing.
+    /// - If redactions were applied in memory, runs full post-redaction deep cleanup first.
+    /// - If there are no unsaved edits and the file exists on disk, reads the exact original
+    ///   file bytes verbatim so counter-signing preserves all prior signatures' ByteRange hashes.
+    /// - Otherwise refuses to sign unsaved edits until the user saves first.
+    pub(super) fn prepare_pdf_bytes_for_signing(&self) -> anyhow::Result<Vec<u8>> {
+        if self.history.redacted {
+            return self.prepare_pdf_bytes_for_encrypt();
+        }
+        if self.history.has_unsaved_edits {
+            anyhow::bail!(
+                "Please save your changes first (Ctrl+S) before digitally signing so edits and prior signatures stay intact."
+            );
+        }
+        if !self.file_path.as_os_str().is_empty() && self.file_path.exists() {
+            return std::fs::read(&self.file_path).map_err(anyhow::Error::from);
+        }
+        let doc = self
+            .doc
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("No PDF document open"))?;
+        doc.save_to_bytes()
+            .map_err(|e| anyhow::anyhow!("Failed to serialize PDF bytes: {e}"))
+    }
+
     pub(super) fn save_active_doc_to(&mut self, save_path: std::path::PathBuf) -> bool {
         let Some(doc) = self.doc.as_ref() else {
             return false;
         };
-        // Warn once before normal Save on a digitally signed PDF so users can switch to Incremental Save.
-        // Uses PDFium's O(1) signature count instead of reading the whole file synchronously on the UI thread.
+        let expected_pages = doc.pages().len() as usize;
+        let has_signatures = doc.signatures().len() > 0;
+        // Warn before normal Save on a digitally signed PDF via a proper Yes/No dialog so both
+        // Ctrl+S and Close-Tab -> Save work cleanly without losing the warning.
         if !self.save_incremental
             && !self.history.redacted
             && !self.history.metadata_scrubbed
-            && !self.signed_save_warning_shown
-            && doc.signatures().len() > 0
+            && !self.history.signed_save_warning_shown
+            && has_signatures
         {
-            self.signed_save_warning_shown = true;
-            self.status_notice = Some(
-                "Warning: This PDF is digitally signed. Normal Save will invalidate its signature(s). Press Ctrl+S again to overwrite, or enable File -> Save Mode: Incremental."
-                    .to_string(),
-            );
-            self.update_title_bar();
-            self.request_redraw();
-            return false;
+            let proceed = rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Warning)
+                .set_title("Digitally Signed PDF")
+                .set_description(
+                    "This PDF is digitally signed. Normal Save will invalidate its digital signature(s).\n\nOverwrite anyway? (Choose No to cancel and enable File -> Save Mode: Incremental.)",
+                )
+                .set_buttons(rfd::MessageButtons::YesNo)
+                .show()
+                == rfd::MessageDialogResult::Yes;
+            if !proceed {
+                self.status_notice = Some(
+                    "Save cancelled to preserve digital signature(s). Enable File -> Save Mode: Incremental to preserve signatures."
+                        .to_string(),
+                );
+                self.update_title_bar();
+                self.request_redraw();
+                return false;
+            }
+            self.history.signed_save_warning_shown = true;
         }
 
         // Fast direct-to-temp streaming save for large (>= 4 MB) PDFs when no `lopdf` rewrite
@@ -3201,34 +3274,59 @@ impl<'a> PdfViewerApp<'a> {
             && !self.save_incremental
         {
             let saved_gen = self.history.undo_generation;
+            let pw_opt = self.history.pdf_password.as_ref().map(|p| p.as_str().to_string());
             let saved_ok = match PdfEngine::save_doc_to_temp_next_to(doc, &save_path) {
                 Err(e) => {
                     self.status_notice = Some(format!("Save error: {e:#}"));
                     false
                 }
-                Ok(temp) => match self.replace_with_saved_temp(&temp, &save_path) {
-                    Ok(()) => {
-                        self.finish_successful_save_at_generation(save_path, None, saved_gen);
-                        if self.status_notice.as_deref()
-                            == Some("Saved PDF (sanitized metadata + embedded /PageLabels & /Outlines)")
-                        {
-                            self.status_notice = Some("Saved PDF".to_string());
+                Ok(temp) => {
+                    let verified = self
+                        .engine
+                        .load_pdf_with_password(&temp, pw_opt.as_deref())
+                        .map(|d| d.pages().len() as usize);
+                    match verified {
+                        Ok(actual) if expected_pages == 0 || actual == expected_pages => {
+                            match self.replace_with_saved_temp(&temp, &save_path) {
+                                Ok(()) => {
+                                    self.finish_successful_save_at_generation(save_path, None, saved_gen);
+                                    if self.status_notice.as_deref()
+                                        == Some("Saved PDF (sanitized metadata + embedded /PageLabels & /Outlines)")
+                                    {
+                                        self.status_notice = Some("Saved PDF".to_string());
+                                    }
+                                    self.history.signed_save_warning_shown = false;
+                                    true
+                                }
+                                Err(e) => {
+                                    let fname = save_path
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().into_owned())
+                                        .unwrap_or_default();
+                                    self.status_notice = Some(format!(
+                                        "Could not replace '{fname}' ({e}). The original is unchanged; your saved copy is {}",
+                                        temp.display()
+                                    ));
+                                    false
+                                }
+                            }
                         }
-                        self.signed_save_warning_shown = false;
-                        true
+                        Ok(actual) => {
+                            let _ = std::fs::remove_file(&temp);
+                            self.status_notice = Some(format!(
+                                "Save aborted: verification found {actual} page(s) instead of {expected_pages}. Original file was left untouched."
+                            ));
+                            false
+                        }
+                        Err(e) => {
+                            let _ = std::fs::remove_file(&temp);
+                            self.status_notice = Some(format!(
+                                "Save aborted: saved file failed verification ({e:#}). Original file was left untouched."
+                            ));
+                            false
+                        }
                     }
-                    Err(e) => {
-                        let fname = save_path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        self.status_notice = Some(format!(
-                            "Could not replace '{fname}' ({e}). The original is unchanged; your saved copy is {}",
-                            temp.display()
-                        ));
-                        false
-                    }
-                },
+                }
             };
             self.update_title_bar();
             self.request_redraw();
@@ -3245,7 +3343,12 @@ impl<'a> PdfViewerApp<'a> {
             }
         };
         if raw_bytes.len() >= BG_PDF_SAVE_THRESHOLD_BYTES {
-            return self.spawn_pdf_save_in_background(raw_bytes, save_path);
+            return self.spawn_pdf_save_in_background(
+                raw_bytes,
+                save_path,
+                expected_pages,
+                has_signatures,
+            );
         }
 
         let update_outlines = self.outline.bookmarks_dirty;
@@ -3304,6 +3407,31 @@ impl<'a> PdfViewerApp<'a> {
                     crate::pdf_security::build_incremental_pdf_update(&orig, &final_bytes)
                 }) {
                 Ok(inc) => (inc, warning, true),
+                Err(e) if has_signatures => {
+                    let proceed = rfd::MessageDialog::new()
+                        .set_level(rfd::MessageLevel::Warning)
+                        .set_title("Incremental Save Unavailable")
+                        .set_description(format!(
+                            "This digitally signed PDF cannot be saved incrementally ({e}).\n\nSaving will perform a full rewrite and invalidate existing signature(s). Save anyway?"
+                        ))
+                        .set_buttons(rfd::MessageButtons::YesNo)
+                        .show()
+                        == rfd::MessageDialogResult::Yes;
+                    if !proceed {
+                        self.status_notice = Some(
+                            "Save cancelled to preserve digital signature(s).".to_string(),
+                        );
+                        self.update_title_bar();
+                        self.request_redraw();
+                        return false;
+                    }
+                    let extra = format!("incremental save fell back to full rewrite ({e})");
+                    let combined = match warning {
+                        Some(w) => format!("{w}; {extra}"),
+                        None => extra,
+                    };
+                    (final_bytes, Some(combined), false)
+                }
                 Err(e) => {
                     let extra = format!("incremental save fell back to full rewrite ({e})");
                     let combined = match warning {
@@ -3316,6 +3444,18 @@ impl<'a> PdfViewerApp<'a> {
         } else {
             (final_bytes, warning, false)
         };
+        if let Err(e) = PdfEngine::verify_saved_pdf_bytes(
+            &final_bytes,
+            expected_pages,
+            self.history.pdf_password.as_ref().map(|p| p.as_str()),
+        ) {
+            self.status_notice = Some(format!(
+                "Save aborted: {e:#}. Original file was left untouched."
+            ));
+            self.update_title_bar();
+            self.request_redraw();
+            return false;
+        }
         let saved_gen = self.history.undo_generation;
         let temp = PdfEngine::write_temp_next_to(&save_path, &final_bytes).map(|t| (t, warning));
         let saved_ok = match temp {
@@ -3326,7 +3466,7 @@ impl<'a> PdfViewerApp<'a> {
             Ok((temp, warning)) => match self.replace_with_saved_temp(&temp, &save_path) {
                 Ok(()) => {
                     self.finish_successful_save_at_generation(save_path, warning, saved_gen);
-                    self.signed_save_warning_shown = false;
+                    self.history.signed_save_warning_shown = false;
                     if !used_incremental {
                         self.history.metadata_scrubbed = false;
                     }
@@ -3363,6 +3503,8 @@ impl<'a> PdfViewerApp<'a> {
         &mut self,
         raw_bytes: Vec<u8>,
         save_path: std::path::PathBuf,
+        expected_pages: usize,
+        has_signatures: bool,
     ) -> bool {
         let fname = save_path
             .file_name()
@@ -3453,6 +3595,16 @@ impl<'a> PdfViewerApp<'a> {
                         crate::pdf_security::build_incremental_pdf_update(&orig, &final_bytes)
                     }) {
                     Ok(inc) => (inc, warning),
+                    Err(e) if has_signatures => {
+                        return BackgroundJobResult::PdfSaveTempReady {
+                            tab_id,
+                            save_path: save_path_bg,
+                            saved_generation,
+                            result: Err(anyhow::anyhow!(
+                                "Signed PDF cannot be saved incrementally ({e}). Disable File -> Save Mode: Incremental to perform a full rewrite."
+                            )),
+                        };
+                    }
                     Err(e) => {
                         let extra = format!("incremental save fell back to full rewrite ({e})");
                         let combined = match warning {
@@ -3465,6 +3617,20 @@ impl<'a> PdfViewerApp<'a> {
             } else {
                 (final_bytes, warning)
             };
+            if let Err(e) = PdfEngine::verify_saved_pdf_bytes(
+                &final_bytes,
+                expected_pages,
+                pdf_password.as_ref().map(|p| p.as_str()),
+            ) {
+                return BackgroundJobResult::PdfSaveTempReady {
+                    tab_id,
+                    save_path: save_path_bg,
+                    saved_generation,
+                    result: Err(anyhow::anyhow!(
+                        "{e:#}. Original file was left untouched."
+                    )),
+                };
+            }
             let res = PdfEngine::write_temp_next_to(&save_path_bg, &final_bytes)
                 .map(|t| (t, warning));
             BackgroundJobResult::PdfSaveTempReady {
@@ -3518,7 +3684,7 @@ impl<'a> PdfViewerApp<'a> {
                             warning,
                             saved_generation,
                         );
-                        self.signed_save_warning_shown = false;
+                        self.history.signed_save_warning_shown = false;
                     } else {
                         let saved_mtime = Self::read_file_mtime(&save_path);
                         self.record_recent_file(&save_path);
@@ -4731,6 +4897,7 @@ impl<'a> PdfViewerApp<'a> {
                     logical_page,
                     page_index: page_idx,
                     level: 0,
+                    uri: None,
                 });
                 self.outline.selected_bookmark = Some(self.outline.bookmarks.len() - 1);
                 self.show_bookmarks = true;
@@ -4771,23 +4938,64 @@ impl<'a> PdfViewerApp<'a> {
                 attempts_left,
                 open_in_new_tab,
             } => {
-                let fname = path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("document.pdf")
-                    .to_string();
-                let res = if open_in_new_tab && !self.tabs.is_empty() {
+                let matching_recovery = self
+                    .pending_encrypted_recovery
+                    .as_ref()
+                    .filter(|r| r.payload_path == path)
+                    .cloned();
+                let fname = matching_recovery
+                    .as_ref()
+                    .map(|r| r.tab_title.clone())
+                    .unwrap_or_else(|| {
+                        path.file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("document.pdf")
+                            .to_string()
+                    });
+                let res: anyhow::Result<()> = if let Some(ref rec) = matching_recovery {
+                    let target_path = if rec.orig_path.as_os_str().is_empty() {
+                        std::path::PathBuf::from("recovered.pdf")
+                    } else {
+                        rec.orig_path.clone()
+                    };
+                    std::fs::read(&rec.payload_path)
+                        .map_err(anyhow::Error::from)
+                        .and_then(|payload| {
+                            self.open_bytes_in_new_tab_with_password(
+                                payload,
+                                target_path,
+                                Some(&password_input),
+                            )
+                        })
+                        .map(|()| {
+                            self.history.redacted = rec.redacted;
+                            self.history.metadata_scrubbed = rec.metadata_scrubbed;
+                            crate::recovery::clear_recovery_entry(&self.recovery_dir, rec);
+                            self.pending_encrypted_recovery = None;
+                        })
+                } else if open_in_new_tab && !self.tabs.is_empty() {
                     self.open_document_in_new_tab_with_password(path.clone(), Some(&password_input))
+                        .map(|_| ())
                 } else {
                     self.load_document_with_password(path.clone(), Some(&password_input))
+                        .map(|_| ())
                 };
-                // Never store the password after attempting to open the PDF
+                // Zeroize and clear the password input buffer after attempting to open the PDF
+                for b in unsafe { password_input.as_bytes_mut() } {
+                    unsafe { std::ptr::write_volatile(b, 0) };
+                }
                 password_input.clear();
                 password_input.shrink_to_fit();
 
                 match res {
-                    Ok(_) => {
-                        self.status_notice = Some(format!("Unlocked and opened '{fname}'"));
+                    Ok(()) => {
+                        if matching_recovery.is_some() {
+                            self.status_notice = Some(format!(
+                                "Restored encrypted recovery backup '{fname}' — review and press Ctrl+S to save"
+                            ));
+                        } else {
+                            self.status_notice = Some(format!("Unlocked and opened '{fname}'"));
+                        }
                     }
                     Err(e) if PdfEngine::is_password_error(&e) => {
                         let rem = attempts_left.saturating_sub(1);
@@ -4802,12 +5010,18 @@ impl<'a> PdfViewerApp<'a> {
                                 "Incorrect password for '{fname}' ({rem} attempt(s) left)"
                             ));
                         } else {
+                            if matching_recovery.is_some() {
+                                self.pending_encrypted_recovery = None;
+                            }
                             self.status_notice = Some(format!(
                                 "Failed to open '{fname}': maximum 3 password attempts exceeded"
                             ));
                         }
                     }
                     Err(e) => {
+                        if matching_recovery.is_some() {
+                            self.pending_encrypted_recovery = None;
+                        }
                         self.status_notice = Some(format!("ERROR opening '{fname}': {e}"));
                     }
                 }
@@ -5285,7 +5499,7 @@ impl<'a> PdfViewerApp<'a> {
             } => {
                 if password_input.is_empty() {
                     self.status_notice = Some("Encryption cancelled: password cannot be empty".to_string());
-                } else if let Some(doc) = self.doc.as_ref() {
+                } else if self.doc.is_some() {
                     let default_name = format!(
                         "{}_protected.pdf",
                         self.file_path
@@ -5305,9 +5519,8 @@ impl<'a> PdfViewerApp<'a> {
                             allow_copy,
                             allow_modify,
                         };
-                        let res = doc
-                            .save_to_bytes()
-                            .map_err(|e| anyhow::anyhow!("{e}"))
+                        let res = self
+                            .prepare_pdf_bytes_for_encrypt()
                             .and_then(|bytes| crate::pdf_security::encrypt_pdf_bytes_aes256(&bytes, &opts))
                             .and_then(|enc| PdfEngine::write_atomic(&out_path, &enc));
                         match res {
@@ -5328,41 +5541,47 @@ impl<'a> PdfViewerApp<'a> {
                 p12_path,
                 passphrase_input,
             } => {
-                if let Some(doc) = self.doc.as_ref() {
-                    let default_name = format!(
-                        "{}_signed.pdf",
-                        self.file_path
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("document")
-                    );
-                    if let Some(out_path) = rfd::FileDialog::new()
-                        .set_file_name(&default_name)
-                        .add_filter("PDF Document", &["pdf"])
-                        .save_file()
-                    {
-                        let res = doc
-                            .save_to_bytes()
-                            .map_err(|e| anyhow::anyhow!("{e}"))
-                            .and_then(|bytes| {
-                                crate::pdf_security::sign_pdf_with_pkcs12(
-                                    &bytes,
-                                    &p12_path,
-                                    &passphrase_input,
-                                    "MicroPDF Signer",
-                                    "Digitally signed with MicroPDF",
-                                )
-                            })
-                            .and_then(|signed| PdfEngine::write_atomic(&out_path, &signed));
-                        match res {
-                            Ok(()) => {
-                                self.status_notice = Some(format!(
-                                    "Digitally signed PDF saved to '{}'",
-                                    out_path.display()
-                                ));
-                            }
-                            Err(e) => {
-                                self.status_notice = Some(format!("Digital signing failed: {e}"));
+                if self.doc.is_some() {
+                    if self.history.has_unsaved_edits && !self.history.redacted {
+                        self.status_notice = Some(
+                            "Please save your changes first (Ctrl+S) before digitally signing so edits and prior signatures stay intact."
+                                .to_string(),
+                        );
+                    } else {
+                        let default_name = format!(
+                            "{}_signed.pdf",
+                            self.file_path
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("document")
+                        );
+                        if let Some(out_path) = rfd::FileDialog::new()
+                            .set_file_name(&default_name)
+                            .add_filter("PDF Document", &["pdf"])
+                            .save_file()
+                        {
+                            let res = self
+                                .prepare_pdf_bytes_for_signing()
+                                .and_then(|bytes| {
+                                    crate::pdf_security::sign_pdf_with_pkcs12(
+                                        &bytes,
+                                        &p12_path,
+                                        &passphrase_input,
+                                        "MicroPDF Signer",
+                                        "Digitally signed with MicroPDF",
+                                    )
+                                })
+                                .and_then(|signed| PdfEngine::write_atomic(&out_path, &signed));
+                            match res {
+                                Ok(()) => {
+                                    self.status_notice = Some(format!(
+                                        "Digitally signed PDF saved to '{}'",
+                                        out_path.display()
+                                    ));
+                                }
+                                Err(e) => {
+                                    self.status_notice = Some(format!("Digital signing failed: {e}"));
+                                }
                             }
                         }
                     }

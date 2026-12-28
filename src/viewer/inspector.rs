@@ -4892,9 +4892,9 @@ impl<'a> PdfViewerApp<'a> {
             self.request_redraw();
             return;
         }
-        let Some(doc) = self.doc.as_ref() else {
+        if self.doc.is_none() {
             return;
-        };
+        }
         let default_name = format!(
             "{}_protected.pdf",
             self.file_path.file_stem().and_then(|s| s.to_str()).unwrap_or("document")
@@ -4911,9 +4911,8 @@ impl<'a> PdfViewerApp<'a> {
                 allow_copy,
                 allow_modify,
             };
-            let res = doc
-                .save_to_bytes()
-                .map_err(|e| anyhow::anyhow!("{e}"))
+            let res = self
+                .prepare_pdf_bytes_for_encrypt()
                 .and_then(|bytes| crate::pdf_security::encrypt_pdf_bytes_aes256(&bytes, &opts))
                 .and_then(|enc| PdfEngine::write_atomic(&out_path, &enc));
             match res {
@@ -4941,9 +4940,17 @@ impl<'a> PdfViewerApp<'a> {
             self.request_redraw();
             return;
         };
-        let Some(doc) = self.doc.as_ref() else {
+        if self.doc.is_none() {
             return;
-        };
+        }
+        if self.history.has_unsaved_edits && !self.history.redacted {
+            self.status_notice = Some(
+                "Please save your changes first (Ctrl+S) before digitally signing so edits and prior signatures stay intact."
+                    .to_string(),
+            );
+            self.request_redraw();
+            return;
+        }
         let default_name = format!(
             "{}_signed.pdf",
             self.file_path.file_stem().and_then(|s| s.to_str()).unwrap_or("document")
@@ -4953,9 +4960,8 @@ impl<'a> PdfViewerApp<'a> {
             .add_filter("PDF Document", &["pdf"])
             .save_file()
         {
-            let res = doc
-                .save_to_bytes()
-                .map_err(|e| anyhow::anyhow!("{e}"))
+            let res = self
+                .prepare_pdf_bytes_for_signing()
                 .and_then(|bytes| {
                     crate::pdf_security::sign_pdf_with_pkcs12(
                         &bytes,

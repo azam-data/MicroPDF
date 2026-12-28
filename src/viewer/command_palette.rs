@@ -395,7 +395,10 @@ impl<'a> PdfViewerApp<'a> {
             PaletteAction::ToggleCrashRecovery => {
                 self.crash_recovery_enabled = !self.crash_recovery_enabled;
                 if !self.crash_recovery_enabled {
-                    crate::recovery::clear_all_recovery_snapshots(&self.recovery_dir);
+                    crate::recovery::dismiss_stale_recovery_snapshots(
+                        &self.recovery_dir,
+                        Some(&self.recovery_session_id),
+                    );
                 }
                 self.save_session_to_ini();
                 self.status_notice = Some(if self.crash_recovery_enabled {

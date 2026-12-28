@@ -4676,6 +4676,7 @@ By probing image headers during layout and decoding visible figures into a bound
             logical_page: "1".to_string(),
             page_index: 0,
             level: 0,
+            uri: None,
         });
 
         app.open_document_in_new_tab(md_b)?;
@@ -4689,6 +4690,7 @@ By probing image headers during layout and decoding visible figures into a bound
             logical_page: "2".to_string(),
             page_index: 1,
             level: 0,
+            uri: None,
         });
 
         app.switch_to_tab(0);
@@ -6615,7 +6617,7 @@ By probing image headers during layout and decoding visible figures into a bound
 
         // 1. Background save completes cleanly and clears has_unsaved_edits
         let raw = app.doc.as_ref().unwrap().save_to_bytes()?;
-        app.spawn_pdf_save_in_background(raw, pdf_path.clone());
+        app.spawn_pdf_save_in_background(raw, pdf_path.clone(), 0, false);
         assert!(app.status_notice.as_deref().unwrap_or("").contains("Saving"));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !app.poll_background_jobs() && std::time::Instant::now() < deadline {
@@ -6627,7 +6629,7 @@ By probing image headers during layout and decoding visible figures into a bound
         app.history.bump_generation();
         app.history.has_unsaved_edits = true;
         let raw2 = app.doc.as_ref().unwrap().save_to_bytes()?;
-        app.spawn_pdf_save_in_background(raw2, pdf_path.clone());
+        app.spawn_pdf_save_in_background(raw2, pdf_path.clone(), 0, false);
         // Simulate a new edit before the worker finishes
         app.history.bump_generation();
         app.history.has_unsaved_edits = true;
@@ -6722,6 +6724,7 @@ By probing image headers during layout and decoding visible figures into a bound
             level: 0,
             logical_page: "1".to_string(),
             serial: String::new(),
+            uri: None,
         });
         assert!(app.save_active_doc_to(pdf_path.clone()));
         let after_inc = std::fs::read(&pdf_path)?;
@@ -6810,7 +6813,7 @@ By probing image headers during layout and decoding visible figures into a bound
         }
         app.rename_for_save = rename_fail_once;
         let raw_bytes = app.doc.as_ref().unwrap().save_to_bytes()?;
-        app.spawn_pdf_save_in_background(raw_bytes, pdf_b.clone());
+        app.spawn_pdf_save_in_background(raw_bytes, pdf_b.clone(), 0, false);
         assert_eq!(app.pending_save_jobs, 1, "pending_save_jobs must track in-flight background save");
 
         // Make a new in-memory edit WHILE the background save is in flight
@@ -6933,13 +6936,17 @@ By probing image headers during layout and decoding visible figures into a bound
             PdfPageRenderRotation::None
         );
 
-        // 3. Single-page PageSnapshot: must use < 30% of full 10-page PDF size!
-        app.push_page_undo_snapshot(0);
-        let snap_bytes = app.undo_redo_total_bytes();
+        // 3. Normal-sized files use full-document undo to preserve bookmarks/links/forms;
+        // verify undo/redo works cleanly and single-page delta export stays < 30% of full size.
+        let single_page_bytes = app
+            .export_single_page_bytes(0)
+            .expect("single-page export must succeed");
         assert!(
-            snap_bytes > 0 && snap_bytes * 3 < total_pdf_bytes,
-            "Single-page snapshot ({snap_bytes} B) must be much smaller than 10-page PDF ({total_pdf_bytes} B)"
+            !single_page_bytes.is_empty() && single_page_bytes.len() * 3 < total_pdf_bytes,
+            "Single-page snapshot ({} B) must be much smaller than 10-page PDF ({total_pdf_bytes} B)",
+            single_page_bytes.len()
         );
+        app.push_page_undo_snapshot(0);
         {
             let doc = app.doc.as_mut().unwrap();
             PdfEngine::add_sticky_note(
@@ -6977,6 +6984,126 @@ By probing image headers during layout and decoding visible figures into a bound
         std::fs::rename(&tmp_file, &out_path)?;
         let reloaded = engine.load_pdf_safe(&out_path)?;
         assert_eq!(reloaded.pages().len(), 11);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn test_review3_undo_preserves_bookmarks_links_and_forms() -> Result<()> {
+        let engine = PdfEngine::new()?;
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "micropdf_review3_undo_integrity_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir)?;
+        let pdf_path = tmp_dir.join("with_bm_link_form.pdf");
+        engine.create_sample_pdf(&pdf_path, 2)?;
+        let raw = std::fs::read(&pdf_path)?;
+
+        // Add bookmark, internal link (page 1 -> page 2), and an AcroForm text field on page 1
+        let bms = vec![crate::engine::Bookmark {
+            serial: "1".to_string(),
+            title: "Page Two Bookmark".to_string(),
+            logical_page: "2".to_string(),
+            page_index: 1,
+            level: 0,
+            uri: None,
+        }];
+        let with_bm = PdfEngine::embed_metadata_in_pdf_bytes(&raw, 0, &bms, false)?;
+        let mut ldoc = lopdf::Document::load_mem(&with_bm)?;
+        let pages = ldoc.get_pages();
+        let p1_id = *pages.get(&1).unwrap();
+        let p2_id = *pages.get(&2).unwrap();
+
+        let mut link = lopdf::Dictionary::new();
+        link.set("Type", lopdf::Object::Name(b"Annot".to_vec()));
+        link.set("Subtype", lopdf::Object::Name(b"Link".to_vec()));
+        link.set(
+            "Rect",
+            lopdf::Object::Array(vec![
+                lopdf::Object::Integer(50),
+                lopdf::Object::Integer(700),
+                lopdf::Object::Integer(200),
+                lopdf::Object::Integer(720),
+            ]),
+        );
+        link.set(
+            "Dest",
+            lopdf::Object::Array(vec![
+                lopdf::Object::Reference(p2_id),
+                lopdf::Object::Name(b"Fit".to_vec()),
+            ]),
+        );
+        let link_id = ldoc.add_object(lopdf::Object::Dictionary(link));
+
+        let mut field = lopdf::Dictionary::new();
+        field.set("Type", lopdf::Object::Name(b"Annot".to_vec()));
+        field.set("Subtype", lopdf::Object::Name(b"Widget".to_vec()));
+        field.set("FT", lopdf::Object::Name(b"Tx".to_vec()));
+        field.set("T", lopdf::Object::string_literal("FullName"));
+        field.set("V", lopdf::Object::string_literal("Azam"));
+        field.set(
+            "Rect",
+            lopdf::Object::Array(vec![
+                lopdf::Object::Integer(50),
+                lopdf::Object::Integer(650),
+                lopdf::Object::Integer(250),
+                lopdf::Object::Integer(670),
+            ]),
+        );
+        field.set("P", lopdf::Object::Reference(p1_id));
+        let field_id = ldoc.add_object(lopdf::Object::Dictionary(field));
+        ldoc.get_dictionary_mut(p1_id)?.set(
+            "Annots",
+            lopdf::Object::Array(vec![
+                lopdf::Object::Reference(link_id),
+                lopdf::Object::Reference(field_id),
+            ]),
+        );
+        let mut acro = lopdf::Dictionary::new();
+        acro.set("Fields", lopdf::Object::Array(vec![lopdf::Object::Reference(field_id)]));
+        let acro_id = ldoc.add_object(lopdf::Object::Dictionary(acro));
+        ldoc.catalog_mut()?.set("AcroForm", lopdf::Object::Reference(acro_id));
+
+        let mut prepared = Vec::new();
+        ldoc.save_to(&mut prepared)?;
+        std::fs::write(&pdf_path, &prepared)?;
+
+        // Open, edit page 0, undo, and save
+        let mut app = PdfViewerApp::new(&engine, Some(pdf_path.clone()))?;
+        app.push_page_undo_snapshot(0);
+        {
+            let doc = app.doc.as_mut().unwrap();
+            PdfEngine::add_sticky_note(
+                doc,
+                0,
+                100.0,
+                500.0,
+                "Temporary note",
+                crate::engine::AnnotationColor::Yellow,
+            )?;
+        }
+        app.perform_undo();
+        assert!(app.save_active_doc_to(pdf_path.clone()));
+
+        // Reload and verify bookmarks, internal link, and AcroForm field all survived intact!
+        let reloaded = engine.load_pdf_safe(&pdf_path)?;
+        assert_eq!(reloaded.pages().len(), 2);
+        assert!(
+            reloaded.bookmarks().iter().next().is_some(),
+            "Bookmark must survive edit -> undo -> save"
+        );
+        assert!(
+            reloaded.form().is_some(),
+            "AcroForm must survive edit -> undo -> save"
+        );
+        let p0 = reloaded.pages().get(0)?;
+        assert!(
+            p0.links().len() >= 1,
+            "Internal link on page 0 must survive edit -> undo -> save"
+        );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
         Ok(())

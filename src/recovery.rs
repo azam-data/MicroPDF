@@ -34,8 +34,9 @@ pub struct RecoveryEntry {
     pub payload_path: PathBuf,
 }
 
-/// Generates a unique per-session directory name (`session_<hex>`) so new sessions never
-/// overwrite or delete unrecovered files from prior crashed sessions.
+/// Generates a unique per-session directory name (`session_p<pid>_<hex>`) so new sessions never
+/// overwrite or delete unrecovered files from prior crashed sessions, and running windows can
+/// detect and preserve each other's live crash-recovery folders.
 pub fn new_session_id() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -46,7 +47,63 @@ pub fn new_session_id() -> String {
     let pid = std::process::id() as u64;
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
     let mixed = nanos ^ (pid.wrapping_mul(0x9E37_79B9_7F4A_7C15)) ^ seq.rotate_left(17);
-    format!("session_{mixed:016x}")
+    format!("session_p{pid}_{mixed:016x}")
+}
+
+/// Parses the PID embedded in a `session_p<pid>_<hex>` directory name.
+fn parse_session_pid(dir_name: &str) -> Option<u32> {
+    let rest = dir_name.strip_prefix("session_p")?;
+    let (pid_str, _) = rest.split_once('_')?;
+    pid_str.parse::<u32>().ok()
+}
+
+/// Returns `true` if `pid` corresponds to a currently running OS process.
+fn is_process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        // SAFETY: `kill(pid, 0)` performs a standard POSIX existence check without delivering a signal.
+        let rc = unsafe { kill(pid as i32, 0) };
+        if rc == 0 {
+            return true;
+        }
+        // EPERM (1) means the process exists even if owned by another user.
+        std::io::Error::last_os_error().raw_os_error() == Some(1)
+    }
+    #[cfg(windows)]
+    {
+        unsafe extern "system" {
+            fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> *mut core::ffi::c_void;
+            fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
+        }
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        // SAFETY: Standard Win32 handle open/close for process liveness check.
+        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if !h.is_null() {
+            unsafe { CloseHandle(h) };
+            true
+        } else {
+            false
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// Returns `true` if `dir_name` belongs to another currently running MicroPDF process.
+pub fn is_other_live_session_dir(dir_name: &str) -> bool {
+    let Some(pid) = parse_session_pid(dir_name) else {
+        return false;
+    };
+    pid != std::process::id() && is_process_alive(pid)
 }
 
 /// Returns the isolated subfolder for a specific session inside `root`.
@@ -242,18 +299,23 @@ pub fn clear_session_recovery_snapshots(root: &Path, session_id: &str) {
     remove_dir_if_empty(root);
 }
 
-/// Removes all recovery snapshots (both legacy flat files and all session subfolders).
-/// Called only when the user explicitly dismisses pending recovery.
-pub fn clear_all_recovery_snapshots(dir: &Path) {
+/// Removes all stale recovery snapshots (legacy flat files and session subfolders whose owning
+/// process is no longer running). Live session folders belonging to other running MicroPDF
+/// windows (and `exclude_session_id`, if provided) are never deleted.
+pub fn dismiss_stale_recovery_snapshots(dir: &Path, exclude_session_id: Option<&str>) {
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
             let p = entry.path();
             if p.is_dir() {
-                if p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with("session_"))
-                {
-                    clear_flat_dir(&p);
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    if name.starts_with("session_") {
+                        if exclude_session_id.is_some_and(|ex| ex == name)
+                            || is_other_live_session_dir(name)
+                        {
+                            continue;
+                        }
+                        clear_flat_dir(&p);
+                    }
                 }
             } else if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
                 if ext == "snap" || ext == "meta" {
@@ -263,6 +325,13 @@ pub fn clear_all_recovery_snapshots(dir: &Path) {
         }
     }
     remove_dir_if_empty(dir);
+}
+
+/// Removes all stale recovery snapshots (both legacy flat files and dead-process session subfolders).
+/// Skips session subfolders belonging to other still-running MicroPDF windows.
+#[cfg(test)]
+pub fn clear_all_recovery_snapshots(dir: &Path) {
+    dismiss_stale_recovery_snapshots(dir, None);
 }
 
 fn clear_flat_dir(dir: &Path) {
@@ -359,7 +428,7 @@ pub fn list_recovery_entries(dir: &Path) -> Vec<RecoveryEntry> {
             let path = entry.path();
             if path.is_dir() {
                 if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                    if name.starts_with("session_") {
+                    if name.starts_with("session_") && !is_other_live_session_dir(name) {
                         scan_dir_entries(&path, name, &mut out);
                     }
                 }
