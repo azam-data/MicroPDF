@@ -17,11 +17,15 @@ use super::theme::DocKind;
 use super::ui_draw::*;
 use crate::engine::{AnnotationColor, NewFormFieldKind};
 
-pub(super) const STROKE_WIDTH_PRESETS: [(f32, &str); 4] = [
+pub(super) const STROKE_WIDTH_PRESETS: [(f32, &str); 8] = [
     (1.0, "1 pt"),
     (2.0, "2 pt"),
     (3.5, "3.5 pt"),
     (5.0, "5 pt"),
+    (6.0, "6 pt"),
+    (8.0, "8 pt"),
+    (10.0, "10 pt"),
+    (12.0, "12 pt"),
 ];
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -364,8 +368,16 @@ fn format_stroke_short(w: f32) -> &'static str {
         "2 pt"
     } else if w < 4.2 {
         "3.5 pt"
-    } else {
+    } else if w < 5.5 {
         "5 pt"
+    } else if w < 7.0 {
+        "6 pt"
+    } else if w < 9.0 {
+        "8 pt"
+    } else if w < 11.0 {
+        "10 pt"
+    } else {
+        "12 pt"
     }
 }
 
@@ -1016,7 +1028,7 @@ impl<'a> PdfViewerApp<'a> {
             stroke_rounded_rect(buffer, buf_w, buf_h, sx, sy, sw, sh, rad + 1.0, theme.border_subtle);
         }
 
-        let div_h = (16.0 * s).round().max(10.0) as u32;
+        let div_h = ((row2_h as f32 * 0.50).round() as u32).max((16.0 * s).round() as u32);
         let div_y = top_y + ((row2_h.saturating_sub(div_h)) / 2) as i32;
         for dx in lay.dividers {
             fill_rect_clipped(buffer, buf_w, buf_h, dx, div_y, 1, div_h, theme.divider);

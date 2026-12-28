@@ -1345,14 +1345,14 @@ impl<'a> PdfViewerApp<'a> {
         }
         ry += row_h as i32;
 
-        // Row 2: UI Font Size / Scale (100%–200% dropdown + - / + / Reset)
-        draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, ry, row_h, mx + mw as i32 - pad - ctrl_w as i32 - 8, "UI Font Size / Scale", lbl_sz, theme.text_primary, false);
+        // Row 2: UI Font Size (text-only 100%–200% dropdown + - / + / Reset)
+        draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, ry, row_h, mx + mw as i32 - pad - ctrl_w as i32 - 8, "UI Font Size", lbl_sz, theme.text_primary, false);
         let sc_r = Self::prefs_row_control_rect(mx, mw, ry, row_h, ctrl_w, pad);
         let bw = (28.0 * s).round() as u32;
         let rw_rst = (46.0 * s).round() as u32;
         let vw = sc_r.2.saturating_sub(bw * 2 + rw_rst + 12);
         let sc_dd_r = (sc_r.0 + bw as i32 + 4, sc_r.1, vw, sc_r.3);
-        let pct = format!("{}%", (self.ui_scale * 100.0).round() as i32);
+        let pct = format!("{}%", (self.ui_font_scale * 100.0).round() as i32);
         for (r, hit, txt) in [
             ((sc_r.0, sc_r.1, bw, sc_r.3), PreferencesHit::ScaleDown, "-"),
             ((sc_r.0 + bw as i32 + vw as i32 + 8, sc_r.1, bw, sc_r.3), PreferencesHit::ScaleUp, "+"),
@@ -1460,7 +1460,7 @@ impl<'a> PdfViewerApp<'a> {
             draw_soft_shadow(buffer, buf_w, buf_h, sc_dd_r.0, dd_y, dd_w, dd_h, 6.0, 8, 3, theme.shadow_rgb, theme.shadow_max_alpha);
             fill_rounded_rect(buffer, buf_w, buf_h, sc_dd_r.0, dd_y, dd_w, dd_h, 6.0, theme.surface_bg);
             stroke_rounded_rect(buffer, buf_w, buf_h, sc_dd_r.0, dd_y, dd_w, dd_h, 6.0, theme.accent);
-            let cur_pct = (self.ui_scale * 100.0).round() as u16;
+            let cur_pct = (self.ui_font_scale * 100.0).round() as u16;
             for (i, &p) in SCALE_PRESETS.iter().enumerate() {
                 let or = (sc_dd_r.0 + 3, dd_y + 3 + (i as u32 * opt_h) as i32, dd_w - 6, opt_h);
                 let hov = self.hovered_widget == Some(UiHit::PreferencesModal(PreferencesHit::ScalePreset(p)));
@@ -1648,16 +1648,15 @@ impl<'a> PdfViewerApp<'a> {
             }
             PreferencesHit::ScaleDown => {
                 self.prefs_scale_dropdown_open = false;
-                let next = ((self.ui_scale - 0.10) * 20.0).round() / 20.0;
-                self.set_ui_scale(next.max(1.00));
+                self.adjust_ui_font_scale(-0.10);
             }
             PreferencesHit::ScaleUp => {
                 self.prefs_scale_dropdown_open = false;
-                self.adjust_ui_scale(0.10);
+                self.adjust_ui_font_scale(0.10);
             }
             PreferencesHit::ScaleReset => {
                 self.prefs_scale_dropdown_open = false;
-                self.reset_ui_scale();
+                self.reset_ui_font_scale();
             }
             PreferencesHit::ScaleDropdownToggle => {
                 self.prefs_skin_dropdown_open = false;
@@ -1667,7 +1666,7 @@ impl<'a> PdfViewerApp<'a> {
             }
             PreferencesHit::ScalePreset(pct) => {
                 self.prefs_scale_dropdown_open = false;
-                self.set_ui_scale((pct as f32) / 100.0);
+                self.set_ui_font_scale((pct as f32) / 100.0);
             }
             PreferencesHit::StartupDropdownToggle => {
                 self.prefs_skin_dropdown_open = false;

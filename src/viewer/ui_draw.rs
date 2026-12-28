@@ -5,10 +5,31 @@
 use ab_glyph::{Font, FontVec, GlyphId, PxScale, ScaleFont};
 use std::collections::HashMap;
 use std::io::Read;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// Maximum memory allowed for cached alpha-only glyph bitmaps (4 MB).
 pub const MAX_GLYPH_CACHE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Text-only UI font size multiplier (`1.00` = 100% .. `2.00` = 200%).
+/// Applied exclusively to UI chrome text helpers (`measure_text`, `truncate_ellipsis`,
+/// `draw_text*`), leaving UI chrome geometry, icons, and document body typography unaffected.
+static UI_FONT_SCALE_BITS: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+
+#[inline]
+pub fn ui_font_scale() -> f32 {
+    f32::from_bits(UI_FONT_SCALE_BITS.load(Ordering::Relaxed)).clamp(1.0, 2.0)
+}
+
+#[inline]
+pub fn set_ui_font_scale(scale: f32) {
+    let clamped = if scale.is_finite() {
+        scale.clamp(1.0, 2.0)
+    } else {
+        1.0
+    };
+    UI_FONT_SCALE_BITS.store(clamped.to_bits(), Ordering::Relaxed);
+}
 
 static REGULAR_FONT_Z: &[u8] = include_bytes!("../../assets/ui_regular.ttf.z");
 static BOLD_FONT_Z: &[u8] = include_bytes!("../../assets/ui_bold.ttf.z");
@@ -588,7 +609,7 @@ pub fn measure_text_styled(text: &str, style: TextStyle) -> f32 {
 
 /// Measures the horizontal advance width of `text` at `size_px` using `UiSans`.
 pub fn measure_text(text: &str, size_px: f32, bold: bool) -> f32 {
-    measure_text_styled(text, TextStyle::ui(size_px, bold))
+    measure_text_styled(text, TextStyle::ui(size_px * ui_font_scale(), bold))
 }
 
 fn truncate_with_font(text: &str, budget: f32, font: &FontVec, scale: PxScale) -> String {
@@ -652,7 +673,7 @@ pub fn truncate_ellipsis_styled(text: &str, max_w: f32, style: TextStyle) -> Str
 
 /// Truncates `text` with `"..."` so its measured width does not exceed `max_w`.
 pub fn truncate_ellipsis(text: &str, max_w: f32, size_px: f32, bold: bool) -> String {
-    truncate_ellipsis_styled(text, max_w, TextStyle::ui(size_px, bold))
+    truncate_ellipsis_styled(text, max_w, TextStyle::ui(size_px * ui_font_scale(), bold))
 }
 
 /// Draws antialiased proportional styled text (with real kerning pairs) starting at `(x, y_top)`
@@ -817,7 +838,7 @@ pub fn draw_text_clipped(
         y_top,
         max_x,
         text,
-        TextStyle::ui(size_px, bold),
+        TextStyle::ui(size_px * ui_font_scale(), bold),
         color,
     )
 }
@@ -872,8 +893,19 @@ pub fn draw_text_vcenter(
     color: u32,
     bold: bool,
 ) -> i32 {
-    let y_top = box_y + ((box_h as f32 - size_px * 1.15) * 0.5).round() as i32;
-    draw_text_clipped(buffer, buf_w, buf_h, x, y_top, max_x, text, size_px, color, bold)
+    let eff_sz = size_px * ui_font_scale();
+    let y_top = box_y + ((box_h as f32 - eff_sz * 1.15) * 0.5).round() as i32;
+    draw_text_styled_clipped(
+        buffer,
+        buf_w,
+        buf_h,
+        x,
+        y_top,
+        max_x,
+        text,
+        TextStyle::ui(eff_sz, bold),
+        color,
+    )
 }
 
 #[inline]

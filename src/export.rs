@@ -2772,6 +2772,100 @@ pub fn isolate_table_components(
     ordered
 }
 
+/// Collapses spurious spaces inside purely numeric table cells caused by PDF kerning/Tj splits
+/// (e.g. `"3 18768"` -> `"318768"`, `"12 345.67"` -> `"12345.67"`, `"(3 18768)"` -> `"(318768)"`),
+/// while preserving year pairs (`"2025 2026"`), multi-decimal values (`"1.5 2.3"`), ranges (`"10 - 20"`),
+/// and mixed text.
+pub(crate) fn clean_split_number_text(s: &str) -> String {
+    let trimmed = s.trim();
+    if !trimmed.contains(' ') {
+        return trimmed.to_string();
+    }
+    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+    if parts.len() < 2 {
+        return trimmed.to_string();
+    }
+    // Preserve two 4-digit years like "2025 2026".
+    if parts.len() == 2
+        && parts.iter().all(|p| {
+            p.len() == 4
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u32>().is_ok_and(|y| (1900..=2199).contains(&y))
+        })
+    {
+        return trimmed.to_string();
+    }
+    let mut digit_count = 0usize;
+    let mut dot_count = 0usize;
+    for ch in trimmed.chars() {
+        if ch.is_ascii_digit() {
+            digit_count += 1;
+        } else if ch == '.' {
+            dot_count += 1;
+        } else if !matches!(ch, ' ' | ',' | '+' | '-' | '−' | '–' | '(' | ')' | '%') {
+            return trimmed.to_string();
+        }
+    }
+    if digit_count >= 2 && dot_count <= 1 {
+        let has_mid_sign = parts[1..].iter().any(|p| {
+            p.starts_with('+')
+                || p.starts_with('-')
+                || p.starts_with('−')
+                || p.starts_with('–')
+                || p.starts_with('(')
+        });
+        let has_mid_pct = parts[..parts.len() - 1]
+            .iter()
+            .any(|p| p.ends_with('%') || p.ends_with(')'));
+        if !has_mid_sign && !has_mid_pct {
+            return parts.concat();
+        }
+    }
+    trimmed.to_string()
+}
+
+fn is_four_digit_year(s: &str) -> bool {
+    s.len() == 4
+        && s.bytes().all(|b| b.is_ascii_digit())
+        && s.parse::<u32>().is_ok_and(|y| (1900..=2199).contains(&y))
+}
+
+fn join_cell_line_words(line: &[&WordBox], avg_h: f32) -> String {
+    let mut out = String::new();
+    let mut prev: Option<&WordBox> = None;
+    for &w in line {
+        let t = w.text.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if let Some(p) = prev {
+            let pt = p.text.trim();
+            let gap = w.left - p.right;
+            let prev_num_end = pt
+                .chars()
+                .last()
+                .is_some_and(|c| c.is_ascii_digit() || c == ',' || c == '.');
+            let next_num_start = t
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_digit() || c == ',' || c == '.');
+            let would_double_dot = pt.contains('.') && t.contains('.');
+            let is_year_pair = is_four_digit_year(pt) && is_four_digit_year(t);
+            let tight_num_split = prev_num_end
+                && next_num_start
+                && !would_double_dot
+                && !is_year_pair
+                && gap <= (avg_h * 0.55).max(3.0);
+            if !tight_num_split {
+                out.push(' ');
+            }
+        }
+        out.push_str(t);
+        prev = Some(w);
+    }
+    clean_split_number_text(&out)
+}
+
 fn format_cell_words(mut cell_words: Vec<&WordBox>) -> String {
     if cell_words.is_empty() {
         return String::new();
@@ -2794,12 +2888,7 @@ fn format_cell_words(mut cell_words: Vec<&WordBox>) -> String {
     let mut out_lines: Vec<String> = Vec::with_capacity(lines.len());
     for mut line in lines {
         line.sort_by(|a, b| a.left.total_cmp(&b.left));
-        let joined = line
-            .iter()
-            .map(|w| w.text.trim())
-            .filter(|t| !t.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
+        let joined = join_cell_line_words(&line, avg_h);
         if !joined.is_empty() {
             out_lines.push(joined);
         }
@@ -3274,7 +3363,7 @@ pub fn extract_stream_tables_from_words(words: &[WordBox], page_num: usize) -> V
         if is_banner {
             let assigned = phrases
                 .iter()
-                .map(|(l, r, t)| (col_for_x((*l + *r) * 0.5), *l, *r, t.clone()))
+                .map(|(l, r, t)| (col_for_x((*l + *r) * 0.5), *l, *r, clean_split_number_text(t)))
                 .collect();
             raw_rows.push(assigned);
             row_bounds.push((*r_bot, *r_top));
@@ -3291,12 +3380,8 @@ pub fn extract_stream_tables_from_words(words: &[WordBox], page_num: usize) -> V
                 bw.sort_by(|a, b| a.left.total_cmp(&b.left));
                 let l = bw.iter().map(|w| w.left).fold(f32::INFINITY, f32::min);
                 let r = bw.iter().map(|w| w.right).fold(f32::NEG_INFINITY, f32::max);
-                let txt = bw
-                    .iter()
-                    .map(|w| w.text.trim())
-                    .filter(|t| !t.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" ");
+                let avg_h = (bw.iter().map(|w| w.height()).sum::<f32>() / bw.len() as f32).max(6.0);
+                let txt = join_cell_line_words(&bw, avg_h);
                 if !txt.is_empty() {
                     assigned.push((ci, l, r, txt));
                 }
@@ -4639,5 +4724,19 @@ mod tests {
         assert!(parse_excel_numeric_with_opts("+8801712345678", false).is_none());
         assert!(parse_excel_numeric_with_opts("+1 555 0100", false).is_none());
     }
+
+    #[test]
+    fn test_clean_split_number_text_in_table_cells() {
+        assert_eq!(clean_split_number_text("3 18768"), "318768");
+        assert_eq!(clean_split_number_text("12 345.67"), "12345.67");
+        assert_eq!(clean_split_number_text("(3 18768.45)"), "(318768.45)");
+        assert_eq!(clean_split_number_text("1 234 567%"), "1234567%");
+        // Must preserve year pairs, multi-decimal pairs, ranges, and mixed text
+        assert_eq!(clean_split_number_text("2025 2026"), "2025 2026");
+        assert_eq!(clean_split_number_text("1.5 2.3"), "1.5 2.3");
+        assert_eq!(clean_split_number_text("10 - 20"), "10 - 20");
+        assert_eq!(clean_split_number_text("September 2026"), "September 2026");
+    }
 }
+
 

@@ -55,7 +55,7 @@ pub(super) const TAB_BAR_HEIGHT_LOGICAL: u32 = 28;
 pub(super) const STATUS_BAR_HEIGHT_LOGICAL: u32 = 30;
 /// Docubench 5-zone shell heights (logical px @ 100% UI scale).
 pub(super) const DOCUBENCH_ROW1_HEIGHT_LOGICAL: u32 = 30;
-pub(super) const DOCUBENCH_ROW2_HEIGHT_LOGICAL: u32 = 32;
+pub(super) const DOCUBENCH_ROW2_HEIGHT_LOGICAL: u32 = 48;
 pub(super) const DOCUBENCH_HUB_STATUS_HEIGHT_LOGICAL: u32 = 22;
 pub(super) const DOCUBENCH_DOC_STATUS_HEIGHT_LOGICAL: u32 = 28;
 pub(super) const DOCUBENCH_LEFT_RAIL_WIDTH_LOGICAL: u32 = 34;
@@ -73,6 +73,8 @@ pub(super) const MIN_ZOOM_LEVEL: f32 = 0.25;
 pub(super) const MAX_ZOOM_LEVEL: f32 = 8.0;
 pub(super) const MIN_UI_SCALE: f32 = 0.80;
 pub(super) const MAX_UI_SCALE: f32 = 2.00;
+pub(super) const MIN_UI_FONT_SCALE: f32 = 1.00;
+pub(super) const MAX_UI_FONT_SCALE: f32 = 2.00;
 pub(super) const MAX_NAV_HISTORY: usize = 50;
 pub(super) const MAX_RECENT_FILES: usize = 10;
 pub(super) const MAX_LAST_POSITIONS: usize = 50;
@@ -196,7 +198,7 @@ impl MenuCategory {
                 "Annotate: Straight Line",
                 "Whiteout & Type Over (Visual Cover-Up)",
                 "Add Link (URL or Page Jump)...",
-                "Cycle Stroke Width (1 / 2 / 3.5 / 5 pt)",
+                "Cycle Stroke Width (1 - 12 pt)",
                 "Form Builder: Add Text Field",
                 "Form Builder: Add Checkbox",
             ],
@@ -808,6 +810,7 @@ pub(super) struct SessionConfig {
     pub(super) ui_skin: UiSkin,
     pub(super) crash_recovery_enabled: bool,
     pub(super) ui_scale: f32,
+    pub(super) ui_font_scale: f32,
     pub(super) scroll_mode: ScrollMode,
     pub(super) page_turn_anim_ms: u64,
     pub(super) reading_filter: ReadingFilter,
@@ -843,6 +846,7 @@ impl Default for SessionConfig {
             ui_skin: UiSkin::Docubench,
             crash_recovery_enabled: true,
             ui_scale: 1.0,
+            ui_font_scale: 1.0,
             scroll_mode: ScrollMode::SinglePage,
             page_turn_anim_ms: 450,
             reading_filter: ReadingFilter::Normal,
@@ -2862,6 +2866,7 @@ pub struct PdfViewerApp<'a> {
     pub(super) ui_skin: UiSkin,
     /// User-adjustable UI interface scale multiplier (`0.80..=1.60`, persisted in `micropdf.ini`).
     pub(super) ui_scale: f32,
+    pub(super) ui_font_scale: f32,
     /// Inline icon toolbar beside the menus on the unified top bar (`View -> Show Toolbar`).
     pub(super) show_toolbar: bool,
     /// Per-button customization persisted in `micropdf.ini`.
@@ -3099,7 +3104,7 @@ impl<'a> PdfViewerApp<'a> {
 
     pub(super) fn set_ui_scale(&mut self, scale: f32) {
         self.ui_scale = scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE);
-        self.status_notice = Some(format!("UI Font Size / Scale: {}%", (self.ui_scale * 100.0).round() as i32));
+        self.status_notice = Some(format!("UI Scale: {}%", (self.ui_scale * 100.0).round() as i32));
         self.save_session_to_ini();
         self.update_title_bar();
         self.request_redraw();
@@ -3110,6 +3115,30 @@ impl<'a> PdfViewerApp<'a> {
         self.status_notice = Some("UI Scale reset to 100%".to_string());
         self.save_session_to_ini();
         self.update_title_bar();
+        self.request_redraw();
+    }
+
+    pub(super) fn adjust_ui_font_scale(&mut self, delta: f32) {
+        let next = ((self.ui_font_scale + delta) * 20.0).round() / 20.0;
+        self.set_ui_font_scale(next);
+    }
+
+    pub(super) fn set_ui_font_scale(&mut self, scale: f32) {
+        self.ui_font_scale = scale.clamp(MIN_UI_FONT_SCALE, MAX_UI_FONT_SCALE);
+        super::ui_draw::set_ui_font_scale(self.ui_font_scale);
+        self.status_notice = Some(format!(
+            "UI Font Size: {}%",
+            (self.ui_font_scale * 100.0).round() as i32
+        ));
+        self.save_session_to_ini();
+        self.request_redraw();
+    }
+
+    pub(super) fn reset_ui_font_scale(&mut self) {
+        self.ui_font_scale = 1.0;
+        super::ui_draw::set_ui_font_scale(1.0);
+        self.status_notice = Some("UI Font Size reset to 100%".to_string());
+        self.save_session_to_ini();
         self.request_redraw();
     }
 
@@ -3393,6 +3422,7 @@ impl<'a> PdfViewerApp<'a> {
             ui_theme_mode: UiThemeMode::Light,
             ui_skin: UiSkin::Docubench,
             ui_scale: 1.0,
+            ui_font_scale: 1.0,
             show_toolbar: true,
             toolbar_config: ToolbarConfig::default(),
             hf_profiles: Vec::new(),
@@ -3677,6 +3707,7 @@ impl<'a> PdfViewerApp<'a> {
             if cfg.crash_recovery_enabled { 1 } else { 0 }
         ));
         out.push_str(&format!("ui_scale={:.2}\n", cfg.ui_scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE)));
+        out.push_str(&format!("ui_font_scale={:.2}\n", cfg.ui_font_scale.clamp(MIN_UI_FONT_SCALE, MAX_UI_FONT_SCALE)));
         out.push_str(&format!("scroll_mode={}\n", cfg.scroll_mode.to_ini_str()));
         out.push_str(&format!("page_turn_anim_ms={}\n", cfg.page_turn_anim_ms.min(3000)));
         out.push_str(&format!("reading_filter={}\n", cfg.reading_filter.to_ini_str()));
@@ -3795,6 +3826,12 @@ impl<'a> PdfViewerApp<'a> {
                 if let Ok(sc) = val.trim().parse::<f32>() {
                     if sc.is_finite() {
                         cfg.ui_scale = sc.clamp(MIN_UI_SCALE, MAX_UI_SCALE);
+                    }
+                }
+            } else if let Some(val) = line.strip_prefix("ui_font_scale=") {
+                if let Ok(sc) = val.trim().parse::<f32>() {
+                    if sc.is_finite() {
+                        cfg.ui_font_scale = sc.clamp(MIN_UI_FONT_SCALE, MAX_UI_FONT_SCALE);
                     }
                 }
             } else if let Some(val) = line.strip_prefix("scroll_mode=") {
@@ -4165,6 +4202,7 @@ impl<'a> PdfViewerApp<'a> {
             ui_skin: self.ui_skin,
             crash_recovery_enabled: self.crash_recovery_enabled,
             ui_scale: self.ui_scale,
+            ui_font_scale: self.ui_font_scale,
             scroll_mode: self.view.scroll_mode,
             page_turn_anim_ms: self.page_turn_anim_ms,
             reading_filter: self.reading_filter,
@@ -4314,6 +4352,8 @@ impl<'a> PdfViewerApp<'a> {
         self.ui_skin = cfg.ui_skin;
         self.crash_recovery_enabled = cfg.crash_recovery_enabled;
         self.ui_scale = cfg.ui_scale;
+        self.ui_font_scale = cfg.ui_font_scale;
+        super::ui_draw::set_ui_font_scale(self.ui_font_scale);
         self.view.scroll_mode = cfg.scroll_mode;
         self.page_turn_anim_ms = cfg.page_turn_anim_ms;
         self.reading_filter = cfg.reading_filter;

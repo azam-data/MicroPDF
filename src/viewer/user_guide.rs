@@ -162,7 +162,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Heading("Switching Between Docubench, Distinct, and Classic UI Skins"),
             GuideBlock::Step {
                 number: 1,
-                text: "Click 'UI 100%' on the top-right bar (or open '≡ -> Preferences') to choose from the 3-way UI Skin dropdown — Docubench (default 5-zone document processor), Distinct (classic 2-row bar with per-format colors), or Classic (neutral slate) — and adjust UI Font Size / Scale from 100% to 200% using the percentage dropdown or the '-' and '+' buttons.",
+                text: "Click 'UI 100%' on the top-right bar to scale the whole interface, or open '≡ -> Preferences' to choose the UI Skin (Docubench, Distinct, or Classic) and increase UI Font Size (text only, 100% to 200%) using the percentage dropdown or '-' and '+' buttons.",
             },
             GuideBlock::Step {
                 number: 2,
@@ -265,7 +265,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Click Color on Row 2 (or Edit -> Cycle Annotation Color) to pick from 7 colors, and click Stroke on Row 2 to pick pen/shape thickness (1 / 2 / 3.5 / 5 pt).",
+                text: "Click Color on Row 2 (or Edit -> Cycle Annotation Color) to pick from 7 colors, and click the pt size dropdown on Row 2 (e.g. '2 pt') to pick pen/shape thickness from 1 pt up to 12 pt.",
             },
             GuideBlock::Step {
                 number: 3,

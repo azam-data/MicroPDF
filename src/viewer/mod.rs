@@ -5282,13 +5282,13 @@ By probing image headers during layout and decoding visible figures into a bound
         assert_eq!(app.active_screen(), ActiveScreen::ClassicLanding);
         assert!(!app.showing_today_tab && !app.showing_quran_tab);
 
-        // 5. Document screen dims = 30/32/0/28
+        // 5. Document screen dims = 30/48/0/28
         let pdf_path = tmp_dir.join("sample.pdf");
         engine.create_sample_pdf(&pdf_path, 2)?;
         app.open_document_in_new_tab(pdf_path)?;
         assert_eq!(app.active_screen(), ActiveScreen::Document);
         assert_eq!(app.menu_bar_height_px(1.0), 30);
-        assert_eq!(app.tab_bar_height_px(1.0), 32);
+        assert_eq!(app.tab_bar_height_px(1.0), 48);
         assert_eq!(app.format_rail_width_px(1.0), 0);
         assert_eq!(app.status_bar_height_px(1.0), 28);
 
@@ -5302,6 +5302,20 @@ By probing image headers during layout and decoding visible figures into a bound
         app.execute_app_menu_hit(AppMenuHit::OpenPreferences);
         assert!(!app.app_menu_open);
         assert!(app.show_preferences_modal);
+        // Verify text-only UI Font Size (100%–200%) does NOT alter overall UI scale or bar heights
+        app.execute_preferences_hit(PreferencesHit::ScalePreset(150));
+        assert!((app.ui_font_scale - 1.50).abs() < 0.01);
+        assert!((app.ui_scale - 1.00).abs() < 0.01);
+        assert_eq!(app.menu_bar_height_px(1.0), 30);
+        assert_eq!(app.tab_bar_height_px(1.0), 48);
+        app.execute_preferences_hit(PreferencesHit::ScaleReset);
+        assert!((app.ui_font_scale - 1.00).abs() < 0.01);
+        assert!(
+            docubench_row2::STROKE_WIDTH_PRESETS
+                .iter()
+                .any(|&(w, _)| (w - 12.0).abs() < 0.01),
+            "Stroke width presets must reach 12 pt"
+        );
         app.prefs_skin_dropdown_open = true;
         app.ui_theme_mode = UiThemeMode::Dark;
         app.render_frame_into_buffer(&mut fb, w, h, 1.0);
@@ -6161,7 +6175,7 @@ By probing image headers during layout and decoding visible figures into a bound
             app.switch_to_tab(idx);
             assert_eq!(app.active_screen(), ActiveScreen::Document);
             assert_eq!(app.menu_bar_height_px(1.0), 30, "Row 1 must be 30px on tab {idx}");
-            assert_eq!(app.tab_bar_height_px(1.0), 32, "Row 2 must be 32px on tab {idx}");
+            assert_eq!(app.tab_bar_height_px(1.0), 48, "Row 2 must be 48px on tab {idx}");
             assert_eq!(app.left_rail_width_px(1.0), 34, "Left Rail must be 34px on tab {idx}");
             assert_eq!(app.status_bar_height_px(1.0), 28, "Bottom Bar must be 28px on tab {idx}");
             app.ui_theme_mode = UiThemeMode::Light;

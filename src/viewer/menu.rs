@@ -1228,6 +1228,14 @@ impl<'a> PdfViewerApp<'a> {
                     3.5
                 } else if self.annotation_stroke_width < 4.2 {
                     5.0
+                } else if self.annotation_stroke_width < 5.5 {
+                    6.0
+                } else if self.annotation_stroke_width < 7.0 {
+                    8.0
+                } else if self.annotation_stroke_width < 9.0 {
+                    10.0
+                } else if self.annotation_stroke_width < 11.0 {
+                    12.0
                 } else {
                     1.0
                 };
