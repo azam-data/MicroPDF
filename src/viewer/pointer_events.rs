@@ -3483,21 +3483,29 @@ impl<'a> PdfViewerApp<'a> {
                         } => match button {
                             MouseButton::Left => {
                                 if on_delete {
-                                    self.push_metadata_undo_snapshot();
-                                    let removed = self.outline.bookmarks.remove(bm_idx);
-                                    if self.outline.bookmarks.is_empty() {
-                                        self.outline.selected_bookmark = None;
-                                    } else if bm_idx >= self.outline.bookmarks.len() {
-                                        self.outline.selected_bookmark =
-                                            Some(self.outline.bookmarks.len() - 1);
+                                    if self.outline.bookmarks_truncated {
+                                        self.status_notice = Some(
+                                            "Bookmark changes cannot be saved in this file (outline exceeds 4,000 entries)."
+                                                .to_string(),
+                                        );
+                                        self.request_redraw();
+                                    } else {
+                                        self.push_metadata_undo_snapshot();
+                                        let removed = self.outline.bookmarks.remove(bm_idx);
+                                        if self.outline.bookmarks.is_empty() {
+                                            self.outline.selected_bookmark = None;
+                                        } else if bm_idx >= self.outline.bookmarks.len() {
+                                            self.outline.selected_bookmark =
+                                                Some(self.outline.bookmarks.len() - 1);
+                                        }
+                                        self.persist_bookmarks();
+                                        self.status_notice = Some(format!(
+                                            "Deleted bookmark '{}' (Ctrl+Z to undo, S to save)",
+                                            removed.title
+                                        ));
+                                        self.update_title_bar();
+                                        self.request_redraw();
                                     }
-                                    self.persist_bookmarks();
-                                    self.status_notice = Some(format!(
-                                        "Deleted bookmark '{}' (Ctrl+Z to undo, S to save)",
-                                        removed.title
-                                    ));
-                                    self.update_title_bar();
-                                    self.request_redraw();
                                 } else if self.is_markdown_tab() {
                                     self.outline.selected_bookmark = Some(bm_idx);
                                     let block_idx = self.outline.bookmarks[bm_idx].page_index;
@@ -3544,19 +3552,27 @@ impl<'a> PdfViewerApp<'a> {
                             }
                             MouseButton::Middle => {
                                 // Middle-click bookmark row to Delete Bookmark
-                                self.push_metadata_undo_snapshot();
-                                let removed = self.outline.bookmarks.remove(bm_idx);
-                                if self.outline.bookmarks.is_empty() {
-                                    self.outline.selected_bookmark = None;
-                                } else if bm_idx >= self.outline.bookmarks.len() {
-                                    self.outline.selected_bookmark =
-                                        Some(self.outline.bookmarks.len() - 1);
+                                if self.outline.bookmarks_truncated {
+                                    self.status_notice = Some(
+                                        "Bookmark changes cannot be saved in this file (outline exceeds 4,000 entries)."
+                                            .to_string(),
+                                    );
+                                    self.request_redraw();
+                                } else {
+                                    self.push_metadata_undo_snapshot();
+                                    let removed = self.outline.bookmarks.remove(bm_idx);
+                                    if self.outline.bookmarks.is_empty() {
+                                        self.outline.selected_bookmark = None;
+                                    } else if bm_idx >= self.outline.bookmarks.len() {
+                                        self.outline.selected_bookmark =
+                                            Some(self.outline.bookmarks.len() - 1);
+                                    }
+                                    self.persist_bookmarks();
+                                    self.status_notice =
+                                        Some(format!("Deleted bookmark '{}' (Ctrl+Z to undo)", removed.title));
+                                    self.update_title_bar();
+                                    self.request_redraw();
                                 }
-                                self.persist_bookmarks();
-                                self.status_notice =
-                                    Some(format!("Deleted bookmark '{}' (Ctrl+Z to undo)", removed.title));
-                                self.update_title_bar();
-                                self.request_redraw();
                             }
                             _ => {}
                         },

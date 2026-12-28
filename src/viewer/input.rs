@@ -7568,18 +7568,29 @@ impl<'a> PdfViewerApp<'a> {
                     // If Bookmark Sidebar is open and a bookmark is selected, Delete removes it
                     if let Some(sel) = self.outline.selected_bookmark {
                         if sel < self.outline.bookmarks.len() {
-                            let removed = self.outline.bookmarks.remove(sel);
-                            self.history.has_unsaved_edits = true;
-                            if self.outline.bookmarks.is_empty() {
-                                self.outline.selected_bookmark = None;
-                            } else if sel >= self.outline.bookmarks.len() {
-                                self.outline.selected_bookmark = Some(self.outline.bookmarks.len() - 1);
+                            if self.outline.bookmarks_truncated {
+                                self.status_notice = Some(
+                                    "Bookmark changes cannot be saved in this file (outline exceeds 4,000 entries)."
+                                        .to_string(),
+                                );
+                                self.request_redraw();
+                            } else {
+                                self.push_metadata_undo_snapshot();
+                                let removed = self.outline.bookmarks.remove(sel);
+                                self.history.has_unsaved_edits = true;
+                                if self.outline.bookmarks.is_empty() {
+                                    self.outline.selected_bookmark = None;
+                                } else if sel >= self.outline.bookmarks.len() {
+                                    self.outline.selected_bookmark = Some(self.outline.bookmarks.len() - 1);
+                                }
+                                self.persist_bookmarks();
+                                self.status_notice = Some(format!(
+                                    "Deleted bookmark '{}' (Ctrl+Z to undo, S to save)",
+                                    removed.title
+                                ));
+                                self.update_title_bar();
+                                self.request_redraw();
                             }
-                            self.persist_bookmarks();
-                            self.status_notice =
-                                Some(format!("Deleted bookmark '{}' (press S to save)", removed.title));
-                            self.update_title_bar();
-                            self.request_redraw();
                         }
                     }
                 }

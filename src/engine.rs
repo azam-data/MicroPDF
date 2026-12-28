@@ -1523,6 +1523,32 @@ impl PdfEngine {
                     } else {
                         0
                     };
+                    let lower_page = page_str.to_ascii_lowercase();
+                    if page_str.is_empty() || page_str == "—" {
+                        list.push(Bookmark {
+                            serial,
+                            title,
+                            logical_page: String::new(),
+                            page_index: usize::MAX,
+                            level,
+                            uri: None,
+                        });
+                        continue;
+                    }
+                    if lower_page.starts_with("http://")
+                        || lower_page.starts_with("https://")
+                        || lower_page.starts_with("mailto:")
+                    {
+                        list.push(Bookmark {
+                            serial,
+                            title,
+                            logical_page: "URL".to_string(),
+                            page_index: usize::MAX,
+                            level,
+                            uri: Some(page_str),
+                        });
+                        continue;
+                    }
                     let effective_total = total_pages.max(9999);
                     let page_index = Self::resolve_logical_page_str_with_skip(
                         &page_str,
@@ -2659,7 +2685,9 @@ impl PdfEngine {
                 sub_n += 1;
                 letter.to_string()
             };
-            let page_str = if bm.logical_page.is_empty() || bm.logical_page == "—" {
+            let page_str = if let Some(ref uri) = bm.uri {
+                uri.clone()
+            } else if bm.logical_page.is_empty() || bm.logical_page == "—" {
                 if bm.page_index == usize::MAX {
                     String::new()
                 } else {
@@ -2896,7 +2924,9 @@ impl PdfEngine {
             } else {
                 bm.serial.trim().to_string()
             };
-            let logical = if bm.logical_page.trim().is_empty() {
+            let logical = if let Some(ref uri) = bm.uri {
+                uri.trim().to_string()
+            } else if bm.logical_page.trim().is_empty() || bm.logical_page.trim() == "—" {
                 if bm.page_index == usize::MAX {
                     String::new()
                 } else {
@@ -5375,20 +5405,16 @@ impl PdfEngine {
         ranges
     }
 
-    /// Extracts the full text of a PDFium `PdfPageText` via `segments()` (falling back to
-    /// `all()` only if segments yield nothing). Unlike `text_page.all()`, `segments()` does not
-    /// clip text near the top/sides of 90°/270° rotated pages.
-    pub fn extract_text_page_segments_all(text_page: &pdfium_render::prelude::PdfPageText) -> String {
-        let mut out = String::new();
-        for seg in text_page.segments().iter() {
-            let t = seg.text();
-            if !t.is_empty() {
-                if !out.is_empty() {
-                    out.push(' ');
-                }
-                out.push_str(&t);
-            }
-        }
+    /// Extracts the full text of a PDFium `PdfPageText` via `chars()` (falling back to `all()`
+    /// only if chars yield nothing). Unlike `text_page.all()`, `chars()` does not clip text near
+    /// the top/sides of 90°/270° rotated pages; unlike `segments()`, it preserves exact word
+    /// boundaries without inserting artificial spaces between split `Tj` runs (e.g. `(Inv) Tj (oi) Tj (ce) Tj`).
+    pub fn extract_text_page_chars_all(text_page: &pdfium_render::prelude::PdfPageText) -> String {
+        let out: String = text_page
+            .chars()
+            .iter()
+            .filter_map(|c| c.unicode_char())
+            .collect();
         if out.is_empty() {
             text_page.all()
         } else {
@@ -5416,9 +5442,10 @@ impl PdfEngine {
             return Vec::new();
         };
 
-        // Fast bulk pre-filter: build from `text_page.segments()` rather than `text_page.all()`,
-        // because `all()` clips text outside the rotated bounding box on 90/270-degree pages.
-        let bulk = Self::extract_text_page_segments_all(&text_page);
+        // Fast bulk pre-filter: build from `text_page.chars()` rather than `text_page.all()`,
+        // because `all()` clips text outside the rotated bounding box on 90/270-degree pages,
+        // while `segments()` inserts artificial spaces between split Tj text runs.
+        let bulk = Self::extract_text_page_chars_all(&text_page);
         if bulk.is_empty() {
             return Vec::new();
         }

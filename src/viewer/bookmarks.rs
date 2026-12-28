@@ -397,6 +397,14 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn auto_detect_bookmarks_from_headings(&mut self) {
+        if self.outline.bookmarks_truncated {
+            self.status_notice = Some(
+                "Bookmark changes cannot be saved in this file (outline exceeds 4,000 entries)."
+                    .to_string(),
+            );
+            self.request_redraw();
+            return;
+        }
         let Some(doc) = self.doc.as_ref() else {
             self.status_notice = Some("Open a PDF first to auto-detect headings".to_string());
             self.request_redraw();
@@ -446,6 +454,7 @@ impl<'a> PdfViewerApp<'a> {
         self.outline.selected_bookmark = Some(0);
         self.outline.bookmark_scroll_y = 0;
         self.show_bookmarks = true;
+        self.persist_bookmarks();
         self.status_notice = Some(format!(
             "Auto-detected {count} heading bookmark(s)! (Ctrl+Z to undo, S to save)"
         ));
@@ -475,6 +484,14 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn import_bookmarks_from_path(&mut self, txt_path: &Path) {
+        if self.outline.bookmarks_truncated {
+            self.status_notice = Some(
+                "Bookmark changes cannot be saved in this file (outline exceeds 4,000 entries)."
+                    .to_string(),
+            );
+            self.request_redraw();
+            return;
+        }
         match std::fs::read_to_string(txt_path) {
             Ok(content) => {
                 let total = self.total_pages() as usize;
