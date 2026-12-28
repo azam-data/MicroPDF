@@ -3506,6 +3506,7 @@ impl<'a> PdfViewerApp<'a> {
             Err(e) => {
                 self.status_notice = Some(format!("Save error: {e:#}"));
                 self.pending_app_exit = false;
+                self.confirmed_discard_exit = false;
                 self.pending_close_after_save = None;
             }
             Ok((temp, warning)) => match self.replace_with_saved_temp(&temp, &save_path) {

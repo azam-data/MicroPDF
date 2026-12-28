@@ -310,10 +310,21 @@ impl<'a> PdfViewerApp<'a> {
                     return;
                 }
                 if let Ok(new_key) = derive_vault_key_new(&modal.field1) {
-                    self.vault.key = Some(new_key);
-                    self.save_vault();
-                    self.vault.modal = None;
-                    self.status_notice = Some("Today vault password updated".to_string());
+                    let old_key = self.vault.key.replace(new_key);
+                    if self.save_vault() {
+                        self.vault.modal = None;
+                        self.status_notice = Some("Today vault password updated".to_string());
+                    } else {
+                        self.vault.key = old_key;
+                        if let Some(ref mut m) = self.vault.modal {
+                            m.status_msg = Some(
+                                self.vault
+                                    .save_error
+                                    .clone()
+                                    .unwrap_or_else(|| "Failed to save vault with new password.".to_string()),
+                            );
+                        }
+                    }
                 }
             }
             VaultModalMode::ConfirmReset => {}
@@ -638,6 +649,7 @@ impl<'a> PdfViewerApp<'a> {
                             self.vault.unlocked = false;
                             self.vault.stealth_hidden = true;
                             self.showing_today_tab = false;
+                            self.vault_unlock_target_quran = false;
                         }
                         _ => {}
                     }

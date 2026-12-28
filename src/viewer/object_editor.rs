@@ -307,6 +307,7 @@ impl<'a> PdfViewerApp<'a> {
                 );
             }
             Err(e) => {
+                let _ = self.history.undo_stack.pop_back();
                 self.mouse_mode = MouseMode::Select;
                 self.status_notice = Some(format!("Insert Image failed: {e}"));
             }
@@ -714,6 +715,7 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     /// Copies the primary selected object into `self.object_clipboard` (`Ctrl+C`).
+    /// Returns `true` if a copy succeeded (or `false` if not in EditObject mode, nothing selected, or copy failed).
     pub(super) fn object_editor_copy_selected(&mut self) -> bool {
         if self.mouse_mode != MouseMode::EditObject {
             return false;
@@ -725,6 +727,7 @@ impl<'a> PdfViewerApp<'a> {
         let Some((page_idx, obj_idx, kind_lbl)) = target else {
             return false;
         };
+        let mut copied_ok = false;
         if let Some(doc) = self.doc.as_ref() {
             match copy_page_object(doc, page_idx, obj_idx) {
                 Ok(copied) => {
@@ -732,6 +735,7 @@ impl<'a> PdfViewerApp<'a> {
                     self.status_notice = Some(format!(
                         "Copied {kind_lbl} object — press Ctrl+V to paste on any page"
                     ));
+                    copied_ok = true;
                 }
                 Err(e) => {
                     self.status_notice = Some(format!("Copy object failed: {e}"));
@@ -740,7 +744,7 @@ impl<'a> PdfViewerApp<'a> {
         }
         self.update_title_bar();
         self.request_redraw();
-        true
+        copied_ok
     }
 
     /// Pastes `self.object_clipboard` onto the current page (`Ctrl+V`).

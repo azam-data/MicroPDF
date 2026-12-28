@@ -468,8 +468,11 @@ impl<'a> PdfViewerApp<'a> {
         let bar_h = self.compare_bar_height_px(sf);
         let content_x = sidebar_w;
         let content_y = top_bars_h + bar_h;
-        let content_w = buf_w.saturating_sub(sidebar_w).max(2);
-        let content_h = buf_h.saturating_sub(content_y + status_bar_h).max(2);
+        if buf_w <= sidebar_w + 2 || buf_h <= content_y + status_bar_h + 2 {
+            return;
+        }
+        let content_w = buf_w - sidebar_w;
+        let content_h = buf_h - (content_y + status_bar_h);
         let half_w = content_w / 2;
         let left_idx = self.view.current_page_index;
 

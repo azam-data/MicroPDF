@@ -538,7 +538,12 @@ impl<'a> PdfViewerApp<'a> {
         clip_y1: i32,
         filter: ReadingFilter,
     ) {
-        if dst_w == 0 || dst_h == 0 || bmp.width == 0 || bmp.height == 0 {
+        if dst_w == 0
+            || dst_h == 0
+            || bmp.width == 0
+            || bmp.height == 0
+            || bmp.pixels.len() < (bmp.width as usize).saturating_mul(bmp.height as usize)
+        {
             return;
         }
         let vx0 = dst_x.max(clip_x0).max(0);
