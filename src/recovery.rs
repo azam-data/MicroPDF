@@ -58,7 +58,7 @@ fn parse_session_pid(dir_name: &str) -> Option<u32> {
 }
 
 /// Returns `true` if `pid` corresponds to a currently running OS process.
-fn is_process_alive(pid: u32) -> bool {
+pub(crate) fn is_process_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }

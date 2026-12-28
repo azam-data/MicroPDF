@@ -4957,54 +4957,72 @@ impl<'a> PdfViewerApp<'a> {
                 self.pending_dialog = Some(PendingDialog::Split(input));
             }
             InputMode::AddBookmark { title_input } => {
-                let trimmed = title_input.trim();
-                let title = if trimmed.is_empty() {
-                    format!("Page {}", self.view.current_page_index + 1)
+                if self.outline.bookmarks_truncated {
+                    self.status_notice = Some(
+                        "Bookmark changes cannot be saved in this file (outline exceeds 4,000 entries)."
+                            .to_string(),
+                    );
+                    self.request_redraw();
                 } else {
-                    trimmed.to_string()
-                };
-                let page_idx = self.view.current_page_index as usize;
-                let logical_page = PdfEngine::format_logical_page_label_with_skip(
-                    page_idx,
-                    self.outline.skip_pages,
-                    self.outline.roman_end,
-                );
-                let next_serial = (self
-                    .outline
-                    .bookmarks
-                    .iter()
-                    .filter(|b| b.level == 0)
-                    .count()
-                    + 1)
-                .to_string();
-                self.push_metadata_undo_snapshot();
-                self.outline.bookmarks.push(Bookmark {
-                    serial: next_serial,
-                    title: title.clone(),
-                    logical_page,
-                    page_index: page_idx,
-                    level: 0,
-                    uri: None,
-                });
-                self.outline.selected_bookmark = Some(self.outline.bookmarks.len() - 1);
-                self.show_bookmarks = true;
-                self.persist_bookmarks();
-                self.invalidate_page_caches();
-                self.status_notice = Some(format!("Added bookmark '{title}' (press S to save into PDF)"));
-                self.request_redraw();
+                    let trimmed = title_input.trim();
+                    let title = if trimmed.is_empty() {
+                        format!("Page {}", self.view.current_page_index + 1)
+                    } else {
+                        trimmed.to_string()
+                    };
+                    let page_idx = self.view.current_page_index as usize;
+                    let logical_page = PdfEngine::format_logical_page_label_with_skip(
+                        page_idx,
+                        self.outline.skip_pages,
+                        self.outline.roman_end,
+                    );
+                    let next_serial = (self
+                        .outline
+                        .bookmarks
+                        .iter()
+                        .filter(|b| b.level == 0)
+                        .count()
+                        + 1)
+                    .to_string();
+                    self.push_metadata_undo_snapshot();
+                    self.outline.bookmarks.push(Bookmark {
+                        serial: next_serial,
+                        title: title.clone(),
+                        logical_page,
+                        page_index: page_idx,
+                        level: 0,
+                        uri: None,
+                    });
+                    self.outline.selected_bookmark = Some(self.outline.bookmarks.len() - 1);
+                    self.show_bookmarks = true;
+                    self.persist_bookmarks();
+                    self.invalidate_page_caches();
+                    self.status_notice =
+                        Some(format!("Added bookmark '{title}' (press S to save into PDF)"));
+                    self.request_redraw();
+                }
             }
             InputMode::EditBookmark {
                 bookmark_idx,
                 title_input,
             } => {
-                let trimmed = title_input.trim();
-                if !trimmed.is_empty() && bookmark_idx < self.outline.bookmarks.len() {
-                    self.push_metadata_undo_snapshot();
-                    if let Some(bm) = self.outline.bookmarks.get_mut(bookmark_idx) {
-                        bm.title = trimmed.to_string();
-                        self.persist_bookmarks();
-                        self.status_notice = Some("Updated bookmark title (press S to save)".to_string());
-                        self.request_redraw();
+                if self.outline.bookmarks_truncated {
+                    self.status_notice = Some(
+                        "Bookmark changes cannot be saved in this file (outline exceeds 4,000 entries)."
+                            .to_string(),
+                    );
+                    self.request_redraw();
+                } else {
+                    let trimmed = title_input.trim();
+                    if !trimmed.is_empty() && bookmark_idx < self.outline.bookmarks.len() {
+                        self.push_metadata_undo_snapshot();
+                        if let Some(bm) = self.outline.bookmarks.get_mut(bookmark_idx) {
+                            bm.title = trimmed.to_string();
+                            self.persist_bookmarks();
+                            self.status_notice =
+                                Some("Updated bookmark title (press S to save)".to_string());
+                            self.request_redraw();
+                        }
                     }
                 }
             }

@@ -184,6 +184,8 @@ impl<'a> PdfViewerApp<'a> {
             };
             let page_tag = if !bm.logical_page.is_empty() {
                 bm.logical_page.clone()
+            } else if bm.page_index == usize::MAX {
+                String::new()
             } else {
                 format!("{}", bm.page_index + 1)
             };
@@ -309,10 +311,25 @@ impl<'a> PdfViewerApp<'a> {
         // v1.2: Do not write `<pdf_filename>.bookmarks.txt` next to user PDFs by default.
         // Bookmarks are embedded into `/Outlines` on save (`S` or `Z`) only when edited,
         // leaving existing complex `/Outlines` trees untouched on normal saves.
+        if self.outline.bookmarks_truncated {
+            self.status_notice = Some(
+                "Bookmark changes cannot be saved in this file (outline exceeds 4,000 entries)."
+                    .to_string(),
+            );
+            return;
+        }
         self.outline.bookmarks_dirty = true;
     }
 
     pub(super) fn move_selected_bookmark(&mut self, delta: i32) {
+        if self.outline.bookmarks_truncated {
+            self.status_notice = Some(
+                "Bookmark changes cannot be saved in this file (outline exceeds 4,000 entries)."
+                    .to_string(),
+            );
+            self.request_redraw();
+            return;
+        }
         let Some(idx) = self.outline.selected_bookmark else {
             return;
         };
@@ -344,6 +361,14 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn adjust_selected_bookmark_level(&mut self, delta: i8) {
+        if self.outline.bookmarks_truncated {
+            self.status_notice = Some(
+                "Bookmark changes cannot be saved in this file (outline exceeds 4,000 entries)."
+                    .to_string(),
+            );
+            self.request_redraw();
+            return;
+        }
         let Some(idx) = self.outline.selected_bookmark else {
             return;
         };
@@ -352,7 +377,7 @@ impl<'a> PdfViewerApp<'a> {
         }
         let old_lvl = self.outline.bookmarks[idx].level;
         let new_lvl = if delta > 0 {
-            (old_lvl + 1).min(1)
+            old_lvl.saturating_add(1).min(32)
         } else {
             old_lvl.saturating_sub(1)
         };
