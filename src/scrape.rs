@@ -166,6 +166,14 @@ pub struct TableCellHint {
     pub col_index: usize,
     pub row_header: String,
     pub col_header: String,
+    /// Optional sub-cell whitespace-token slice `(start, count)` when user highlighted part of a cell
+    /// (e.g. `"September"` or `"2026"` inside `"September 2026P"`).
+    pub word_start: Option<usize>,
+    pub word_count: Option<usize>,
+    /// Optional leading characters inside the matched slice excluded by the user's highlight (e.g. `"("`).
+    pub strip_prefix: String,
+    /// Optional trailing characters inside the matched slice excluded by the user's highlight (e.g. `")"`, `"P"`, `"R"`).
+    pub strip_suffix: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -413,6 +421,98 @@ fn table_anchor_signature(table: &ExcelTableGrid) -> String {
     }
 }
 
+/// Computes optional sub-cell token slice + inner prefix/suffix stripping when the user
+/// highlighted a substring of a table cell (e.g. `"2026"` inside `"September 2026P"`, or
+/// `"+4.09"` inside `"(+4.09)"`).
+fn compute_sub_cell_slice(
+    cell_text: &str,
+    selected_text: &str,
+) -> (Option<usize>, Option<usize>, String, String) {
+    let cell = normalize_ws(cell_text);
+    let sel = normalize_ws(selected_text);
+    if cell.is_empty() || sel.is_empty() || cell.eq_ignore_ascii_case(&sel) {
+        return (None, None, String::new(), String::new());
+    }
+    let cell_tokens: Vec<&str> = cell.split_whitespace().collect();
+    let sel_tokens: Vec<&str> = sel.split_whitespace().collect();
+    if cell_tokens.is_empty() || sel_tokens.is_empty() {
+        return (None, None, String::new(), String::new());
+    }
+    let sel_l = sel.to_ascii_lowercase();
+    let want_len = sel_tokens.len().min(cell_tokens.len());
+
+    // Search for a contiguous token span (preferring length == sel_tokens.len()) containing `sel`.
+    for span_len in want_len..=cell_tokens.len() {
+        for start in 0..=(cell_tokens.len() - span_len) {
+            let joined = cell_tokens[start..start + span_len].join(" ");
+            let joined_l = joined.to_ascii_lowercase();
+            if let Some(pos) = joined_l.find(&sel_l) {
+                let end = (pos + sel_l.len()).min(joined.len());
+                let strip_prefix = joined[..pos].to_string();
+                let strip_suffix = joined[end..].to_string();
+                let word_start = if start == 0 && span_len == cell_tokens.len() {
+                    None
+                } else {
+                    Some(start)
+                };
+                let word_count = word_start.map(|_| span_len);
+                return (word_start, word_count, strip_prefix, strip_suffix);
+            }
+        }
+    }
+    (None, None, String::new(), String::new())
+}
+
+fn is_short_footnote_marker(s: &str) -> bool {
+    let cnt = s.chars().count();
+    (1..=2).contains(&cnt)
+        && s.chars()
+            .all(|c| c.is_ascii_alphabetic() || matches!(c, '*' | '†' | '‡'))
+}
+
+/// Applies any recorded sub-cell token slice and prefix/suffix stripping to an extracted table cell.
+fn apply_sub_cell_slice(cell_text: &str, hint: &TableCellHint) -> String {
+    let cell = normalize_ws(cell_text);
+    if cell.is_empty() {
+        return cell;
+    }
+    let mut s = if let (Some(start), Some(count)) = (hint.word_start, hint.word_count) {
+        let tokens: Vec<&str> = cell.split_whitespace().collect();
+        if start < tokens.len() && count > 0 {
+            let end = (start + count).min(tokens.len());
+            tokens[start..end].join(" ")
+        } else {
+            cell
+        }
+    } else {
+        cell
+    };
+
+    if !hint.strip_prefix.is_empty() {
+        if let Some(rest) = s.strip_prefix(&hint.strip_prefix) {
+            s = rest.to_string();
+        }
+    }
+    if !hint.strip_suffix.is_empty() {
+        if let Some(rest) = s.strip_suffix(&hint.strip_suffix) {
+            s = rest.to_string();
+        } else if is_short_footnote_marker(&hint.strip_suffix) {
+            // Resilient to footnote marker changes across monthly reports (e.g. `2026P` -> `2026R`).
+            let trimmed_end = s.trim_end_matches(|c: char| {
+                c.is_ascii_alphabetic() || matches!(c, '*' | '†' | '‡')
+            });
+            let stripped_len = s.chars().count().saturating_sub(trimmed_end.chars().count());
+            if (1..=2).contains(&stripped_len)
+                && !trimmed_end.is_empty()
+                && trimmed_end.chars().last().is_some_and(|c| c.is_ascii_digit())
+            {
+                s = trimmed_end.to_string();
+            }
+        }
+    }
+    normalize_ws(&s)
+}
+
 /// Detects whether a PDF selection rectangle lies inside a detected table and returns its cell hint.
 fn detect_table_cell_hint(
     page_data: &ScrapePageData,
@@ -437,7 +537,8 @@ fn detect_table_cell_hint(
     let needle = normalize_ws(selected_text).to_ascii_lowercase();
 
     for (t_idx, table) in page_data.tables.iter().enumerate() {
-        let (tx0, ty0, tx1, ty1) = table.bbox;
+        // `ExcelTableGrid.bbox` is `(min_x, max_x, min_y, max_y)`!
+        let (tx0, tx1, ty0, ty1) = table.bbox;
         let pad = 6.0;
         if cx < tx0 - pad || cx > tx1 + pad || cy < ty0 - pad || cy > ty1 + pad {
             continue;
@@ -451,45 +552,125 @@ fn detect_table_cell_hint(
             continue;
         }
 
-        // First try exact/substring text match inside this table, preferring the cell closest
-        // to the proportional (row, col) position of (cx, cy).
-        let est_row = if (ty1 - ty0).abs() > 1.0 {
-            (((ty1 - cy) / (ty1 - ty0)) * n_rows as f32)
-                .floor()
-                .clamp(0.0, (n_rows - 1) as f32) as usize
+        // 1. Exact geometric hit-test using per-row / per-column PDF bounds when available.
+        let exact_row = if table.row_bounds.len() == n_rows {
+            table
+                .row_bounds
+                .iter()
+                .position(|&(rb, rt)| cy >= rb - 3.0 && cy <= rt + 3.0)
+                .or_else(|| {
+                    table
+                        .row_bounds
+                        .iter()
+                        .enumerate()
+                        .min_by(|(_, a), (_, b)| {
+                            let da = (((a.0 + a.1) * 0.5) - cy).abs();
+                            let db = (((b.0 + b.1) * 0.5) - cy).abs();
+                            da.total_cmp(&db)
+                        })
+                        .map(|(i, _)| i)
+                })
         } else {
-            0
+            None
         };
-        let est_col = if (tx1 - tx0).abs() > 1.0 {
-            (((cx - tx0) / (tx1 - tx0)) * n_cols as f32)
-                .floor()
-                .clamp(0.0, (n_cols - 1) as f32) as usize
+        let exact_col = if table.col_bounds.len() == n_cols {
+            table
+                .col_bounds
+                .iter()
+                .position(|&(cl, cr)| cx >= cl - 3.0 && cx <= cr + 3.0)
+                .or_else(|| {
+                    table
+                        .col_bounds
+                        .iter()
+                        .enumerate()
+                        .min_by(|(_, a), (_, b)| {
+                            let da = (((a.0 + a.1) * 0.5) - cx).abs();
+                            let db = (((b.0 + b.1) * 0.5) - cx).abs();
+                            da.total_cmp(&db)
+                        })
+                        .map(|(i, _)| i)
+                })
         } else {
-            0
+            None
         };
 
-        let mut best: Option<(usize, usize, usize)> = None; // (row, col, dist_score)
-        if !needle.is_empty() {
-            for (r, row) in table.rows.iter().enumerate() {
-                for (c, cell) in row.iter().enumerate() {
-                    let cn = normalize_ws(cell).to_ascii_lowercase();
-                    if cn.is_empty() {
-                        continue;
-                    }
-                    let matched = cn == needle || cn.contains(&needle) || needle.contains(&cn);
-                    if matched {
-                        let dist = r.abs_diff(est_row) * 4 + c.abs_diff(est_col) * 4
-                            + if cn == needle { 0 } else { 2 };
-                        if best.is_none_or(|b| dist < b.2) {
-                            best = Some((r, c, dist));
+        let est_row = exact_row.unwrap_or_else(|| {
+            if (ty1 - ty0).abs() > 1.0 {
+                (((ty1 - cy) / (ty1 - ty0)) * n_rows as f32)
+                    .floor()
+                    .clamp(0.0, (n_rows - 1) as f32) as usize
+            } else {
+                0
+            }
+        });
+        let est_col = exact_col.unwrap_or_else(|| {
+            if (tx1 - tx0).abs() > 1.0 {
+                (((cx - tx0) / (tx1 - tx0)) * n_cols as f32)
+                    .floor()
+                    .clamp(0.0, (n_cols - 1) as f32) as usize
+            } else {
+                0
+            }
+        });
+
+        // If exact bounds landed directly on a cell containing `needle` (or needle is empty),
+        // trust that exact cell immediately without risking cross-column text collisions.
+        let exact_verified = match (exact_row, exact_col) {
+            (Some(er), Some(ec)) => {
+                let cell_l = table
+                    .rows
+                    .get(er)
+                    .and_then(|r| r.get(ec))
+                    .map(|c| normalize_ws(c).to_ascii_lowercase())
+                    .unwrap_or_default();
+                if !cell_l.is_empty() && (needle.is_empty() || cell_l.contains(&needle)) {
+                    Some((er, ec))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+
+        let (row_index, col_index) = if let Some((er, ec)) = exact_verified {
+            (er, ec)
+        } else {
+            let mut best: Option<(usize, usize, usize)> = None; // (row, col, dist_score)
+            if !needle.is_empty() {
+                for (r, row) in table.rows.iter().enumerate() {
+                    for (c, cell) in row.iter().enumerate() {
+                        let cn = normalize_ws(cell).to_ascii_lowercase();
+                        if cn.is_empty() {
+                            continue;
+                        }
+                        // Never allow tiny 1-2 char cells (like column number `"5"`) to match
+                        // a longer needle (like `"2025"`) via `needle.contains(&cn)`.
+                        let matched = cn == needle
+                            || cn.contains(&needle)
+                            || (cn.len() >= 3 && needle.contains(&cn));
+                        if matched {
+                            let dist = r.abs_diff(est_row) * 4
+                                + c.abs_diff(est_col) * 4
+                                + if cn == needle { 0 } else { 2 };
+                            if best.is_none_or(|b| dist < b.2) {
+                                best = Some((r, c, dist));
+                            }
                         }
                     }
                 }
             }
-        }
-        let (row_index, col_index) = best
-            .map(|(r, c, _)| (r, c))
-            .unwrap_or((est_row, est_col));
+            best.map(|(r, c, _)| (r, c)).unwrap_or((est_row, est_col))
+        };
+
+        let cell_text = table
+            .rows
+            .get(row_index)
+            .and_then(|r| r.get(col_index))
+            .map(String::as_str)
+            .unwrap_or("");
+        let (word_start, word_count, strip_prefix, strip_suffix) =
+            compute_sub_cell_slice(cell_text, selected_text);
+
         let row_header = table
             .rows
             .get(row_index)
@@ -510,6 +691,10 @@ fn detect_table_cell_hint(
             col_index,
             row_header,
             col_header,
+            word_start,
+            word_count,
+            strip_prefix,
+            strip_suffix,
         });
     }
     None
@@ -708,7 +893,7 @@ fn find_matching_table<'a>(
 }
 
 fn table_bbox_norm(page: &ScrapePageData, table: &ExcelTableGrid) -> Vec<[f32; 4]> {
-    let (x0, y0, x1, y1) = table.bbox;
+    let (x0, x1, y0, y1) = table.bbox;
     vec![[
         (x0 / page.page_w).clamp(0.0, 1.0),
         (y0 / page.page_h).clamp(0.0, 1.0),
@@ -732,7 +917,7 @@ fn extract_from_table_index(
             .get(hint.row_index)
             .and_then(|r| r.get(hint.col_index))
         {
-            let text = normalize_ws(cell);
+            let text = apply_sub_cell_slice(cell, hint);
             let conf = if page.page_index == cap.page_index {
                 MatchConfidence::Exact
             } else {
@@ -786,7 +971,7 @@ fn extract_from_table_headers(
         };
         if let (Some(r), Some(c)) = (row_idx, col_idx) {
             if let Some(cell) = table.rows.get(r).and_then(|row| row.get(c)) {
-                let text = normalize_ws(cell);
+                let text = apply_sub_cell_slice(cell, hint);
                 let conf = if page.page_index == cap.page_index {
                     MatchConfidence::Exact
                 } else {
@@ -1519,8 +1704,28 @@ fn write_field_capture_json(out: &mut String, cap: &FieldCapture, indent: usize)
         ));
         push_indent(out, indent + 2);
         out.push_str(&format!(
-            "\"col_header\": {}\n",
+            "\"col_header\": {},\n",
             json_escape(&th.col_header)
+        ));
+        push_indent(out, indent + 2);
+        match th.word_start {
+            Some(ws) => out.push_str(&format!("\"word_start\": {ws},\n")),
+            None => out.push_str("\"word_start\": null,\n"),
+        }
+        push_indent(out, indent + 2);
+        match th.word_count {
+            Some(wc) => out.push_str(&format!("\"word_count\": {wc},\n")),
+            None => out.push_str("\"word_count\": null,\n"),
+        }
+        push_indent(out, indent + 2);
+        out.push_str(&format!(
+            "\"strip_prefix\": {},\n",
+            json_escape(&th.strip_prefix)
+        ));
+        push_indent(out, indent + 2);
+        out.push_str(&format!(
+            "\"strip_suffix\": {}\n",
+            json_escape(&th.strip_suffix)
         ));
         push_indent(out, indent + 1);
         out.push_str("}\n");
@@ -1938,6 +2143,24 @@ fn parse_field_capture_val(v: &JsonVal) -> Result<FieldCapture> {
                 .and_then(JsonVal::as_str)
                 .unwrap_or("")
                 .to_string(),
+            word_start: th
+                .get("word_start")
+                .and_then(JsonVal::as_f64)
+                .map(|n| n.max(0.0) as usize),
+            word_count: th
+                .get("word_count")
+                .and_then(JsonVal::as_f64)
+                .map(|n| n.max(0.0) as usize),
+            strip_prefix: th
+                .get("strip_prefix")
+                .and_then(JsonVal::as_str)
+                .unwrap_or("")
+                .to_string(),
+            strip_suffix: th
+                .get("strip_suffix")
+                .and_then(JsonVal::as_str)
+                .unwrap_or("")
+                .to_string(),
         })
     });
 
@@ -2095,6 +2318,10 @@ mod tests {
                         col_index: 2,
                         row_header: "Metric".to_string(),
                         col_header: "September".to_string(),
+                        word_start: None,
+                        word_count: None,
+                        strip_prefix: String::new(),
+                        strip_suffix: String::new(),
                     }),
                 },
                 FieldCapture {
@@ -2126,6 +2353,10 @@ mod tests {
                 col_index: 2,
                 row_header: "Usage".to_string(),
                 col_header: "September".to_string(),
+                word_start: None,
+                word_count: None,
+                strip_prefix: String::new(),
+                strip_suffix: String::new(),
             }),
         });
         book.recipes.push(rec);
@@ -2181,7 +2412,9 @@ mod tests {
             merges: Vec::new(),
             page_num: 2,
             is_lattice: true,
-            bbox: (50.0, 500.0, 550.0, 650.0),
+            bbox: (50.0, 550.0, 500.0, 650.0),
+            col_bounds: Vec::new(),
+            row_bounds: Vec::new(),
         };
         let p1_teach = ScrapePageData::from_words_and_tables(
             1,
@@ -2257,7 +2490,9 @@ mod tests {
             merges: Vec::new(),
             page_num: 2,
             is_lattice: true,
-            bbox: (50.0, 480.0, 550.0, 630.0),
+            bbox: (50.0, 550.0, 480.0, 630.0),
+            col_bounds: Vec::new(),
+            row_bounds: Vec::new(),
         };
         let p1_new = ScrapePageData::from_words_and_tables(
             1,
@@ -2317,5 +2552,130 @@ mod tests {
         assert_eq!(page.words.len(), 61);
         assert_eq!(page.words[0].text, "Top");
         assert!(page.full_text.starts_with("Top"));
+    }
+
+    #[test]
+    fn test_scrape_table_unequal_cols_subcell_and_footnote_stripping() -> Result<()> {
+        // Mirrors real financial tables with a wide label column + narrow date columns
+        // containing superscript footnote letters (`P`/`R`), a column-number row (`1..7`),
+        // and parenthesized percentage values like `(+4.09)`.
+        let col_bounds = vec![
+            (40.0, 190.0),  // col 0: Particulars (wide)
+            (190.0, 250.0), // col 1: June 2025R
+            (250.0, 310.0), // col 2: September 2025R
+            (310.0, 370.0), // col 3: June 2026P
+            (370.0, 430.0), // col 4: September 2026P
+            (430.0, 500.0), // col 5: July-September FY26R
+            (500.0, 570.0), // col 6: July-September FY27P
+        ];
+        let row_bounds = vec![
+            (690.0, 730.0), // row 0: headers
+            (670.0, 690.0), // row 1: column numbers 1..7
+            (640.0, 670.0), // row 2: Private Sector growth
+        ];
+        let table_oct = ExcelTableGrid {
+            rows: vec![
+                vec![
+                    "Particulars".into(),
+                    "June 2025R".into(),
+                    "September 2025R".into(),
+                    "June 2026P".into(),
+                    "September 2026P".into(),
+                    "July-September FY26R".into(),
+                    "July-September FY27P".into(),
+                ],
+                vec![
+                    "1".into(),
+                    "2".into(),
+                    "3".into(),
+                    "4".into(),
+                    "5".into(),
+                    "6=3-2".into(),
+                    "7=5-4".into(),
+                ],
+                vec![
+                    "Private Sector".into(),
+                    "(+6.49)".into(),
+                    "(+6.29)".into(),
+                    "(+4.48)".into(),
+                    "(+4.09)".into(),
+                    "8402".into(),
+                    "1979".into(),
+                ],
+            ],
+            merges: Vec::new(),
+            page_num: 1,
+            is_lattice: true,
+            bbox: (40.0, 570.0, 640.0, 730.0),
+            col_bounds: col_bounds.clone(),
+            row_bounds: row_bounds.clone(),
+        };
+        let p_oct = ScrapePageData::from_words_and_tables(0, 600.0, 800.0, Vec::new(), vec![table_oct]);
+
+        // Highlight "September" + "2026" inside col 4 ("September 2026P") and "+4.09" inside "(+4.09)"
+        let a1_1 = build_field_capture_from_selection(&p_oct, &[[375.0, 712.0, 420.0, 725.0]], "September");
+        let a1_2 = build_field_capture_from_selection(&p_oct, &[[385.0, 695.0, 412.0, 708.0]], "2026");
+        let v1 = build_field_capture_from_selection(&p_oct, &[[382.0, 648.0, 415.0, 662.0]], "+4.09");
+
+        // Highlight "September" + "2025" inside col 2 ("September 2025R") — must NOT collide with row 1 "5"!
+        let a3_1 = build_field_capture_from_selection(&p_oct, &[[255.0, 712.0, 305.0, 725.0]], "September");
+        let a3_2 = build_field_capture_from_selection(&p_oct, &[[265.0, 695.0, 295.0, 708.0]], "2025");
+        let v3 = build_field_capture_from_selection(&p_oct, &[[262.0, 648.0, 295.0, 662.0]], "+6.29");
+
+        let mut book = RecipeBook::new("BB Indicators");
+        let mut rec = ScrapeRecipe::new("Private Sector Credit Growth", 2);
+        rec.attributes[0].name_field = CompositeField {
+            parts: vec![a1_1, a1_2],
+            separator: "-".to_string(),
+            static_text: None,
+        };
+        rec.attributes[0].value_field = CompositeField::from_capture(v1);
+        rec.attributes[1].name_field = CompositeField {
+            parts: vec![a3_1, a3_2],
+            separator: "-".to_string(),
+            static_text: None,
+        };
+        rec.attributes[1].value_field = CompositeField::from_capture(v3);
+        book.recipes.push(rec);
+
+        // Verify JSON round-trip preserves sub-cell slice fields
+        let json = recipe_book_to_json(&book);
+        let book = recipe_book_from_json(&json)?;
+
+        let run_oct = run_recipe_book_on_pages(&book, "10.Oct2026.pdf", &[p_oct]);
+        assert_eq!(run_oct.recipes[0].rows[0].attributes[0].name.text, "September-2026");
+        assert_eq!(run_oct.recipes[0].rows[0].attributes[0].value.text, "+4.09");
+        assert_eq!(run_oct.recipes[0].rows[0].attributes[1].name.text, "September-2025");
+        assert_eq!(run_oct.recipes[0].rows[0].attributes[1].value.text, "+6.29");
+
+        // Next month's PDF: col 4 changes from "September 2026P" -> "October 2026R" and "(+4.09)" -> "(+5.12)"
+        let table_nov = ExcelTableGrid {
+            rows: vec![
+                vec![
+                    "Particulars".into(),
+                    "June 2025R".into(),
+                    "October 2025R".into(),
+                    "June 2026P".into(),
+                    "October 2026R".into(),
+                    "July-October FY26R".into(),
+                    "July-October FY27P".into(),
+                ],
+                vec!["1".into(), "2".into(), "3".into(), "4".into(), "5".into(), "6=3-2".into(), "7=5-4".into()],
+                vec!["Private Sector".into(), "(+6.49)".into(), "(+6.10)".into(), "(+4.48)".into(), "(+5.12)".into(), "9000".into(), "2100".into()],
+            ],
+            merges: Vec::new(),
+            page_num: 1,
+            is_lattice: true,
+            bbox: (40.0, 570.0, 640.0, 730.0),
+            col_bounds,
+            row_bounds,
+        };
+        let p_nov = ScrapePageData::from_words_and_tables(0, 600.0, 800.0, Vec::new(), vec![table_nov]);
+        let run_nov = run_recipe_book_on_pages(&book, "11.Nov2026.pdf", &[p_nov]);
+        assert_eq!(run_nov.recipes[0].rows[0].attributes[0].name.text, "October-2026");
+        assert_eq!(run_nov.recipes[0].rows[0].attributes[0].value.text, "+5.12");
+        assert_eq!(run_nov.recipes[0].rows[0].attributes[1].name.text, "October-2025");
+        assert_eq!(run_nov.recipes[0].rows[0].attributes[1].value.text, "+6.10");
+        Ok(())
     }
 }

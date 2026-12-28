@@ -2168,7 +2168,12 @@ pub struct ExcelTableGrid {
     pub merges: Vec<CellMerge>,
     pub page_num: usize,
     pub is_lattice: bool,
+    /// Bounding box in PDF visual coordinates: `(min_x, max_x, min_y, max_y)`.
     pub bbox: (f32, f32, f32, f32),
+    /// Per-column `(left_x, right_x)` bounds in PDF visual coordinates (optional; empty if unknown).
+    pub col_bounds: Vec<(f32, f32)>,
+    /// Per-row `(bottom_y, top_y)` bounds in PDF visual coordinates (optional; empty if unknown).
+    pub row_bounds: Vec<(f32, f32)>,
 }
 
 fn decimal_style_for_digits(frac_digits: usize, has_thousands_sep: bool) -> u8 {
@@ -2950,6 +2955,9 @@ pub fn build_lattice_grid_from_component(
         return None;
     }
 
+    let col_bounds: Vec<(f32, f32)> = (0..ncols).map(|c| (x_lines[c], x_lines[c + 1])).collect();
+    let row_bounds: Vec<(f32, f32)> = (0..nrows).map(|r| (y_lines[r + 1], y_lines[r])).collect();
+
     Some((
         ExcelTableGrid {
             rows,
@@ -2957,6 +2965,8 @@ pub fn build_lattice_grid_from_component(
             page_num,
             is_lattice: true,
             bbox: (min_x, max_x, min_y, max_y),
+            col_bounds,
+            row_bounds,
         },
         consumed,
     ))
@@ -3250,7 +3260,8 @@ pub fn extract_stream_tables_from_words(words: &[WordBox], page_num: usize) -> V
     };
 
     let mut raw_rows: Vec<Vec<(usize, f32, f32, String)>> = Vec::new();
-    for (ri, (_, _, r_words)) in visual_rows.iter().enumerate() {
+    let mut row_bounds: Vec<(f32, f32)> = Vec::new();
+    for (ri, (r_bot, r_top, r_words)) in visual_rows.iter().enumerate() {
         let phrases = &row_phrases[ri];
         if phrases.is_empty() {
             continue;
@@ -3266,6 +3277,7 @@ pub fn extract_stream_tables_from_words(words: &[WordBox], page_num: usize) -> V
                 .map(|(l, r, t)| (col_for_x((*l + *r) * 0.5), *l, *r, t.clone()))
                 .collect();
             raw_rows.push(assigned);
+            row_bounds.push((*r_bot, *r_top));
         } else {
             let mut buckets: Vec<Vec<&WordBox>> = vec![Vec::new(); ncols];
             for &w in r_words {
@@ -3291,6 +3303,7 @@ pub fn extract_stream_tables_from_words(words: &[WordBox], page_num: usize) -> V
             }
             if !assigned.is_empty() {
                 raw_rows.push(assigned);
+                row_bounds.push((*r_bot, *r_top));
             }
         }
     }
@@ -3315,12 +3328,20 @@ pub fn extract_stream_tables_from_words(words: &[WordBox], page_num: usize) -> V
         (rows, Vec::new())
     };
 
+    let col_bounds = if ncols >= 2 {
+        col_bands.clone()
+    } else {
+        vec![(min_x, max_x)]
+    };
+
     vec![ExcelTableGrid {
         rows,
         merges,
         page_num,
         is_lattice: false,
         bbox: (min_x, max_x, min_y, max_y),
+        col_bounds,
+        row_bounds,
     }]
 }
 
@@ -4318,7 +4339,9 @@ mod tests {
         let grid = ExcelTableGrid {
             page_num: 1,
             is_lattice: true,
-            bbox: (0.0, 0.0, 300.0, 100.0),
+            bbox: (0.0, 300.0, 0.0, 100.0),
+            col_bounds: Vec::new(),
+            row_bounds: Vec::new(),
             rows: vec![
                 vec!["Merged Header".to_string(), "".to_string(), "Rate".to_string()],
                 vec!["USD".to_string(), "1,0850".to_string(), "1,0900".to_string()],
