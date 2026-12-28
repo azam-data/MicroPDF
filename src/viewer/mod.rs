@@ -6617,7 +6617,7 @@ By probing image headers during layout and decoding visible figures into a bound
 
         // 1. Background save completes cleanly and clears has_unsaved_edits
         let raw = app.doc.as_ref().unwrap().save_to_bytes()?;
-        app.spawn_pdf_save_in_background(raw, pdf_path.clone(), 0, false);
+        app.spawn_pdf_save_in_background(raw, pdf_path.clone(), 0, false, false);
         assert!(app.status_notice.as_deref().unwrap_or("").contains("Saving"));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !app.poll_background_jobs() && std::time::Instant::now() < deadline {
@@ -6629,7 +6629,7 @@ By probing image headers during layout and decoding visible figures into a bound
         app.history.bump_generation();
         app.history.has_unsaved_edits = true;
         let raw2 = app.doc.as_ref().unwrap().save_to_bytes()?;
-        app.spawn_pdf_save_in_background(raw2, pdf_path.clone(), 0, false);
+        app.spawn_pdf_save_in_background(raw2, pdf_path.clone(), 0, false, false);
         // Simulate a new edit before the worker finishes
         app.history.bump_generation();
         app.history.has_unsaved_edits = true;
@@ -6813,7 +6813,7 @@ By probing image headers during layout and decoding visible figures into a bound
         }
         app.rename_for_save = rename_fail_once;
         let raw_bytes = app.doc.as_ref().unwrap().save_to_bytes()?;
-        app.spawn_pdf_save_in_background(raw_bytes, pdf_b.clone(), 0, false);
+        app.spawn_pdf_save_in_background(raw_bytes, pdf_b.clone(), 0, false, false);
         assert_eq!(app.pending_save_jobs, 1, "pending_save_jobs must track in-flight background save");
 
         // Make a new in-memory edit WHILE the background save is in flight
@@ -7103,6 +7103,127 @@ By probing image headers during layout and decoding visible figures into a bound
         assert!(
             p0.links().len() >= 1,
             "Internal link on page 0 must survive edit -> undo -> save"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn test_review4_deep_bookmarks_nested_scripts_and_locked_errors() -> Result<()> {
+        let engine = PdfEngine::new()?;
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "micropdf_review4_all10_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir)?;
+        let pdf_path = tmp_dir.join("deep_bm.pdf");
+        engine.create_sample_pdf(&pdf_path, 2)?;
+        let raw = std::fs::read(&pdf_path)?;
+
+        // 1. Write a real 4-level bookmark hierarchy + title-only heading + URI bookmark,
+        // reload via PDFium, and verify levels 0, 1, 2, 3 + heading + URI all round-trip intact!
+        let bms = vec![
+            crate::engine::Bookmark {
+                serial: String::new(),
+                title: "Part I".to_string(),
+                logical_page: String::new(),
+                page_index: usize::MAX,
+                level: 0,
+                uri: None,
+            },
+            crate::engine::Bookmark {
+                serial: String::new(),
+                title: "Chapter 1".to_string(),
+                logical_page: "1".to_string(),
+                page_index: 0,
+                level: 1,
+                uri: None,
+            },
+            crate::engine::Bookmark {
+                serial: String::new(),
+                title: "Section 1A".to_string(),
+                logical_page: "1".to_string(),
+                page_index: 0,
+                level: 2,
+                uri: None,
+            },
+            crate::engine::Bookmark {
+                serial: String::new(),
+                title: "Deep Leaf".to_string(),
+                logical_page: "2".to_string(),
+                page_index: 1,
+                level: 3,
+                uri: None,
+            },
+            crate::engine::Bookmark {
+                serial: String::new(),
+                title: "Docs Link".to_string(),
+                logical_page: "URL".to_string(),
+                page_index: usize::MAX,
+                level: 0,
+                uri: Some("https://example.org".to_string()),
+            },
+        ];
+        let with_deep_bm = PdfEngine::embed_metadata_in_pdf_bytes_with_password(
+            &raw, 0, 0, false, &bms, true, false, None,
+        )?;
+        std::fs::write(&pdf_path, &with_deep_bm)?;
+        let loaded = engine.load_pdf_safe(&pdf_path)?;
+        let (reloaded_bms, truncated) =
+            PdfEngine::load_bookmarks_with_skip_and_truncated(&loaded, &pdf_path, 0, 0);
+        assert!(!truncated);
+        assert_eq!(reloaded_bms.len(), 5, "All 5 bookmarks (including title-only & URI) must load");
+        assert_eq!(reloaded_bms[0].level, 0);
+        assert_eq!(reloaded_bms[0].page_index, usize::MAX, "Title-only heading must keep no page link");
+        assert_eq!(reloaded_bms[1].level, 1);
+        assert_eq!(reloaded_bms[2].level, 2);
+        assert_eq!(reloaded_bms[3].level, 3, "4th level (depth 3) must not be flattened");
+        assert_eq!(reloaded_bms[4].uri.as_deref(), Some("https://example.org"));
+
+        // 2. Nested JavaScript inside a link annotation on a password-protected PDF must be
+        // detected AND stripped when password is provided!
+        let mut ldoc = lopdf::Document::load_mem(&raw)?;
+        let p1_id = *ldoc.get_pages().get(&1).unwrap();
+        let mut js_act = lopdf::Dictionary::new();
+        js_act.set("S", lopdf::Object::Name(b"JavaScript".to_vec()));
+        js_act.set("JS", lopdf::Object::string_literal("app.alert('nested')"));
+        let mut link = lopdf::Dictionary::new();
+        link.set("Type", lopdf::Object::Name(b"Annot".to_vec()));
+        link.set("Subtype", lopdf::Object::Name(b"Link".to_vec()));
+        link.set("A", lopdf::Object::Dictionary(js_act));
+        let link_id = ldoc.add_object(lopdf::Object::Dictionary(link));
+        ldoc.get_dictionary_mut(p1_id)?
+            .set("Annots", lopdf::Object::Array(vec![lopdf::Object::Reference(link_id)]));
+        let mut nested_js_raw = Vec::new();
+        ldoc.save_to(&mut nested_js_raw)?;
+        let enc_opts = crate::pdf_security::PdfEncryptionOptions {
+            user_password: "reader-pw".to_string(),
+            owner_password: "owner-pw".to_string(),
+            allow_print: true,
+            allow_copy: false,
+            allow_modify: true,
+        };
+        let locked_js = crate::pdf_security::encrypt_pdf_bytes_aes256(&nested_js_raw, &enc_opts)?;
+        let (_, js_count) = PdfEngine::inspect_pdf_embedded_files_and_scripts_with_password(
+            &locked_js,
+            Some("reader-pw"),
+        );
+        assert!(js_count > 0, "Nested JS inside locked PDF link annotation must be detected");
+        let cleaned = PdfEngine::strip_pdf_embedded_files_and_scripts(&locked_js, Some("reader-pw"))?;
+        assert_eq!(
+            PdfEngine::inspect_pdf_embedded_files_and_scripts_with_password(&cleaned, Some("reader-pw")),
+            (0, 0),
+            "Nested JS inside locked PDF must be completely stripped"
+        );
+
+        // 3. Re-encrypting an already locked PDF must return a clear "Remove the password first" error
+        let re_enc_err = crate::pdf_security::encrypt_pdf_bytes_aes256(&locked_js, &enc_opts)
+            .expect_err("Re-encrypting a locked PDF must fail clearly");
+        assert!(
+            re_enc_err.to_string().contains("Remove the password first"),
+            "Expected clear password-removal hint, got: {re_enc_err}"
         );
 
         let _ = std::fs::remove_dir_all(&tmp_dir);

@@ -944,6 +944,20 @@ pub(super) struct ObjectTransformUndo {
 }
 
 /// Lightweight command-pattern & single-page delta Undo/Redo operations.
+/// RAII handle to a temporary disk-backed undo PDF file; unlinked automatically when evicted or dropped.
+#[derive(Debug)]
+pub(super) struct DiskUndoFile {
+    pub(super) path: PathBuf,
+}
+
+impl Drop for DiskUndoFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+const MAX_DISK_UNDO_FILES: usize = 3;
+
 /// Eliminates full-document `save_to_bytes()` freezes on large (100+ MB) PDFs.
 #[derive(Clone, Debug)]
 pub(super) enum UndoDelta {
@@ -975,6 +989,9 @@ pub(super) enum UndoDelta {
         page_idx: u16,
         single_page_pdf: Vec<u8>,
     },
+    /// Disk-backed full-document snapshot (0 B RAM) for large (`>= 16 MB` / `> 64 MB`) PDFs
+    /// with bookmarks, internal links, or forms so full Undo/Redo works without RAM bloat.
+    DiskSnapshot(std::sync::Arc<DiskUndoFile>),
 }
 
 impl UndoDelta {
@@ -985,7 +1002,8 @@ impl UndoDelta {
             Self::ObjectTransform(_)
             | Self::PageRotate { .. }
             | Self::PageMove { .. }
-            | Self::PageInserted { .. } => 0,
+            | Self::PageInserted { .. }
+            | Self::DiskSnapshot(_) => 0,
         }
     }
 }
@@ -1091,6 +1109,9 @@ pub(super) struct TabBookmarksState {
     /// True only when the user added, edited, or deleted bookmarks in MicroPDF.
     /// When false, normal PDF save preserves the original `/Outlines` tree verbatim.
     pub(super) bookmarks_dirty: bool,
+    /// True if the PDF's outline exceeded the 4,000-entry UI cap on load; prevents rewriting
+    /// `/Outlines` so entries beyond 4,000 are never dropped on page delete or save.
+    pub(super) bookmarks_truncated: bool,
     pub(super) selected_bookmark: Option<usize>,
     pub(super) bookmark_scroll_y: usize,
 }
@@ -2315,6 +2336,7 @@ pub(super) enum BackgroundJobResult {
         tab_id: u64,
         save_path: PathBuf,
         saved_generation: u64,
+        expected_pages: usize,
         result: anyhow::Result<(PathBuf, Option<String>)>,
     },
 }
@@ -4828,9 +4850,16 @@ impl<'a> PdfViewerApp<'a> {
                     tab_id,
                     save_path,
                     saved_generation,
+                    expected_pages,
                     result,
                 } => {
-                    self.complete_background_pdf_save(tab_id, save_path, saved_generation, result);
+                    self.complete_background_pdf_save(
+                        tab_id,
+                        save_path,
+                        saved_generation,
+                        expected_pages,
+                        result,
+                    );
                 }
             }
         }
@@ -4928,8 +4957,13 @@ impl<'a> PdfViewerApp<'a> {
         };
         let new_total = new_doc.pages().len();
         let (skip_pages, roman_end) = PdfEngine::read_page_labels_skip_and_roman_from_doc(&new_doc);
-        let loaded_bookmarks =
-            PdfEngine::load_bookmarks_with_skip(&new_doc, &self.file_path, skip_pages, roman_end);
+        let (loaded_bookmarks, bookmarks_truncated) =
+            PdfEngine::load_bookmarks_with_skip_and_truncated(
+                &new_doc,
+                &self.file_path,
+                skip_pages,
+                roman_end,
+            );
 
         self.invalidate_page_caches();
         self.grid.thumbnail_cache.clear();
@@ -4949,6 +4983,7 @@ impl<'a> PdfViewerApp<'a> {
         self.outline.skip_pages = skip_pages;
         self.outline.roman_end = roman_end;
         self.outline.bookmarks = loaded_bookmarks;
+        self.outline.bookmarks_truncated = bookmarks_truncated;
         self.outline.selected_bookmark = if self.outline.bookmarks.is_empty() {
             None
         } else {
@@ -5331,6 +5366,22 @@ impl<'a> PdfViewerApp<'a> {
                 total = total.saturating_sub(old.byte_len());
             }
         }
+        // Keep at most MAX_DISK_UNDO_FILES temporary disk-backed undo files per stack.
+        let mut disk_count = stack
+            .iter()
+            .filter(|s| matches!(s.delta, Some(UndoDelta::DiskSnapshot(_))))
+            .count();
+        while disk_count > MAX_DISK_UNDO_FILES {
+            if let Some(pos) = stack
+                .iter()
+                .position(|s| matches!(s.delta, Some(UndoDelta::DiskSnapshot(_))))
+            {
+                stack.remove(pos);
+                disk_count -= 1;
+            } else {
+                break;
+            }
+        }
         stack.shrink_to(MAX_UNDO_STATES);
     }
 
@@ -5518,29 +5569,44 @@ impl<'a> PdfViewerApp<'a> {
         self.push_undo_snapshot();
     }
 
-    /// Captures the current document's serialized PDF bytes AND metadata (`bookmarks`, `bw_pages`,
-    /// `roman_end`, `skip_pages`, `redacted`) onto `self.history.undo_stack` before a whole-document
-    /// mutating action. Skips full-doc serialization if the file on disk exceeds `UNDO_BYTES_BUDGET`
-    /// (64 MB) so 180+ MB files never freeze for 4 seconds only to immediately evict the snapshot.
+    /// Streams the active PDF directly to a private temporary file on disk (0 B RAM) for
+    /// disk-backed Undo/Redo on large (`>= 16 MB`) documents with bookmarks, links, or forms.
+    fn spill_doc_to_disk_undo(&self) -> Option<std::sync::Arc<DiskUndoFile>> {
+        let doc = self.doc.as_ref()?;
+        let placeholder = std::env::temp_dir().join("micropdf-undo.pdf");
+        let temp_path = PdfEngine::save_doc_to_temp_next_to(doc, &placeholder).ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&temp_path, std::fs::Permissions::from_mode(0o600));
+        }
+        Some(std::sync::Arc::new(DiskUndoFile { path: temp_path }))
+    }
+
+    /// Captures the current document's serialized PDF AND metadata onto `self.history.undo_stack`.
+    /// For files `>= 16 MB` on disk (including `> 64 MB` files with bookmarks, links, or forms),
+    /// streams a disk-backed snapshot (0 B RAM, up to 3 steps) instead of allocating tens of MB in
+    /// RAM or silently losing undo. If disk spill fails, always warns the user immediately.
     pub(super) fn push_undo_snapshot(&mut self) {
-        let too_large_for_full_snap = !self.file_path.as_os_str().is_empty()
+        const DISK_UNDO_MIN_BYTES: usize = 16 * 1024 * 1024;
+        let use_disk_undo = !self.file_path.as_os_str().is_empty()
             && std::fs::metadata(&self.file_path)
-                .map(|m| m.len() as usize > UNDO_BYTES_BUDGET)
+                .map(|m| m.len() as usize >= DISK_UNDO_MIN_BYTES)
                 .unwrap_or(false);
-        if too_large_for_full_snap {
-            let had_history =
-                !self.history.undo_stack.is_empty() || !self.history.redo_stack.is_empty();
+        if use_disk_undo {
+            if let Some(disk_file) = self.spill_doc_to_disk_undo() {
+                self.push_delta_snapshot(UndoDelta::DiskSnapshot(disk_file));
+                return;
+            }
             self.history.undo_stack.clear();
             self.history.undo_stack.shrink_to_fit();
             self.history.redo_stack.clear();
             self.history.redo_stack.shrink_to_fit();
             self.history.bump_generation();
-            if had_history {
-                self.status_notice = Some(
-                    "Note: File exceeds 64 MB — undo history was cleared before this whole-document edit."
-                        .to_string(),
-                );
-            }
+            self.status_notice = Some(
+                "Warning: Could not create disk undo backup for this large file — this edit cannot be undone."
+                    .to_string(),
+            );
             return;
         }
         if let Some(snap) = self.capture_snapshot(true) {
@@ -5686,6 +5752,32 @@ impl<'a> PdfViewerApp<'a> {
                                 page_idx: insert_at,
                             });
                         }
+                    }
+                }
+                UndoDelta::DiskSnapshot(disk_file) => {
+                    let cur_disk = self.spill_doc_to_disk_undo();
+                    let bytes = std::fs::read(&disk_file.path)
+                        .map_err(|e| format!("Failed to read disk undo snapshot: {e}"))?;
+                    let restored_doc = self
+                        .engine
+                        .load_pdf_from_bytes_safe_with_password(
+                            bytes,
+                            self.history.pdf_password.as_ref().map(|p| p.as_str()),
+                        )
+                        .map_err(|e| e.to_string())?;
+                    let new_total = restored_doc.pages().len();
+                    if self.view.current_page_index >= new_total && new_total > 0 {
+                        self.view.current_page_index = new_total - 1;
+                    }
+                    self.doc = Some(restored_doc);
+                    self.invalidate_page_caches();
+                    self.grid.thumbnail_cache.clear();
+                    if let Some(d) = cur_disk {
+                        if let Some(ref mut cur) = current_snap {
+                            cur.delta = Some(UndoDelta::DiskSnapshot(d));
+                        }
+                    } else {
+                        current_snap = None;
                     }
                 }
             }

@@ -1628,6 +1628,9 @@ impl PdfEngine {
             return;
         }
         for bm in bookmarks.iter_mut() {
+            if bm.uri.is_some() || bm.page_index == usize::MAX {
+                continue;
+            }
             if bm.page_index >= insert_idx {
                 bm.page_index = bm.page_index.saturating_add(count);
                 bm.logical_page =
@@ -1645,6 +1648,9 @@ impl PdfEngine {
         roman_end: usize,
     ) {
         for bm in bookmarks.iter_mut() {
+            if bm.uri.is_some() || bm.page_index == usize::MAX {
+                continue;
+            }
             if bm.page_index > deleted_idx {
                 bm.page_index = bm.page_index.saturating_sub(1);
             } else if new_total_pages > 0 && bm.page_index >= new_total_pages {
@@ -1667,6 +1673,9 @@ impl PdfEngine {
             return;
         }
         for bm in bookmarks.iter_mut() {
+            if bm.uri.is_some() || bm.page_index == usize::MAX {
+                continue;
+            }
             if bm.page_index == src_idx {
                 bm.page_index = dst_idx;
             } else if src_idx < dst_idx && bm.page_index > src_idx && bm.page_index <= dst_idx {
@@ -1720,39 +1729,98 @@ impl PdfEngine {
     /// `skip_pages == 0 && roman_end == 0 && !update_page_labels`), updates or removes `/Outlines`,
     /// strips XMP/identifying `/Info` keys, and during `deep_clean` strips `/Info`, `/Thumb`,
     /// `/PieceInfo`, `/StructTreeRoot`, and orphaned redacted `/AcroForm /Fields`.
-    /// Counts embedded file attachments and JavaScript actions inside a PDF so redaction
-    /// can warn the user if non-visual active content remains in the file.
+    /// Counts embedded file attachments and JavaScript actions inside a PDF (including nested
+    /// dictionaries/arrays inside link or button annotations) so redaction can warn the user.
     pub fn inspect_pdf_embedded_files_and_scripts(pdf_bytes: &[u8]) -> (usize, usize) {
-        let Ok(ldoc) = lopdf::Document::load_mem(pdf_bytes) else {
+        Self::inspect_pdf_embedded_files_and_scripts_with_password(pdf_bytes, None)
+    }
+
+    /// Password-aware version of [`Self::inspect_pdf_embedded_files_and_scripts`].
+    pub fn inspect_pdf_embedded_files_and_scripts_with_password(
+        pdf_bytes: &[u8],
+        password: Option<&str>,
+    ) -> (usize, usize) {
+        let Ok(probe) = lopdf::Document::load_mem(pdf_bytes) else {
             return (0, 0);
         };
+        let ldoc = if probe.is_encrypted() {
+            let pw = password.unwrap_or("");
+            match lopdf::Document::load_mem_with_options(
+                pdf_bytes,
+                lopdf::LoadOptions {
+                    password: Some(pw.to_string()),
+                    ..Default::default()
+                },
+            ) {
+                Ok(d) => d,
+                Err(_) => return (0, 0),
+            }
+        } else {
+            probe
+        };
+        fn walk_obj(obj: &lopdf::Object, ef: &mut usize, js: &mut usize, depth: usize) {
+            if depth > 32 {
+                return;
+            }
+            match obj {
+                lopdf::Object::Dictionary(d) => {
+                    if d.get(b"Type")
+                        .ok()
+                        .and_then(|o| o.as_name().ok())
+                        .is_some_and(|n| n == b"Filespec" || n == b"EmbeddedFile")
+                        || d.get(b"Subtype")
+                            .ok()
+                            .and_then(|o| o.as_name().ok())
+                            .is_some_and(|n| n == b"FileAttachment")
+                        || d.has(b"EF")
+                    {
+                        *ef += 1;
+                    }
+                    if d.get(b"S")
+                        .ok()
+                        .and_then(|o| o.as_name().ok())
+                        .is_some_and(|n| n == b"JavaScript")
+                        || d.has(b"JS")
+                        || d.has(b"JavaScript")
+                    {
+                        *js += 1;
+                    }
+                    for (_, v) in d.iter() {
+                        walk_obj(v, ef, js, depth + 1);
+                    }
+                }
+                lopdf::Object::Stream(s) => {
+                    if s.dict
+                        .get(b"Type")
+                        .ok()
+                        .and_then(|o| o.as_name().ok())
+                        .is_some_and(|n| n == b"EmbeddedFile")
+                    {
+                        *ef += 1;
+                    }
+                    for (_, v) in s.dict.iter() {
+                        walk_obj(v, ef, js, depth + 1);
+                    }
+                }
+                lopdf::Object::Array(arr) => {
+                    for item in arr {
+                        walk_obj(item, ef, js, depth + 1);
+                    }
+                }
+                _ => {}
+            }
+        }
         let mut embedded_files = 0usize;
         let mut scripts = 0usize;
         for obj in ldoc.objects.values() {
-            if let Ok(d) = obj.as_dict() {
-                if d.get(b"Type")
-                    .ok()
-                    .and_then(|o| o.as_name().ok())
-                    .is_some_and(|n| n == b"Filespec" || n == b"EmbeddedFile")
-                {
-                    embedded_files += 1;
-                }
-                if d.get(b"S")
-                    .ok()
-                    .and_then(|o| o.as_name().ok())
-                    .is_some_and(|n| n == b"JavaScript")
-                    || d.has(b"JS")
-                    || d.has(b"JavaScript")
-                {
-                    scripts += 1;
-                }
-            }
+            walk_obj(obj, &mut embedded_files, &mut scripts, 0);
         }
         (embedded_files, scripts)
     }
 
-    /// Strips embedded file attachments (`/EmbeddedFiles`, `/EF`, `/FileAttachment` annotations)
-    /// and JavaScript actions (`/JavaScript`, `/JS`, `/OpenAction`, `/AA`) from `pdf_bytes`,
+    /// Strips embedded file attachments (`/EmbeddedFiles`, `/EF`, `/FileAttachment` annotations,
+    /// `/Filespec` / `/EmbeddedFile`) and JavaScript actions (`/JavaScript`, `/JS`, `/OpenAction`,
+    /// `/AA`, and nested `/A << /S /JavaScript >>` inside links/buttons) from `pdf_bytes`,
     /// preserving encryption and `/P` permissions if the document is password-protected.
     pub fn strip_pdf_embedded_files_and_scripts(
         pdf_bytes: &[u8],
@@ -1825,7 +1893,7 @@ impl PdfEngine {
             }
         }
 
-        // Remove /JS, /JavaScript, /AA, /EF from all dictionaries and drop FileAttachment annotations
+        // Collect FileAttachment annotation object IDs to drop from page /Annots arrays
         let mut attachment_annots: std::collections::HashSet<lopdf::ObjectId> =
             std::collections::HashSet::new();
         for (&id, obj) in &ldoc.objects {
@@ -1839,31 +1907,101 @@ impl PdfEngine {
                 }
             }
         }
-        for obj in ldoc.objects.values_mut() {
-            if let lopdf::Object::Dictionary(d) = obj {
-                d.remove(b"JS");
-                d.remove(b"JavaScript");
-                d.remove(b"AA");
-                d.remove(b"EF");
-                d.remove(b"EmbeddedFiles");
-                if d.get(b"S")
-                    .ok()
-                    .and_then(|o| o.as_name().ok())
-                    .is_some_and(|n| n == b"JavaScript")
-                {
-                    d.remove(b"S");
-                }
-                if !attachment_annots.is_empty() {
+
+        fn strip_nested(
+            obj: &mut lopdf::Object,
+            attachment_annots: &std::collections::HashSet<lopdf::ObjectId>,
+            depth: usize,
+        ) {
+            if depth > 32 {
+                return;
+            }
+            match obj {
+                lopdf::Object::Dictionary(d) => {
+                    d.remove(b"JS");
+                    d.remove(b"JavaScript");
+                    d.remove(b"AA");
+                    d.remove(b"EF");
+                    d.remove(b"EmbeddedFiles");
+                    d.remove(b"FS");
+                    if d.get(b"S")
+                        .ok()
+                        .and_then(|o| o.as_name().ok())
+                        .is_some_and(|n| n == b"JavaScript")
+                    {
+                        d.remove(b"S");
+                    }
+                    if d.get(b"Type")
+                        .ok()
+                        .and_then(|o| o.as_name().ok())
+                        .is_some_and(|n| n == b"Filespec" || n == b"EmbeddedFile")
+                    {
+                        d.remove(b"Type");
+                    }
+                    // Strip inline /A dictionary if it is a JavaScript action
+                    let remove_a = d
+                        .get(b"A")
+                        .ok()
+                        .and_then(|o| o.as_dict().ok())
+                        .is_some_and(|ad| {
+                            ad.get(b"S")
+                                .ok()
+                                .and_then(|o| o.as_name().ok())
+                                .is_some_and(|n| n == b"JavaScript")
+                                || ad.has(b"JS")
+                        });
+                    if remove_a {
+                        d.remove(b"A");
+                    }
+                    if !attachment_annots.is_empty() {
+                        if let Ok(lopdf::Object::Array(annots)) = d.get_mut(b"Annots") {
+                            annots.retain(|item| {
+                                !item
+                                    .as_reference()
+                                    .ok()
+                                    .is_some_and(|r| attachment_annots.contains(&r))
+                            });
+                        }
+                    }
+                    // Drop inline FileAttachment annotation dicts inside /Annots arrays too
                     if let Ok(lopdf::Object::Array(annots)) = d.get_mut(b"Annots") {
                         annots.retain(|item| {
                             !item
-                                .as_reference()
+                                .as_dict()
                                 .ok()
-                                .is_some_and(|r| attachment_annots.contains(&r))
+                                .and_then(|ad| ad.get(b"Subtype").ok())
+                                .and_then(|s| s.as_name().ok())
+                                .is_some_and(|n| n == b"FileAttachment")
                         });
                     }
+                    for (_, v) in d.iter_mut() {
+                        strip_nested(v, attachment_annots, depth + 1);
+                    }
                 }
+                lopdf::Object::Array(arr) => {
+                    for item in arr.iter_mut() {
+                        strip_nested(item, attachment_annots, depth + 1);
+                    }
+                }
+                lopdf::Object::Stream(s) => {
+                    if s.dict
+                        .get(b"Type")
+                        .ok()
+                        .and_then(|o| o.as_name().ok())
+                        .is_some_and(|n| n == b"EmbeddedFile")
+                    {
+                        s.dict.remove(b"Type");
+                    }
+                    for (_, v) in s.dict.iter_mut() {
+                        strip_nested(v, attachment_annots, depth + 1);
+                    }
+                }
+                _ => {}
             }
+        }
+
+        for obj in ldoc.objects.values_mut() {
+            strip_nested(obj, &attachment_annots, 0);
         }
         ldoc.prune_objects();
 
@@ -2115,7 +2253,7 @@ impl PdfEngine {
                                 ),
                             );
                             dict.set("A", lopdf::Object::Dictionary(action));
-                        } else {
+                        } else if node.bm.page_index != usize::MAX {
                             let page_obj_id = page_ids
                                 [node.bm.page_index.min(page_ids.len().saturating_sub(1))];
                             dict.set(
@@ -2538,125 +2676,191 @@ impl PdfEngine {
     }
 
     /// Loads bookmarks from embedded PDF `/Outlines` first (falling back to legacy `.bookmarks.txt`
-    /// sidecar only when the PDF has no embedded outlines), preserving original titles without
-    /// injecting fabricated numeric prefixes.
+    /// sidecar only when the PDF has no embedded outlines), preserving original titles, arbitrary
+    /// nesting depth, web-link URIs, and title-only headings.
     pub fn load_bookmarks_with_skip(
         doc: &PdfDocument,
         pdf_path: &Path,
         skip_pages: usize,
         roman_end: usize,
     ) -> Vec<Bookmark> {
-        let total_pages = doc.pages().len() as usize;
+        Self::load_bookmarks_with_skip_and_truncated(doc, pdf_path, skip_pages, roman_end).0
+    }
 
+    /// Same as [`Self::load_bookmarks_with_skip`], but also returns `truncated = true` when the
+    /// PDF's outline exceeded the 4,000-entry UI cap (or 400 ms time budget), so callers can
+    /// avoid overwriting `/Outlines` on save and dropping entries beyond 4,000.
+    pub fn load_bookmarks_with_skip_and_truncated(
+        doc: &PdfDocument,
+        pdf_path: &Path,
+        skip_pages: usize,
+        roman_end: usize,
+    ) -> (Vec<Bookmark>, bool) {
+        let total_pages = doc.pages().len() as usize;
         let mut list = Vec::new();
+        let mut seen = 0usize;
+        let mut truncated = false;
         let bm_started = std::time::Instant::now();
-        for (bm_seen, bm) in doc.bookmarks().iter().enumerate() {
-            if bm_seen >= 4_000
-                || (bm_seen & 63 == 63
-                    && bm_started.elapsed() >= std::time::Duration::from_millis(400))
-            {
-                break;
-            }
-            let raw_title = bm
-                .title()
-                .unwrap_or_else(|| "Untitled".to_string())
-                .trim()
-                .to_string();
-            let uri_opt = bm
-                .action()
-                .and_then(|act| act.as_uri_action().and_then(|u| u.uri().ok()))
-                .filter(|u| !u.trim().is_empty());
-            let page_opt = bm
-                .destination()
-                .and_then(|d| d.page_index().ok())
-                .or_else(|| {
-                    let act = bm.action()?;
-                    let ld = act.as_local_destination_action()?;
-                    let dest = ld.destination().ok()?;
-                    dest.page_index().ok()
-                });
-            let mut depth: u8 = 0;
-            let mut cur_parent = bm.parent();
-            while let Some(p) = cur_parent {
-                depth = depth.saturating_add(1);
-                if depth >= 32 {
-                    break;
+
+        #[allow(clippy::too_many_arguments)]
+        fn walk_level<'a>(
+            mut cur_opt: Option<pdfium_render::prelude::PdfBookmark<'a>>,
+            depth: u8,
+            total_pages: usize,
+            skip_pages: usize,
+            roman_end: usize,
+            bm_started: std::time::Instant,
+            seen: &mut usize,
+            truncated: &mut bool,
+            list: &mut Vec<Bookmark>,
+        ) {
+            while let Some(bm) = cur_opt {
+                if *seen >= 4_000
+                    || (*seen & 63 == 63
+                        && bm_started.elapsed() >= std::time::Duration::from_millis(400))
+                {
+                    *truncated = true;
+                    return;
                 }
-                cur_parent = p.parent();
-            }
-            if let Some(page_idx) = page_opt {
-                let idx = page_idx as usize;
-                if total_pages == 0 || idx < total_pages {
-                    let (serial, title, level) =
-                        if let Some((prefix, rest)) = raw_title.split_once(". ") {
-                            let p_trim = prefix.trim();
-                            let first_c = p_trim.chars().next().unwrap_or('1');
-                            let valid_serial = !p_trim.is_empty()
-                                && p_trim.len() <= 3
-                                && (p_trim.chars().all(|c| c.is_ascii_digit())
-                                    || (p_trim.len() == 1 && first_c.is_ascii_lowercase()));
-                            if valid_serial {
-                                let lvl = if depth > 0 {
-                                    depth
-                                } else if first_c.is_ascii_alphabetic() {
-                                    1
+                *seen += 1;
+
+                let raw_title = bm
+                    .title()
+                    .unwrap_or_else(|| "Untitled".to_string())
+                    .trim()
+                    .to_string();
+                let uri_opt = bm
+                    .action()
+                    .and_then(|act| act.as_uri_action().and_then(|u| u.uri().ok()))
+                    .filter(|u| !u.trim().is_empty());
+                let page_opt = bm
+                    .destination()
+                    .and_then(|d| d.page_index().ok())
+                    .or_else(|| {
+                        let act = bm.action()?;
+                        let ld = act.as_local_destination_action()?;
+                        let dest = ld.destination().ok()?;
+                        dest.page_index().ok()
+                    });
+
+                if let Some(page_idx) = page_opt {
+                    let idx = page_idx as usize;
+                    if total_pages == 0 || idx < total_pages {
+                        let (serial, title, level) =
+                            if let Some((prefix, rest)) = raw_title.split_once(". ") {
+                                let p_trim = prefix.trim();
+                                let first_c = p_trim.chars().next().unwrap_or('1');
+                                let valid_serial = !p_trim.is_empty()
+                                    && p_trim.len() <= 3
+                                    && (p_trim.chars().all(|c| c.is_ascii_digit())
+                                        || (p_trim.len() == 1 && first_c.is_ascii_lowercase()));
+                                if valid_serial {
+                                    let lvl = if depth > 0 {
+                                        depth
+                                    } else if first_c.is_ascii_alphabetic() {
+                                        1
+                                    } else {
+                                        0
+                                    };
+                                    (p_trim.to_string(), rest.trim().to_string(), lvl)
                                 } else {
-                                    0
-                                };
-                                (p_trim.to_string(), rest.trim().to_string(), lvl)
+                                    (String::new(), raw_title, depth)
+                                }
                             } else {
-                                (String::new(), raw_title, depth)
-                            }
-                        } else {
-                            (
-                                String::new(),
-                                if raw_title.is_empty() {
-                                    format!("Page {}", idx + 1)
-                                } else {
-                                    raw_title
-                                },
-                                depth,
-                            )
-                        };
-                    let logical_page =
-                        Self::format_logical_page_label_with_skip(idx, skip_pages, roman_end);
+                                (
+                                    String::new(),
+                                    if raw_title.is_empty() {
+                                        format!("Page {}", idx + 1)
+                                    } else {
+                                        raw_title
+                                    },
+                                    depth,
+                                )
+                            };
+                        let logical_page = PdfEngine::format_logical_page_label_with_skip(
+                            idx,
+                            skip_pages,
+                            roman_end,
+                        );
+                        list.push(Bookmark {
+                            serial,
+                            title,
+                            logical_page,
+                            page_index: idx,
+                            level,
+                            uri: uri_opt,
+                        });
+                    }
+                } else if let Some(uri) = uri_opt {
                     list.push(Bookmark {
-                        serial,
-                        title,
-                        logical_page,
-                        page_index: idx,
-                        level,
-                        uri: uri_opt,
+                        serial: String::new(),
+                        title: if raw_title.is_empty() {
+                            uri.clone()
+                        } else {
+                            raw_title
+                        },
+                        logical_page: "URL".to_string(),
+                        page_index: usize::MAX,
+                        level: depth,
+                        uri: Some(uri),
+                    });
+                } else if !raw_title.is_empty() {
+                    // Title-only section heading with no page link or URI — preserve it!
+                    list.push(Bookmark {
+                        serial: String::new(),
+                        title: raw_title,
+                        logical_page: String::new(),
+                        page_index: usize::MAX,
+                        level: depth,
+                        uri: None,
                     });
                 }
-            } else if let Some(uri) = uri_opt {
-                list.push(Bookmark {
-                    serial: String::new(),
-                    title: if raw_title.is_empty() {
-                        uri.clone()
-                    } else {
-                        raw_title
-                    },
-                    logical_page: "URL".to_string(),
-                    page_index: 0,
-                    level: depth,
-                    uri: Some(uri),
-                });
+
+                if depth < 32 {
+                    if let Some(child) = bm.first_child() {
+                        walk_level(
+                            Some(child),
+                            depth.saturating_add(1),
+                            total_pages,
+                            skip_pages,
+                            roman_end,
+                            bm_started,
+                            seen,
+                            truncated,
+                            list,
+                        );
+                        if *truncated {
+                            return;
+                        }
+                    }
+                }
+                cur_opt = bm.next_sibling();
             }
         }
+
+        walk_level(
+            doc.bookmarks().root(),
+            0,
+            total_pages,
+            skip_pages,
+            roman_end,
+            bm_started,
+            &mut seen,
+            &mut truncated,
+            &mut list,
+        );
+
         if !list.is_empty() {
-            return list;
+            return (list, truncated);
         }
         let sidecar = Self::bookmarks_sidecar_path(pdf_path);
         if let Ok(content) = std::fs::read_to_string(&sidecar) {
-            return Self::parse_bookmarks_txt_with_skip(
-                &content,
-                skip_pages,
-                roman_end,
-                total_pages,
+            return (
+                Self::parse_bookmarks_txt_with_skip(&content, skip_pages, roman_end, total_pages),
+                false,
             );
         }
-        list
+        (list, false)
     }
 
     /// Saves bookmarks to `<pdf_filename>.bookmarks.txt` in `--` delimited hierarchical format
