@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.9.10
+
+### New
+- **Whole-Table Scraping (`+ Table Recipe`) & Combined Excel Export:** Capture an entire PDF table once and reproduce it verbatim on future PDFs (with header styling, smart numeric cells, and merged-cell preservation). All normal **Field Recipes** now export combined onto one single worksheet separated by bold section banners, while each **Table Recipe** gets its own dedicated worksheet.
+- **Saved Recipe Books Dropdown:** Replaced the `<` / `>` switcher in Data Scrape with a full-width dropdown for quick selection across saved recipe books.
+- **Text-Only UI Font Size (`100%`–`200%`), Menubar Height (`100%`–`200%`) & Landing Page Alignment (`Top` | `Center`):** Added independent Preferences controls (dropdown + `-` / `+` / `Reset`) for scaling UI text without resizing chrome, adjusting Row 2 menubar height from its `32px` baseline up to `200%`, and vertically centering the Start Hub landing page.
+- **Annotate Stroke Width Presets Up to `12 pt`:** Expanded Row 2 marking stroke presets and cycling to `1 / 2 / 3.5 / 5 / 6 / 8 / 10 / 12 pt`.
+
+### Fixed
+- **Data Scrape Crash & Multi-Part Table Accuracy:** Fixed non-transitive `sort_by` panics on highlight, swapped `ExcelTableGrid.bbox` coordinates, short-needle collision bugs, and added sub-cell token/prefix/suffix slicing with footnote-letter resilience.
+- **Split Numbers in Scraped / Exported Tables:** Added geometry-aware numeric cell joining to collapse PDF kerning/Tj splits (e.g., `3 18768` -> `318768`) while preserving year pairs, multi-decimal cells, ranges, and mixed text.
+- **Page-Shift Resilience for Table & Field Recipes:** Upgraded table fingerprinting (nearest title line + headers + row labels), nearest-first page search, generic row-header filtering, date/number-tolerant sentence anchors, and automatic page-shift propagation across co-located fields when content shifts pages (e.g., page 5 -> page 4 or 6).
+
 ## 1.9.9
 
 ### Fixed & Hardened

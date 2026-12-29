@@ -22,7 +22,7 @@
 
 ---
 
-## Download & Portable Install (`v1.9.9`)
+## Download & Portable Install (`v1.9.10`)
 
 Grab the latest portable release from **[GitHub Releases](https://github.com/azam-data/MicroPDF/releases/latest)**:
 
@@ -53,6 +53,14 @@ Grab the latest portable release from **[GitHub Releases](https://github.com/aza
    ```
 
 > **Linux:** Build natively from source with `cargo build --release --locked` and place `libpdfium.so` from [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) next to the `micro_pdf` binary. Non-PDF formats (Word, EPUB, Comic, Markdown, LaTeX, Today, and Quran) also launch without PDFium.
+
+---
+
+## What's New in v1.9.10
+
+- **Whole-Table Scraping (`+ Table Recipe`) & Combined Excel Export:** Capture entire PDF tables once and reproduce them on future PDFs (each table on its own worksheet), while normal **Field Recipes** combine onto one single worksheet separated by bold section banners.
+- **Saved Recipe Books Dropdown & Page-Shift Resilience:** Quick dropdown switching for saved recipe books, geometry-aware split-number cleanup (`3 18768` -> `318768`), rich table fingerprints, date/number-tolerant sentence anchors, and automatic page-shift propagation across co-located fields.
+- **Text-Only UI Font Size, Menubar Height & Start Hub Alignment:** Independent Preferences controls for **UI Font Size** (`100%`–`200%`, text only), **Menubar Height** (`100%`–`200%`), **Landing Page Alignment** (`Top` | `Center`), and Annotate stroke widths up to **`12 pt`**.
 
 ---
 
