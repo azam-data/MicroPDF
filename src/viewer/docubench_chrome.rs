@@ -1337,7 +1337,16 @@ impl<'a> PdfViewerApp<'a> {
         draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronDown, skin_r.0 + skin_r.2 as i32 - 18, skin_r.1 + ((skin_r.3.saturating_sub(10)) / 2) as i32, 10, theme.text_muted);
         ry += row_h as i32;
 
-        // Row 1: Appearance Theme
+        // Row 1: Startup Workspace Dropdown
+        draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, ry, row_h, mx + mw as i32 - pad - ctrl_w as i32 - 8, "Startup Workspace", lbl_sz, theme.text_primary, false);
+        let st_r = Self::prefs_row_control_rect(mx, mw, ry, row_h, ctrl_w, pad);
+        fill_rounded_rect(buffer, buf_w, buf_h, st_r.0, st_r.1, st_r.2, st_r.3, 5.0, theme.input_bg);
+        stroke_rounded_rect(buffer, buf_w, buf_h, st_r.0, st_r.1, st_r.2, st_r.3, 5.0, if self.prefs_startup_dropdown_open { theme.accent } else { theme.input_border });
+        draw_text_vcenter(buffer, buf_w, buf_h, st_r.0 + 10, st_r.1, st_r.3, st_r.0 + st_r.2 as i32 - 22, self.startup_view.label(), btn_sz, theme.text_primary, true);
+        draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronDown, st_r.0 + st_r.2 as i32 - 18, st_r.1 + ((st_r.3.saturating_sub(10)) / 2) as i32, 10, theme.text_muted);
+        ry += row_h as i32;
+
+        // Row 2: Appearance Theme
         draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, ry, row_h, mx + mw as i32 - pad - ctrl_w as i32 - 8, "Appearance Theme", lbl_sz, theme.text_primary, false);
         let th_r = Self::prefs_row_control_rect(mx, mw, ry, row_h, ctrl_w, pad);
         let half = th_r.2 / 2;
@@ -1351,7 +1360,50 @@ impl<'a> PdfViewerApp<'a> {
         }
         ry += row_h as i32;
 
-        // Row 2: UI Font Size (text-only 100%–200% dropdown + - / + / Reset)
+        // Row 3: Landing Page Alignment (Top | Center)
+        draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, ry, row_h, mx + mw as i32 - pad - ctrl_w as i32 - 8, "Landing Page Alignment", lbl_sz, theme.text_primary, false);
+        let va_r = Self::prefs_row_control_rect(mx, mw, ry, row_h, ctrl_w, pad);
+        let va_half = va_r.2 / 2;
+        for (i, align) in StartHubVAlign::ALL.iter().enumerate() {
+            let sr = (va_r.0 + (i as u32 * va_half) as i32, va_r.1, va_half.saturating_sub(2), va_r.3);
+            let act = self.start_hub_valign == *align;
+            fill_rounded_rect(buffer, buf_w, buf_h, sr.0, sr.1, sr.2, sr.3, 5.0, if act { theme.accent } else { theme.surface_elevated });
+            stroke_rounded_rect(buffer, buf_w, buf_h, sr.0, sr.1, sr.2, sr.3, 5.0, if act { theme.accent } else { theme.border_subtle });
+            let tw = measure_text(align.label(), btn_sz, act);
+            draw_text_vcenter(buffer, buf_w, buf_h, sr.0 + ((sr.2 as f32 - tw) * 0.5).round() as i32, sr.1, sr.3, sr.0 + sr.2 as i32, align.label(), btn_sz, if act { theme.text_on_accent } else { theme.text_primary }, act);
+        }
+        ry += row_h as i32;
+
+        // Row 4: Start Hub Banner Height
+        draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, ry, row_h, mx + mw as i32 - pad - ctrl_w as i32 - 8, "Start Hub Banner", lbl_sz, theme.text_primary, false);
+        let hb_r = Self::prefs_row_control_rect(mx, mw, ry, row_h, ctrl_w, pad);
+        let hb_seg_w = (hb_r.2.saturating_sub(4)) / 3;
+        for (i, sz) in StartHubHeroSize::ALL.iter().enumerate() {
+            let sr = (hb_r.0 + (i as u32 * (hb_seg_w + 2)) as i32, hb_r.1, hb_seg_w, hb_r.3);
+            let act = self.start_hub_hero_size == *sz;
+            fill_rounded_rect(buffer, buf_w, buf_h, sr.0, sr.1, sr.2, sr.3, 4.0, if act { theme.accent } else { theme.surface_elevated });
+            stroke_rounded_rect(buffer, buf_w, buf_h, sr.0, sr.1, sr.2, sr.3, 4.0, if act { theme.accent } else { theme.border_subtle });
+            let tw = measure_text(sz.label(), btn_sz, act);
+            draw_text_vcenter(buffer, buf_w, buf_h, sr.0 + ((sr.2 as f32 - tw) * 0.5).round() as i32, sr.1, sr.3, sr.0 + sr.2 as i32, sz.label(), btn_sz, if act { theme.text_on_accent } else { theme.text_primary }, act);
+        }
+        ry += row_h as i32;
+
+        // Row 5: Page-Turn Speed
+        draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, ry, row_h, mx + mw as i32 - pad - ctrl_w as i32 - 8, "Page-Turn Speed", lbl_sz, theme.text_primary, false);
+        let sp_r = Self::prefs_row_control_rect(mx, mw, ry, row_h, ctrl_w, pad);
+        let speeds = [(0u64, "Off"), (250, "250"), (450, "450"), (750, "750")];
+        let seg_w = (sp_r.2.saturating_sub(6)) / 4;
+        for (i, (ms, lbl)) in speeds.iter().enumerate() {
+            let sr = (sp_r.0 + (i as u32 * (seg_w + 2)) as i32, sp_r.1, seg_w, sp_r.3);
+            let act = self.page_turn_anim_ms == *ms;
+            fill_rounded_rect(buffer, buf_w, buf_h, sr.0, sr.1, sr.2, sr.3, 4.0, if act { theme.accent } else { theme.surface_elevated });
+            stroke_rounded_rect(buffer, buf_w, buf_h, sr.0, sr.1, sr.2, sr.3, 4.0, if act { theme.accent } else { theme.border_subtle });
+            let tw = measure_text(lbl, btn_sz, act);
+            draw_text_vcenter(buffer, buf_w, buf_h, sr.0 + ((sr.2 as f32 - tw) * 0.5).round() as i32, sr.1, sr.3, sr.0 + sr.2 as i32, lbl, btn_sz, if act { theme.text_on_accent } else { theme.text_primary }, act);
+        }
+        ry += row_h as i32;
+
+        // Row 6: UI Font Size (text-only 100%–200% dropdown + - / + / Reset)
         draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, ry, row_h, mx + mw as i32 - pad - ctrl_w as i32 - 8, "UI Font Size", lbl_sz, theme.text_primary, false);
         let sc_r = Self::prefs_row_control_rect(mx, mw, ry, row_h, ctrl_w, pad);
         let bw = (28.0 * s).round() as u32;
@@ -1377,7 +1429,7 @@ impl<'a> PdfViewerApp<'a> {
         draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronDown, sc_dd_r.0 + sc_dd_r.2 as i32 - 14, sc_dd_r.1 + ((sc_dd_r.3.saturating_sub(9)) / 2) as i32, 9, theme.text_muted);
         ry += row_h as i32;
 
-        // Row 3: Menubar Height (100%–200% dropdown + - / + / Reset)
+        // Row 7: Menubar Height (100%–200% dropdown + - / + / Reset)
         draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, ry, row_h, mx + mw as i32 - pad - ctrl_w as i32 - 8, "Menubar Height", lbl_sz, theme.text_primary, false);
         let mb_r = Self::prefs_row_control_rect(mx, mw, ry, row_h, ctrl_w, pad);
         let mb_dd_r = (mb_r.0 + bw as i32 + 4, mb_r.1, vw, mb_r.3);
@@ -1400,71 +1452,19 @@ impl<'a> PdfViewerApp<'a> {
         draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronDown, mb_dd_r.0 + mb_dd_r.2 as i32 - 14, mb_dd_r.1 + ((mb_dd_r.3.saturating_sub(9)) / 2) as i32, 9, theme.text_muted);
         ry += row_h as i32;
 
-        // Row 4: Startup Workspace Dropdown
-        draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, ry, row_h, mx + mw as i32 - pad - ctrl_w as i32 - 8, "Startup Workspace", lbl_sz, theme.text_primary, false);
-        let st_r = Self::prefs_row_control_rect(mx, mw, ry, row_h, ctrl_w, pad);
-        fill_rounded_rect(buffer, buf_w, buf_h, st_r.0, st_r.1, st_r.2, st_r.3, 5.0, theme.input_bg);
-        stroke_rounded_rect(buffer, buf_w, buf_h, st_r.0, st_r.1, st_r.2, st_r.3, 5.0, if self.prefs_startup_dropdown_open { theme.accent } else { theme.input_border });
-        draw_text_vcenter(buffer, buf_w, buf_h, st_r.0 + 10, st_r.1, st_r.3, st_r.0 + st_r.2 as i32 - 22, self.startup_view.label(), btn_sz, theme.text_primary, true);
-        draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronDown, st_r.0 + st_r.2 as i32 - 18, st_r.1 + ((st_r.3.saturating_sub(10)) / 2) as i32, 10, theme.text_muted);
-        ry += row_h as i32;
-
-        // Row 5: Start Hub Banner Height
-        draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, ry, row_h, mx + mw as i32 - pad - ctrl_w as i32 - 8, "Start Hub Banner", lbl_sz, theme.text_primary, false);
-        let hb_r = Self::prefs_row_control_rect(mx, mw, ry, row_h, ctrl_w, pad);
-        let hb_seg_w = (hb_r.2.saturating_sub(4)) / 3;
-        for (i, sz) in StartHubHeroSize::ALL.iter().enumerate() {
-            let sr = (hb_r.0 + (i as u32 * (hb_seg_w + 2)) as i32, hb_r.1, hb_seg_w, hb_r.3);
-            let act = self.start_hub_hero_size == *sz;
-            fill_rounded_rect(buffer, buf_w, buf_h, sr.0, sr.1, sr.2, sr.3, 4.0, if act { theme.accent } else { theme.surface_elevated });
-            stroke_rounded_rect(buffer, buf_w, buf_h, sr.0, sr.1, sr.2, sr.3, 4.0, if act { theme.accent } else { theme.border_subtle });
-            let tw = measure_text(sz.label(), btn_sz, act);
-            draw_text_vcenter(buffer, buf_w, buf_h, sr.0 + ((sr.2 as f32 - tw) * 0.5).round() as i32, sr.1, sr.3, sr.0 + sr.2 as i32, sz.label(), btn_sz, if act { theme.text_on_accent } else { theme.text_primary }, act);
-        }
-        ry += row_h as i32;
-
-        // Row 6: Landing Page Vertical Alignment (Top | Center)
-        draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, ry, row_h, mx + mw as i32 - pad - ctrl_w as i32 - 8, "Landing Page Alignment", lbl_sz, theme.text_primary, false);
-        let va_r = Self::prefs_row_control_rect(mx, mw, ry, row_h, ctrl_w, pad);
-        let va_half = va_r.2 / 2;
-        for (i, align) in StartHubVAlign::ALL.iter().enumerate() {
-            let sr = (va_r.0 + (i as u32 * va_half) as i32, va_r.1, va_half.saturating_sub(2), va_r.3);
-            let act = self.start_hub_valign == *align;
-            fill_rounded_rect(buffer, buf_w, buf_h, sr.0, sr.1, sr.2, sr.3, 5.0, if act { theme.accent } else { theme.surface_elevated });
-            stroke_rounded_rect(buffer, buf_w, buf_h, sr.0, sr.1, sr.2, sr.3, 5.0, if act { theme.accent } else { theme.border_subtle });
-            let tw = measure_text(align.label(), btn_sz, act);
-            draw_text_vcenter(buffer, buf_w, buf_h, sr.0 + ((sr.2 as f32 - tw) * 0.5).round() as i32, sr.1, sr.3, sr.0 + sr.2 as i32, align.label(), btn_sz, if act { theme.text_on_accent } else { theme.text_primary }, act);
-        }
-        ry += row_h as i32;
-
-        // Row 5: Bottom Bar in Today & Quran
+        // Row 8: Bottom Bar in Today & Quran
         draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, ry, row_h, mx + mw as i32 - pad - 56, "Bottom Bar in Today & Quran", lbl_sz, theme.text_primary, false);
         draw_toggle(buffer, self.show_bottom_bar_in_home_and_quran, self.hovered_widget == Some(UiHit::PreferencesModal(PreferencesHit::ToggleBottomBarTodayQuran)), ry);
         ry += row_h as i32;
 
-        // Row 5: Incremental PDF Save
+        // Row 9: Incremental PDF Save
         draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, ry, row_h, mx + mw as i32 - pad - 56, "Incremental PDF Save (Keep Sigs)", lbl_sz, theme.text_primary, false);
         draw_toggle(buffer, self.save_incremental, self.hovered_widget == Some(UiHit::PreferencesModal(PreferencesHit::ToggleIncrementalSave)), ry);
         ry += row_h as i32;
 
-        // Row 6: Obfuscate micropdf.ini
+        // Row 10: Obfuscate micropdf.ini
         draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, ry, row_h, mx + mw as i32 - pad - 56, "Obfuscate micropdf.ini", lbl_sz, theme.text_primary, false);
         draw_toggle(buffer, self.encrypt_config, self.hovered_widget == Some(UiHit::PreferencesModal(PreferencesHit::ToggleEncryptConfig)), ry);
-        ry += row_h as i32;
-
-        // Row 7: Magazine Page-Turn Speed
-        draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, ry, row_h, mx + mw as i32 - pad - ctrl_w as i32 - 8, "Page-Turn Speed", lbl_sz, theme.text_primary, false);
-        let sp_r = Self::prefs_row_control_rect(mx, mw, ry, row_h, ctrl_w, pad);
-        let speeds = [(0u64, "Off"), (250, "250"), (450, "450"), (750, "750")];
-        let seg_w = (sp_r.2.saturating_sub(6)) / 4;
-        for (i, (ms, lbl)) in speeds.iter().enumerate() {
-            let sr = (sp_r.0 + (i as u32 * (seg_w + 2)) as i32, sp_r.1, seg_w, sp_r.3);
-            let act = self.page_turn_anim_ms == *ms;
-            fill_rounded_rect(buffer, buf_w, buf_h, sr.0, sr.1, sr.2, sr.3, 4.0, if act { theme.accent } else { theme.surface_elevated });
-            stroke_rounded_rect(buffer, buf_w, buf_h, sr.0, sr.1, sr.2, sr.3, 4.0, if act { theme.accent } else { theme.border_subtle });
-            let tw = measure_text(lbl, btn_sz, act);
-            draw_text_vcenter(buffer, buf_w, buf_h, sr.0 + ((sr.2 as f32 - tw) * 0.5).round() as i32, sr.1, sr.3, sr.0 + sr.2 as i32, lbl, btn_sz, if act { theme.text_on_accent } else { theme.text_primary }, act);
-        }
 
         // Footer Done button
         let f_bh = (30.0 * s).round() as u32;
@@ -1578,14 +1578,14 @@ impl<'a> PdfViewerApp<'a> {
         let ctrl_w = (196.0 * s).round() as u32;
         let ry0 = div_y + (8.0 * s).round() as i32;
         let skin_r = Self::prefs_row_control_rect(mx0, mw, ry0, row_h, ctrl_w, pad);
-        let sc_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * 2, row_h, ctrl_w, pad);
+        let st_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32), row_h, ctrl_w, pad);
+        let sc_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * 6, row_h, ctrl_w, pad);
         let bw = (28.0 * s).round() as u32;
         let rw_rst = (46.0 * s).round() as u32;
         let vw = sc_r.2.saturating_sub(bw * 2 + rw_rst + 12);
         let sc_dd_r = (sc_r.0 + bw as i32 + 4, sc_r.1, vw, sc_r.3);
-        let mb_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * 3, row_h, ctrl_w, pad);
+        let mb_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * 7, row_h, ctrl_w, pad);
         let mb_dd_r = (mb_r.0 + bw as i32 + 4, mb_r.1, vw, mb_r.3);
-        let st_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * 4, row_h, ctrl_w, pad);
 
         // Open dropdown hit-tests have top priority
         if self.prefs_skin_dropdown_open {
@@ -1595,6 +1595,16 @@ impl<'a> PdfViewerApp<'a> {
                 let or = (skin_r.0 + 3, dd_y + 3 + (i as u32 * opt_h) as i32, skin_r.2 - 6, opt_h);
                 if pt_in(ix, iy, or) {
                     return Some(PreferencesHit::SkinOption(*skin));
+                }
+            }
+        }
+        if self.prefs_startup_dropdown_open {
+            let opt_h = (25.0 * s).round() as u32;
+            let dd_y = st_r.1 + st_r.3 as i32 + 2;
+            for (i, sv) in StartupView::ALL.iter().enumerate() {
+                let or = (st_r.0 + 3, dd_y + 3 + (i as u32 * opt_h) as i32, st_r.2 - 6, opt_h);
+                if pt_in(ix, iy, or) {
+                    return Some(PreferencesHit::StartupOption(*sv));
                 }
             }
         }
@@ -1622,16 +1632,6 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
         }
-        if self.prefs_startup_dropdown_open {
-            let opt_h = (25.0 * s).round() as u32;
-            let dd_y = st_r.1 + st_r.3 as i32 + 2;
-            for (i, sv) in StartupView::ALL.iter().enumerate() {
-                let or = (st_r.0 + 3, dd_y + 3 + (i as u32 * opt_h) as i32, st_r.2 - 6, opt_h);
-                if pt_in(ix, iy, or) {
-                    return Some(PreferencesHit::StartupOption(*sv));
-                }
-            }
-        }
 
         let x_sz = (24.0 * s).round() as u32;
         let x_r = (mx0 + mw as i32 - pad - x_sz as i32, my0 + (16.0 * s).round() as i32, x_sz, x_sz);
@@ -1645,10 +1645,16 @@ impl<'a> PdfViewerApp<'a> {
             return Some(PreferencesHit::Close);
         }
 
+        // Row 0: UI Skin
         if pt_in(ix, iy, skin_r) {
             return Some(PreferencesHit::SkinDropdownToggle);
         }
-        let th_r = Self::prefs_row_control_rect(mx0, mw, ry0 + row_h as i32, row_h, ctrl_w, pad);
+        // Row 1: Startup Workspace
+        if pt_in(ix, iy, st_r) {
+            return Some(PreferencesHit::StartupDropdownToggle);
+        }
+        // Row 2: Appearance Theme
+        let th_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * 2, row_h, ctrl_w, pad);
         let half = th_r.2 / 2;
         if pt_in(ix, iy, (th_r.0, th_r.1, half, th_r.3)) {
             return Some(PreferencesHit::ThemeMode(UiThemeMode::Light));
@@ -1656,6 +1662,32 @@ impl<'a> PdfViewerApp<'a> {
         if pt_in(ix, iy, (th_r.0 + half as i32, th_r.1, half, th_r.3)) {
             return Some(PreferencesHit::ThemeMode(UiThemeMode::Dark));
         }
+        // Row 3: Landing Page Alignment
+        let va_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * 3, row_h, ctrl_w, pad);
+        let va_half = va_r.2 / 2;
+        if pt_in(ix, iy, (va_r.0, va_r.1, va_half, va_r.3)) {
+            return Some(PreferencesHit::StartHubVAlign(StartHubVAlign::Top));
+        }
+        if pt_in(ix, iy, (va_r.0 + va_half as i32, va_r.1, va_half, va_r.3)) {
+            return Some(PreferencesHit::StartHubVAlign(StartHubVAlign::Center));
+        }
+        // Row 4: Start Hub Banner
+        let hb_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * 4, row_h, ctrl_w, pad);
+        let hb_seg_w = (hb_r.2.saturating_sub(4)) / 3;
+        for (i, sz) in StartHubHeroSize::ALL.iter().enumerate() {
+            if pt_in(ix, iy, (hb_r.0 + (i as u32 * (hb_seg_w + 2)) as i32, hb_r.1, hb_seg_w, hb_r.3)) {
+                return Some(PreferencesHit::StartHubHero(*sz));
+            }
+        }
+        // Row 5: Page-Turn Speed
+        let sp_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * 5, row_h, ctrl_w, pad);
+        let seg_w = (sp_r.2.saturating_sub(6)) / 4;
+        for (i, ms) in [0u64, 250, 450, 750].iter().enumerate() {
+            if pt_in(ix, iy, (sp_r.0 + (i as u32 * (seg_w + 2)) as i32, sp_r.1, seg_w, sp_r.3)) {
+                return Some(PreferencesHit::PageTurnSpeed(*ms));
+            }
+        }
+        // Row 6: UI Font Size
         if pt_in(ix, iy, (sc_r.0, sc_r.1, bw, sc_r.3)) {
             return Some(PreferencesHit::ScaleDown);
         }
@@ -1668,6 +1700,7 @@ impl<'a> PdfViewerApp<'a> {
         if pt_in(ix, iy, (sc_r.0 + sc_r.2 as i32 - rw_rst as i32, sc_r.1, rw_rst, sc_r.3)) {
             return Some(PreferencesHit::ScaleReset);
         }
+        // Row 7: Menubar Height
         if pt_in(ix, iy, (mb_r.0, mb_r.1, bw, mb_r.3)) {
             return Some(PreferencesHit::MenubarDown);
         }
@@ -1680,40 +1713,16 @@ impl<'a> PdfViewerApp<'a> {
         if pt_in(ix, iy, (mb_r.0 + mb_r.2 as i32 - rw_rst as i32, mb_r.1, rw_rst, mb_r.3)) {
             return Some(PreferencesHit::MenubarReset);
         }
-        if pt_in(ix, iy, st_r) {
-            return Some(PreferencesHit::StartupDropdownToggle);
-        }
-        let hb_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * 5, row_h, ctrl_w, pad);
-        let hb_seg_w = (hb_r.2.saturating_sub(4)) / 3;
-        for (i, sz) in StartHubHeroSize::ALL.iter().enumerate() {
-            if pt_in(ix, iy, (hb_r.0 + (i as u32 * (hb_seg_w + 2)) as i32, hb_r.1, hb_seg_w, hb_r.3)) {
-                return Some(PreferencesHit::StartHubHero(*sz));
-            }
-        }
-        let va_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * 6, row_h, ctrl_w, pad);
-        let va_half = va_r.2 / 2;
-        if pt_in(ix, iy, (va_r.0, va_r.1, va_half, va_r.3)) {
-            return Some(PreferencesHit::StartHubVAlign(StartHubVAlign::Top));
-        }
-        if pt_in(ix, iy, (va_r.0 + va_half as i32, va_r.1, va_half, va_r.3)) {
-            return Some(PreferencesHit::StartHubVAlign(StartHubVAlign::Center));
-        }
+        // Rows 8-10: Toggles
         let tg_w = (54.0 * s).round() as u32;
         for (row_i, hit) in [
-            (7, PreferencesHit::ToggleBottomBarTodayQuran),
-            (8, PreferencesHit::ToggleIncrementalSave),
-            (9, PreferencesHit::ToggleEncryptConfig),
+            (8, PreferencesHit::ToggleBottomBarTodayQuran),
+            (9, PreferencesHit::ToggleIncrementalSave),
+            (10, PreferencesHit::ToggleEncryptConfig),
         ] {
             let rr = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * row_i, row_h, tg_w, pad);
             if pt_in(ix, iy, rr) {
                 return Some(hit);
-            }
-        }
-        let sp_r = Self::prefs_row_control_rect(mx0, mw, ry0 + (row_h as i32) * 10, row_h, ctrl_w, pad);
-        let seg_w = (sp_r.2.saturating_sub(6)) / 4;
-        for (i, ms) in [0u64, 250, 450, 750].iter().enumerate() {
-            if pt_in(ix, iy, (sp_r.0 + (i as u32 * (seg_w + 2)) as i32, sp_r.1, seg_w, sp_r.3)) {
-                return Some(PreferencesHit::PageTurnSpeed(*ms));
             }
         }
         Some(PreferencesHit::InsideModal)

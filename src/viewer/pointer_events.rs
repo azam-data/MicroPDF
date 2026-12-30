@@ -596,6 +596,23 @@ impl<'a> PdfViewerApp<'a> {
                 (1024, 1080, 1.0, 0, MENU_BAR_HEIGHT_LOGICAL, TAB_BAR_HEIGHT_LOGICAL, MENU_BAR_HEIGHT_LOGICAL + TAB_BAR_HEIGHT_LOGICAL, STATUS_BAR_HEIGHT_LOGICAL)
             };
 
+        if self.screen_capture.as_ref().is_some_and(|c| c.drag_start.is_some()) {
+            if let Some(cap) = self.screen_capture.as_mut() {
+                cap.drag_cur = Some((position.x, position.y));
+            }
+            self.request_redraw();
+            return;
+        }
+        if self.screen_capture.is_some() {
+            if let Some(hit) = self.hit_test_screen_capture_pill(position.x, position.y, win_w, win_h, sf) {
+                let target = Some(UiHit::ScreenCapturePill(hit));
+                if self.hovered_widget != target {
+                    self.hovered_widget = target;
+                    self.request_redraw();
+                }
+                return;
+            }
+        }
         if self.scrollbar_drag {
             self.scroll_to_scrollbar_y(position.y, win_w, win_h, top_bars_h, status_bar_h, sf);
             return;
@@ -1551,6 +1568,50 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
 
+
+        // Screen Capture: finalize drag on Left release, or handle floating pill / new drag on Left press
+        if button == MouseButton::Left && self.screen_capture.is_some() {
+            if state == ElementState::Released {
+                if let Some(cap) = self.screen_capture.as_mut() {
+                    if cap.drag_start.is_some() {
+                        let r = cap.active_drag_rect(win_w, win_h);
+                        cap.drag_start = None;
+                        cap.drag_cur = None;
+                        if let Some((rx, ry, rw, rh)) = r {
+                            if rw >= 6 && rh >= 6 {
+                                cap.rect = Some((rx, ry, rw, rh));
+                                cap.pending_grab = true;
+                            } else {
+                                cap.rect = None;
+                            }
+                        }
+                        self.request_redraw();
+                        return;
+                    }
+                }
+            } else if state == ElementState::Pressed {
+                let (mx, my) = self.cursor_pos;
+                if let Some(hit) =
+                    self.hit_test_screen_capture_pill(mx, my, win_w, win_h, scale_factor)
+                {
+                    self.execute_screen_capture_pill_hit(hit);
+                    return;
+                }
+                let in_canvas = my >= top_bars_h as f64
+                    && my < win_h.saturating_sub(status_bar_h) as f64;
+                if self.mouse_mode == MouseMode::ScreenCapture && in_canvas {
+                    if let Some(cap) = self.screen_capture.as_mut() {
+                        cap.drag_start = Some((mx, my));
+                        cap.drag_cur = Some((mx, my));
+                        cap.rect = None;
+                        cap.pixels.clear();
+                        cap.pending_grab = false;
+                    }
+                    self.request_redraw();
+                    return;
+                }
+            }
+        }
 
         let ctx = MouseInputCtx {
             win_w,
@@ -4876,6 +4937,7 @@ impl<'a> PdfViewerApp<'a> {
                                     );
                                     self.open_ocr_modal_for_snip(page_idx, rect_pt);
                                 }
+                                MouseMode::ScreenCapture => {}
                             }
                         }
                         self.update_title_bar();

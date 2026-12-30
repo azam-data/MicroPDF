@@ -225,17 +225,73 @@ struct PreviewLayout {
 }
 
 impl<'a> PdfViewerApp<'a> {
-    pub(super) fn open_print_preview(&mut self) {
-        if self.doc.is_none() {
-            self.status_notice = Some("Open a PDF first to print".to_string());
-            self.request_redraw();
-            return;
+    pub(super) fn active_print_doc(&self) -> Option<&pdfium_render::prelude::PdfDocument<'a>> {
+        self.doc.as_ref().or(self.print_temp_doc.as_ref())
+    }
+
+    pub(super) fn active_print_total_pages(&self) -> u16 {
+        if self.doc.is_some() {
+            self.total_pages()
+        } else if let Some(d) = self.print_temp_doc.as_ref() {
+            d.pages().len()
+        } else {
+            0
         }
+    }
+
+    pub(super) fn maybe_release_print_temp_doc(&mut self) {
+        if self.print_preview.is_none()
+            && self.manual_duplex_wait.is_none()
+            && self.print_job.is_none()
+            && self.lp_job.is_none()
+        {
+            self.print_temp_doc = None;
+        }
+    }
+
+    fn rebuild_markdown_print_temp_doc(&mut self, paper: PrintPaperSize) -> Result<u16, String> {
+        let Some(md) = self.markdown_doc.as_ref() else {
+            return Err("No Markdown, LaTeX, or Word document is loaded".to_string());
+        };
+        let pdfium = self.engine.pdfium().map_err(|e| format!("PDFium unavailable for printing: {e:#}"))?;
+        let page_size = match paper {
+            PrintPaperSize::Letter => crate::markdown_pdf::MdPdfPageSize::Letter,
+            _ => crate::markdown_pdf::MdPdfPageSize::A4,
+        };
+        let temp_doc = crate::markdown_pdf::build_markdown_pdf_document(pdfium, md, page_size)
+            .map_err(|e| format!("Failed to paginate document for printing: {e:#}"))?;
+        let total = temp_doc.pages().len();
+        self.print_temp_doc = Some(temp_doc);
+        Ok(total)
+    }
+
+    pub(super) fn open_print_preview(&mut self) {
         if self.print_job.is_some() || self.lp_job.is_some() {
             self.status_notice = Some("A print job is still running — press Esc to cancel".to_string());
             self.request_redraw();
             return;
         }
+
+        let is_printable_md = self.doc.is_none()
+            && self.markdown_doc.is_some()
+            && self.active_doc_kind() != super::theme::DocKind::Epub;
+
+        if self.doc.is_none() && !is_printable_md {
+            self.status_notice = Some("Open a PDF, Markdown, LaTeX, or Word file first to print".to_string());
+            self.request_redraw();
+            return;
+        }
+
+        if is_printable_md {
+            if let Err(msg) = self.rebuild_markdown_print_temp_doc(PrintPaperSize::A4) {
+                self.status_notice = Some(msg);
+                self.request_redraw();
+                return;
+            }
+        } else {
+            self.print_temp_doc = None;
+        }
+
         self.close_all_popovers();
         self.show_customize_toolbar = false;
         self.show_help_overlay = false;
@@ -248,14 +304,23 @@ impl<'a> PdfViewerApp<'a> {
         self.input_mode = InputMode::Normal;
 
         let (printers, selected) = crate::print::discover_system_printers();
-        let total = self.total_pages();
-        let current = self.view.current_page_index;
-        self.print_preview = Some(PrintPreviewState::new(printers, selected, total, current));
+        let total = self.active_print_total_pages();
+        let current = if self.doc.is_some() {
+            self.view.current_page_index
+        } else {
+            0
+        };
+        let mut st = PrintPreviewState::new(printers, selected, total, current);
+        if is_printable_md {
+            st.paper = PrintPaperSize::A4;
+        }
+        self.print_preview = Some(st);
         self.request_redraw();
     }
 
     pub(super) fn close_print_preview(&mut self) {
         self.print_preview = None;
+        self.maybe_release_print_temp_doc();
         self.request_redraw();
     }
 
@@ -575,7 +640,7 @@ impl<'a> PdfViewerApp<'a> {
         let avail_w = layout.left_w.saturating_sub((56.0 * s).round() as u32).max(80);
         let avail_h = layout.mh.saturating_sub((110.0 * s).round() as u32).max(80);
 
-        let Some(doc) = self.doc.as_ref() else { return };
+        let Some(doc) = self.active_print_doc() else { return };
         let (doc_pw, doc_ph) = key_left
             .or(key_right)
             .and_then(|pidx| doc.pages().get(pidx).ok())
@@ -745,7 +810,7 @@ impl<'a> PdfViewerApp<'a> {
             pp.active_page_index()
         };
         let (page_w_pts, page_h_pts) = preview_page_idx
-            .and_then(|idx| self.doc.as_ref()?.pages().page_size(idx).ok())
+            .and_then(|idx| self.active_print_doc()?.pages().page_size(idx).ok())
             .map(|r| (r.width().value.max(1.0), r.height().value.max(1.0)))
             .unwrap_or((595.28, 841.89));
         let landscape = pp.render_opts.booklet || pp.render_opts.orientation.is_landscape(page_w_pts, page_h_pts);
@@ -1167,8 +1232,8 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn handle_print_preview_click(&mut self, hit: PrintPreviewHit) {
-        let total = self.total_pages();
-        let cur = self.view.current_page_index;
+        let total = self.active_print_total_pages();
+        let cur = if self.doc.is_some() { self.view.current_page_index } else { 0 };
         match hit {
             PrintPreviewHit::Cancel => {
                 self.close_print_preview();
@@ -1194,6 +1259,7 @@ impl<'a> PdfViewerApp<'a> {
             _ => {}
         }
 
+        let mut repaginate_paper: Option<PrintPaperSize> = None;
         if let Some(pp) = self.print_preview.as_mut() {
             match hit {
                 PrintPreviewHit::PrinterDropdownToggle => {
@@ -1218,8 +1284,11 @@ impl<'a> PdfViewerApp<'a> {
                 }
                 PrintPreviewHit::PaperOption(idx) => {
                     if let Some(&paper) = PrintPaperSize::ALL.get(idx) {
-                        pp.paper = paper;
-                        pp.cached_sheet = None;
+                        if pp.paper != paper {
+                            pp.paper = paper;
+                            pp.cached_sheet = None;
+                            repaginate_paper = Some(paper);
+                        }
                     }
                     pp.open_dropdown = None;
                 }
@@ -1352,13 +1421,23 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
         }
+        if let Some(paper) = repaginate_paper {
+            if self.doc.is_none() && self.print_temp_doc.is_some() {
+                if let Ok(new_total) = self.rebuild_markdown_print_temp_doc(paper) {
+                    if let Some(pp) = self.print_preview.as_mut() {
+                        pp.recompute_pages(new_total, 0);
+                        pp.cached_sheet = None;
+                    }
+                }
+            }
+        }
         self.request_redraw();
     }
 
     pub(super) fn handle_print_preview_key(&mut self, logical_key: winit::keyboard::Key, text: Option<&str>) {
         use winit::keyboard::{Key, NamedKey};
-        let total = self.total_pages();
-        let cur = self.view.current_page_index;
+        let total = self.active_print_total_pages();
+        let cur = if self.doc.is_some() { self.view.current_page_index } else { 0 };
         if self.cmd_or_ctrl_pressed {
             if let Key::Character(c) = &logical_key {
                 if c.eq_ignore_ascii_case("v") {
@@ -1468,7 +1547,7 @@ impl<'a> PdfViewerApp<'a> {
     ) -> bool {
         #[cfg(target_os = "windows")]
         {
-            if self.doc.is_none() {
+            if self.active_print_doc().is_none() {
                 return false;
             }
             let plain_indices: Vec<u16> = slots.iter().flatten().copied().collect();
@@ -1483,7 +1562,7 @@ impl<'a> PdfViewerApp<'a> {
                         _ => None,
                     }
                 });
-                crate::print::show_windows_print_dialog(&title, self.total_pages(), owner_hwnd)
+                crate::print::show_windows_print_dialog(&title, self.active_print_total_pages(), owner_hwnd)
             };
             match setup_res {
                 Ok(None) => {
@@ -1501,7 +1580,7 @@ impl<'a> PdfViewerApp<'a> {
                         duplex,
                         render_opts,
                     );
-                    let job_res = self.doc.as_ref().map(|doc| {
+                    let job_res = self.active_print_doc().map(|doc| {
                         crate::print::PagedPrintJob::new_with_optional_pages(
                             self.engine,
                             doc,
@@ -1538,7 +1617,7 @@ impl<'a> PdfViewerApp<'a> {
                 self.status_notice = Some("Print failed: no printers found via 'lpstat -p -d'".to_string());
                 return false;
             };
-            let Some(doc) = self.doc.as_ref() else { return false };
+            let Some(doc) = self.active_print_doc() else { return false };
             let req = crate::print::CupsPrintExtendedRequest {
                 printer: &printer_name,
                 copies,
@@ -1767,6 +1846,7 @@ impl<'a> PdfViewerApp<'a> {
             }
             ManualDuplexHit::Cancel => {
                 self.manual_duplex_wait = None;
+                self.maybe_release_print_temp_doc();
                 self.status_notice = Some("Manual 2-Sided Pass 2 cancelled".to_string());
             }
             ManualDuplexHit::PrintPass2 => {
@@ -1794,6 +1874,7 @@ impl<'a> PdfViewerApp<'a> {
                         DuplexMode::Off,
                         md.render_opts,
                     );
+                    self.maybe_release_print_temp_doc();
                 }
             }
             ManualDuplexHit::InsideModal => {}
@@ -1809,7 +1890,8 @@ impl<'a> PdfViewerApp<'a> {
             .as_ref()
             .map(|p| p.render_opts)
             .unwrap_or_default();
-        self.close_print_preview();
+        // Close the preview modal without releasing `print_temp_doc` yet so the system dialog can print it.
+        self.print_preview = None;
         let title = self.filename_display();
         let owner_hwnd = self.window.as_ref().and_then(|w| {
             use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -1818,12 +1900,12 @@ impl<'a> PdfViewerApp<'a> {
                 _ => None,
             }
         });
-        let total = self.total_pages();
+        let total = self.active_print_total_pages();
         match crate::print::show_windows_print_dialog(&title, total, owner_hwnd) {
             Ok(None) => self.status_notice = Some("Print cancelled".to_string()),
             Err(e) => self.status_notice = Some(format!("Print error: {e:#}")),
             Ok(Some(setup)) => {
-                let job_res = self.doc.as_ref().map(|doc| {
+                let job_res = self.active_print_doc().map(|doc| {
                     crate::print::PagedPrintJob::new_with_options(
                         self.engine,
                         doc,
@@ -1844,6 +1926,7 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
         }
+        self.maybe_release_print_temp_doc();
         self.update_title_bar();
         self.request_redraw();
     }

@@ -1544,9 +1544,22 @@ impl<'a> PdfViewerApp<'a> {
     pub(super) fn md_max_scroll_y(&self, canvas_h: u32, sf: f64) -> f32 {
         let hdr_h = self.md_header_bar_height_px(sf) as f32;
         let view_h = (canvas_h as f32 - hdr_h).max(60.0);
+        let s = sf as f32;
         self.md_layout
             .as_ref()
-            .map(|c| (c.total_h - view_h).max(0.0))
+            .map(|c| {
+                let total_h = if self.md_paginated_view
+                    && self.active_doc_kind() != super::theme::DocKind::Epub
+                {
+                    let (_, sheet_h, _, _, page_inner_h, gap) =
+                        md_paginated_sheet_metrics(c.col_w, s);
+                    let page_count = md_paginate_blocks(&c.blocks, page_inner_h).len().max(1);
+                    24.0 * s + (page_count as f32) * ((sheet_h as i32 + gap) as f32)
+                } else {
+                    c.total_h
+                };
+                (total_h - view_h).max(0.0)
+            })
             .unwrap_or(0.0)
     }
 
@@ -2294,19 +2307,8 @@ impl<'a> PdfViewerApp<'a> {
                         }
                     }
                 } else if let Some(ref cache) = self.md_layout {
-                    // 1-Page centered Distinct Book Flow
-                    let pad = ((preview_w.min((860.0 * s).round() as u32) as f32) * self.epub_prefs.effective_margin_ratio()).max(18.0 * s);
-                    let sheet_w = (cache.col_w as f32 + pad * 2.0).round() as u32;
-                    let sheet_x = preview_x0 + ((preview_w.saturating_sub(sheet_w)) / 2) as i32;
-                    let sheet_y = content_top + (8.0 * s).round() as i32;
-                    let sheet_h = (content_bottom - sheet_y - (8.0 * s).round() as i32).max(40) as u32;
-                    draw_soft_shadow(buffer, buf_w, buf_h, sheet_x, sheet_y, sheet_w, sheet_h, 4.0 * s, (10.0 * s).round() as i32, (3.0 * s).round() as i32, (0, 0, 0), 56);
-                    fill_rounded_rect(buffer, buf_w, buf_h, sheet_x, sheet_y, sheet_w, sheet_h, 4.0 * s, page_bg);
-                    stroke_rounded_rect(buffer, buf_w, buf_h, sheet_x, sheet_y, sheet_w, sheet_h, 4.0 * s, content_theme.border_subtle);
-
-                    let col_x = sheet_x + ((sheet_w as i32 - cache.col_w as i32) / 2);
-                    let view_top = scroll_y;
-                    let view_bot = scroll_y + (content_bottom - content_top) as f32;
+                    let is_paginated = self.md_paginated_view
+                        && self.active_doc_kind() != super::theme::DocKind::Epub;
                     let highlights = self.epub_book_data.highlights.clone();
                     let active_search_idx = if !self.md_search_matches.is_empty() {
                         Some(self.search.current_match.min(self.md_search_matches.len() - 1))
@@ -2328,22 +2330,21 @@ impl<'a> PdfViewerApp<'a> {
                         search_matches: &self.md_search_matches,
                         active_search_match: active_search_idx,
                     };
-                    for blk in &cache.blocks {
-                        draw_laid_out_block(
+
+                    if is_paginated {
+                        draw_paginated_md_sheets(
                             buffer,
                             buf_w,
                             buf_h,
-                            blk,
-                            col_x,
-                            cache.col_w as f32,
-                            content_top + (12.0 * s).round() as i32,
-                            content_bottom - (12.0 * s).round() as i32,
+                            preview_x0,
+                            preview_w,
+                            content_top,
+                            content_bottom,
                             scroll_y,
-                            view_top,
-                            view_bot,
-                            &cache.code_h_scroll,
+                            cache,
                             embedded_imgs,
                             &mut self.md_image_cache,
+                            page_bg,
                             &content_theme,
                             &self.hovered_widget,
                             s,
@@ -2351,6 +2352,44 @@ impl<'a> PdfViewerApp<'a> {
                             Some(&mut self.epub_word_rects),
                             rctx,
                         );
+                    } else {
+                        // 1-Page centered Distinct Book Flow
+                        let pad = ((preview_w.min((860.0 * s).round() as u32) as f32) * self.epub_prefs.effective_margin_ratio()).max(18.0 * s);
+                        let sheet_w = (cache.col_w as f32 + pad * 2.0).round() as u32;
+                        let sheet_x = preview_x0 + ((preview_w.saturating_sub(sheet_w)) / 2) as i32;
+                        let sheet_y = content_top + (8.0 * s).round() as i32;
+                        let sheet_h = (content_bottom - sheet_y - (8.0 * s).round() as i32).max(40) as u32;
+                        draw_soft_shadow(buffer, buf_w, buf_h, sheet_x, sheet_y, sheet_w, sheet_h, 4.0 * s, (10.0 * s).round() as i32, (3.0 * s).round() as i32, (0, 0, 0), 56);
+                        fill_rounded_rect(buffer, buf_w, buf_h, sheet_x, sheet_y, sheet_w, sheet_h, 4.0 * s, page_bg);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, sheet_x, sheet_y, sheet_w, sheet_h, 4.0 * s, content_theme.border_subtle);
+
+                        let col_x = sheet_x + ((sheet_w as i32 - cache.col_w as i32) / 2);
+                        let view_top = scroll_y;
+                        let view_bot = scroll_y + (content_bottom - content_top) as f32;
+                        for blk in &cache.blocks {
+                            draw_laid_out_block(
+                                buffer,
+                                buf_w,
+                                buf_h,
+                                blk,
+                                col_x,
+                                cache.col_w as f32,
+                                content_top + (12.0 * s).round() as i32,
+                                content_bottom - (12.0 * s).round() as i32,
+                                scroll_y,
+                                view_top,
+                                view_bot,
+                                &cache.code_h_scroll,
+                                embedded_imgs,
+                                &mut self.md_image_cache,
+                                &content_theme,
+                                &self.hovered_widget,
+                                s,
+                                &mut self.md_active_hits,
+                                Some(&mut self.epub_word_rects),
+                                rctx,
+                            );
+                        }
                     }
                     if self.active_doc_kind() == super::theme::DocKind::Epub {
                         let last_doc_y = cache
@@ -2366,12 +2405,13 @@ impl<'a> PdfViewerApp<'a> {
                         let clip_bot = content_bottom - (12.0 * s).round() as i32;
                         let screen_top = clip_top + (last_doc_y - scroll_y).round() as i32;
                         if screen_top < clip_bot && screen_top + card_h as i32 > clip_top {
+                            let finish_col_x = preview_x0 + ((preview_w.saturating_sub(cache.col_w)) / 2) as i32;
                             let est_pages = (cache.word_count / 250).max(1) as u32;
                             draw_distinct_epub_finish_card(
                                 buffer,
                                 buf_w,
                                 buf_h,
-                                col_x,
+                                finish_col_x,
                                 screen_top,
                                 cache.col_w,
                                 card_h,
@@ -2509,26 +2549,32 @@ impl<'a> PdfViewerApp<'a> {
                         }
                     }
                 } else if let Some(ref cache) = self.md_layout {
-                    let col_x = preview_x0 + ((preview_w.saturating_sub(cache.col_w)) / 2) as i32;
-                    let view_top = scroll_y;
-                    let view_bot = scroll_y + (content_bottom - content_top) as f32;
-
-                    for blk in &cache.blocks {
-                        draw_laid_out_block(
+                    if self.md_paginated_view
+                        && self.active_doc_kind() != super::theme::DocKind::Epub
+                    {
+                        fill_rect_clipped(
                             buffer,
                             buf_w,
                             buf_h,
-                            blk,
-                            col_x,
-                            cache.col_w as f32,
+                            preview_x0,
+                            content_top,
+                            preview_w,
+                            (content_bottom - content_top).max(0) as u32,
+                            theme.canvas_bg,
+                        );
+                        draw_paginated_md_sheets(
+                            buffer,
+                            buf_w,
+                            buf_h,
+                            preview_x0,
+                            preview_w,
                             content_top,
                             content_bottom,
                             scroll_y,
-                            view_top,
-                            view_bot,
-                            &cache.code_h_scroll,
+                            cache,
                             embedded_imgs,
                             &mut self.md_image_cache,
+                            page_bg,
                             &content_theme,
                             &self.hovered_widget,
                             s,
@@ -2536,6 +2582,35 @@ impl<'a> PdfViewerApp<'a> {
                             None,
                             search_ctx,
                         );
+                    } else {
+                        let col_x = preview_x0 + ((preview_w.saturating_sub(cache.col_w)) / 2) as i32;
+                        let view_top = scroll_y;
+                        let view_bot = scroll_y + (content_bottom - content_top) as f32;
+
+                        for blk in &cache.blocks {
+                            draw_laid_out_block(
+                                buffer,
+                                buf_w,
+                                buf_h,
+                                blk,
+                                col_x,
+                                cache.col_w as f32,
+                                content_top,
+                                content_bottom,
+                                scroll_y,
+                                view_top,
+                                view_bot,
+                                &cache.code_h_scroll,
+                                embedded_imgs,
+                                &mut self.md_image_cache,
+                                &content_theme,
+                                &self.hovered_widget,
+                                s,
+                                &mut self.md_active_hits,
+                                None,
+                                search_ctx,
+                            );
+                        }
                     }
                 }
             }
@@ -4840,6 +4915,158 @@ fn md_paginate_blocks(blocks: &[LaidOutBlock], page_inner_h: f32) -> Vec<f32> {
         }
     }
     pages
+}
+
+fn md_paginated_sheet_metrics(col_w: u32, s: f32) -> (u32, u32, i32, i32, f32, i32) {
+    let pad_x = (36.0 * s).round() as u32;
+    let sheet_w = col_w.saturating_add(pad_x * 2).max((260.0 * s).round() as u32);
+    let sheet_h = ((sheet_w as f32) * 1.414).round().max(320.0 * s) as u32;
+    let pad_y = (34.0 * s).round() as i32;
+    let footer_h = (22.0 * s).round() as i32;
+    let page_inner_h = (sheet_h as i32 - pad_y * 2 - footer_h).max(80) as f32;
+    let gap = (18.0 * s).round() as i32;
+    (sheet_w, sheet_h, pad_y, footer_h, page_inner_h, gap)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_paginated_md_sheets(
+    buffer: &mut [u32],
+    buf_w: u32,
+    buf_h: u32,
+    preview_x0: i32,
+    preview_w: u32,
+    content_top: i32,
+    content_bottom: i32,
+    scroll_y: f32,
+    cache: &MdLayoutCache,
+    embedded_imgs: &HashMap<String, Vec<u8>>,
+    img_cache: &mut MdDecodedImageCache,
+    page_bg: u32,
+    content_theme: &UiTheme,
+    hovered: &Option<UiHit>,
+    s: f32,
+    active_hits: &mut Vec<MdHitRect>,
+    mut word_rects: Option<&mut Vec<EpubWordHit>>,
+    rctx: BookDrawCtx<'_>,
+) {
+    let (sheet_w, sheet_h, pad_y, footer_h, page_inner_h, gap) =
+        md_paginated_sheet_metrics(cache.col_w, s);
+    let clamped_sheet_w = sheet_w.min(preview_w.saturating_sub((16.0 * s).round() as u32).max(120));
+    let sheet_x = preview_x0 + ((preview_w.saturating_sub(clamped_sheet_w)) / 2) as i32;
+    let col_x = sheet_x + ((clamped_sheet_w as i32 - cache.col_w as i32) / 2);
+
+    let page_starts = md_paginate_blocks(&cache.blocks, page_inner_h);
+    let total_pages = page_starts.len().max(1);
+    let top_margin = (14.0 * s).round();
+    let stride = (sheet_h as i32 + gap) as f32;
+    let footer_px = (10.5 * s).clamp(9.0, 14.0);
+
+    for (pi, &page_start_y) in page_starts.iter().enumerate() {
+        let next_start_y = page_starts.get(pi + 1).copied().unwrap_or(f32::INFINITY);
+        let sheet_y = content_top + (top_margin + (pi as f32) * stride - scroll_y).round() as i32;
+        let sheet_bot = sheet_y + sheet_h as i32;
+        if sheet_bot < content_top || sheet_y > content_bottom {
+            continue;
+        }
+
+        // Clip sheet rectangle vertically to the preview viewport so it never bleeds into chrome.
+        let vis_top = sheet_y.max(content_top);
+        let vis_bot = sheet_bot.min(content_bottom);
+        if vis_bot <= vis_top {
+            continue;
+        }
+        let vis_h = (vis_bot - vis_top) as u32;
+        draw_soft_shadow(
+            buffer,
+            buf_w,
+            buf_h,
+            sheet_x,
+            vis_top,
+            clamped_sheet_w,
+            vis_h,
+            3.0 * s,
+            (8.0 * s).round() as i32,
+            (2.0 * s).round() as i32,
+            (0, 0, 0),
+            48,
+        );
+        fill_rect_clipped(
+            buffer,
+            buf_w,
+            buf_h,
+            sheet_x,
+            vis_top,
+            clamped_sheet_w,
+            vis_h,
+            page_bg,
+        );
+        stroke_rounded_rect(
+            buffer,
+            buf_w,
+            buf_h,
+            sheet_x,
+            vis_top,
+            clamped_sheet_w,
+            vis_h,
+            0.0,
+            content_theme.border_subtle,
+        );
+
+        let body_top = (sheet_y + pad_y).max(content_top);
+        let body_bot = (sheet_bot - pad_y - footer_h).min(content_bottom);
+        if body_bot > body_top {
+            let local_origin_y = sheet_y + pad_y;
+            for blk in &cache.blocks {
+                let (by, bh) = md_block_y_h(blk);
+                if by + bh <= page_start_y + 0.5 || by >= next_start_y - 0.5 {
+                    continue;
+                }
+                draw_laid_out_block(
+                    buffer,
+                    buf_w,
+                    buf_h,
+                    blk,
+                    col_x,
+                    cache.col_w as f32,
+                    local_origin_y,
+                    body_bot,
+                    page_start_y,
+                    page_start_y,
+                    next_start_y.min(page_start_y + page_inner_h),
+                    &cache.code_h_scroll,
+                    embedded_imgs,
+                    img_cache,
+                    content_theme,
+                    hovered,
+                    s,
+                    active_hits,
+                    word_rects.as_deref_mut(),
+                    rctx,
+                );
+            }
+        }
+
+        // Draw subtle Page X of Y footer inside the bottom of the sheet.
+        let footer_y = sheet_bot - footer_h - (6.0 * s).round() as i32;
+        if footer_y >= content_top && footer_y + footer_h <= content_bottom {
+            let lbl = format!("Page {} of {}", pi + 1, total_pages);
+            let lw = measure_text(&lbl, footer_px, false).round() as i32;
+            let lx = sheet_x + ((clamped_sheet_w as i32 - lw) / 2).max(4);
+            draw_text_vcenter(
+                buffer,
+                buf_w,
+                buf_h,
+                lx,
+                footer_y,
+                footer_h as u32,
+                sheet_x + clamped_sheet_w as i32 - 4,
+                &lbl,
+                footer_px,
+                content_theme.text_muted,
+                false,
+            );
+        }
+    }
 }
 
 fn is_word_boundary_char(c: char) -> bool {

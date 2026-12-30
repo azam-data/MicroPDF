@@ -271,6 +271,15 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
                 number: 3,
                 text: "Drag from your start word across lines to your end word to highlight, underline, or strikethrough text cleanly in reading order (scanned pages without embedded text fall back to a smooth rectangle), click a spot to attach a Sticky Note or Text Box, or drag on the page to draw smoothed freehand ink, rectangles, arrows, circles/ellipses, or straight lines (hold Shift while drawing a line to snap to 45°). Press Esc when finished to return to Select mode.",
             },
+            GuideBlock::Heading("Screen Capture (Copy or Save Any Region as PNG)"),
+            GuideBlock::Step {
+                number: 1,
+                text: "Click Annotate -> Capture on Row 2 to enter Screen Capture mode.",
+            },
+            GuideBlock::Step {
+                number: 2,
+                text: "Drag a box over any part of the open document. As soon as you release the mouse, MicroPDF automatically copies the crisp cropped image to your clipboard and shows a floating action pill (Copy | Save PNG | Esc) so you can paste immediately or save it as a .png file.",
+            },
             GuideBlock::Heading("Whiteout & Type Over (Visual Cover-Up for Scanned PDFs)"),
             GuideBlock::Step {
                 number: 1,
@@ -464,7 +473,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Heading("Opening Live Print Preview"),
             GuideBlock::Step {
                 number: 1,
-                text: "Click File -> Print... (or press Ctrl+P / Cmd+P). You will see a live picture of your actual paper sheet on the left and clear print settings on the right.",
+                text: "Click File -> Print... (or click Print on Row 2, or press Ctrl+P / Cmd+P). Works directly on PDF, Markdown (.md), LaTeX (.tex), and Word (.docx) files! You will see a live picture of your actual paper sheet on the left and clear print settings on the right.",
             },
             GuideBlock::Step {
                 number: 2,
@@ -551,7 +560,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 4,
-                text: "Click buttons on Row 2 (or the editor bar in Classic/Distinct) to insert markup without memorizing codes — B, I, Code, H1–H3, List, Link, Table (Markdown) or \\section, \\textbf, \\emph, $math$, Equation, \\frac, \\sum, List (LaTeX), plus A- / A+ to resize the code font directly — or click Aa on the bottom bar for separate Preview Font, Code Font, Line Spacing, Word Spacing, and Para Spacing steppers.",
+                text: "Click buttons on Row 2 (or the editor bar in Classic/Distinct) to insert markup without memorizing codes — B, I, Code, H1–H3, List, Link, Table (Markdown) or \\section, \\textbf, \\emph, $math$, Equation, \\frac, \\sum, List (LaTeX), plus A- / A+ to resize the code font directly, Paginated to preview discrete A4 sheets with page numbers, Print (Ctrl+P) to print directly, or Aa on the bottom bar for separate Preview Font, Code Font, Line Spacing, Word Spacing, and Para Spacing steppers.",
             },
             GuideBlock::Step {
                 number: 5,
@@ -763,7 +772,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 3,
-                text: "Use Row 2 (or bottom Aa button) to adjust font size, line spacing, and reading flow, press Ctrl+F to search words, or click Export / Print (Ctrl+P) to save a clean PDF copy.",
+                text: "Use Row 2 (or bottom Aa button) to adjust font size, line spacing, and reading flow, toggle Paginated to preview discrete A4 sheets with page numbers, press Ctrl+F to search words, click Print (Ctrl+P) to print directly, or click Export to save a clean PDF copy.",
             },
             GuideBlock::Heading("How to Read Comics & Manga (.cbz with PNG, JPEG & WebP)"),
             GuideBlock::Step {
@@ -811,7 +820,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 3,
-                text: "Click the gear button on the Prayer & Sun strip to choose your Country, City, Calculation Method, Mazhab (Shafi / Standard or Hanafi), and Daylight Saving (Auto / Manual ON / Manual OFF — automatically follows your computer's clock in your local time zone) for offline 5-time Salah and Sunrise/Sunset times.",
+                text: "Click the gear button on the Prayer & Sun card to choose your Country, City, Calculation Method, Mazhab (Shafi / Standard or Hanafi), and Daylight Saving (Auto / Manual ON / Manual OFF — automatically follows your computer's clock in your local time zone) for offline 5-time Salah and Sunrise/Sunset times. Click the gear button on the top-right corner of the Hydration card to customize your daily glass goal (1–24 glasses, saved in your encrypted vault).",
             },
             GuideBlock::Heading("2. Full-Width Ampara (Juz 30) Quran Reader"),
             GuideBlock::Step {

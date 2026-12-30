@@ -283,6 +283,7 @@ pub enum MouseMode {
     AddLink,
     AddFormText,
     AddFormCheckbox,
+    ScreenCapture,
 }
 
 impl MouseMode {
@@ -311,6 +312,7 @@ impl MouseMode {
             MouseMode::AddLink => "ADD LINK",
             MouseMode::AddFormText => "FORM TXT",
             MouseMode::AddFormCheckbox => "FORM CHK",
+            MouseMode::ScreenCapture => "CAPTURE",
         }
     }
 
@@ -1152,8 +1154,8 @@ impl Default for TabViewportState {
     fn default() -> Self {
         Self {
             current_page_index: 0,
-            view_mode: ViewMode::FitPage,
-            last_page_view_mode: ViewMode::FitPage,
+            view_mode: ViewMode::FitWidth,
+            last_page_view_mode: ViewMode::FitWidth,
             scroll_mode: ScrollMode::SinglePage,
             zoom_level: 1.0,
             pan_x: 0.0,
@@ -1328,6 +1330,7 @@ pub(super) enum UiHit {
     DocProps(DocPropsHit),
     UnsavedChanges(UnsavedChangesHit),
     AnnotContext(AnnotContextHit),
+    ScreenCapturePill(super::screen_capture::ScreenCapturePillHit),
     NotePopover(NotePopoverHit),
     Compare(CompareHit),
     Deskew(DeskewHit),
@@ -1686,6 +1689,7 @@ impl TodoFilterMode {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum HomeHit {
     PrayerSettings,
+    HydrationSettings,
     OpenQuranTab,
     WaterDelta(i8),
     WaterReset,
@@ -1856,6 +1860,21 @@ pub(super) struct PrayerSettingsModal {
     pub(super) mazhab: crate::vault::Mazhab,
     pub(super) method: crate::vault::CalcMethod,
     pub(super) dst_mode: crate::vault::DstMode,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum HydrationModalHit {
+    Minus,
+    Plus,
+    Preset(u8),
+    Save,
+    Cancel,
+    InsideModal,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct HydrationSettingsModal {
+    pub(super) goal: u8,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -2416,6 +2435,7 @@ impl Default for VaultState {
 /// Self-contained UI state for the Today dashboard screen (A1).
 pub(super) struct TodayScreenState {
     pub(super) prayer_modal: Option<PrayerSettingsModal>,
+    pub(super) hydration_modal: Option<HydrationSettingsModal>,
     pub(super) mark_finished_modal: Option<MarkFinishedModal>,
     pub(super) todo_modal: Option<TodoModalState>,
     pub(super) todo_filter: TodoFilterMode,
@@ -2453,6 +2473,7 @@ impl Default for TodayScreenState {
     fn default() -> Self {
         Self {
             prayer_modal: None,
+            hydration_modal: None,
             mark_finished_modal: None,
             todo_modal: None,
             todo_filter: TodoFilterMode::All,
@@ -2507,6 +2528,7 @@ impl TodayScreenState {
         }
         self.focus = HomeFocusField::None;
         self.prayer_modal = None;
+        self.hydration_modal = None;
         self.mark_finished_modal = None;
         self.todo_modal = None;
         self.drag_resize = None;
@@ -2928,6 +2950,10 @@ pub struct PdfViewerApp<'a> {
     pub(super) dragging_annotation: Option<DraggingAnnotation>,
     /// Active Print Preview modal state (0 bytes when closed).
     pub(super) print_preview: Option<PrintPreviewState>,
+    /// Ephemeral in-memory PDF built on demand when printing a Markdown/LaTeX/Word document (0 bytes when idle).
+    pub(super) print_temp_doc: Option<PdfDocument<'a>>,
+    /// When true, Markdown/LaTeX/Word preview renders discrete paginated paper sheets with page breaks & footers.
+    pub(super) md_paginated_view: bool,
     /// Active Manual Duplex Pass 2 wait modal state (0 bytes when closed).
     pub(super) manual_duplex_wait: Option<ManualDuplexWaitState>,
     /// Active Interactive Combine PDFs modal state (0 bytes when closed).
@@ -3021,6 +3047,7 @@ pub struct PdfViewerApp<'a> {
     pub(super) prefs_startup_dropdown_open: bool,
     pub(super) prefs_scale_dropdown_open: bool,
     pub(super) prefs_menubar_dropdown_open: bool,
+    pub(super) screen_capture: Option<super::screen_capture::ScreenCaptureState>,
     pub(super) pdf_mode: PdfWorkspaceMode,
     pub(super) active_row2_popover: Option<super::docubench_row2::Row2Popover>,
     pub(super) left_sidebar_panel: super::left_rail::LeftSidebarPanel,
@@ -3499,6 +3526,8 @@ impl<'a> PdfViewerApp<'a> {
             annot_context_menu: None,
             dragging_annotation: None,
             print_preview: None,
+            print_temp_doc: None,
+            md_paginated_view: false,
             manual_duplex_wait: None,
             combine_modal: None,
             header_footer_modal: None,
@@ -3555,6 +3584,7 @@ impl<'a> PdfViewerApp<'a> {
             prefs_startup_dropdown_open: false,
             prefs_scale_dropdown_open: false,
             prefs_menubar_dropdown_open: false,
+            screen_capture: None,
             pdf_mode: PdfWorkspaceMode::Read,
             active_row2_popover: None,
             left_sidebar_panel: super::left_rail::LeftSidebarPanel::Thumbnails,
@@ -3634,6 +3664,7 @@ impl<'a> PdfViewerApp<'a> {
             || self.vault.modal.is_some()
             || self.command_palette.is_some()
             || self.today.prayer_modal.is_some()
+            || self.today.hydration_modal.is_some()
             || self.today.mark_finished_modal.is_some()
             || self.today.todo_modal.is_some()
             || self.batch_optimize.is_some()
@@ -4633,7 +4664,8 @@ impl<'a> PdfViewerApp<'a> {
             opts.mode(0o600);
         }
         let mut f = opts.open(&lock_path)?;
-        f.write_all(format!("{port}|{token}\n").as_bytes())?;
+        let pid = std::process::id();
+        f.write_all(format!("{port}|{token}|{pid}\n").as_bytes())?;
         self.single_instance_listener = Some((listener, token, lock_path));
         Ok(())
     }
@@ -4724,7 +4756,7 @@ impl<'a> PdfViewerApp<'a> {
             if let Ok(addr) = listener.local_addr() {
                 let expected = format!("{}|{}", addr.port(), token);
                 if let Ok(existing) = std::fs::read_to_string(&lock_path) {
-                    if existing.trim() == expected {
+                    if existing.trim() == expected || existing.trim().starts_with(&format!("{expected}|")) {
                         let _ = std::fs::remove_file(&lock_path);
                     }
                 }
@@ -4733,7 +4765,7 @@ impl<'a> PdfViewerApp<'a> {
         if let Some((port, token, lock_path)) = self.ipc_lock_cleanup.take() {
             let expected = format!("{port}|{token}");
             if let Ok(existing) = std::fs::read_to_string(&lock_path) {
-                if existing.trim() == expected {
+                if existing.trim() == expected || existing.trim().starts_with(&format!("{expected}|")) {
                     let _ = std::fs::remove_file(&lock_path);
                 }
             }
@@ -4846,7 +4878,7 @@ impl<'a> PdfViewerApp<'a> {
                         ),
                     });
                     if let Some(w) = self.window.as_ref() {
-                        w.focus_window();
+                        super::bring_window_to_foreground(w);
                     }
                     self.update_title_bar();
                     self.request_redraw();

@@ -6,7 +6,8 @@ use super::home_page::{
     hit_test_multiline_cursor, hit_test_singleline_cursor, move_cursor_vertical, parse_ymd, pt_in,
 };
 use super::state::{
-    MarkFinishedHit, PdfViewerApp, PrayerModalHit, TodoModalField, TodoModalHit, TodoModalState,
+    HydrationModalHit, MarkFinishedHit, PdfViewerApp, PrayerModalHit, TodoModalField, TodoModalHit,
+    TodoModalState,
 };
 use super::ui_draw::{
     draw_icon, draw_star_icon, draw_text, draw_text_clipped, draw_text_vcenter, fill_rounded_rect,
@@ -236,6 +237,283 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
         self.request_redraw();
+    }
+
+    // --- Hydration Daily Goal Settings Modal ---
+
+    fn layout_hydration_modal(
+        &self,
+        buf_w: u32,
+        buf_h: u32,
+        sf: f64,
+    ) -> ((i32, i32, u32, u32), Vec<(i32, i32, u32, u32, HydrationModalHit)>) {
+        let s = sf as f32;
+        let mw = ((340.0 * s).round() as u32).min(buf_w.saturating_sub(32));
+        let mh = (224.0 * s).round() as u32;
+        let mx = ((buf_w.saturating_sub(mw)) / 2) as i32;
+        let my = ((buf_h.saturating_sub(mh)) / 2) as i32;
+        let pad = (20.0 * s).round() as i32;
+        let mut hits = Vec::new();
+
+        // Stepper row: [-] [ 8 glasses ] [+]
+        let step_y = my + (64.0 * s).round() as i32;
+        let step_h = (36.0 * s).round() as u32;
+        let btn_w = (44.0 * s).round() as u32;
+        let inner_w = mw.saturating_sub((pad * 2) as u32);
+        hits.push((mx + pad, step_y, btn_w, step_h, HydrationModalHit::Minus));
+        hits.push((
+            mx + pad + inner_w as i32 - btn_w as i32,
+            step_y,
+            btn_w,
+            step_h,
+            HydrationModalHit::Plus,
+        ));
+
+        // Quick preset pills: 6, 8, 10, 12, 16
+        let presets: [u8; 5] = [6, 8, 10, 12, 16];
+        let py = step_y + step_h as i32 + (14.0 * s).round() as i32;
+        let ph = (28.0 * s).round() as u32;
+        let pgap = (6.0 * s).round() as i32;
+        let pw = (inner_w.saturating_sub((pgap * 4) as u32) / 5).max(32);
+        for (i, &val) in presets.iter().enumerate() {
+            let px = mx + pad + (i as i32) * (pw as i32 + pgap);
+            hits.push((px, py, pw, ph, HydrationModalHit::Preset(val)));
+        }
+
+        // Bottom actions: Cancel / Save
+        let by = my + mh as i32 - pad - (30.0 * s).round() as i32;
+        let bh = (30.0 * s).round() as u32;
+        let save_w = (88.0 * s).round() as u32;
+        let cancel_w = (76.0 * s).round() as u32;
+        hits.push((
+            mx + mw as i32 - pad - save_w as i32,
+            by,
+            save_w,
+            bh,
+            HydrationModalHit::Save,
+        ));
+        hits.push((
+            mx + mw as i32 - pad - save_w as i32 - (8.0 * s).round() as i32 - cancel_w as i32,
+            by,
+            cancel_w,
+            bh,
+            HydrationModalHit::Cancel,
+        ));
+
+        ((mx, my, mw, mh), hits)
+    }
+
+    pub(super) fn draw_hydration_modal(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        sf: f64,
+    ) {
+        let Some(ref hm) = self.today.hydration_modal else {
+            return;
+        };
+        let theme = self.ui_theme();
+        let s = sf as f32;
+        let pad = (20.0 * s).round() as i32;
+        fill_rounded_rect_alpha(buffer, buf_w, buf_h, 0, 0, buf_w, buf_h, 0.0, 0x0000_0000, 128);
+
+        let ((mx, my, mw, mh), hits) = self.layout_hydration_modal(buf_w, buf_h, sf);
+        fill_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, 12.0 * s, theme.surface_bg);
+        stroke_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, 12.0 * s, theme.border_subtle);
+
+        draw_text_clipped(
+            buffer,
+            buf_w,
+            buf_h,
+            mx + pad,
+            my + (16.0 * s).round() as i32,
+            mx + mw as i32 - pad,
+            "Hydration Daily Goal",
+            (15.0 * s).max(13.0),
+            theme.text_primary,
+            true,
+        );
+        draw_text_clipped(
+            buffer,
+            buf_w,
+            buf_h,
+            mx + pad,
+            my + (37.0 * s).round() as i32,
+            mx + mw as i32 - pad,
+            "Set target glasses per day (1–24)",
+            (11.0 * s).max(10.0),
+            theme.text_muted,
+            false,
+        );
+
+        let accent_water = 0x000E_A5E9;
+        let step_y = my + (64.0 * s).round() as i32;
+        let step_h = (36.0 * s).round() as u32;
+        let btn_w = (44.0 * s).round() as u32;
+        let val_x = mx + pad + btn_w as i32 + (8.0 * s).round() as i32;
+        let val_w = mw
+            .saturating_sub((pad * 2) as u32)
+            .saturating_sub(btn_w * 2 + (16.0 * s).round() as u32);
+        fill_rounded_rect(buffer, buf_w, buf_h, val_x, step_y, val_w, step_h, 8.0 * s, theme.canvas_bg);
+        stroke_rounded_rect(buffer, buf_w, buf_h, val_x, step_y, val_w, step_h, 8.0 * s, theme.border_subtle);
+        let goal_lbl = if hm.goal == 1 {
+            "1 glass / day".to_string()
+        } else {
+            format!("{} glasses / day", hm.goal)
+        };
+        draw_centered_label(
+            buffer,
+            buf_w,
+            buf_h,
+            val_x,
+            step_y,
+            val_w,
+            step_h,
+            &goal_lbl,
+            (14.0 * s).max(12.0),
+            theme.text_primary,
+            true,
+        );
+
+        for &(hx, hy, hw, hh, hit) in &hits {
+            match hit {
+                HydrationModalHit::Minus => {
+                    fill_rounded_rect(buffer, buf_w, buf_h, hx, hy, hw, hh, 8.0 * s, theme.hover_bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, hx, hy, hw, hh, 8.0 * s, theme.border_subtle);
+                    draw_centered_label(buffer, buf_w, buf_h, hx, hy, hw, hh, "-", (17.0 * s).max(14.0), theme.text_primary, true);
+                }
+                HydrationModalHit::Plus => {
+                    fill_rounded_rect(buffer, buf_w, buf_h, hx, hy, hw, hh, 8.0 * s, theme.hover_bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, hx, hy, hw, hh, 8.0 * s, theme.border_subtle);
+                    draw_centered_label(buffer, buf_w, buf_h, hx, hy, hw, hh, "+", (17.0 * s).max(14.0), theme.text_primary, true);
+                }
+                HydrationModalHit::Preset(v) => {
+                    let active = hm.goal == v;
+                    fill_rounded_rect(
+                        buffer,
+                        buf_w,
+                        buf_h,
+                        hx,
+                        hy,
+                        hw,
+                        hh,
+                        6.0 * s,
+                        if active { accent_water } else { theme.hover_bg },
+                    );
+                    if !active {
+                        stroke_rounded_rect(buffer, buf_w, buf_h, hx, hy, hw, hh, 6.0 * s, theme.border_subtle);
+                    }
+                    let lbl = format!("{v}");
+                    draw_centered_label(
+                        buffer,
+                        buf_w,
+                        buf_h,
+                        hx,
+                        hy,
+                        hw,
+                        hh,
+                        &lbl,
+                        (11.5 * s).max(10.0),
+                        if active { 0x00FF_FFFF } else { theme.text_primary },
+                        active,
+                    );
+                }
+                HydrationModalHit::Save => {
+                    fill_rounded_rect(buffer, buf_w, buf_h, hx, hy, hw, hh, 7.0 * s, accent_water);
+                    draw_centered_label(buffer, buf_w, buf_h, hx, hy, hw, hh, "Save", (12.0 * s).max(10.5), 0x00FF_FFFF, true);
+                }
+                HydrationModalHit::Cancel => {
+                    fill_rounded_rect(buffer, buf_w, buf_h, hx, hy, hw, hh, 7.0 * s, theme.hover_bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, hx, hy, hw, hh, 7.0 * s, theme.border_subtle);
+                    draw_centered_label(buffer, buf_w, buf_h, hx, hy, hw, hh, "Cancel", (12.0 * s).max(10.5), theme.text_primary, false);
+                }
+                HydrationModalHit::InsideModal => {}
+            }
+        }
+    }
+
+    pub(super) fn hit_test_hydration_modal(
+        &self,
+        mx: f64,
+        my: f64,
+        buf_w: u32,
+        buf_h: u32,
+        sf: f64,
+    ) -> Option<HydrationModalHit> {
+        if self.today.hydration_modal.is_none() {
+            return None;
+        }
+        let ((card_x, card_y, card_w, card_h), hits) = self.layout_hydration_modal(buf_w, buf_h, sf);
+        for &(x, y, w, h, hit) in &hits {
+            if pt_in(mx, my, x, y, w, h) {
+                return Some(hit);
+            }
+        }
+        if pt_in(mx, my, card_x, card_y, card_w, card_h) {
+            return Some(HydrationModalHit::InsideModal);
+        }
+        None
+    }
+
+    pub(super) fn handle_hydration_modal_click(&mut self, hit: HydrationModalHit) {
+        if matches!(hit, HydrationModalHit::InsideModal) {
+            return;
+        }
+        let Some(ref mut hm) = self.today.hydration_modal else {
+            return;
+        };
+        match hit {
+            HydrationModalHit::Minus => {
+                hm.goal = hm.goal.saturating_sub(1).max(1);
+            }
+            HydrationModalHit::Plus => {
+                hm.goal = (hm.goal + 1).min(24);
+            }
+            HydrationModalHit::Preset(v) => {
+                hm.goal = v.clamp(1, 24);
+            }
+            HydrationModalHit::Save => {
+                let goal = hm.goal.clamp(1, 24);
+                self.vault.data.water_goal = goal;
+                self.today.hydration_modal = None;
+                self.save_vault();
+                self.status_notice = Some(format!("Hydration daily goal set to {goal} glasses"));
+                self.request_redraw();
+                return;
+            }
+            HydrationModalHit::Cancel | HydrationModalHit::InsideModal => {
+                self.today.hydration_modal = None;
+            }
+        }
+        self.request_redraw();
+    }
+
+    pub(super) fn handle_hydration_modal_key(&mut self, event: &winit::event::KeyEvent) -> bool {
+        if self.today.hydration_modal.is_none() {
+            return false;
+        }
+        if event.state != winit::event::ElementState::Pressed {
+            return true;
+        }
+        use winit::keyboard::{Key, NamedKey};
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => {
+                self.today.hydration_modal = None;
+                self.request_redraw();
+            }
+            Key::Named(NamedKey::Enter) => {
+                self.handle_hydration_modal_click(HydrationModalHit::Save);
+            }
+            Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowDown) => {
+                self.handle_hydration_modal_click(HydrationModalHit::Minus);
+            }
+            Key::Named(NamedKey::ArrowRight | NamedKey::ArrowUp) => {
+                self.handle_hydration_modal_click(HydrationModalHit::Plus);
+            }
+            _ => {}
+        }
+        true
     }
 
     // --- Log Finished Book Modal (7 Editable Fields + Clickable 1-5 Star Rating) ---

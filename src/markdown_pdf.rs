@@ -879,12 +879,11 @@ fn load_role_font<'a>(doc: &mut PdfDocument<'a>, role: MdPdfFontRole) -> PdfFont
     }
 }
 
-pub fn export_markdown_to_pdf(
-    pdfium: &Pdfium,
+pub fn build_markdown_pdf_document<'a>(
+    pdfium: &'a Pdfium,
     md: &MarkdownDoc,
-    output_path: &Path,
     page_size: MdPdfPageSize,
-) -> Result<()> {
+) -> Result<PdfDocument<'a>> {
     let pages = paginate_markdown_for_pdf(md, page_size);
     let mut doc = pdfium
         .create_new_pdf()
@@ -953,6 +952,16 @@ pub fn export_markdown_to_pdf(
         }
     }
 
+    Ok(doc)
+}
+
+pub fn export_markdown_to_pdf(
+    pdfium: &Pdfium,
+    md: &MarkdownDoc,
+    output_path: &Path,
+    page_size: MdPdfPageSize,
+) -> Result<()> {
+    let doc = build_markdown_pdf_document(pdfium, md, page_size)?;
     doc.save_to_file(output_path)
         .with_context(|| format!("Failed to save exported PDF to {:?}", output_path))
 }

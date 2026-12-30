@@ -14,7 +14,7 @@ use crate::vault::{
 
 use super::state::{
     BooksDrillMode, CardDrillMode, HomeFocusField, HomeHit, MarkFinishedModal,
-    PdfViewerApp, PomodoroMode, PrayerSettingsModal, TodoFilterMode, TodoSortMode, UiHit,
+    HydrationSettingsModal, PdfViewerApp, PomodoroMode, PrayerSettingsModal, TodoFilterMode, TodoSortMode, UiHit,
 };
 use super::theme::DashboardPalette;
 use super::ui_draw::{
@@ -2112,8 +2112,16 @@ impl<'a> PdfViewerApp<'a> {
             });
         }
 
-        // Hydration controls: clickable water glass + compact [+][-][Reset] pill row
+        // Hydration controls: settings gear + clickable water glass + compact [+][-][Reset] pill row
         let h_pad = (12.0 * s).round() as i32;
+        let hyd_gear_x = x_hyd + w_hyd as i32 - h_pad - gear_sz as i32;
+        hits.push(HomeHitBox {
+            x: hyd_gear_x,
+            y: y0 + (8.0 * s).round() as i32,
+            w: gear_sz,
+            h: gear_sz,
+            hit: HomeHit::HydrationSettings,
+        });
         let glass_w = (48.0 * s).round() as u32;
         let glass_h = (64.0 * s).round() as u32;
         hits.push(HomeHitBox {
@@ -3533,8 +3541,17 @@ impl<'a> PdfViewerApp<'a> {
                 stroke_rounded_rect(buffer, buf_w, buf_h, hx, hy, hw, hh, r_card, pal.border);
 
                 let pad = (12.0 * s).round() as i32;
+                let hyd_gear_sz = (22.0 * s).round() as i32;
                 draw_circle_dot(buffer, buf_w, buf_h, hx + pad + 4, hy + (18.0 * s).round() as i32, 3.8 * s, 0x000E_A5E9);
-                draw_text_vcenter(buffer, buf_w, buf_h, hx + pad + 14, hy + (7.0 * s).round() as i32, (22.0 * s).round() as u32, hx + hw as i32 - pad, "HYDRATION", (11.5 * s).max(10.5), pal.fg, true);
+                draw_text_vcenter(buffer, buf_w, buf_h, hx + pad + 14, hy + (7.0 * s).round() as i32, (22.0 * s).round() as u32, hx + hw as i32 - pad - hyd_gear_sz - 4, "HYDRATION", (11.5 * s).max(10.5), pal.fg, true);
+
+                if let Some(gb) = lay.hits.iter().find(|h| h.hit == HomeHit::HydrationSettings) {
+                    if self.hovered_widget == Some(UiHit::Home(HomeHit::HydrationSettings)) {
+                        fill_rounded_rect(buffer, buf_w, buf_h, gb.x, gb.y, gb.w, gb.h, 6.0 * s, pal.pill);
+                    }
+                    let g_ic = (15.0 * s).round() as i32;
+                    draw_gear_icon(buffer, buf_w, buf_h, gb.x + (gb.w as i32 - g_ic) / 2, gb.y + (gb.h as i32 - g_ic) / 2, g_ic, pal.muted);
+                }
 
                 let cups = *self.vault.data.water_cups.get(today).unwrap_or(&0);
                 let goal = self.vault.data.water_goal.max(1);
@@ -4218,6 +4235,11 @@ impl<'a> PdfViewerApp<'a> {
                     mazhab: self.vault.data.prayer.mazhab,
                     method: self.vault.data.prayer.method,
                     dst_mode: self.vault.data.prayer.dst_mode,
+                });
+            }
+            HomeHit::HydrationSettings => {
+                self.today.hydration_modal = Some(HydrationSettingsModal {
+                    goal: self.vault.data.water_goal.clamp(1, 24),
                 });
             }
             HomeHit::OpenQuranTab => {
