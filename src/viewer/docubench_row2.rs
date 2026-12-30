@@ -63,6 +63,7 @@ pub(super) enum Row2Action {
     ShapesMenu,
     ColorMenu,
     StrokeMenu,
+    ScreenCapture,
     // PDF Edit mode
     EditObjects,
     Whiteout,
@@ -126,6 +127,7 @@ pub(super) enum Row2Action {
     MdPopOut,
     MdSave,
     MdReload,
+    MdTogglePaginated,
     // Word
     WordOutline,
     WordAa,
@@ -355,6 +357,8 @@ impl Row2Action {
             Row2Action::PdfSave | Row2Action::MdSave => "Save Document (Ctrl+S)",
             Row2Action::PdfPrint => "Print Document (Ctrl+P)",
             Row2Action::PdfExportMenu | Row2Action::DocExportPrint => "Export Document",
+            Row2Action::ScreenCapture => "Screen Capture (drag region to copy or save PNG)",
+            Row2Action::MdTogglePaginated => "Toggle Paginated Sheet Preview (A4 pages)",
             Row2Action::Redact => "Permanent Redact (irreversible)",
             _ => "",
         }
@@ -618,6 +622,12 @@ impl<'a> PdfViewerApp<'a> {
                                 .dropdown()
                                 .active(pop == Some(Row2Popover::Stroke))
                                 .dimmed(!has_doc),
+                            BtnSpec::ic_txt(Row2Action::ScreenCapture, UiIcon::Crop, "Capture")
+                                .active(
+                                    self.mouse_mode == MouseMode::ScreenCapture
+                                        || self.screen_capture.is_some(),
+                                )
+                                .dimmed(!has_doc),
                         ]
                     }
                     PdfWorkspaceMode::Edit => {
@@ -789,13 +799,16 @@ impl<'a> PdfViewerApp<'a> {
                     BtnSpec::txt(Row2Action::MdTable, "Table"),
                     BtnSpec::txt(Row2Action::CodeFontDown, "A-"),
                     BtnSpec::txt(Row2Action::CodeFontUp, "A+"),
+                    BtnSpec::txt(Row2Action::MdTogglePaginated, "Paginated")
+                        .active(self.md_paginated_view),
                     BtnSpec::txt(Row2Action::MdPopOut, if self.editor_popout.is_some() { "Dock" } else { "Pop Out" }),
                     BtnSpec::ic_txt(Row2Action::MdSave, UiIcon::Save, "Save")
                         .dirty_dot(self.history.has_unsaved_edits),
                     BtnSpec::txt(Row2Action::MdReload, "Reload"),
                 ];
                 right_specs = vec![
-                    BtnSpec::ic_txt(Row2Action::DocExportPrint, UiIcon::Export, "Export / Print").primary(),
+                    BtnSpec::ic_txt(Row2Action::PdfPrint, UiIcon::Print, "Print"),
+                    BtnSpec::ic_txt(Row2Action::DocExportPrint, UiIcon::Export, "Export").primary(),
                 ];
             }
             DocKind::LaTeX => {
@@ -821,13 +834,16 @@ impl<'a> PdfViewerApp<'a> {
                     BtnSpec::txt(Row2Action::LatexList, "List"),
                     BtnSpec::txt(Row2Action::CodeFontDown, "A-"),
                     BtnSpec::txt(Row2Action::CodeFontUp, "A+"),
+                    BtnSpec::txt(Row2Action::MdTogglePaginated, "Paginated")
+                        .active(self.md_paginated_view),
                     BtnSpec::txt(Row2Action::MdPopOut, if self.editor_popout.is_some() { "Dock" } else { "Pop Out" }),
                     BtnSpec::ic_txt(Row2Action::MdSave, UiIcon::Save, "Save")
                         .dirty_dot(self.history.has_unsaved_edits),
                     BtnSpec::txt(Row2Action::MdReload, "Reload"),
                 ];
                 right_specs = vec![
-                    BtnSpec::ic_txt(Row2Action::DocExportPrint, UiIcon::Export, "Export / Print").primary(),
+                    BtnSpec::ic_txt(Row2Action::PdfPrint, UiIcon::Print, "Print"),
+                    BtnSpec::ic_txt(Row2Action::DocExportPrint, UiIcon::Export, "Export").primary(),
                 ];
             }
             DocKind::Word => {
@@ -839,10 +855,13 @@ impl<'a> PdfViewerApp<'a> {
                         .active(self.show_aa_popover),
                     BtnSpec::ic_txt(Row2Action::WordSearch, UiIcon::Search, "Search")
                         .active(matches!(self.input_mode, InputMode::SearchText { .. })),
+                    BtnSpec::txt(Row2Action::MdTogglePaginated, "Paginated")
+                        .active(self.md_paginated_view),
                     BtnSpec::txt(Row2Action::WordReload, "Reload"),
                 ];
                 right_specs = vec![
-                    BtnSpec::ic_txt(Row2Action::DocExportPrint, UiIcon::Export, "Export / Print").primary(),
+                    BtnSpec::ic_txt(Row2Action::PdfPrint, UiIcon::Print, "Print"),
+                    BtnSpec::ic_txt(Row2Action::DocExportPrint, UiIcon::Export, "Export").primary(),
                 ];
             }
             DocKind::Comic => {
@@ -1435,6 +1454,7 @@ impl<'a> PdfViewerApp<'a> {
             Row2Action::ShapesMenu => self.toggle_row2_popover(Row2Popover::Shapes),
             Row2Action::ColorMenu => self.toggle_row2_popover(Row2Popover::Color),
             Row2Action::StrokeMenu => self.toggle_row2_popover(Row2Popover::Stroke),
+            Row2Action::ScreenCapture => self.toggle_screen_capture_mode(),
             Row2Action::EditObjects => {
                 if self.ui_skin.is_docubench()
                     && matches!(
@@ -1682,6 +1702,15 @@ impl<'a> PdfViewerApp<'a> {
             Row2Action::MdModeEdit => {
                 self.md_editor_mode = MdEditorMode::Edit;
                 self.ensure_md_editor_initialized();
+                self.request_redraw();
+            }
+            Row2Action::MdTogglePaginated => {
+                self.md_paginated_view = !self.md_paginated_view;
+                self.status_notice = Some(if self.md_paginated_view {
+                    "Paginated sheet preview enabled — press Ctrl+P or Print to print".to_string()
+                } else {
+                    "Continuous scroll preview enabled".to_string()
+                });
                 self.request_redraw();
             }
             Row2Action::MdHeadingsMenu => self.toggle_row2_popover(Row2Popover::MdHeadings),

@@ -33,6 +33,7 @@ mod print_preview;
 mod quran_landing;
 pub(crate) mod render;
 mod scrape_inspector;
+mod screen_capture;
 mod screen;
 mod split_pages_modal;
 mod stamp_manager_modal;
@@ -162,6 +163,37 @@ pub fn get_current_rss_mb() -> Option<f64> {
 }
 
 /// Attempts to forward `pdf_path` to an already-running MicroPDF instance over the local loopback socket.
+/// Brings `window` to the foreground (un-minimizing if needed) across Windows, macOS, and Linux.
+pub(super) fn bring_window_to_foreground(window: &winit::window::Window) {
+    window.set_minimized(false);
+    window.set_visible(true);
+    window.focus_window();
+    #[cfg(target_os = "windows")]
+    {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn IsIconic(hwnd: isize) -> i32;
+            fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+            fn BringWindowToTop(hwnd: isize) -> i32;
+            fn SetForegroundWindow(hwnd: isize) -> i32;
+        }
+        const SW_RESTORE: i32 = 9;
+        if let Ok(handle) = window.window_handle() {
+            if let RawWindowHandle::Win32(h) = handle.as_raw() {
+                let hwnd = h.hwnd.get();
+                unsafe {
+                    if IsIconic(hwnd) != 0 {
+                        ShowWindow(hwnd, SW_RESTORE);
+                    }
+                    BringWindowToTop(hwnd);
+                    SetForegroundWindow(hwnd);
+                }
+            }
+        }
+    }
+}
+
 /// Returns `true` if a running instance accepted the connection and payload (completes in < 10 ms, well under 200 ms).
 pub fn try_forward_to_running_instance(doc_path: &Path, custom_lock_path: Option<&Path>) -> bool {
     use std::io::Write;
@@ -188,9 +220,14 @@ pub fn try_forward_to_running_instance(doc_path: &Path, custom_lock_path: Option
         return false;
     };
     let trimmed = lock_content.trim();
-    let Some((port_str, token)) = trimmed.split_once('|') else {
+    let mut parts = trimmed.split('|');
+    let Some(port_str) = parts.next() else {
         return false;
     };
+    let Some(token) = parts.next() else {
+        return false;
+    };
+    let target_pid: Option<u32> = parts.next().and_then(|s| s.trim().parse::<u32>().ok());
     let Ok(port) = port_str.trim().parse::<u16>() else {
         return false;
     };
@@ -199,6 +236,20 @@ pub fn try_forward_to_running_instance(doc_path: &Path, custom_lock_path: Option
         return false;
     };
     let _ = stream.set_write_timeout(Some(Duration::from_millis(80)));
+
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn AllowSetForegroundWindow(dw_process_id: u32) -> i32;
+        }
+        const ASFW_ANY: u32 = u32::MAX;
+        unsafe {
+            let _ = AllowSetForegroundWindow(target_pid.unwrap_or(ASFW_ANY));
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = target_pid;
 
     let abs_path = std::fs::canonicalize(doc_path).unwrap_or_else(|_| doc_path.to_path_buf());
     let tok_trimmed = token.trim();
@@ -1740,8 +1791,10 @@ mod tests {
 
     fn lock_port_and_token(lock: &Path) -> (u16, String) {
         let s = std::fs::read_to_string(lock).unwrap();
-        let (port, token) = s.trim().split_once('|').unwrap();
-        (port.parse().unwrap(), token.to_string())
+        let mut parts = s.trim().split('|');
+        let port = parts.next().unwrap().parse().unwrap();
+        let token = parts.next().unwrap().to_string();
+        (port, token)
     }
 
     fn send_ipc_line(port: u16, line: &str) {
@@ -7425,6 +7478,90 @@ By probing image headers during layout and decoding visible figures into a bound
         assert_eq!(parsed[2].uri.as_deref(), Some("https://example.org/docs"));
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+        Ok(())
+    }
+
+    #[test]
+    fn test_default_pdf_opens_in_fit_width() -> Result<()> {
+        assert_eq!(state::TabViewportState::default().view_mode, ViewMode::FitWidth);
+        let engine = PdfEngine::new()?;
+        let tmp = std::env::temp_dir().join("micropdf_fitwidth_default.pdf");
+        engine.create_sample_pdf(&tmp, 2)?;
+        let app = PdfViewerApp::new(&engine, Some(tmp.clone()))?;
+        assert_eq!(app.view.view_mode, ViewMode::FitWidth);
+        assert_eq!(app.view.last_page_view_mode, ViewMode::FitWidth);
+        drop(app);
+        let _ = std::fs::remove_file(&tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn test_screen_capture_png_encode_and_pixel_grab() -> Result<()> {
+        let engine = PdfEngine::new()?;
+        let mut app = PdfViewerApp::new(&engine, None)?;
+        let buf_w = 120u32;
+        let buf_h = 80u32;
+        let mut buf = vec![0x0011_2233u32; (buf_w * buf_h) as usize];
+        // Paint a distinct 20x10 patch at (30, 20)
+        for y in 20..30 {
+            for x in 30..50 {
+                buf[(y * buf_w + x) as usize] = 0x00AA_BBCC;
+            }
+        }
+        app.toggle_screen_capture_mode();
+        assert_eq!(app.mouse_mode, MouseMode::ScreenCapture);
+        if let Some(st) = app.screen_capture.as_mut() {
+            st.rect = Some((30, 20, 20, 10));
+            st.pending_grab = true;
+        }
+        app.grab_screen_capture_from_buffer(&buf, buf_w, buf_h);
+        let st = app.screen_capture.as_ref().expect("capture state");
+        assert_eq!(st.width, 20);
+        assert_eq!(st.height, 10);
+        assert_eq!(st.pixels.len(), 200);
+        assert!(st.pixels.iter().all(|&p| p == 0x00AA_BBCC));
+
+        let png = screen_capture::encode_xrgb_to_png_bytes(st.width, st.height, &st.pixels)?;
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let decoded = image::load_from_memory(&png)?.to_rgb8();
+        assert_eq!(decoded.dimensions(), (20, 10));
+        assert_eq!(decoded.get_pixel(0, 0).0, [0xAA, 0xBB, 0xCC]);
+
+        app.cancel_screen_capture();
+        assert!(app.screen_capture.is_none());
+        assert_eq!(app.mouse_mode, MouseMode::Select);
+        Ok(())
+    }
+
+    #[test]
+    fn test_markdown_direct_print_preview_and_ephemeral_cleanup() -> Result<()> {
+        let engine = PdfEngine::new()?;
+        let tmp = std::env::temp_dir().join("micropdf_md_print_test.md");
+        let mut md_src = String::from("# Quarterly Report\n\n");
+        for i in 1..=35 {
+            md_src.push_str(&format!(
+                "Paragraph {i}: Direct printing from Markdown uses MicroPDF's built-in paginator.\n\n"
+            ));
+        }
+        std::fs::write(&tmp, &md_src)?;
+
+        let mut app = PdfViewerApp::new(&engine, Some(tmp.clone()))?;
+        assert!(app.doc.is_none());
+        assert!(app.markdown_doc.is_some());
+        assert!(!app.md_paginated_view);
+        assert!(app.print_temp_doc.is_none());
+
+        app.trigger_print();
+        assert!(app.print_preview.is_some(), "Markdown Ctrl+P should open Print Preview directly");
+        assert!(app.print_temp_doc.is_some(), "Ephemeral PDF should be built on demand");
+        assert!(app.active_print_total_pages() >= 1);
+
+        app.close_print_preview();
+        assert!(app.print_preview.is_none());
+        assert!(app.print_temp_doc.is_none(), "Ephemeral PDF must be freed on close (0 idle RAM)");
+
+        drop(app);
+        let _ = std::fs::remove_file(&tmp);
         Ok(())
     }
 }

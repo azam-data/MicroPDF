@@ -1703,7 +1703,7 @@ impl<'a> PdfViewerApp<'a> {
         let right_items: &[(&str, &str)] = &[
             ("O / S / +Sh+S", "Open / Save (Ctrl+S) / Save As (Ctrl+Shift+S) / Watermark (W)"),
             ("Ctrl+D / ★", "Favorites Menu & Tab ★ Star / Close Tab (Ctrl+W)"),
-            ("Ctrl+P", "Print Preview (Printer & Paper dropdowns; Export to PDF)"),
+            ("Ctrl+P", "Print Preview (PDF, Markdown, LaTeX & Word; Printer & Paper dropdowns)"),
             ("Ctrl+K / +Sh+P", "Command Palette: Commands, Data Scrape, Crash Recovery & Tabs"),
             ("Ctrl+Z / Y", "Undo (Ctrl+Z) / Redo (Ctrl+Y or Ctrl+Shift+Z)"),
             ("Ctrl+B/I/D", "Editor: Bold / Italic / Dup (Shift+D) / Comment (/)"),

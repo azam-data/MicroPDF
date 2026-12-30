@@ -1323,8 +1323,8 @@ impl<'a> PdfViewerApp<'a> {
         self.md_active_hits.clear();
         self.file_path = path;
         self.view.current_page_index = restored_page;
-        self.view.view_mode = ViewMode::FitPage;
-        self.view.last_page_view_mode = ViewMode::FitPage;
+        self.view.view_mode = ViewMode::FitWidth;
+        self.view.last_page_view_mode = ViewMode::FitWidth;
         self.view.zoom_level = restored_zoom;
         self.view.pan_x = 0.0;
         self.view.scroll_y = 0.0;
@@ -1442,8 +1442,8 @@ impl<'a> PdfViewerApp<'a> {
         self.md_active_hits.clear();
         self.file_path = virtual_path;
         self.view.current_page_index = 0;
-        self.view.view_mode = ViewMode::FitPage;
-        self.view.last_page_view_mode = ViewMode::FitPage;
+        self.view.view_mode = ViewMode::FitWidth;
+        self.view.last_page_view_mode = ViewMode::FitWidth;
         self.view.zoom_level = 1.0;
         self.view.pan_x = 0.0;
         self.view.scroll_y = 0.0;
@@ -1640,7 +1640,7 @@ impl<'a> PdfViewerApp<'a> {
                     self.view.last_page_view_mode = if saved_vm.is_page_view() {
                         saved_vm
                     } else {
-                        ViewMode::FitPage
+                        ViewMode::FitWidth
                     };
                     if self.active_tab < self.tabs.len() {
                         self.tabs[self.active_tab].view.current_page_index =
@@ -1690,8 +1690,8 @@ impl<'a> PdfViewerApp<'a> {
         self.last_measurement = None;
         self.file_path = PathBuf::new();
         self.view.current_page_index = 0;
-        self.view.view_mode = ViewMode::FitPage;
-        self.view.last_page_view_mode = ViewMode::FitPage;
+        self.view.view_mode = ViewMode::FitWidth;
+        self.view.last_page_view_mode = ViewMode::FitWidth;
         self.view.zoom_level = 1.0;
         self.view.pan_x = 0.0;
         self.view.scroll_y = 0.0;

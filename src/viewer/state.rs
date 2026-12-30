@@ -283,6 +283,7 @@ pub enum MouseMode {
     AddLink,
     AddFormText,
     AddFormCheckbox,
+    ScreenCapture,
 }
 
 impl MouseMode {
@@ -311,6 +312,7 @@ impl MouseMode {
             MouseMode::AddLink => "ADD LINK",
             MouseMode::AddFormText => "FORM TXT",
             MouseMode::AddFormCheckbox => "FORM CHK",
+            MouseMode::ScreenCapture => "CAPTURE",
         }
     }
 
@@ -1152,8 +1154,8 @@ impl Default for TabViewportState {
     fn default() -> Self {
         Self {
             current_page_index: 0,
-            view_mode: ViewMode::FitPage,
-            last_page_view_mode: ViewMode::FitPage,
+            view_mode: ViewMode::FitWidth,
+            last_page_view_mode: ViewMode::FitWidth,
             scroll_mode: ScrollMode::SinglePage,
             zoom_level: 1.0,
             pan_x: 0.0,
@@ -1328,6 +1330,7 @@ pub(super) enum UiHit {
     DocProps(DocPropsHit),
     UnsavedChanges(UnsavedChangesHit),
     AnnotContext(AnnotContextHit),
+    ScreenCapturePill(super::screen_capture::ScreenCapturePillHit),
     NotePopover(NotePopoverHit),
     Compare(CompareHit),
     Deskew(DeskewHit),
@@ -2928,6 +2931,10 @@ pub struct PdfViewerApp<'a> {
     pub(super) dragging_annotation: Option<DraggingAnnotation>,
     /// Active Print Preview modal state (0 bytes when closed).
     pub(super) print_preview: Option<PrintPreviewState>,
+    /// Ephemeral in-memory PDF built on demand when printing a Markdown/LaTeX/Word document (0 bytes when idle).
+    pub(super) print_temp_doc: Option<PdfDocument<'a>>,
+    /// When true, Markdown/LaTeX/Word preview renders discrete paginated paper sheets with page breaks & footers.
+    pub(super) md_paginated_view: bool,
     /// Active Manual Duplex Pass 2 wait modal state (0 bytes when closed).
     pub(super) manual_duplex_wait: Option<ManualDuplexWaitState>,
     /// Active Interactive Combine PDFs modal state (0 bytes when closed).
@@ -3021,6 +3028,7 @@ pub struct PdfViewerApp<'a> {
     pub(super) prefs_startup_dropdown_open: bool,
     pub(super) prefs_scale_dropdown_open: bool,
     pub(super) prefs_menubar_dropdown_open: bool,
+    pub(super) screen_capture: Option<super::screen_capture::ScreenCaptureState>,
     pub(super) pdf_mode: PdfWorkspaceMode,
     pub(super) active_row2_popover: Option<super::docubench_row2::Row2Popover>,
     pub(super) left_sidebar_panel: super::left_rail::LeftSidebarPanel,
@@ -3499,6 +3507,8 @@ impl<'a> PdfViewerApp<'a> {
             annot_context_menu: None,
             dragging_annotation: None,
             print_preview: None,
+            print_temp_doc: None,
+            md_paginated_view: false,
             manual_duplex_wait: None,
             combine_modal: None,
             header_footer_modal: None,
@@ -3555,6 +3565,7 @@ impl<'a> PdfViewerApp<'a> {
             prefs_startup_dropdown_open: false,
             prefs_scale_dropdown_open: false,
             prefs_menubar_dropdown_open: false,
+            screen_capture: None,
             pdf_mode: PdfWorkspaceMode::Read,
             active_row2_popover: None,
             left_sidebar_panel: super::left_rail::LeftSidebarPanel::Thumbnails,
@@ -4633,7 +4644,8 @@ impl<'a> PdfViewerApp<'a> {
             opts.mode(0o600);
         }
         let mut f = opts.open(&lock_path)?;
-        f.write_all(format!("{port}|{token}\n").as_bytes())?;
+        let pid = std::process::id();
+        f.write_all(format!("{port}|{token}|{pid}\n").as_bytes())?;
         self.single_instance_listener = Some((listener, token, lock_path));
         Ok(())
     }
@@ -4724,7 +4736,7 @@ impl<'a> PdfViewerApp<'a> {
             if let Ok(addr) = listener.local_addr() {
                 let expected = format!("{}|{}", addr.port(), token);
                 if let Ok(existing) = std::fs::read_to_string(&lock_path) {
-                    if existing.trim() == expected {
+                    if existing.trim() == expected || existing.trim().starts_with(&format!("{expected}|")) {
                         let _ = std::fs::remove_file(&lock_path);
                     }
                 }
@@ -4733,7 +4745,7 @@ impl<'a> PdfViewerApp<'a> {
         if let Some((port, token, lock_path)) = self.ipc_lock_cleanup.take() {
             let expected = format!("{port}|{token}");
             if let Ok(existing) = std::fs::read_to_string(&lock_path) {
-                if existing.trim() == expected {
+                if existing.trim() == expected || existing.trim().starts_with(&format!("{expected}|")) {
                     let _ = std::fs::remove_file(&lock_path);
                 }
             }
@@ -4846,7 +4858,7 @@ impl<'a> PdfViewerApp<'a> {
                         ),
                     });
                     if let Some(w) = self.window.as_ref() {
-                        w.focus_window();
+                        super::bring_window_to_foreground(w);
                     }
                     self.update_title_bar();
                     self.request_redraw();

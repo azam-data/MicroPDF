@@ -4584,7 +4584,7 @@ impl<'a> PdfViewerApp<'a> {
 
     /// Triggers Print Preview (`Ctrl/Cmd+P` or `File -> Print...`) of the current in-memory document.
     pub(super) fn trigger_print(&mut self) {
-        if self.is_markdown_tab() {
+        if self.active_doc_kind() == super::theme::DocKind::Epub {
             self.open_markdown_export_modal();
             return;
         }
@@ -4624,6 +4624,7 @@ impl<'a> PdfViewerApp<'a> {
         });
         if !running {
             self.print_job = None;
+            self.maybe_release_print_temp_doc();
         }
         self.update_title_bar();
         self.request_redraw();
@@ -4635,6 +4636,7 @@ impl<'a> PdfViewerApp<'a> {
         if let Some(mut active) = self.print_job.take() {
             let (sent, total) = active.job.progress();
             active.job.cancel();
+            self.maybe_release_print_temp_doc();
             self.status_notice = Some(format!(
                 "Printing cancelled after {sent} of {total} page(s)"
             ));
@@ -4653,6 +4655,7 @@ impl<'a> PdfViewerApp<'a> {
         };
         let printer = active.printer.clone();
         self.lp_job = None;
+        self.maybe_release_print_temp_doc();
         self.status_notice = Some(match result {
             Ok(out) => {
                 let suffix = if out.job_info.is_empty() {
@@ -7111,7 +7114,17 @@ impl<'a> PdfViewerApp<'a> {
                     } else if s.eq_ignore_ascii_case("y") {
                         self.perform_redo();
                     } else if s.eq_ignore_ascii_case("c") {
-                        self.copy_selected_text_to_clipboard();
+                        if self
+                            .screen_capture
+                            .as_ref()
+                            .is_some_and(|st| !st.pixels.is_empty())
+                        {
+                            self.execute_screen_capture_pill_hit(
+                                super::screen_capture::ScreenCapturePillHit::Copy,
+                            );
+                        } else {
+                            self.copy_selected_text_to_clipboard();
+                        }
                     } else if s.eq_ignore_ascii_case("f") {
                         if self.active_screen() == super::screen::ActiveScreen::Document {
                             self.open_find_ui();
@@ -7423,7 +7436,9 @@ impl<'a> PdfViewerApp<'a> {
                 self.toggle_fullscreen();
             }
             Key::Named(NamedKey::Escape) => {
-                if self.app_menu_open {
+                if self.screen_capture.is_some() || self.mouse_mode == MouseMode::ScreenCapture {
+                    self.cancel_screen_capture();
+                } else if self.app_menu_open {
                     self.app_menu_open = false;
                     self.request_redraw();
                 } else if self.show_ui_scale_popover {
@@ -8214,7 +8229,7 @@ impl<'a> ApplicationHandler<super::a11y::AppUserEvent> for PdfViewerApp<'a> {
                 );
                 self.a11y_adapter = Some(adapter);
             }
-            window.set_visible(true);
+            super::bring_window_to_foreground(&window);
 
             let context =
                 SoftContext::new(window.clone()).expect("Failed to create softbuffer context");

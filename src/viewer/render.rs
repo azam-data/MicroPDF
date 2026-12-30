@@ -2621,6 +2621,12 @@ impl<'a> PdfViewerApp<'a> {
             );
         }
 
+        // Screen Capture: grab clean canvas pixels first (before drawing scrim/pill), then draw overlay
+        if self.screen_capture.is_some() {
+            self.grab_screen_capture_from_buffer(buffer, width, height);
+            self.draw_screen_capture_overlay(buffer, width, height, top_bars_h, status_bar_h, scale_factor);
+        }
+
         if self.ui_skin.is_docubench() {
             self.draw_docubench_row2(buffer, width, height, menu_bar_h, tab_bar_h, scale_factor);
             self.draw_docubench_row1(buffer, width, height, menu_bar_h, scale_factor);
