@@ -223,16 +223,181 @@ pub fn encrypt_pdf_bytes_aes256(
 // E3b. True Append-Only PDF Incremental Save (ISO 32000-1 §7.5.6)
 // =============================================================================
 
+/// Parses the last `startxref <offset>` byte offset from the tail of a PDF buffer.
+fn parse_last_startxref(pdf_bytes: &[u8]) -> Option<u64> {
+    let tail_start = pdf_bytes.len().saturating_sub(4096);
+    let tail = &pdf_bytes[tail_start..];
+    let needle = b"startxref";
+    let rel = tail.windows(needle.len()).rposition(|w| w == needle)?;
+    let after = &tail[rel + needle.len()..];
+    let mut i = 0usize;
+    while i < after.len() && after[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    let start = i;
+    while i < after.len() && after[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == start {
+        return None;
+    }
+    let offset = std::str::from_utf8(&after[start..i]).ok()?.parse::<u64>().ok()?;
+    if offset < pdf_bytes.len() as u64 {
+        Some(offset)
+    } else {
+        None
+    }
+}
+
+/// Appends an ISO 32000-1 §7.5.8 Cross-Reference Stream (`/Type /XRef`) incremental update
+/// onto a PDF 1.5+ document without altering `orig_bytes` byte-for-byte.
+fn build_incremental_xref_stream_update(
+    orig_bytes: &[u8],
+    orig_doc: &lopdf::Document,
+    edited_doc: &lopdf::Document,
+) -> Result<Vec<u8>> {
+    use flate2::write::ZlibEncoder;
+    use flate2::Compression;
+    use lopdf::Object;
+    use std::io::Write;
+
+    let prev_startxref = parse_last_startxref(orig_bytes)
+        .context("Could not locate valid startxref offset in original PDF")?;
+
+    let mut changed: Vec<(lopdf::ObjectId, &Object)> = Vec::new();
+    for (&obj_id, edited_obj) in &edited_doc.objects {
+        if orig_doc.objects.get(&obj_id) != Some(edited_obj) {
+            changed.push((obj_id, edited_obj));
+        }
+    }
+    changed.sort_by_key(|(id, _)| (id.0, id.1));
+
+    let new_root = edited_doc
+        .trailer
+        .get(b"Root")
+        .or_else(|_| orig_doc.trailer.get(b"Root"))
+        .cloned()
+        .context("Edited PDF trailer is missing /Root")?;
+    let new_info = edited_doc.trailer.get(b"Info").ok().cloned();
+    let new_id = edited_doc
+        .trailer
+        .get(b"ID")
+        .or_else(|_| orig_doc.trailer.get(b"ID"))
+        .ok()
+        .cloned();
+
+    let root_changed = orig_doc.trailer.get(b"Root").ok() != Some(&new_root);
+    let info_changed = orig_doc.trailer.get(b"Info").ok() != new_info.as_ref();
+    if changed.is_empty() && !root_changed && !info_changed {
+        return Ok(orig_bytes.to_vec());
+    }
+
+    let mut out = Vec::with_capacity(orig_bytes.len() + 8192);
+    out.extend_from_slice(orig_bytes);
+    if !out.ends_with(b"\n") && !out.ends_with(b"\r") {
+        out.push(b'\n');
+    }
+
+    let mut xref_entries: Vec<(u32, u64, u16)> = Vec::with_capacity(changed.len() + 1);
+    for ((obj_num, gen_num), obj) in changed {
+        let offset = out.len() as u64;
+        writeln!(out, "{obj_num} {gen_num} obj")?;
+        if let Object::Stream(stream) = obj {
+            let mut s_clone = stream.clone();
+            s_clone
+                .dict
+                .set("Length", Object::Integer(s_clone.content.len() as i64));
+            lopdf::Writer::write_object(&mut out, &Object::Stream(s_clone))?;
+        } else {
+            lopdf::Writer::write_object(&mut out, obj)?;
+        }
+        out.extend_from_slice(b"\nendobj\n");
+        xref_entries.push((obj_num, offset, gen_num));
+    }
+
+    // Allocate a fresh indirect object number for the appended Cross-Reference Stream itself.
+    let max_existing = orig_doc
+        .max_id
+        .max(edited_doc.max_id)
+        .max(orig_doc.reference_table.size.saturating_sub(1))
+        .max(xref_entries.last().map(|e| e.0).unwrap_or(0));
+    let xref_obj_num = max_existing
+        .checked_add(1)
+        .context("PDF object ID overflow while building XRef stream")?;
+    let xref_offset = out.len() as u64;
+    xref_entries.push((xref_obj_num, xref_offset, 0));
+
+    // Coalesce contiguous object numbers into `/Index [first count ...]`.
+    let mut index_arr: Vec<Object> = Vec::new();
+    let mut idx = 0usize;
+    while idx < xref_entries.len() {
+        let run_start = xref_entries[idx].0;
+        let mut run_len = 1u32;
+        while idx + (run_len as usize) < xref_entries.len()
+            && xref_entries[idx + (run_len as usize)].0 == run_start + run_len
+        {
+            run_len += 1;
+        }
+        index_arr.push(Object::Integer(run_start as i64));
+        index_arr.push(Object::Integer(run_len as i64));
+        idx += run_len as usize;
+    }
+
+    // Encode binary XRef stream entries with `/W [1 8 2]` (type=1, 8-byte BE offset, 2-byte BE gen).
+    let mut raw_xref = Vec::with_capacity(xref_entries.len() * 11);
+    for &(_obj_num, offset, gen_num) in &xref_entries {
+        raw_xref.push(1u8);
+        raw_xref.extend_from_slice(&offset.to_be_bytes());
+        raw_xref.extend_from_slice(&gen_num.to_be_bytes());
+    }
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&raw_xref)?;
+    let compressed = encoder.finish()?;
+
+    let new_size = xref_obj_num + 1;
+    let mut xref_dict = lopdf::Dictionary::new();
+    xref_dict.set("Type", Object::Name(b"XRef".to_vec()));
+    xref_dict.set("Size", Object::Integer(new_size as i64));
+    xref_dict.set("Prev", Object::Integer(prev_startxref as i64));
+    xref_dict.set("Index", Object::Array(index_arr));
+    xref_dict.set(
+        "W",
+        Object::Array(vec![
+            Object::Integer(1),
+            Object::Integer(8),
+            Object::Integer(2),
+        ]),
+    );
+    xref_dict.set("Root", new_root);
+    if let Some(info) = new_info {
+        xref_dict.set("Info", info);
+    }
+    if let Some(id) = new_id {
+        xref_dict.set("ID", id);
+    }
+    xref_dict.set("Filter", Object::Name(b"FlateDecode".to_vec()));
+    xref_dict.set("Length", Object::Integer(compressed.len() as i64));
+
+    writeln!(out, "{xref_obj_num} 0 obj")?;
+    lopdf::Writer::write_object(&mut out, &Object::Dictionary(xref_dict))?;
+    out.extend_from_slice(b"\nstream\n");
+    out.extend_from_slice(&compressed);
+    out.extend_from_slice(b"\nendstream\nendobj\n");
+    writeln!(out, "startxref\n{xref_offset}\n%%EOF")?;
+
+    Ok(out)
+}
+
 /// Builds a true append-only PDF incremental update from `orig_bytes` (the exact bytes
 /// currently on disk) and `edited_bytes` (the edited document bytes).
 ///
 /// Guarantees:
 /// - `out[..orig_bytes.len()] == orig_bytes` verbatim (preserving prior digital signatures'
 ///   `ByteRange` byte offsets and cryptographic digests).
-/// - Appends only new or modified indirect objects plus a new xref section with `/Prev`
-///   pointing to the original xref and a trailing `%%EOF`.
-/// - Returns `Err` if `orig_bytes` is encrypted or uses PDF 1.5+ cross-reference streams
-///   (callers fall back cleanly to full save with a warning).
+/// - Appends only new or modified indirect objects plus a matching xref section:
+///   - Classic ASCII `xref` table + `trailer` for PDF 1.0–1.4 cross-reference table files.
+///   - ISO 32000-1 §7.5.8 Cross-Reference Stream (`/Type /XRef`) for PDF 1.5+ files.
+/// - Returns `Err` only if `orig_bytes` is encrypted (callers fall back cleanly to full save).
 pub fn build_incremental_pdf_update(
     orig_bytes: &[u8],
     edited_bytes: &[u8],
@@ -242,16 +407,15 @@ pub fn build_incremental_pdf_update(
     if orig_doc.is_encrypted() {
         anyhow::bail!("Incremental save is not supported on encrypted PDFs; using full save");
     }
+    let edited_doc = lopdf::Document::load_mem(edited_bytes)
+        .context("Failed to parse edited PDF for incremental save")?;
+
     if matches!(
         orig_doc.reference_table.cross_reference_type,
         lopdf::xref::XrefType::CrossReferenceStream
     ) {
-        anyhow::bail!(
-            "Incremental save is not supported on PDF 1.5+ cross-reference stream files; using full save"
-        );
+        return build_incremental_xref_stream_update(orig_bytes, &orig_doc, &edited_doc);
     }
-    let edited_doc = lopdf::Document::load_mem(edited_bytes)
-        .context("Failed to parse edited PDF for incremental save")?;
 
     let mut inc = lopdf::IncrementalDocument::create_from(orig_bytes.to_vec(), orig_doc);
 
@@ -1251,15 +1415,9 @@ pub fn sign_pdf_with_pkcs12(
         }
     }
 
-    // Serialize via append-only incremental update so any prior signatures remain 100% intact.
-    // If existing signatures are present, NEVER silently fall back to a full rewrite (which would
-    // invalidate all prior signatures — e.g. on PDF 1.5+ cross-reference stream documents).
+    // Serialize via append-only incremental update so any prior signatures remain 100% intact
+    // (supports both classic ASCII xref tables and PDF 1.5+ Cross-Reference Streams).
     let had_existing_sigs = !inspect_pdf_signatures(pdf_bytes).is_empty();
-    if !had_existing_sigs {
-        // Write a classic cross-reference table for the first signature so any subsequent
-        // counter-signature or incremental save in MicroPDF can append cleanly.
-        ldoc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
-    }
     let mut edited_bytes = Vec::with_capacity(pdf_bytes.len() + SIG_BYTES * 2 + 1024);
     ldoc.save_to(&mut edited_bytes)?;
     let mut out = match build_incremental_pdf_update(pdf_bytes, &edited_bytes) {
@@ -1798,6 +1956,181 @@ mod v199_security_tests {
             b"<308201000000>",
             &[0x30, 0x82, 0x01, 0x00]
         ));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_pdf15_xref_stream_incremental_update_preserves_prefix_and_loads_in_pdfium() {
+        let engine = crate::engine::PdfEngine::new().unwrap();
+        let dir = std::env::temp_dir().join("micropdf_pdf15_xref_inc_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src_pdf = dir.join("base.pdf");
+        engine.create_sample_pdf(&src_pdf, 2).unwrap();
+
+        // Re-save base PDF as a genuine PDF 1.5+ Cross-Reference Stream document
+        let orig_bytes = {
+            let mut ldoc = lopdf::Document::load(&src_pdf).unwrap();
+            ldoc.version = "1.5".to_string();
+            ldoc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceStream;
+            let mut out = Vec::new();
+            ldoc.save_modern(&mut out).unwrap();
+            out
+        };
+        let check_orig = lopdf::Document::load_mem(&orig_bytes).unwrap();
+        assert!(
+            matches!(
+                check_orig.reference_table.cross_reference_type,
+                lopdf::xref::XrefType::CrossReferenceStream
+            ),
+            "Fixture must use PDF 1.5+ CrossReferenceStream"
+        );
+
+        // Edit the PDF (add an /Info title)
+        let edited_bytes = {
+            let mut ldoc = lopdf::Document::load_mem(&orig_bytes).unwrap();
+            let mut info_dict = lopdf::Dictionary::new();
+            info_dict.set(
+                "Title",
+                lopdf::Object::string_literal("PDF 1.5 XRef Stream Incremental Test"),
+            );
+            let info_id = ldoc.add_object(lopdf::Object::Dictionary(info_dict));
+            ldoc.trailer.set("Info", lopdf::Object::Reference(info_id));
+            let mut out = Vec::new();
+            ldoc.save_modern(&mut out).unwrap();
+            out
+        };
+
+        let inc_bytes = build_incremental_pdf_update(&orig_bytes, &edited_bytes).unwrap();
+        assert!(
+            inc_bytes.len() > orig_bytes.len(),
+            "Incremental update must append bytes after original PDF"
+        );
+        assert_eq!(
+            &inc_bytes[..orig_bytes.len()],
+            orig_bytes.as_slice(),
+            "Original PDF 1.5+ prefix bytes must remain 100% verbatim"
+        );
+
+        // Verify lopdf parses the incrementally-updated XRef-stream PDF cleanly and sees new /Info
+        let reloaded = lopdf::Document::load_mem(&inc_bytes).unwrap();
+        assert!(matches!(
+            reloaded.reference_table.cross_reference_type,
+            lopdf::xref::XrefType::CrossReferenceStream
+        ));
+        assert_eq!(reloaded.get_pages().len(), 2);
+        let info_ref = reloaded.trailer.get(b"Info").unwrap().as_reference().unwrap();
+        let title = reloaded
+            .get_object(info_ref)
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get(b"Title")
+            .unwrap()
+            .as_str()
+            .unwrap();
+        assert_eq!(title, b"PDF 1.5 XRef Stream Incremental Test");
+
+        // Verify PDFium loads and renders all pages cleanly from the XRef-stream incremental PDF
+        let pdoc = engine.load_pdf_from_bytes_safe(inc_bytes).unwrap();
+        assert_eq!(pdoc.pages().len(), 2);
+        let page0 = pdoc.pages().get(0).unwrap();
+        let bmp = page0
+            .render_with_config(&PdfRenderConfig::new().set_target_width(200))
+            .unwrap();
+        assert!(bmp.width() > 0 && bmp.height() > 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_pdf15_xref_stream_sign_and_countersign_both_valid() {
+        let engine = crate::engine::PdfEngine::new().unwrap();
+        let dir = std::env::temp_dir().join("micropdf_pdf15_xref_countersign_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let key_path = dir.join("signer.key");
+        let cert_path = dir.join("signer.crt");
+        let p12_path = dir.join("signer.p12");
+        let gen_res = std::process::Command::new("openssl")
+            .args([
+                "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                "-keyout", key_path.to_str().unwrap(),
+                "-out", cert_path.to_str().unwrap(),
+                "-days", "30",
+                "-subj", "/CN=XRefStream Test Signer/O=MicroPDF",
+            ])
+            .output();
+        let Ok(gen_out) = gen_res else {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+        if !gen_out.status.success() {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let exp = std::process::Command::new("openssl")
+            .args([
+                "pkcs12", "-export",
+                "-inkey", key_path.to_str().unwrap(),
+                "-in", cert_path.to_str().unwrap(),
+                "-out", p12_path.to_str().unwrap(),
+                "-passout", "pass:pw123",
+            ])
+            .output()
+            .unwrap();
+        assert!(exp.status.success());
+
+        let src_pdf = dir.join("doc.pdf");
+        engine.create_sample_pdf(&src_pdf, 2).unwrap();
+        let base_xref_stream_pdf = {
+            let mut ldoc = lopdf::Document::load(&src_pdf).unwrap();
+            ldoc.version = "1.5".to_string();
+            ldoc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceStream;
+            let mut out = Vec::new();
+            ldoc.save_modern(&mut out).unwrap();
+            out
+        };
+
+        // 1. Sign PDF 1.5+ Cross-Reference Stream document
+        let signed1 = sign_pdf_with_pkcs12(
+            &base_xref_stream_pdf,
+            &p12_path,
+            "pw123",
+            "First Signer",
+            "Initial Approval",
+        )
+        .unwrap();
+        assert_eq!(&signed1[..base_xref_stream_pdf.len()], base_xref_stream_pdf.as_slice());
+        let sigs1 = inspect_pdf_signatures(&signed1);
+        assert_eq!(sigs1.len(), 1);
+        assert!(sigs1[0].byte_range_ok && sigs1[0].covers_whole_file && sigs1[0].crypto_status.is_crypto_valid());
+
+        // 2. Counter-sign the PDF 1.5+ Cross-Reference Stream document — BOTH signatures must stay valid!
+        let signed2 = sign_pdf_with_pkcs12(
+            &signed1,
+            &p12_path,
+            "pw123",
+            "Second Signer",
+            "Counter-Signature",
+        )
+        .unwrap();
+        assert_eq!(&signed2[..signed1.len()], signed1.as_slice());
+        let sigs2 = inspect_pdf_signatures(&signed2);
+        assert_eq!(sigs2.len(), 2, "Expected 2 signatures on counter-signed PDF 1.5+ file");
+        assert!(
+            sigs2.iter().all(|s| s.byte_range_ok && s.crypto_status.is_crypto_valid()),
+            "Both signatures must verify cryptographically on PDF 1.5+ XRef-stream file: {:?}",
+            sigs2
+        );
+        assert!(sigs2.iter().any(|s| s.covers_whole_file));
+        assert!(sigs2.iter().any(|s| !s.covers_whole_file));
+
+        // 3. PDFium must load and render the counter-signed PDF 1.5+ file cleanly
+        let pdoc = engine.load_pdf_from_bytes_safe(signed2).unwrap();
+        assert_eq!(pdoc.pages().len(), 2);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
