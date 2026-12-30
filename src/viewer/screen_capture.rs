@@ -90,7 +90,7 @@ pub(super) fn copy_xrgb_image_to_os_clipboard(w: u32, h: u32, pixels: &[u32]) ->
         }
         #[link(name = "user32")]
         unsafe extern "system" {
-            fn OpenClipboard(hwnd_new_owner: isize) -> i32;
+            fn OpenClipboard(hwnd_new_owner: *mut std::ffi::c_void) -> i32;
             fn EmptyClipboard() -> i32;
             fn SetClipboardData(u_format: u32, h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
             fn CloseClipboard() -> i32;
@@ -98,7 +98,7 @@ pub(super) fn copy_xrgb_image_to_os_clipboard(w: u32, h: u32, pixels: &[u32]) ->
         #[link(name = "kernel32")]
         unsafe extern "system" {
             fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> *mut std::ffi::c_void;
-            fn GlobalLock(h_mem: *mut std::ffi::c_void) -> *mut u8;
+            fn GlobalLock(h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
             fn GlobalUnlock(h_mem: *mut std::ffi::c_void) -> i32;
             fn GlobalFree(h_mem: *mut std::ffi::c_void) -> *mut std::ffi::c_void;
         }
@@ -133,7 +133,7 @@ pub(super) fn copy_xrgb_image_to_os_clipboard(w: u32, h: u32, pixels: &[u32]) ->
             if hmem.is_null() {
                 anyhow::bail!("GlobalAlloc failed for clipboard DIB");
             }
-            let ptr = GlobalLock(hmem);
+            let ptr = GlobalLock(hmem) as *mut u8;
             if ptr.is_null() {
                 GlobalFree(hmem);
                 anyhow::bail!("GlobalLock failed for clipboard DIB");
@@ -159,7 +159,7 @@ pub(super) fn copy_xrgb_image_to_os_clipboard(w: u32, h: u32, pixels: &[u32]) ->
             }
             GlobalUnlock(hmem);
 
-            if OpenClipboard(0) == 0 {
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
                 GlobalFree(hmem);
                 anyhow::bail!("OpenClipboard failed");
             }
