@@ -15,7 +15,7 @@ MicroPDF depends on the following components. Each keeps its own license.
 | rfd | MIT | Native file dialogs |
 | image | MIT OR Apache-2.0 | PNG/JPEG decoding |
 | anyhow | MIT OR Apache-2.0 | Error handling |
-| ab_glyph | Apache-2.0 | CPU TrueType font rasterizer for UI text |
+| skrifa | MIT OR Apache-2.0 | OpenType font metrics and glyph outline scaler (`fontations`) for CPU text rendering |
 | read-fonts | MIT OR Apache-2.0 | Zero-allocation TrueType/OpenType font table & name parser (`fontations`) |
 | flate2 | MIT OR Apache-2.0 | Zlib decompression for embedded UI fonts and PDF streams |
 | rust_xlsxwriter | MIT OR Apache-2.0 | Pure-Rust Excel (`.xlsx`) workbook writer for PDF table & Data Scrape export |

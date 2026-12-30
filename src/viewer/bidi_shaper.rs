@@ -1,10 +1,11 @@
 //! Complex-script text shaping (`harfrust` + `unicode-bidi`) for Arabic & Bangla.
 //!
 //! Rasterizes shaped OpenType glyph IDs directly into the `softbuffer` `0x00RRGGBB`
-//! buffer using `ab_glyph`, with a strictly bounded glyph-alpha cache and lazy
-//! embedded font decompression (zero idle RAM when unused).
+//! buffer using `skrifa` + `crate::font_raster`, with a strictly bounded glyph-alpha
+//! cache and lazy embedded font decompression (zero idle RAM when unused).
 
-use ab_glyph::{Font, FontRef, Glyph, GlyphId, PxScale, ScaleFont};
+use skrifa::instance::{LocationRef, Size};
+use skrifa::MetadataProvider;
 use std::collections::HashMap;
 use std::io::Read;
 use std::sync::{Mutex, OnceLock};
@@ -21,8 +22,9 @@ pub enum ScriptKind {
 }
 
 struct ScriptFontSlot {
-    ab_font: FontRef<'static>,
+    sk_font: skrifa::FontRef<'static>,
     hr_font: harfrust::Font,
+    ascent_per_em: f32,
 }
 
 static ARABIC_FONT: OnceLock<Option<ScriptFontSlot>> = OnceLock::new();
@@ -53,13 +55,20 @@ static SHAPED_CACHE: OnceLock<Mutex<ShapedCache>> = OnceLock::new();
 
 fn build_script_font_slot(raw: Vec<u8>) -> Option<ScriptFontSlot> {
     // Validate before leaking into the process-lifetime OnceLock slot.
-    if FontRef::try_from_slice_and_index(&raw, 0).is_err() {
+    if skrifa::FontRef::from_index(&raw, 0).is_err() {
         return None;
     }
     let leaked: &'static [u8] = Box::leak(raw.into_boxed_slice());
-    let ab_font = FontRef::try_from_slice_and_index(leaked, 0).ok()?;
+    let sk_font = skrifa::FontRef::from_index(leaked, 0).ok()?;
     let hr_font = harfrust::Font::new(leaked, 0)?;
-    Some(ScriptFontSlot { ab_font, hr_font })
+    let metrics = sk_font.metrics(Size::unscaled(), LocationRef::default());
+    let upem = (metrics.units_per_em as f32).max(1.0);
+    let ascent_per_em = metrics.ascent / upem;
+    Some(ScriptFontSlot {
+        sk_font,
+        hr_font,
+        ascent_per_em,
+    })
 }
 
 fn try_load_embedded_font(compressed: &[u8]) -> Option<ScriptFontSlot> {
@@ -396,9 +405,7 @@ pub fn draw_shaped_text_clipped(
             pen_x = end_x as f32;
             continue;
         };
-        let upem = slot.ab_font.units_per_em().unwrap_or(1000.0).max(1.0);
-        let ab_px_scale = PxScale::from(snapped_px * (slot.ab_font.height_unscaled() / upem));
-        let ascent = slot.ab_font.as_scaled(ab_px_scale).ascent();
+        let ascent = slot.ascent_per_em * snapped_px;
         let bidi = BidiInfo::new(
             run_slice,
             Some(if script == ScriptKind::Arabic {
@@ -422,27 +429,19 @@ pub fn draw_shaped_text_clipped(
                         guard.map.clear();
                         guard.bytes = 0;
                     }
-                    let glyph = Glyph {
-                        id: GlyphId(gid),
-                        scale: ab_px_scale,
-                        position: ab_glyph::point(0.0, ascent),
-                    };
-                    let bmp = if let Some(og) = slot.ab_font.outline_glyph(glyph) {
-                        let bounds = og.px_bounds();
-                        let w = bounds.width().ceil().max(0.0) as u32;
-                        let h = bounds.height().ceil().max(0.0) as u32;
-                        let mut alpha = vec![0u8; (w * h) as usize];
-                        og.draw(|gx, gy, cov| {
-                            if gx < w && gy < h {
-                                alpha[(gy * w + gx) as usize] = (cov.clamp(0.0, 1.0) * 255.0).round() as u8;
-                            }
-                        });
+                    let bmp = if let Some(rg) = crate::font_raster::rasterize_glyph_from_ref(
+                        &slot.sk_font,
+                        gid,
+                        snapped_px,
+                        ascent,
+                        false,
+                    ) {
                         ShapedGlyphBitmap {
-                            width: w,
-                            height: h,
-                            left: bounds.min.x.floor() as i32,
-                            top: bounds.min.y.floor() as i32,
-                            alpha,
+                            width: rg.width,
+                            height: rg.height,
+                            left: rg.left,
+                            top: rg.top,
+                            alpha: rg.alpha,
                         }
                     } else {
                         ShapedGlyphBitmap {
