@@ -820,7 +820,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 3,
-                text: "Click the gear button on the Prayer & Sun strip to choose your Country, City, Calculation Method, Mazhab (Shafi / Standard or Hanafi), and Daylight Saving (Auto / Manual ON / Manual OFF — automatically follows your computer's clock in your local time zone) for offline 5-time Salah and Sunrise/Sunset times.",
+                text: "Click the gear button on the Prayer & Sun card to choose your Country, City, Calculation Method, Mazhab (Shafi / Standard or Hanafi), and Daylight Saving (Auto / Manual ON / Manual OFF — automatically follows your computer's clock in your local time zone) for offline 5-time Salah and Sunrise/Sunset times. Click the gear button on the top-right corner of the Hydration card to customize your daily glass goal (1–24 glasses, saved in your encrypted vault).",
             },
             GuideBlock::Heading("2. Full-Width Ampara (Juz 30) Quran Reader"),
             GuideBlock::Step {

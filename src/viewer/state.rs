@@ -1689,6 +1689,7 @@ impl TodoFilterMode {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum HomeHit {
     PrayerSettings,
+    HydrationSettings,
     OpenQuranTab,
     WaterDelta(i8),
     WaterReset,
@@ -1859,6 +1860,21 @@ pub(super) struct PrayerSettingsModal {
     pub(super) mazhab: crate::vault::Mazhab,
     pub(super) method: crate::vault::CalcMethod,
     pub(super) dst_mode: crate::vault::DstMode,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum HydrationModalHit {
+    Minus,
+    Plus,
+    Preset(u8),
+    Save,
+    Cancel,
+    InsideModal,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct HydrationSettingsModal {
+    pub(super) goal: u8,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -2419,6 +2435,7 @@ impl Default for VaultState {
 /// Self-contained UI state for the Today dashboard screen (A1).
 pub(super) struct TodayScreenState {
     pub(super) prayer_modal: Option<PrayerSettingsModal>,
+    pub(super) hydration_modal: Option<HydrationSettingsModal>,
     pub(super) mark_finished_modal: Option<MarkFinishedModal>,
     pub(super) todo_modal: Option<TodoModalState>,
     pub(super) todo_filter: TodoFilterMode,
@@ -2456,6 +2473,7 @@ impl Default for TodayScreenState {
     fn default() -> Self {
         Self {
             prayer_modal: None,
+            hydration_modal: None,
             mark_finished_modal: None,
             todo_modal: None,
             todo_filter: TodoFilterMode::All,
@@ -2510,6 +2528,7 @@ impl TodayScreenState {
         }
         self.focus = HomeFocusField::None;
         self.prayer_modal = None;
+        self.hydration_modal = None;
         self.mark_finished_modal = None;
         self.todo_modal = None;
         self.drag_resize = None;
@@ -3645,6 +3664,7 @@ impl<'a> PdfViewerApp<'a> {
             || self.vault.modal.is_some()
             || self.command_palette.is_some()
             || self.today.prayer_modal.is_some()
+            || self.today.hydration_modal.is_some()
             || self.today.mark_finished_modal.is_some()
             || self.today.todo_modal.is_some()
             || self.batch_optimize.is_some()

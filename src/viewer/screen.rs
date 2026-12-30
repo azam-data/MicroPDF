@@ -200,6 +200,24 @@ impl<'a> PdfViewerApp<'a> {
             }
             return true;
         }
+        if self.today.hydration_modal.is_some() {
+            if state == ElementState::Pressed && button == MouseButton::Left {
+                match self.hit_test_hydration_modal(
+                    self.cursor_pos.0,
+                    self.cursor_pos.1,
+                    win_w,
+                    win_h,
+                    sf,
+                ) {
+                    Some(hit) => self.handle_hydration_modal_click(hit),
+                    None => {
+                        self.today.hydration_modal = None;
+                        self.request_redraw();
+                    }
+                }
+            }
+            return true;
+        }
         if self.today.mark_finished_modal.is_some() {
             if state == ElementState::Pressed && button == MouseButton::Left {
                 match self.hit_test_mark_finished_modal(
@@ -381,6 +399,9 @@ impl<'a> PdfViewerApp<'a> {
             }
             return true;
         }
+        if self.handle_hydration_modal_key(event) {
+            return true;
+        }
         match self.active_screen() {
             ActiveScreen::Today => self.handle_today_key(event),
             ActiveScreen::QuranLanding if !self.has_blocking_modal() => {
@@ -467,6 +488,9 @@ impl<'a> PdfViewerApp<'a> {
     ) {
         if self.today.prayer_modal.is_some() {
             self.draw_prayer_modal(buffer, width, height, scale_factor);
+        }
+        if self.today.hydration_modal.is_some() {
+            self.draw_hydration_modal(buffer, width, height, scale_factor);
         }
         if self.today.mark_finished_modal.is_some() {
             self.draw_mark_finished_modal(buffer, width, height, scale_factor);
