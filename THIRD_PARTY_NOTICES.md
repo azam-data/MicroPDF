@@ -16,7 +16,7 @@ MicroPDF depends on the following components. Each keeps its own license.
 | image | MIT OR Apache-2.0 | PNG/JPEG decoding |
 | anyhow | MIT OR Apache-2.0 | Error handling |
 | ab_glyph | Apache-2.0 | CPU TrueType font rasterizer for UI text |
-| ttf-parser | MIT OR Apache-2.0 | Zero-allocation TrueType/OpenType font metric parser |
+| read-fonts | MIT OR Apache-2.0 | Zero-allocation TrueType/OpenType font table & name parser (`fontations`) |
 | flate2 | MIT OR Apache-2.0 | Zlib decompression for embedded UI fonts and PDF streams |
 | rust_xlsxwriter | MIT OR Apache-2.0 | Pure-Rust Excel (`.xlsx`) workbook writer for PDF table & Data Scrape export |
 | pulldown-cmark | MIT | CommonMark / GitHub-Flavored Markdown parser |
@@ -37,7 +37,7 @@ MicroPDF depends on the following components. Each keeps its own license.
 | roxmltree | MIT OR Apache-2.0 | Namespace-aware XML/XHTML DOM parser for EPUB |
 | hypher | MIT OR Apache-2.0 | Syllable hyphenation for justified book typography |
 | argon2 | MIT OR Apache-2.0 | Pure-Rust Argon2id key derivation for portable Today vault |
-| rustybuzz | MIT | Pure-Rust OpenType complex-script text shaping (Arabic & Bangla) |
+| harfrust | MIT | Pure-Rust HarfBuzz OpenType complex-script text shaping (Arabic & Bangla) |
 | unicode-bidi | MIT OR Apache-2.0 | Unicode Bidirectional Algorithm for RTL Arabic text |
 | Amiri (`assets/arabic_regular.ttf.z`) | SIL Open Font License 1.1 | Embedded classical Naskh Arabic font for Quran & RTL text |
 | Kalpurush (`assets/bangla_regular.ttf.z`) | GNU GPL v2+ with Font Exception (OmicronLab) | Embedded Unicode Bangla font for Quran translations, tafsir, and UI text |

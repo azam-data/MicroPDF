@@ -2,7 +2,7 @@
 //!
 //! Scans standard OS font directories (`C:\Windows\Fonts`, `/System/Library/Fonts`,
 //! `/Library/Fonts`, `/usr/share/fonts`, etc.) using `std::fs`, extracts human-readable
-//! family & style names via `ttf-parser` (already transitive in `Cargo.lock` via `ab_glyph`),
+//! family & style names via `read-fonts` (shared with `harfrust`),
 //! caches the name-to-path mapping once per session, and embeds selected `.ttf`/`.otf` fonts
 //! into PDFium documents via `load_true_type_from_file` with built-in PDF fonts as fallbacks.
 
@@ -30,47 +30,23 @@ pub struct SystemFontEntry {
 static FONT_CATALOG: OnceLock<Vec<SystemFontEntry>> = OnceLock::new();
 
 /// Extracts a clean, human-readable font name (e.g. `"Times New Roman Bold"` instead of `timesbd.ttf`)
-/// from raw `.ttf` / `.otf` bytes using `ttf-parser`.
+/// from raw `.ttf` / `.otf` bytes using `read-fonts`.
 pub fn parse_ttf_display_name(bytes: &[u8]) -> Option<String> {
-    let face = ttf_parser::Face::parse(bytes, 0).ok()?;
-    let mut full_name: Option<String> = None;
-    let mut family: Option<String> = None;
-    let mut subfamily: Option<String> = None;
+    use read_fonts::model::name::{NameId, Names};
 
-    for name in face.names() {
-        if !name.is_unicode() {
-            continue;
-        }
-        let Some(text) = name.to_string() else {
-            continue;
-        };
-        let trimmed = text.trim();
+    let font_ref = read_fonts::FontRef::from_index(bytes, 0).ok()?;
+    let names = Names::from_sfnt(&font_ref);
+    let pick = |id: NameId| -> Option<String> {
+        let s = names.get(id)?.english_or_first()?.name().to_string();
+        let trimmed = s.trim();
         if trimmed.is_empty() {
-            continue;
+            None
+        } else {
+            Some(trimmed.to_string())
         }
-        // Prefer English (0x0409) or default Unicode records
-        let is_en = name.language_id == 0x0409 || name.language_id == 0;
-        match name.name_id {
-            ttf_parser::name_id::FULL_NAME => {
-                if full_name.is_none() || is_en {
-                    full_name = Some(trimmed.to_string());
-                }
-            }
-            ttf_parser::name_id::TYPOGRAPHIC_FAMILY | ttf_parser::name_id::FAMILY => {
-                if family.is_none() || (is_en && name.name_id == ttf_parser::name_id::TYPOGRAPHIC_FAMILY) {
-                    family = Some(trimmed.to_string());
-                }
-            }
-            ttf_parser::name_id::TYPOGRAPHIC_SUBFAMILY | ttf_parser::name_id::SUBFAMILY => {
-                if subfamily.is_none() || (is_en && name.name_id == ttf_parser::name_id::TYPOGRAPHIC_SUBFAMILY) {
-                    subfamily = Some(trimmed.to_string());
-                }
-            }
-            _ => {}
-        }
-    }
+    };
 
-    if let Some(full) = full_name {
+    if let Some(full) = pick(NameId::FULL_NAME) {
         let cleaned = full
             .strip_suffix(" Regular")
             .unwrap_or(&full)
@@ -80,6 +56,9 @@ pub fn parse_ttf_display_name(bytes: &[u8]) -> Option<String> {
             return Some(cleaned);
         }
     }
+    let family = pick(NameId::TYPOGRAPHIC_FAMILY_NAME).or_else(|| pick(NameId::FAMILY_NAME));
+    let subfamily =
+        pick(NameId::TYPOGRAPHIC_SUBFAMILY_NAME).or_else(|| pick(NameId::SUBFAMILY_NAME));
     if let Some(fam) = family {
         let sub = subfamily.unwrap_or_default();
         let combined = if sub.is_empty() || sub.eq_ignore_ascii_case("regular") {

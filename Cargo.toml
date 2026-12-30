@@ -15,7 +15,7 @@ rfd = "0.15"
 lopdf = "0.48"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 ab_glyph = "0.2"
-ttf-parser = "0.25"
+read-fonts = "0.47"
 flate2 = "1"
 rust_xlsxwriter = "0.84"
 pulldown-cmark = { version = "0.13", default-features = false }
@@ -23,7 +23,7 @@ docx-rs = "0.4"
 roxmltree = "0.20"
 hypher = { version = "0.1", default-features = false, features = ["alloc", "english", "french", "german", "spanish"] }
 argon2 = "0.5"
-rustybuzz = "0.20"
+harfrust = "0.16"
 unicode-bidi = "0.3"
 p12-keystore = "0.4"
 cms = { version = "0.3.0-rc.2", default-features = false, features = ["std"] }
