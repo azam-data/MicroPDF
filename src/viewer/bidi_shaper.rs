@@ -1,4 +1,4 @@
-//! Complex-script text shaping (`rustybuzz` + `unicode-bidi`) for Arabic & Bangla.
+//! Complex-script text shaping (`harfrust` + `unicode-bidi`) for Arabic & Bangla.
 //!
 //! Rasterizes shaped OpenType glyph IDs directly into the `softbuffer` `0x00RRGGBB`
 //! buffer using `ab_glyph`, with a strictly bounded glyph-alpha cache and lazy
@@ -22,7 +22,7 @@ pub enum ScriptKind {
 
 struct ScriptFontSlot {
     ab_font: FontRef<'static>,
-    rb_face: rustybuzz::Face<'static>,
+    hr_font: harfrust::Font,
 }
 
 static ARABIC_FONT: OnceLock<Option<ScriptFontSlot>> = OnceLock::new();
@@ -53,15 +53,13 @@ static SHAPED_CACHE: OnceLock<Mutex<ShapedCache>> = OnceLock::new();
 
 fn build_script_font_slot(raw: Vec<u8>) -> Option<ScriptFontSlot> {
     // Validate before leaking into the process-lifetime OnceLock slot.
-    if FontRef::try_from_slice_and_index(&raw, 0).is_err()
-        || rustybuzz::Face::from_slice(&raw, 0).is_none()
-    {
+    if FontRef::try_from_slice_and_index(&raw, 0).is_err() {
         return None;
     }
     let leaked: &'static [u8] = Box::leak(raw.into_boxed_slice());
     let ab_font = FontRef::try_from_slice_and_index(leaked, 0).ok()?;
-    let rb_face = rustybuzz::Face::from_slice(leaked, 0)?;
-    Some(ScriptFontSlot { ab_font, rb_face })
+    let hr_font = harfrust::Font::new(leaked, 0)?;
+    Some(ScriptFontSlot { ab_font, hr_font })
 }
 
 fn try_load_embedded_font(compressed: &[u8]) -> Option<ScriptFontSlot> {
@@ -172,26 +170,28 @@ fn shape_run(text: &str, script: ScriptKind, size_px: f32, rtl: bool) -> ShapedG
     let Some(slot) = get_script_font(script) else {
         return std::sync::Arc::from([]);
     };
-    let face = &slot.rb_face;
-    let mut buf = rustybuzz::UnicodeBuffer::new();
+    let shaper = harfrust::ShaperFont::new(&slot.hr_font);
+    let mut buf = harfrust::Buffer::new();
     buf.push_str(text);
     buf.set_direction(if rtl {
-        rustybuzz::Direction::RightToLeft
+        harfrust::Direction::RightToLeft
     } else {
-        rustybuzz::Direction::LeftToRight
+        harfrust::Direction::LeftToRight
     });
-    match script {
-        ScriptKind::Arabic => buf.set_script(rustybuzz::script::ARABIC),
-        ScriptKind::Bangla => buf.set_script(rustybuzz::script::BENGALI),
-        ScriptKind::Latin => buf.set_script(rustybuzz::script::LATIN),
+    buf.set_script(Some(match script {
+        ScriptKind::Arabic => harfrust::Script::ARABIC,
+        ScriptKind::Bangla => harfrust::Script::BENGALI,
+        ScriptKind::Latin => harfrust::Script::LATIN,
+    }));
+    if harfrust::shape(&shaper, &mut buf, harfrust::ShapeOptions::default()).is_err() {
+        return std::sync::Arc::from([]);
     }
-    let output = rustybuzz::shape(face, &[], buf);
-    let upem = face.units_per_em().max(1) as f32;
+    let upem = slot.hr_font.units_per_em().max(1) as f32;
     let snapped_px = (size_q4 as f32) / 16.0;
     let scale = snapped_px / upem;
 
-    let infos = output.glyph_infos();
-    let poss = output.glyph_positions();
+    let infos = buf.glyph_infos();
+    let poss = buf.glyph_positions();
     let mut out = Vec::with_capacity(infos.len());
     for (info, pos) in infos.iter().zip(poss.iter()) {
         out.push((
