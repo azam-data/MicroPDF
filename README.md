@@ -22,7 +22,7 @@
 
 ---
 
-## Download & Portable Install (`v1.9.10`)
+## Download & Portable Install (`v1.9.11`)
 
 Grab the latest portable release from **[GitHub Releases](https://github.com/azam-data/MicroPDF/releases/latest)**:
 
@@ -53,6 +53,14 @@ Grab the latest portable release from **[GitHub Releases](https://github.com/aza
    ```
 
 > **Linux:** Build natively from source with `cargo build --release --locked` and place `libpdfium.so` from [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) next to the `micro_pdf` binary. Non-PDF formats (Word, EPUB, Comic, Markdown, LaTeX, Today, and Quran) also launch without PDFium.
+
+---
+
+## What's New in v1.9.11
+
+- **Today Dashboard Upgrade:** Per-card HSV **Card Background Color Wheel** (9 cards, auto-adapting to Dark mode), **Prayer & Sun** Active (dark green) / Next (dark orange) highlights + single-line **Forbidden Salah Times** column + scrollable Country/City dropdowns, **Hydration Daily Goal** settings, full-height **`[ Scratchpad | Diary ]`** segmented toggle with **`Left` / `Right`** column swap, **To-Do Subtasks** + **Clear completed** archiving, and a pure-Rust **Focus Timer completion chime** with Mute toggle.
+- **Screen Capture, Fit-Width Default & MD/LaTeX/Word Direct Print:** Added **Screen Capture** under Annotate, optional pagination & direct print for Markdown/LaTeX/Word, **Fit Page Width** default for PDFs, foreground focus on OS file-open, per-element UI text size auto-cap, and Start Hub **Favorites** beside **Open Document**.
+- **PDF 1.5+ Incremental Save & Modern Font Stack:** Added ISO 32000-1 PDF 1.5+ Cross-Reference Stream incremental save & counter-signing, migrated font shaping & rasterization to pure-Rust `harfrust 0.16` / `read-fonts 0.47` / `skrifa 0.50`, and added full 114-Surah Quran pack support with a ready-to-run Jupyter Notebook (`scripts/build_quran_dataset.ipynb`).
 
 ---
 

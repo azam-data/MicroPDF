@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.9.11
+
+### New
+- **Today Dashboard Revamp — Card Color Wheel, Prayer Highlights & Forbidden Times:** Added a CPU-rendered HSV **Card Background Color Wheel** (`Good Morning` ⚙) to tint all 9 Today cards individually (with automatic Dark/Night Amber adaptation); upgraded **Prayer & Sun** to highlight the Active prayer in dark green and Next prayer in dark orange with a right-hand single-line **Forbidden Salah Times** column (`Sun Rise`, `Zawal`, `Sun Set`, live crimson highlight) and scrollable **Country** & **City** dropdowns; and added a **Hydration Daily Goal** settings modal (1–24 glasses).
+- **Full-Height `[ Scratchpad | Diary ]` Segmented Toggle & `Left` / `Right` Swap:** Combined Scratchpad and Diary (renamed from *Work Diary*) into a single full-height column with a segmented header pill (also works inside the Expanded `⤢` modal) while keeping separate Scratchpad & Diary tint colors, and simplified productivity column swapping to **`Left` / `Right`**.
+- **To-Do Subtasks, Clear Completed -> Archive & Pomodoro Chime:** Added inline expandable subtasks with `done/total` progress tracking (auto-completing the parent task when all subtasks are checked), archived finished tasks on **Clear completed** so they stay searchable in Calendar & Finder, and added a pure-Rust synthesized harmonic **Focus Timer completion chime** with speaker Mute toggle.
+- **Screen Capture, Pagination & Direct Print for MD/LaTeX/Word:** Added **Screen Capture** under Annotate, optional pagination & direct print preview for Markdown/LaTeX/Word documents, **Fit Page Width** default for PDFs, foreground window focus on OS file-open, and reordered Preferences.
+- **ISO 32000-1 PDF 1.5+ Cross-Reference Stream Incremental Save & Counter-Signing:** Full append-only incremental save and multi-signature counter-signing support for modern PDF 1.5+ Cross-Reference Stream documents.
+- **Quran Full 114-Surah Pack Support & Jupyter Notebook Builder:** Stripped duplicate leading Bismillah from Ayah 1, handled Surah 1 (Al-Fatihah) and Surah 9 (At-Tawbah) Bismillah headers accurately, and added a self-contained Jupyter Notebook ([`scripts/build_quran_dataset.ipynb`](scripts/build_quran_dataset.ipynb)) + `--all-surahs` CLI flag for building a personal all-114-Surah English (Rowwad + Yusuf Ali Tafsir) & Bangla (Dr. Zakaria) offline pack.
+
+### Improved & Upgraded
+- **Modern Pure-Rust Font Stack (`harfrust 0.16`, `read-fonts 0.47`, `skrifa 0.50`):** Migrated text shaping and UI glyph rasterization/metrics off `rustybuzz`, `ttf-parser`, and `ab_glyph` onto the modern Google `fontations` pure-Rust stack.
+- **Per-Element UI Font Size Auto-Cap & Start Hub Polish:** When **UI Font Size** exceeds `100%`, each UI label automatically caps at the largest font size that fits without spilling over; rearranged Start Hub's 2×2 buttons so **Favorites** sits beside **Open Document** with **New Markdown** and **New LaTeX** below.
+
 ## 1.9.10
 
 ### New

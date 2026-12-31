@@ -2048,7 +2048,7 @@ dependencies = [
 
 [[package]]
 name = "micro_pdf"
-version = "1.9.10"
+version = "1.9.11"
 dependencies = [
  "accesskit",
  "accesskit_winit",
