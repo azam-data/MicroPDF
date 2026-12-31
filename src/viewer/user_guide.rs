@@ -162,7 +162,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             GuideBlock::Heading("Switching Between Docubench, Distinct, and Classic UI Skins"),
             GuideBlock::Step {
                 number: 1,
-                text: "Click 'UI 100%' on the top-right bar to scale the whole interface, or open '≡ -> Preferences' to choose the UI Skin (Docubench, Distinct, or Classic), adjust UI Font Size (text only, 100% to 200%) and Menubar Height (100% to 200%) via dropdown or '-' and '+', and set Landing Page Alignment to Top or Center.",
+                text: "Click 'UI 100%' on the top-right bar to scale the whole interface, or open '≡ -> Preferences' to choose the UI Skin (Docubench, Distinct, or Classic), adjust UI Font Size (text only, 100% to 200%, with each UI label automatically capping at the largest size that fits without spilling over) and Menubar Height (100% to 200%) via dropdown or '-' and '+', and set Landing Page Alignment to Top or Center.",
             },
             GuideBlock::Step {
                 number: 2,
@@ -820,7 +820,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 3,
-                text: "Click the gear button on the top-right of the Good Morning card to open the Card Background Color Wheel and pick a soft pastel tint for any of the 9 Today cards (auto-adapting to Dark mode, with Reset Card and Reset All). Click the gear button on Prayer & Sun to choose your Country, City, Calculation Method, Mazhab (Shafi / Standard or Hanafi), and Daylight Saving, or click the gear button on Hydration to customize your daily glass goal (1–24 glasses, saved in your encrypted vault).",
+                text: "Click the gear button on the top-right of the Good Morning card to open the Card Background Color Wheel and pick a soft pastel tint for any of the 9 Today cards (auto-adapting to Dark mode, with Reset Card and Reset All). Click the gear button on Prayer & Sun to pick your Country and City from scrollable dropdown menus, Calculation Method, Mazhab (Shafi / Standard or Hanafi), and Daylight Saving, or click the gear button on Hydration to customize your daily glass goal (1–24 glasses, saved in your encrypted vault). Clicking 'Clear completed' on Today's Focus archives finished tasks so they stay searchable in Calendar and Finder.",
             },
             GuideBlock::Heading("2. Full-Width Ampara (Juz 30) Quran Reader"),
             GuideBlock::Step {
