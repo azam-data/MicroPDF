@@ -89,12 +89,13 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build release binary
+        shell: pwsh
         env:
           RUSTFLAGS: "-D warnings"
-          CARGO_PROFILE_RELEASE_LTO: "false"
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "64"
-          CARGO_BUILD_JOBS: "1"
-        run: cargo build --release --locked
+          RUSTC_LOG: "rustc_codegen_ssa::back::write=info"
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object TotalVisibleMemorySize, FreePhysicalMemory, TotalVirtualMemorySize, FreeVirtualMemory | Format-List
+          cargo build --release --locked
 
       - name: Download PDFium (Windows x64)
         if: github.event_name == 'pull_request' || github.event_name == 'push' || inputs.include_pdfium || inputs.run_tests
