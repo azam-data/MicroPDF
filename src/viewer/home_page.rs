@@ -20,8 +20,9 @@ use super::state::{
 use super::theme::DashboardPalette;
 use super::ui_draw::{
     blend_pixel, draw_icon, draw_star_icon, draw_text_clipped, draw_text_styled_clipped,
-    draw_text_vcenter, fill_rounded_rect, fill_rounded_rect_alpha, measure_text,
-    measure_text_styled, stroke_rounded_rect, truncate_ellipsis, FontFamily, TextStyle, UiIcon,
+    draw_text_vcenter, draw_text_vcenter_styled, fill_rounded_rect, fill_rounded_rect_alpha,
+    fit_ui_font_size, measure_text, measure_text_styled, stroke_rounded_rect, truncate_ellipsis,
+    FontFamily, TextStyle, UiIcon,
 };
 
 /// Pure-Rust HSV (`h` in 0..360, `s` in 0..=1, `v` in 0..=1) to `0x00RRGGBB`.
@@ -888,9 +889,17 @@ pub(super) fn draw_centered_label(
     color: u32,
     bold: bool,
 ) {
-    let tw = measure_text(text, size_px, bold);
-    let tx = bx + ((bw as f32 - tw) * 0.5).round() as i32;
-    draw_text_vcenter(buffer, buf_w, buf_h, tx, by, bh, bx + bw as i32, text, size_px, color, bold);
+    let eff_sz = fit_ui_font_size(
+        text,
+        size_px,
+        bold,
+        Some((bw as f32 - 4.0).max(8.0)),
+        Some(bh as f32),
+    );
+    let style = TextStyle::ui(eff_sz, bold);
+    let tw = measure_text_styled(text, style);
+    let tx = bx + ((bw as f32 - tw).max(0.0) * 0.5).round() as i32;
+    draw_text_vcenter_styled(buffer, buf_w, buf_h, tx, by, bh, bx + bw as i32, text, style, color);
 }
 
 /// Extra-bold display text for hero numerals (Clock, Prayer times, Focus Timer).
@@ -924,10 +933,18 @@ fn draw_centered_heavy_label(
     size_px: f32,
     color: u32,
 ) {
-    let tw = measure_text(text, size_px, true) + 1.0;
-    let tx = bx + ((bw as f32 - tw) * 0.5).round() as i32;
-    draw_text_vcenter(buffer, buf_w, buf_h, tx, by, bh, bx + bw as i32, text, size_px, color, true);
-    draw_text_vcenter(buffer, buf_w, buf_h, tx + 1, by, bh, bx + bw as i32, text, size_px, color, true);
+    let eff_sz = fit_ui_font_size(
+        text,
+        size_px,
+        true,
+        Some((bw as f32 - 6.0).max(8.0)),
+        Some(bh as f32),
+    );
+    let style = TextStyle::ui(eff_sz, true);
+    let tw = measure_text_styled(text, style) + 1.0;
+    let tx = bx + ((bw as f32 - tw).max(0.0) * 0.5).round() as i32;
+    draw_text_vcenter_styled(buffer, buf_w, buf_h, tx, by, bh, bx + bw as i32, text, style, color);
+    draw_text_vcenter_styled(buffer, buf_w, buf_h, tx + 1, by, bh, bx + bw as i32, text, style, color);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4656,6 +4673,8 @@ impl<'a> PdfViewerApp<'a> {
                     mazhab: self.vault.data.prayer.mazhab,
                     method: self.vault.data.prayer.method,
                     dst_mode: self.vault.data.prayer.dst_mode,
+                    open_dropdown: None,
+                    dropdown_scroll: 0,
                 });
             }
             HomeHit::GreetingColorSettings => {

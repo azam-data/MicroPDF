@@ -26,6 +26,8 @@ use crate::vault::{
 impl<'a> PdfViewerApp<'a> {
     // --- Prayer Location & Mazhab Modal ---
 
+    const PRAYER_DD_MAX_VISIBLE: usize = 7;
+
     fn layout_prayer_modal(
         &self,
         buf_w: u32,
@@ -34,7 +36,7 @@ impl<'a> PdfViewerApp<'a> {
     ) -> ((i32, i32, u32, u32), Vec<(i32, i32, u32, u32, PrayerModalHit)>) {
         let s = sf as f32;
         let mw = ((470.0 * s).round() as u32).min(buf_w.saturating_sub(32));
-        let mh = (340.0 * s).round() as u32;
+        let mh = (344.0 * s).round() as u32;
         let mx = ((buf_w.saturating_sub(mw)) / 2) as i32;
         let my = ((buf_h.saturating_sub(mh)) / 2) as i32;
         let pad = (20.0 * s).round() as i32;
@@ -42,17 +44,46 @@ impl<'a> PdfViewerApp<'a> {
         let row_h = (28.0 * s).round() as u32;
 
         let mut hits = Vec::new();
-        let y_country = my + (56.0 * s).round() as i32;
+        let y_country = my + (54.0 * s).round() as i32;
         let y_city = y_country + (40.0 * s).round() as i32;
         let y_mazhab = y_city + (44.0 * s).round() as i32;
         let y_method = y_mazhab + (42.0 * s).round() as i32;
         let y_dst = y_method + (38.0 * s).round() as i32;
 
         let right_edge = mx + mw as i32 - pad;
-        hits.push((right_edge - arrow_w as i32 * 2 - 6, y_country, arrow_w, row_h, PrayerModalHit::CountryPrev));
-        hits.push((right_edge - arrow_w as i32, y_country, arrow_w, row_h, PrayerModalHit::CountryNext));
-        hits.push((right_edge - arrow_w as i32 * 2 - 6, y_city, arrow_w, row_h, PrayerModalHit::CityPrev));
-        hits.push((right_edge - arrow_w as i32, y_city, arrow_w, row_h, PrayerModalHit::CityNext));
+        let dd_x = mx + pad + (84.0 * s).round() as i32;
+        let dd_w = (right_edge - dd_x).max(140) as u32;
+
+        // Open dropdown popup items are pushed FIRST so hit-testing gives them top z-order.
+        if let Some(ref pm) = self.today.prayer_modal {
+            if let Some(which) = pm.open_dropdown {
+                let countries = unique_countries();
+                let item_count = if which == 0 {
+                    countries.len()
+                } else {
+                    let country = countries[pm.country_idx % countries.len()];
+                    cities_for_country(country).len()
+                };
+                let visible = item_count.min(Self::PRAYER_DD_MAX_VISIBLE);
+                let max_scroll = item_count.saturating_sub(visible);
+                let scroll = pm.dropdown_scroll.min(max_scroll);
+                let item_h = (25.0 * s).round() as u32;
+                let anchor_y = if which == 0 { y_country } else { y_city } + row_h as i32 + 2;
+                for vi in 0..visible {
+                    let idx = scroll + vi;
+                    let iy = anchor_y + (vi as i32) * (item_h as i32);
+                    let hit = if which == 0 {
+                        PrayerModalHit::SelectCountry(idx)
+                    } else {
+                        PrayerModalHit::SelectCity(idx)
+                    };
+                    hits.push((dd_x, iy, dd_w, item_h, hit));
+                }
+            }
+        }
+
+        hits.push((dd_x, y_country, dd_w, row_h, PrayerModalHit::CountryDropdown));
+        hits.push((dd_x, y_city, dd_w, row_h, PrayerModalHit::CityDropdown));
 
         let mz_w = ((mw as i32 - pad * 2 - 8) / 2).max(100) as u32;
         hits.push((mx + pad, y_mazhab, mz_w, row_h, PrayerModalHit::MazhabShafi));
@@ -86,23 +117,24 @@ impl<'a> PdfViewerApp<'a> {
         stroke_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, rad, theme.border_subtle);
 
         let pad = (20.0 * s).round() as i32;
+        let row_h = (28.0 * s).round() as u32;
         let sub_sz = (11.5 * s).clamp(10.0, 20.0);
-        draw_text(buffer, buf_w, buf_h, mx + pad, my + (16.0 * s).round() as i32, "Prayer Location & Mazhab", (15.0 * s).clamp(12.0, 24.0), theme.text_primary, true);
+        draw_text_clipped(buffer, buf_w, buf_h, mx + pad, my + (16.0 * s).round() as i32, mx + mw as i32 - pad, "Prayer Location & Mazhab", (15.0 * s).clamp(12.0, 24.0), theme.text_primary, true);
 
         let countries = unique_countries();
         let country = countries[pm.country_idx % countries.len()];
         let cities = cities_for_country(country);
         let preset = cities[pm.city_idx % cities.len()];
 
-        let y_country = my + (56.0 * s).round() as i32;
+        let y_country = my + (54.0 * s).round() as i32;
         let y_city = y_country + (40.0 * s).round() as i32;
         let y_mazhab = y_city + (44.0 * s).round() as i32;
         let y_method = y_mazhab + (42.0 * s).round() as i32;
         let y_dst = y_method + (38.0 * s).round() as i32;
 
-        draw_text(buffer, buf_w, buf_h, mx + pad, y_country + (6.0 * s).round() as i32, &format!("Country: {country}"), sub_sz, theme.text_primary, false);
-        draw_text(buffer, buf_w, buf_h, mx + pad, y_city + (6.0 * s).round() as i32, &format!("City: {}", preset.city), sub_sz, theme.text_primary, false);
-        draw_text(buffer, buf_w, buf_h, mx + pad, y_method + (6.0 * s).round() as i32, &format!("Method: {}", pm.method.label()), sub_sz, theme.text_primary, false);
+        draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, y_country, row_h, mx + pad + (80.0 * s).round() as i32, "Country", sub_sz, theme.text_secondary, true);
+        draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, y_city, row_h, mx + pad + (80.0 * s).round() as i32, "City", sub_sz, theme.text_secondary, true);
+        draw_text_vcenter(buffer, buf_w, buf_h, mx + pad, y_method, row_h, mx + mw as i32 - pad - (72.0 * s).round() as i32, &format!("Method: {}", pm.method.label()), sub_sz, theme.text_primary, false);
 
         let dst_on = crate::prayer_times::effective_dst_active(preset.tz_offset_min, pm.dst_mode);
         let eff_tz = preset.tz_offset_min + if dst_on { 60 } else { 0 };
@@ -119,23 +151,39 @@ impl<'a> PdfViewerApp<'a> {
 
         let ic_sz = (12.0 * s).round() as u32;
         for &(rx, ry, rw, rh, hit) in &hits {
-            let active = matches!(
-                (hit, pm.mazhab),
-                (PrayerModalHit::MazhabShafi, Mazhab::Shafi) | (PrayerModalHit::MazhabHanafi, Mazhab::Hanafi)
-            ) || (hit == PrayerModalHit::ToggleDst && dst_on);
-            let is_save = hit == PrayerModalHit::Save;
-            let bg = if is_save || active { theme.accent } else { theme.surface_elevated };
-            let fg = if is_save || active { theme.text_on_accent } else { theme.text_primary };
-            fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0, bg);
-            stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0, if is_save || active { theme.accent } else { theme.border_subtle });
+            if matches!(hit, PrayerModalHit::SelectCountry(_) | PrayerModalHit::SelectCity(_)) {
+                continue; // Drawn last on top of modal
+            }
             match hit {
-                PrayerModalHit::CountryPrev | PrayerModalHit::CityPrev | PrayerModalHit::MethodPrev => {
-                    draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronLeft, rx + ((rw - ic_sz) / 2) as i32, ry + ((rh - ic_sz) / 2) as i32, ic_sz, fg);
+                PrayerModalHit::CountryDropdown | PrayerModalHit::CityDropdown => {
+                    let is_open = (hit == PrayerModalHit::CountryDropdown && pm.open_dropdown == Some(0))
+                        || (hit == PrayerModalHit::CityDropdown && pm.open_dropdown == Some(1));
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0 * s, theme.surface_elevated);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0 * s, if is_open { theme.accent } else { theme.border_subtle });
+                    let val_txt = if hit == PrayerModalHit::CountryDropdown { country } else { preset.city };
+                    draw_text_vcenter(buffer, buf_w, buf_h, rx + (10.0 * s).round() as i32, ry, rh, rx + rw as i32 - (26.0 * s).round() as i32, val_txt, sub_sz, theme.text_primary, true);
+                    draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronDown, rx + rw as i32 - (18.0 * s).round() as i32, ry + ((rh - ic_sz) / 2) as i32, ic_sz, theme.text_secondary);
                 }
-                PrayerModalHit::CountryNext | PrayerModalHit::CityNext | PrayerModalHit::MethodNext => {
-                    draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronRight, rx + ((rw - ic_sz) / 2) as i32, ry + ((rh - ic_sz) / 2) as i32, ic_sz, fg);
+                PrayerModalHit::MethodPrev => {
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0, theme.surface_elevated);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0, theme.border_subtle);
+                    draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronLeft, rx + ((rw - ic_sz) / 2) as i32, ry + ((rh - ic_sz) / 2) as i32, ic_sz, theme.text_primary);
+                }
+                PrayerModalHit::MethodNext => {
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0, theme.surface_elevated);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0, theme.border_subtle);
+                    draw_icon(buffer, buf_w, buf_h, UiIcon::ChevronRight, rx + ((rw - ic_sz) / 2) as i32, ry + ((rh - ic_sz) / 2) as i32, ic_sz, theme.text_primary);
                 }
                 _ => {
+                    let active = matches!(
+                        (hit, pm.mazhab),
+                        (PrayerModalHit::MazhabShafi, Mazhab::Shafi) | (PrayerModalHit::MazhabHanafi, Mazhab::Hanafi)
+                    ) || (hit == PrayerModalHit::ToggleDst && dst_on);
+                    let is_save = hit == PrayerModalHit::Save;
+                    let bg = if is_save || active { theme.accent } else { theme.surface_elevated };
+                    let fg = if is_save || active { theme.text_on_accent } else { theme.text_primary };
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0, bg);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0, if is_save || active { theme.accent } else { theme.border_subtle });
                     let lbl = match hit {
                         PrayerModalHit::MazhabShafi => "Shafi / Standard",
                         PrayerModalHit::MazhabHanafi => "Hanafi",
@@ -153,8 +201,84 @@ impl<'a> PdfViewerApp<'a> {
                         PrayerModalHit::Save => "Save",
                         _ => "Cancel",
                     };
-                    let lw = measure_text(lbl, sub_sz, is_save || active);
-                    draw_text_vcenter(buffer, buf_w, buf_h, rx + ((rw as f32 - lw) * 0.5).round() as i32, ry, rh, rx + rw as i32, lbl, sub_sz, fg, is_save || active);
+                    draw_centered_label(buffer, buf_w, buf_h, rx, ry, rw, rh, lbl, sub_sz, fg, is_save || active);
+                }
+            }
+        }
+
+        // Floating Country / City dropdown overlay (rendered last on top)
+        if let Some(which) = pm.open_dropdown {
+            let item_hits: Vec<_> = hits
+                .iter()
+                .filter(|h| matches!(h.4, PrayerModalHit::SelectCountry(_) | PrayerModalHit::SelectCity(_)))
+                .collect();
+            if let (Some(first), Some(last)) = (item_hits.first(), item_hits.last()) {
+                let pop_x = first.0;
+                let pop_y = first.1 - 2;
+                let pop_w = first.2;
+                let pop_h = ((last.1 + last.3 as i32) - pop_y + 2).max(24) as u32;
+                fill_rounded_rect(buffer, buf_w, buf_h, pop_x, pop_y, pop_w, pop_h, 8.0 * s, theme.surface_bg);
+                stroke_rounded_rect(buffer, buf_w, buf_h, pop_x, pop_y, pop_w, pop_h, 8.0 * s, theme.accent);
+
+                let total_items = if which == 0 { countries.len() } else { cities.len() };
+                let sb_w = if total_items > Self::PRAYER_DD_MAX_VISIBLE { (10.0 * s).round() as i32 } else { 0 };
+                let sel_idx = if which == 0 { pm.country_idx % countries.len() } else { pm.city_idx % cities.len() };
+
+                for &&(rx, ry, rw, rh, hit) in &item_hits {
+                    let idx = match hit {
+                        PrayerModalHit::SelectCountry(i) | PrayerModalHit::SelectCity(i) => i,
+                        _ => continue,
+                    };
+                    let lbl = if which == 0 {
+                        countries.get(idx).copied().unwrap_or("")
+                    } else {
+                        cities.get(idx).map(|c| c.city).unwrap_or("")
+                    };
+                    let is_sel = idx == sel_idx;
+                    let is_hov = pt_in(self.cursor_pos.0, self.cursor_pos.1, rx, ry, rw, rh);
+                    if is_sel || is_hov {
+                        fill_rounded_rect(
+                            buffer,
+                            buf_w,
+                            buf_h,
+                            rx + 3,
+                            ry + 1,
+                            rw.saturating_sub((6 + sb_w) as u32),
+                            rh.saturating_sub(2),
+                            5.0 * s,
+                            if is_sel { theme.accent_soft_bg } else { theme.surface_elevated },
+                        );
+                    }
+                    draw_text_vcenter(
+                        buffer,
+                        buf_w,
+                        buf_h,
+                        rx + (10.0 * s).round() as i32,
+                        ry,
+                        rh,
+                        rx + rw as i32 - sb_w - 6,
+                        lbl,
+                        sub_sz,
+                        if is_sel { theme.accent } else { theme.text_primary },
+                        is_sel,
+                    );
+                }
+
+                if total_items > Self::PRAYER_DD_MAX_VISIBLE {
+                    let item_h = first.3 as f32;
+                    draw_scrollbar(
+                        buffer,
+                        buf_w,
+                        buf_h,
+                        pop_x + 2,
+                        pop_y + 3,
+                        pop_w.saturating_sub(4),
+                        pop_h.saturating_sub(6),
+                        pm.dropdown_scroll as f32 * item_h,
+                        total_items as f32 * item_h,
+                        theme.surface_elevated,
+                        theme.text_secondary,
+                    );
                 }
             }
         }
@@ -178,48 +302,73 @@ impl<'a> PdfViewerApp<'a> {
     }
 
     pub(super) fn handle_prayer_modal_click(&mut self, hit: PrayerModalHit) {
-        if hit == PrayerModalHit::InsideModal {
-            return;
-        }
         let Some(ref mut pm) = self.today.prayer_modal else {
             return;
         };
         let countries = unique_countries();
         match hit {
-            PrayerModalHit::InsideModal => {}
-            PrayerModalHit::CountryPrev => {
-                pm.country_idx = if pm.country_idx == 0 { countries.len() - 1 } else { pm.country_idx - 1 };
-                pm.city_idx = 0;
-                pm.method = cities_for_country(countries[pm.country_idx])[0].default_method;
+            PrayerModalHit::InsideModal => {
+                pm.open_dropdown = None;
             }
-            PrayerModalHit::CountryNext => {
-                pm.country_idx = (pm.country_idx + 1) % countries.len();
-                pm.city_idx = 0;
-                pm.method = cities_for_country(countries[pm.country_idx])[0].default_method;
+            PrayerModalHit::CountryDropdown => {
+                if pm.open_dropdown == Some(0) {
+                    pm.open_dropdown = None;
+                } else {
+                    pm.open_dropdown = Some(0);
+                    let max_scroll = countries.len().saturating_sub(Self::PRAYER_DD_MAX_VISIBLE);
+                    pm.dropdown_scroll = pm.country_idx.saturating_sub(2).min(max_scroll);
+                }
             }
-            PrayerModalHit::CityPrev => {
-                let cities = cities_for_country(countries[pm.country_idx]);
-                pm.city_idx = if pm.city_idx == 0 { cities.len() - 1 } else { pm.city_idx - 1 };
+            PrayerModalHit::CityDropdown => {
+                if pm.open_dropdown == Some(1) {
+                    pm.open_dropdown = None;
+                } else {
+                    let country = countries[pm.country_idx % countries.len()];
+                    let cities = cities_for_country(country);
+                    pm.open_dropdown = Some(1);
+                    let max_scroll = cities.len().saturating_sub(Self::PRAYER_DD_MAX_VISIBLE);
+                    pm.dropdown_scroll = pm.city_idx.saturating_sub(2).min(max_scroll);
+                }
             }
-            PrayerModalHit::CityNext => {
-                let cities = cities_for_country(countries[pm.country_idx]);
-                pm.city_idx = (pm.city_idx + 1) % cities.len();
+            PrayerModalHit::SelectCountry(idx) => {
+                if idx < countries.len() {
+                    pm.country_idx = idx;
+                    pm.city_idx = 0;
+                    pm.method = cities_for_country(countries[pm.country_idx])[0].default_method;
+                }
+                pm.open_dropdown = None;
             }
-            PrayerModalHit::MazhabShafi => pm.mazhab = Mazhab::Shafi,
-            PrayerModalHit::MazhabHanafi => pm.mazhab = Mazhab::Hanafi,
+            PrayerModalHit::SelectCity(idx) => {
+                let cities = cities_for_country(countries[pm.country_idx % countries.len()]);
+                if idx < cities.len() {
+                    pm.city_idx = idx;
+                }
+                pm.open_dropdown = None;
+            }
+            PrayerModalHit::MazhabShafi => {
+                pm.open_dropdown = None;
+                pm.mazhab = Mazhab::Shafi;
+            }
+            PrayerModalHit::MazhabHanafi => {
+                pm.open_dropdown = None;
+                pm.mazhab = Mazhab::Hanafi;
+            }
             PrayerModalHit::MethodPrev => {
+                pm.open_dropdown = None;
                 let idx = CalcMethod::ALL.iter().position(|&m| m == pm.method).unwrap_or(0);
                 pm.method = CalcMethod::ALL[if idx == 0 { CalcMethod::ALL.len() - 1 } else { idx - 1 }];
             }
             PrayerModalHit::MethodNext => {
+                pm.open_dropdown = None;
                 let idx = CalcMethod::ALL.iter().position(|&m| m == pm.method).unwrap_or(0);
                 pm.method = CalcMethod::ALL[(idx + 1) % CalcMethod::ALL.len()];
             }
             PrayerModalHit::ToggleDst => {
+                pm.open_dropdown = None;
                 pm.dst_mode = pm.dst_mode.next();
             }
             PrayerModalHit::Save => {
-                let cities = cities_for_country(countries[pm.country_idx]);
+                let cities = cities_for_country(countries[pm.country_idx % countries.len()]);
                 let preset = cities[pm.city_idx % cities.len()];
                 self.vault.data.prayer.country = preset.country.to_string();
                 self.vault.data.prayer.city = preset.city.to_string();
@@ -239,6 +388,56 @@ impl<'a> PdfViewerApp<'a> {
             }
         }
         self.request_redraw();
+    }
+
+    pub(super) fn handle_prayer_modal_wheel(&mut self, dy: f32) -> bool {
+        let Some(ref mut pm) = self.today.prayer_modal else {
+            return false;
+        };
+        if let Some(which) = pm.open_dropdown {
+            let countries = unique_countries();
+            let total = if which == 0 {
+                countries.len()
+            } else {
+                cities_for_country(countries[pm.country_idx % countries.len()]).len()
+            };
+            let max_scroll = total.saturating_sub(Self::PRAYER_DD_MAX_VISIBLE);
+            let step = if dy < 0.0 { 2isize } else if dy > 0.0 { -2isize } else { 0 };
+            pm.dropdown_scroll = (pm.dropdown_scroll as isize + step).clamp(0, max_scroll as isize) as usize;
+            self.request_redraw();
+        }
+        true
+    }
+
+    pub(super) fn handle_prayer_modal_key(&mut self, event: &winit::event::KeyEvent) -> bool {
+        if self.today.prayer_modal.is_none() {
+            return false;
+        }
+        if event.state != winit::event::ElementState::Pressed {
+            return true;
+        }
+        use winit::keyboard::{Key, NamedKey};
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => {
+                if let Some(ref mut pm) = self.today.prayer_modal {
+                    if pm.open_dropdown.is_some() {
+                        pm.open_dropdown = None;
+                        self.request_redraw();
+                        return true;
+                    }
+                }
+                self.today.prayer_modal = None;
+                self.request_redraw();
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                let _ = self.handle_prayer_modal_wheel(-1.0);
+            }
+            Key::Named(NamedKey::ArrowUp) => {
+                let _ = self.handle_prayer_modal_wheel(1.0);
+            }
+            _ => {}
+        }
+        true
     }
 
     // --- Hydration Daily Goal Settings Modal ---

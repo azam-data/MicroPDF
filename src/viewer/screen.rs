@@ -44,6 +44,9 @@ impl<'a> PdfViewerApp<'a> {
         let win_w = sz.width.max(1);
         let win_h = sz.height.max(1);
         let sf = self.effective_scale_factor(w.scale_factor());
+        if self.today.prayer_modal.is_some() {
+            return self.handle_prayer_modal_wheel(dy);
+        }
         if self.today.todo_modal.is_some() {
             return self.handle_todo_modal_wheel(self.cursor_pos.0, self.cursor_pos.1, dy, win_w, win_h, sf);
         }
@@ -432,16 +435,7 @@ impl<'a> PdfViewerApp<'a> {
         if self.handle_todo_modal_key(event) {
             return true;
         }
-        if self.today.prayer_modal.is_some() {
-            if event.state == ElementState::Pressed
-                && matches!(
-                    event.logical_key,
-                    winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape)
-                )
-            {
-                self.today.prayer_modal = None;
-                self.request_redraw();
-            }
+        if self.handle_prayer_modal_key(event) {
             return true;
         }
         if self.handle_hydration_modal_key(event) {

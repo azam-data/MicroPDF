@@ -1843,10 +1843,10 @@ impl Drop for VaultModalState {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum PrayerModalHit {
-    CountryPrev,
-    CountryNext,
-    CityPrev,
-    CityNext,
+    CountryDropdown,
+    CityDropdown,
+    SelectCountry(usize),
+    SelectCity(usize),
     MazhabShafi,
     MazhabHanafi,
     MethodPrev,
@@ -1864,6 +1864,9 @@ pub(super) struct PrayerSettingsModal {
     pub(super) mazhab: crate::vault::Mazhab,
     pub(super) method: crate::vault::CalcMethod,
     pub(super) dst_mode: crate::vault::DstMode,
+    /// `None` = closed, `Some(0)` = Country dropdown open, `Some(1)` = City dropdown open.
+    pub(super) open_dropdown: Option<u8>,
+    pub(super) dropdown_scroll: usize,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
