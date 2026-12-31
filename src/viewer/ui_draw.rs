@@ -666,9 +666,20 @@ pub fn draw_text_styled_clipped(
     y_top: i32,
     max_x: i32,
     text: &str,
-    style: TextStyle,
+    mut style: TextStyle,
     color: u32,
 ) -> i32 {
+    if style.family == FontFamily::UiSans && !text.is_empty() {
+        let scale = ui_font_scale();
+        let avail_w = (max_x - x).max(0) as f32;
+        if scale > 1.001 && avail_w > 4.0 {
+            let base_sz = style.size_px / scale;
+            let cur_w = measure_text_styled(text, style);
+            if cur_w > avail_w && cur_w > 1.0 {
+                style.size_px = (style.size_px * (avail_w / cur_w) * 0.98).clamp(base_sz, style.size_px);
+            }
+        }
+    }
     if !text.is_ascii() {
         let script = super::bidi_shaper::detect_script(text);
         if script != super::bidi_shaper::ScriptKind::Latin
@@ -791,46 +802,8 @@ pub fn draw_text_styled_clipped(
     pen_x.round() as i32
 }
 
-/// Computes the largest font size `<= base_size_px * ui_font_scale()` that fits
-/// inside optional horizontal (`max_w`) and vertical (`max_h`) bounds without spilling over.
-///
-/// - At 100% (`ui_font_scale() <= 1.001`), returns `base_size_px` immediately.
-/// - Above 100%, each UI element grows up to the user's chosen `ui_font_scale()` until
-///   it reaches its own container's maximum non-overflowing size, then stops growing
-///   while more spacious elements continue scaling.
-#[inline(never)]
-pub fn fit_ui_font_size(
-    text: &str,
-    base_size_px: f32,
-    bold: bool,
-    max_w: Option<f32>,
-    max_h: Option<f32>,
-) -> f32 {
-    let scale = ui_font_scale();
-    if scale <= 1.001 || text.is_empty() {
-        return base_size_px * scale;
-    }
-    let mut eff = base_size_px * scale;
-    if let Some(mh) = max_h {
-        if mh > 2.0 {
-            let v_cap = (mh * 0.84).max(base_size_px);
-            eff = eff.min(v_cap);
-        }
-    }
-    if let Some(mw) = max_w {
-        if mw > 4.0 && eff > base_size_px {
-            let cur_w = measure_text_styled(text, TextStyle::ui(eff, bold));
-            if cur_w > mw && cur_w > 1.0 {
-                eff = (eff * (mw / cur_w) * 0.98).clamp(base_size_px, eff);
-            }
-        }
-    }
-    eff
-}
-
 /// Draws antialiased proportional text starting at `(x, y_top)` and clipped horizontally to `max_x`.
 /// Returns the x-coordinate after the last drawn glyph.
-#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub fn draw_text_clipped(
     buffer: &mut [u32],
@@ -844,14 +817,6 @@ pub fn draw_text_clipped(
     color: u32,
     bold: bool,
 ) -> i32 {
-    let avail_w = (max_x - x).max(0) as f32;
-    let eff_sz = fit_ui_font_size(
-        text,
-        size_px,
-        bold,
-        if avail_w > 4.0 { Some(avail_w) } else { None },
-        None,
-    );
     draw_text_styled_clipped(
         buffer,
         buf_w,
@@ -860,7 +825,7 @@ pub fn draw_text_clipped(
         y_top,
         max_x,
         text,
-        TextStyle::ui(eff_sz, bold),
+        TextStyle::ui(size_px * ui_font_scale(), bold),
         color,
     )
 }
@@ -882,7 +847,6 @@ pub fn draw_text(
 }
 
 /// Draws styled text vertically centered inside `(box_y, box_y + box_h)`.
-#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 #[allow(dead_code)]
 pub fn draw_text_vcenter_styled(
@@ -902,7 +866,6 @@ pub fn draw_text_vcenter_styled(
 }
 
 /// Draws text vertically centered inside `(y, y + h)`.
-#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub fn draw_text_vcenter(
     buffer: &mut [u32],
@@ -917,14 +880,7 @@ pub fn draw_text_vcenter(
     color: u32,
     bold: bool,
 ) -> i32 {
-    let avail_w = (max_x - x).max(0) as f32;
-    let eff_sz = fit_ui_font_size(
-        text,
-        size_px,
-        bold,
-        if avail_w > 4.0 { Some(avail_w) } else { None },
-        Some(box_h as f32),
-    );
+    let eff_sz = size_px * ui_font_scale();
     let y_top = box_y + ((box_h as f32 - eff_sz * 1.15) * 0.5).round() as i32;
     draw_text_styled_clipped(
         buffer,

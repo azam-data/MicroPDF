@@ -89,10 +89,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build release binary
-        shell: pwsh
         env:
           RUSTFLAGS: "-D warnings"
-          RUSTC_LOG: "rustc_codegen_ssa::back::write=debug"
         run: cargo build --release --locked
 
       - name: Download PDFium (Windows x64)

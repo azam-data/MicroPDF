@@ -20,9 +20,8 @@ use super::state::{
 use super::theme::DashboardPalette;
 use super::ui_draw::{
     blend_pixel, draw_icon, draw_star_icon, draw_text_clipped, draw_text_styled_clipped,
-    draw_text_vcenter, draw_text_vcenter_styled, fill_rounded_rect, fill_rounded_rect_alpha,
-    fit_ui_font_size, measure_text, measure_text_styled, stroke_rounded_rect, truncate_ellipsis,
-    FontFamily, TextStyle, UiIcon,
+    draw_text_vcenter, fill_rounded_rect, fill_rounded_rect_alpha, measure_text,
+    measure_text_styled, stroke_rounded_rect, truncate_ellipsis, FontFamily, TextStyle, UiIcon,
 };
 
 /// Pure-Rust HSV (`h` in 0..360, `s` in 0..=1, `v` in 0..=1) to `0x00RRGGBB`.
@@ -875,7 +874,6 @@ pub(super) fn move_cursor_vertical(
     (dst_start + col).min(max_col_idx)
 }
 
-#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_centered_label(
     buffer: &mut [u32],
@@ -890,21 +888,12 @@ pub(super) fn draw_centered_label(
     color: u32,
     bold: bool,
 ) {
-    let eff_sz = fit_ui_font_size(
-        text,
-        size_px,
-        bold,
-        Some((bw as f32 - 4.0).max(8.0)),
-        Some(bh as f32),
-    );
-    let style = TextStyle::ui(eff_sz, bold);
-    let tw = measure_text_styled(text, style);
+    let tw = measure_text(text, size_px, bold);
     let tx = bx + ((bw as f32 - tw).max(0.0) * 0.5).round() as i32;
-    draw_text_vcenter_styled(buffer, buf_w, buf_h, tx, by, bh, bx + bw as i32, text, style, color);
+    draw_text_vcenter(buffer, buf_w, buf_h, tx, by, bh, bx + bw as i32, text, size_px, color, bold);
 }
 
 /// Extra-bold display text for hero numerals (Clock, Prayer times, Focus Timer).
-#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn draw_heavy_text_clipped(
     buffer: &mut [u32],
@@ -922,7 +911,6 @@ fn draw_heavy_text_clipped(
 }
 
 /// Centered extra-bold display label for hero numerals (Prayer times).
-#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn draw_centered_heavy_label(
     buffer: &mut [u32],
@@ -936,18 +924,10 @@ fn draw_centered_heavy_label(
     size_px: f32,
     color: u32,
 ) {
-    let eff_sz = fit_ui_font_size(
-        text,
-        size_px,
-        true,
-        Some((bw as f32 - 6.0).max(8.0)),
-        Some(bh as f32),
-    );
-    let style = TextStyle::ui(eff_sz, true);
-    let tw = measure_text_styled(text, style) + 1.0;
+    let tw = measure_text(text, size_px, true) + 1.0;
     let tx = bx + ((bw as f32 - tw).max(0.0) * 0.5).round() as i32;
-    draw_text_vcenter_styled(buffer, buf_w, buf_h, tx, by, bh, bx + bw as i32, text, style, color);
-    draw_text_vcenter_styled(buffer, buf_w, buf_h, tx + 1, by, bh, bx + bw as i32, text, style, color);
+    draw_text_vcenter(buffer, buf_w, buf_h, tx, by, bh, bx + bw as i32, text, size_px, color, true);
+    draw_text_vcenter(buffer, buf_w, buf_h, tx + 1, by, bh, bx + bw as i32, text, size_px, color, true);
 }
 
 #[allow(clippy::too_many_arguments)]
