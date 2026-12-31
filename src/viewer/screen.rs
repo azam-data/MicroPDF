@@ -44,6 +44,9 @@ impl<'a> PdfViewerApp<'a> {
         let win_w = sz.width.max(1);
         let win_h = sz.height.max(1);
         let sf = self.effective_scale_factor(w.scale_factor());
+        if self.today.prayer_modal.is_some() {
+            return self.handle_prayer_modal_wheel(dy);
+        }
         if self.today.todo_modal.is_some() {
             return self.handle_todo_modal_wheel(self.cursor_pos.0, self.cursor_pos.1, dy, win_w, win_h, sf);
         }
@@ -106,6 +109,10 @@ impl<'a> PdfViewerApp<'a> {
             );
             return true;
         }
+        if self.today.card_colors_modal.as_ref().is_some_and(|m| m.dragging_wheel) {
+            self.update_card_color_from_wheel(px, py, win_w, win_h, sf, false);
+            return true;
+        }
         if let Some(card_idx) = self.today.drag_resize {
             self.handle_today_resize_drag(card_idx, py, sf);
             return true;
@@ -120,6 +127,14 @@ impl<'a> PdfViewerApp<'a> {
     /// Releases any active drag owned by `QuranLanding` or `Today` on mouse-up.
     /// Returns `true` if a screen drag was active and released.
     pub(super) fn release_screen_drags(&mut self) -> bool {
+        if let Some(ref mut cm) = self.today.card_colors_modal {
+            if cm.dragging_wheel {
+                cm.dragging_wheel = false;
+                self.save_vault();
+                self.request_redraw();
+                return true;
+            }
+        }
         if self.quran.drag_splitter.is_some() {
             self.quran.drag_splitter = None;
             self.request_redraw();
@@ -212,6 +227,39 @@ impl<'a> PdfViewerApp<'a> {
                     Some(hit) => self.handle_hydration_modal_click(hit),
                     None => {
                         self.today.hydration_modal = None;
+                        self.request_redraw();
+                    }
+                }
+            }
+            return true;
+        }
+        if self.today.card_colors_modal.is_some() {
+            if state == ElementState::Released && button == MouseButton::Left {
+                if let Some(ref mut cm) = self.today.card_colors_modal {
+                    if cm.dragging_wheel {
+                        cm.dragging_wheel = false;
+                        self.save_vault();
+                        self.request_redraw();
+                    }
+                }
+            } else if state == ElementState::Pressed && button == MouseButton::Left {
+                match self.hit_test_card_colors_modal(
+                    self.cursor_pos.0,
+                    self.cursor_pos.1,
+                    win_w,
+                    win_h,
+                    sf,
+                ) {
+                    Some(hit) => self.handle_card_colors_modal_click(
+                        hit,
+                        self.cursor_pos.0,
+                        self.cursor_pos.1,
+                        win_w,
+                        win_h,
+                        sf,
+                    ),
+                    None => {
+                        self.today.card_colors_modal = None;
                         self.request_redraw();
                     }
                 }
@@ -387,19 +435,13 @@ impl<'a> PdfViewerApp<'a> {
         if self.handle_todo_modal_key(event) {
             return true;
         }
-        if self.today.prayer_modal.is_some() {
-            if event.state == ElementState::Pressed
-                && matches!(
-                    event.logical_key,
-                    winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape)
-                )
-            {
-                self.today.prayer_modal = None;
-                self.request_redraw();
-            }
+        if self.handle_prayer_modal_key(event) {
             return true;
         }
         if self.handle_hydration_modal_key(event) {
+            return true;
+        }
+        if self.handle_card_colors_modal_key(event) {
             return true;
         }
         match self.active_screen() {
@@ -491,6 +533,9 @@ impl<'a> PdfViewerApp<'a> {
         }
         if self.today.hydration_modal.is_some() {
             self.draw_hydration_modal(buffer, width, height, scale_factor);
+        }
+        if self.today.card_colors_modal.is_some() {
+            self.draw_card_colors_modal(buffer, width, height, scale_factor);
         }
         if self.today.mark_finished_modal.is_some() {
             self.draw_mark_finished_modal(buffer, width, height, scale_factor);

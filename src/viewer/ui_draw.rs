@@ -666,9 +666,20 @@ pub fn draw_text_styled_clipped(
     y_top: i32,
     max_x: i32,
     text: &str,
-    style: TextStyle,
+    mut style: TextStyle,
     color: u32,
 ) -> i32 {
+    if style.family == FontFamily::UiSans && !text.is_empty() {
+        let scale = ui_font_scale();
+        let avail_w = (max_x - x).max(0) as f32;
+        if scale > 1.001 && avail_w > 4.0 {
+            let base_sz = style.size_px / scale;
+            let cur_w = measure_text_styled(text, style);
+            if cur_w > avail_w && cur_w > 1.0 {
+                style.size_px = (style.size_px * (avail_w / cur_w) * 0.98).clamp(base_sz, style.size_px);
+            }
+        }
+    }
     if !text.is_ascii() {
         let script = super::bidi_shaper::detect_script(text);
         if script != super::bidi_shaper::ScriptKind::Latin

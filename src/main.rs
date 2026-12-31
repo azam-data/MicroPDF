@@ -29,6 +29,7 @@ mod print;
 mod quran_data;
 mod recovery;
 mod scrape;
+mod sound;
 mod vault;
 mod viewer;
 mod zip_mini;

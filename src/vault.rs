@@ -399,6 +399,12 @@ pub fn add_months_civil(y: i32, m: u32, d: u32, add_m: i32) -> (i32, u32, u32) {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TodoSubtask {
+    pub text: String,
+    pub done: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TodoItem {
     pub id: u64,
     pub text: String,
@@ -410,6 +416,8 @@ pub struct TodoItem {
     pub recurrence: TodoRecurrence,
     pub task_note: String,
     pub ending_note: String,
+    pub subtasks: Vec<TodoSubtask>,
+    pub archived: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -456,9 +464,14 @@ pub struct VaultData {
     pub quran_bookmarks: Vec<(u8, u16)>,
     pub pomodoro_day: String,
     pub pomodoro_mins: u32,
+    pub pomodoro_muted: bool,
     pub card_heights: [f32; 4],
     /// Adjustable horizontal column ratios for Today View: `[left_area_ratio, col1_ratio]`.
     pub col_widths: [f32; 2],
+    /// Optional per-card pastel tint `(hue_deg 0..360, sat_pct 0..=100)` for the 9 Today cards:
+    /// 0=Greeting, 1=Prayer, 2=Hydration, 3=Focus Timer, 4=Today's Focus,
+    /// 5=Scratchpad, 6=Work Diary, 7=Reading Momentum, 8=Finished Books.
+    pub card_tints: [Option<(u16, u8)>; 9],
 }
 
 impl Default for VaultData {
@@ -480,8 +493,10 @@ impl Default for VaultData {
             quran_bookmarks: Vec::new(),
             pomodoro_day: String::new(),
             pomodoro_mins: 0,
+            pomodoro_muted: false,
             card_heights: [310.0, 310.0, 240.0, 355.0],
             col_widths: [0.6667, 0.50],
+            card_tints: [None; 9],
         }
     }
 }
@@ -731,6 +746,9 @@ fn serialize_vault(data: &VaultData) -> String {
     ));
     out.push_str(&format!("scratchpad={}\n", esc(&data.scratchpad)));
     out.push_str(&format!("pomodoro={}|{}\n", esc(&data.pomodoro_day), data.pomodoro_mins));
+    if data.pomodoro_muted {
+        out.push_str("pomodoro_muted=1\n");
+    }
     out.push_str(&format!(
         "card_heights={:.1}|{:.1}|{:.1}|{:.1}\n",
         data.card_heights[0], data.card_heights[1], data.card_heights[2], data.card_heights[3]
@@ -739,6 +757,11 @@ fn serialize_vault(data: &VaultData) -> String {
         "col_widths={:.4}|{:.4}\n",
         data.col_widths[0], data.col_widths[1]
     ));
+    for (idx, tint) in data.card_tints.iter().enumerate() {
+        if let Some((hue, sat)) = tint {
+            out.push_str(&format!("card_tint={idx}|{}|{}\n", hue % 360, (*sat).min(100)));
+        }
+    }
 
     for (date, text) in &data.scratchpad_history {
         out.push_str(&format!("scratch_day={}|{}\n", esc(date), esc(text)));
@@ -765,6 +788,17 @@ fn serialize_vault(data: &VaultData) -> String {
             esc(&t.task_note),
             esc(&t.ending_note),
         ));
+        for sub in &t.subtasks {
+            out.push_str(&format!(
+                "todo_sub={}|{}|{}\n",
+                t.id,
+                u8::from(sub.done),
+                esc(&sub.text),
+            ));
+        }
+        if t.archived {
+            out.push_str(&format!("todo_arch={}\n", t.id));
+        }
     }
     for d in &data.diary {
         out.push_str(&format!("diary={}|{}|{}\n", esc(&d.date), esc(&d.time), esc(&d.text)));
@@ -866,6 +900,9 @@ fn parse_vault(raw: &str) -> VaultData {
                     }
                 }
             }
+            "pomodoro_muted" => {
+                data.pomodoro_muted = val.trim() == "1" || val.trim().eq_ignore_ascii_case("true");
+            }
             "card_heights" => {
                 let parts: Vec<&str> = val.split('|').collect();
                 if parts.len() == 4 {
@@ -887,6 +924,20 @@ fn parse_vault(raw: &str) -> VaultData {
                     }
                 }
             }
+            "card_tint" => {
+                let parts: Vec<&str> = val.split('|').collect();
+                if parts.len() == 3 {
+                    if let (Ok(idx), Ok(hue), Ok(sat)) = (
+                        parts[0].trim().parse::<usize>(),
+                        parts[1].trim().parse::<u16>(),
+                        parts[2].trim().parse::<u8>(),
+                    ) {
+                        if idx < data.card_tints.len() {
+                            data.card_tints[idx] = Some((hue % 360, sat.min(100)));
+                        }
+                    }
+                }
+            }
             "todo" => {
                 let parts: Vec<&str> = val.splitn(3, '|').collect();
                 if parts.len() == 3 {
@@ -904,6 +955,8 @@ fn parse_vault(raw: &str) -> VaultData {
                         recurrence: TodoRecurrence::None,
                         task_note: String::new(),
                         ending_note: String::new(),
+                        subtasks: Vec::new(),
+                        archived: false,
                     });
                 }
             }
@@ -926,6 +979,8 @@ fn parse_vault(raw: &str) -> VaultData {
                         recurrence: TodoRecurrence::None,
                         task_note: String::new(),
                         ending_note: String::new(),
+                        subtasks: Vec::new(),
+                        archived: false,
                     });
                 }
             }
@@ -949,6 +1004,8 @@ fn parse_vault(raw: &str) -> VaultData {
                         recurrence: TodoRecurrence::None,
                         task_note: String::new(),
                         ending_note: String::new(),
+                        subtasks: Vec::new(),
+                        archived: false,
                     });
                 }
             }
@@ -976,7 +1033,29 @@ fn parse_vault(raw: &str) -> VaultData {
                         recurrence,
                         task_note,
                         ending_note,
+                        subtasks: Vec::new(),
+                        archived: false,
                     });
+                }
+            }
+            "todo_sub" => {
+                let parts: Vec<&str> = val.splitn(3, '|').collect();
+                if parts.len() == 3 {
+                    let parent_id = parts[0].parse::<u64>().unwrap_or(0);
+                    let done = parts[1] == "1";
+                    let text = unesc(parts[2]);
+                    if !text.is_empty() {
+                        if let Some(todo) = data.todos.iter_mut().rev().find(|t| t.id == parent_id) {
+                            todo.subtasks.push(TodoSubtask { text, done });
+                        }
+                    }
+                }
+            }
+            "todo_arch" => {
+                if let Ok(parent_id) = val.trim().parse::<u64>() {
+                    if let Some(todo) = data.todos.iter_mut().rev().find(|t| t.id == parent_id) {
+                        todo.archived = true;
+                    }
                 }
             }
             "diary" => {
@@ -1087,7 +1166,10 @@ mod tests {
         });
         data.pomodoro_day = "2026-11-28".to_string();
         data.pomodoro_mins = 50;
+        data.pomodoro_muted = true;
         data.card_heights = [360.0, 320.0, 280.0, 440.0];
+        data.card_tints[0] = Some((38, 72));
+        data.card_tints[4] = Some((210, 65));
         data.todos.push(TodoItem {
             id: 42,
             text: "Test | todo".to_string(),
@@ -1099,6 +1181,11 @@ mod tests {
             recurrence: TodoRecurrence::Quarterly,
             task_note: "Line 1\nLine 2 | pipe".to_string(),
             ending_note: "Wrapped up cleanly.".to_string(),
+            subtasks: vec![
+                TodoSubtask { text: "Step 1 | pipe".to_string(), done: true },
+                TodoSubtask { text: "Step 2".to_string(), done: false },
+            ],
+            archived: true,
         });
         data.diary.push(DiaryEntry {
             date: "2026-11-28".to_string(),

@@ -237,6 +237,7 @@ impl<'a> PdfViewerApp<'a> {
                 }
                 if let Some((data, key)) = best {
                     self.today.scratch_last_saved = data.scratchpad.clone();
+                    self.today.pomodoro_muted = data.pomodoro_muted;
                     self.vault.data = data;
                     self.vault.key = Some(key);
                     self.vault.unlocked = true;
