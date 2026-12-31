@@ -798,6 +798,7 @@ pub fn draw_text_styled_clipped(
 /// - Above 100%, each UI element grows up to the user's chosen `ui_font_scale()` until
 ///   it reaches its own container's maximum non-overflowing size, then stops growing
 ///   while more spacious elements continue scaling.
+#[inline(never)]
 pub fn fit_ui_font_size(
     text: &str,
     base_size_px: f32,
@@ -829,6 +830,7 @@ pub fn fit_ui_font_size(
 
 /// Draws antialiased proportional text starting at `(x, y_top)` and clipped horizontally to `max_x`.
 /// Returns the x-coordinate after the last drawn glyph.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub fn draw_text_clipped(
     buffer: &mut [u32],
@@ -880,6 +882,7 @@ pub fn draw_text(
 }
 
 /// Draws styled text vertically centered inside `(box_y, box_y + box_h)`.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 #[allow(dead_code)]
 pub fn draw_text_vcenter_styled(
@@ -899,6 +902,7 @@ pub fn draw_text_vcenter_styled(
 }
 
 /// Draws text vertically centered inside `(y, y + h)`.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub fn draw_text_vcenter(
     buffer: &mut [u32],

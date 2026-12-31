@@ -875,6 +875,7 @@ pub(super) fn move_cursor_vertical(
     (dst_start + col).min(max_col_idx)
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_centered_label(
     buffer: &mut [u32],
@@ -903,6 +904,7 @@ pub(super) fn draw_centered_label(
 }
 
 /// Extra-bold display text for hero numerals (Clock, Prayer times, Focus Timer).
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn draw_heavy_text_clipped(
     buffer: &mut [u32],
@@ -920,6 +922,7 @@ fn draw_heavy_text_clipped(
 }
 
 /// Centered extra-bold display label for hero numerals (Prayer times).
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn draw_centered_heavy_label(
     buffer: &mut [u32],
