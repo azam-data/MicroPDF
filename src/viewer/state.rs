@@ -1688,6 +1688,7 @@ impl TodoFilterMode {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum HomeHit {
+    GreetingColorSettings,
     PrayerSettings,
     HydrationSettings,
     OpenQuranTab,
@@ -1697,6 +1698,8 @@ pub(super) enum HomeHit {
     TodoFilter(TodoFilterMode),
     TodoOpenDetail(usize),
     TodoToggle(usize),
+    TodoExpandToggle(u64),
+    TodoSubtaskToggle(usize, usize),
     TodoClearDone,
     TodoSortCycle,
     TodoPriorityToggle(usize),
@@ -1726,6 +1729,7 @@ pub(super) enum HomeHit {
     TimerStartPause,
     TimerReset,
     TimerSkip,
+    TimerMuteToggle,
     // Card collapse toggles (0=Prayer, 1=Focus, 2=Scratch, 3=Diary, 4=Timer, 5=Hydration, 6=Momentum, 7=Books)
     ToggleCollapse(u8),
     // Bottom resize drag handles (0=Focus, 1=Scratch, 2=Diary, 3=Books)
@@ -1878,6 +1882,22 @@ pub(super) struct HydrationSettingsModal {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum CardColorsModalHit {
+    SelectCard(usize),
+    Wheel,
+    ResetCard,
+    ResetAll,
+    Done,
+    InsideModal,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct CardColorsModalState {
+    pub(super) selected_card: usize,
+    pub(super) dragging_wheel: bool,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum MarkFinishedHit {
     TitleField,
     AuthorField,
@@ -1909,6 +1929,7 @@ pub(super) enum TodoModalField {
     Title,
     Deadline,
     RecurrenceDays,
+    SubtaskInput,
     TaskNote,
     EndingNote,
 }
@@ -1923,6 +1944,8 @@ pub(super) struct TodoModalState {
     pub(super) recurring: bool,
     pub(super) recurrence: crate::vault::TodoRecurrence,
     pub(super) custom_days_text: String,
+    pub(super) subtasks: Vec<crate::vault::TodoSubtask>,
+    pub(super) new_subtask_text: String,
     pub(super) task_note: String,
     pub(super) ending_note: String,
     pub(super) done: bool,
@@ -1943,6 +1966,10 @@ pub(super) enum TodoModalHit {
     RecurringToggle(bool),
     CyclePreset(u8), // 0=Daily, 1=Weekly, 2=Biweekly, 3=Monthly, 4=Quarterly, 5=HalfYearly, 6=Yearly, 7=EveryNDays
     CustomDaysField,
+    SubtaskToggle(usize),
+    SubtaskDelete(usize),
+    SubtaskInputField,
+    SubtaskAdd,
     TaskNoteField,
     EndingNoteField,
     FormatNote(u8, u8), // (note_idx: 0=TaskNote, 1=EndingNote; kind: 0=B, 1=I, 2=U, 3=Bullet)
@@ -2436,9 +2463,11 @@ impl Default for VaultState {
 pub(super) struct TodayScreenState {
     pub(super) prayer_modal: Option<PrayerSettingsModal>,
     pub(super) hydration_modal: Option<HydrationSettingsModal>,
+    pub(super) card_colors_modal: Option<CardColorsModalState>,
     pub(super) mark_finished_modal: Option<MarkFinishedModal>,
     pub(super) todo_modal: Option<TodoModalState>,
     pub(super) todo_filter: TodoFilterMode,
+    pub(super) expanded_todos: std::collections::BTreeSet<u64>,
     pub(super) diary_input: String,
     pub(super) focus: HomeFocusField,
     pub(super) todo_scroll: f32,
@@ -2474,9 +2503,11 @@ impl Default for TodayScreenState {
         Self {
             prayer_modal: None,
             hydration_modal: None,
+            card_colors_modal: None,
             mark_finished_modal: None,
             todo_modal: None,
             todo_filter: TodoFilterMode::All,
+            expanded_todos: std::collections::BTreeSet::new(),
             diary_input: String::new(),
             focus: HomeFocusField::None,
             todo_scroll: 0.0,
@@ -2523,14 +2554,20 @@ impl TodayScreenState {
         if let Some(ref mut tm) = self.todo_modal {
             crate::config_crypto::zeroize_string(&mut tm.title);
             crate::config_crypto::zeroize_string(&mut tm.deadline);
+            crate::config_crypto::zeroize_string(&mut tm.new_subtask_text);
+            for sub in &mut tm.subtasks {
+                crate::config_crypto::zeroize_string(&mut sub.text);
+            }
             crate::config_crypto::zeroize_string(&mut tm.task_note);
             crate::config_crypto::zeroize_string(&mut tm.ending_note);
         }
         self.focus = HomeFocusField::None;
         self.prayer_modal = None;
         self.hydration_modal = None;
+        self.card_colors_modal = None;
         self.mark_finished_modal = None;
         self.todo_modal = None;
+        self.expanded_todos.clear();
         self.drag_resize = None;
         self.drag_col_resize = None;
     }
@@ -3665,6 +3702,7 @@ impl<'a> PdfViewerApp<'a> {
             || self.command_palette.is_some()
             || self.today.prayer_modal.is_some()
             || self.today.hydration_modal.is_some()
+            || self.today.card_colors_modal.is_some()
             || self.today.mark_finished_modal.is_some()
             || self.today.todo_modal.is_some()
             || self.batch_optimize.is_some()

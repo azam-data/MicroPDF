@@ -3,22 +3,24 @@
 
 use super::home_page::{
     draw_centered_label, draw_editable_multiline, draw_editable_singleline, draw_scrollbar,
-    hit_test_multiline_cursor, hit_test_singleline_cursor, move_cursor_vertical, parse_ymd, pt_in,
+    hit_test_multiline_cursor, hit_test_singleline_cursor, hsv_to_rgb_u32, move_cursor_vertical,
+    parse_ymd, pt_in, today_card_bg_color, TODAY_CARD_NAMES,
 };
 use super::state::{
-    HydrationModalHit, MarkFinishedHit, PdfViewerApp, PrayerModalHit, TodoModalField, TodoModalHit,
-    TodoModalState,
+    CardColorsModalHit, HydrationModalHit, MarkFinishedHit, PdfViewerApp, PrayerModalHit,
+    TodoModalField, TodoModalHit, TodoModalState,
 };
 use super::ui_draw::{
-    draw_icon, draw_star_icon, draw_text, draw_text_clipped, draw_text_vcenter, fill_rounded_rect,
-    fill_rounded_rect_alpha, measure_text, stroke_rounded_rect, FontFamily, TextStyle, UiIcon,
+    blend_pixel, draw_icon, draw_star_icon, draw_text, draw_text_clipped, draw_text_vcenter,
+    fill_rounded_rect, fill_rounded_rect_alpha, measure_text, stroke_rounded_rect,
+    truncate_ellipsis, FontFamily, TextStyle, UiIcon,
 };
 use crate::prayer_times::{
     cities_for_country, format_tz_offset, format_ymd, local_now_civil, unique_countries,
 };
 use crate::vault::{
     add_days_ymd, parse_ymd_strict, CalcMethod, FinishedEpub, Mazhab, TodoItem, TodoPriority,
-    TodoRecurrence,
+    TodoRecurrence, TodoSubtask,
 };
 
 impl<'a> PdfViewerApp<'a> {
@@ -516,6 +518,416 @@ impl<'a> PdfViewerApp<'a> {
         true
     }
 
+    // --- Today Card Background Colors Modal (9-Card Picker + CPU HSV Color Wheel) ---
+
+    fn layout_card_colors_modal(
+        &self,
+        buf_w: u32,
+        buf_h: u32,
+        sf: f64,
+    ) -> (
+        (i32, i32, u32, u32),
+        (i32, i32, u32),
+        Vec<(i32, i32, u32, u32, CardColorsModalHit)>,
+    ) {
+        let s = sf as f32;
+        let mw = ((540.0 * s).round() as u32).min(buf_w.saturating_sub(32));
+        let mh = ((412.0 * s).round() as u32).min(buf_h.saturating_sub(32));
+        let mx = ((buf_w.saturating_sub(mw)) / 2) as i32;
+        let my = ((buf_h.saturating_sub(mh)) / 2) as i32;
+        let pad = (20.0 * s).round() as i32;
+
+        let mut hits = Vec::with_capacity(16);
+        let list_x = mx + pad;
+        let list_y = my + (64.0 * s).round() as i32;
+        let list_w = ((188.0 * s).round() as u32).min(mw.saturating_sub((pad * 2 + 180) as u32).max(120));
+        let row_h = (28.0 * s).round() as u32;
+        let row_gap = (4.0 * s).round() as i32;
+        for idx in 0..9usize {
+            let ry = list_y + (idx as i32) * (row_h as i32 + row_gap);
+            hits.push((list_x, ry, list_w, row_h, CardColorsModalHit::SelectCard(idx)));
+        }
+
+        let right_x = list_x + list_w as i32 + (18.0 * s).round() as i32;
+        let right_w = (mx + mw as i32 - pad - right_x).max(140) as u32;
+        let wheel_d = ((184.0 * s).round() as u32).min(right_w.saturating_sub(12)).max(110);
+        let wheel_x = right_x + ((right_w.saturating_sub(wheel_d)) / 2) as i32;
+        let wheel_y = list_y + (6.0 * s).round() as i32;
+        hits.push((wheel_x, wheel_y, wheel_d, wheel_d, CardColorsModalHit::Wheel));
+
+        let btn_h = (30.0 * s).round() as u32;
+        let btn_y = my + mh as i32 - pad - btn_h as i32;
+        let rst_card_w = (118.0 * s).round() as u32;
+        let rst_all_w = (100.0 * s).round() as u32;
+        let done_w = (88.0 * s).round() as u32;
+        hits.push((mx + pad, btn_y, rst_card_w, btn_h, CardColorsModalHit::ResetCard));
+        hits.push((
+            mx + pad + rst_card_w as i32 + (8.0 * s).round() as i32,
+            btn_y,
+            rst_all_w,
+            btn_h,
+            CardColorsModalHit::ResetAll,
+        ));
+        hits.push((
+            mx + mw as i32 - pad - done_w as i32,
+            btn_y,
+            done_w,
+            btn_h,
+            CardColorsModalHit::Done,
+        ));
+
+        ((mx, my, mw, mh), (wheel_x, wheel_y, wheel_d), hits)
+    }
+
+    #[inline(never)]
+    pub(super) fn draw_card_colors_modal(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        sf: f64,
+    ) {
+        let Some(ref cm) = self.today.card_colors_modal else {
+            return;
+        };
+        let theme = self.ui_theme();
+        let dark = super::theme::DashboardPalette::is_dark(self.reading_filter, self.ui_theme_mode);
+        let s = sf as f32;
+        let scrim_rgb =
+            (theme.modal_scrim.0 << 16) | (theme.modal_scrim.1 << 8) | theme.modal_scrim.2;
+        fill_rounded_rect_alpha(
+            buffer,
+            buf_w,
+            buf_h,
+            0,
+            0,
+            buf_w,
+            buf_h,
+            0.0,
+            scrim_rgb,
+            theme.modal_scrim.3,
+        );
+
+        let ((mx, my, mw, mh), (wx, wy, wd), hits) = self.layout_card_colors_modal(buf_w, buf_h, sf);
+        let rad = (12.0 * s).clamp(8.0, 16.0);
+        fill_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, rad, theme.surface_bg);
+        stroke_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, rad, theme.border_subtle);
+
+        let pad = (20.0 * s).round() as i32;
+        let title_sz = (15.5 * s).clamp(13.0, 22.0);
+        let sub_sz = (11.0 * s).clamp(9.5, 16.0);
+        let row_sz = (11.5 * s).clamp(10.0, 17.0);
+
+        draw_text_clipped(
+            buffer,
+            buf_w,
+            buf_h,
+            mx + pad,
+            my + (16.0 * s).round() as i32,
+            mx + mw as i32 - pad,
+            "Today Card Background Colors",
+            title_sz,
+            theme.text_primary,
+            true,
+        );
+        draw_text_clipped(
+            buffer,
+            buf_w,
+            buf_h,
+            mx + pad,
+            my + (37.0 * s).round() as i32,
+            mx + mw as i32 - pad,
+            "Pick any hue — MicroPDF automatically uses a soft pastel tint (adapts to Dark mode).",
+            sub_sz,
+            theme.text_secondary,
+            false,
+        );
+
+        // 9-card selector list on left
+        let sel_idx = cm.selected_card.min(8);
+        for &(rx, ry, rw, rh, hit) in &hits {
+            if let CardColorsModalHit::SelectCard(idx) = hit {
+                let selected = idx == sel_idx;
+                fill_rounded_rect(
+                    buffer,
+                    buf_w,
+                    buf_h,
+                    rx,
+                    ry,
+                    rw,
+                    rh,
+                    7.0 * s,
+                    if selected { theme.accent_soft_bg } else { theme.surface_elevated },
+                );
+                stroke_rounded_rect(
+                    buffer,
+                    buf_w,
+                    buf_h,
+                    rx,
+                    ry,
+                    rw,
+                    rh,
+                    7.0 * s,
+                    if selected { theme.accent } else { theme.border_subtle },
+                );
+                let sw_sz = (14.0 * s).round() as u32;
+                let sw_x = rx + (8.0 * s).round() as i32;
+                let sw_y = ry + ((rh as i32 - sw_sz as i32) / 2);
+                let sw_col = today_card_bg_color(
+                    self.vault.data.card_tints[idx],
+                    if dark { 0x0021_1F1C } else { 0x00FF_FFFF },
+                    dark,
+                );
+                fill_rounded_rect(buffer, buf_w, buf_h, sw_x, sw_y, sw_sz, sw_sz, (sw_sz as f32) * 0.5, sw_col);
+                stroke_rounded_rect(buffer, buf_w, buf_h, sw_x, sw_y, sw_sz, sw_sz, (sw_sz as f32) * 0.5, theme.border_subtle);
+                draw_text_vcenter(
+                    buffer,
+                    buf_w,
+                    buf_h,
+                    sw_x + sw_sz as i32 + (8.0 * s).round() as i32,
+                    ry,
+                    rh,
+                    rx + rw as i32 - 6,
+                    TODAY_CARD_NAMES[idx],
+                    row_sz,
+                    if selected { theme.accent } else { theme.text_primary },
+                    selected,
+                );
+            }
+        }
+
+        // CPU-rendered HSV Color Wheel (zero idle RAM when closed)
+        let radius = (wd as f32) * 0.5;
+        let wcx = wx as f32 + radius;
+        let wcy = wy as f32 + radius;
+        let y_min = wy.max(0);
+        let y_max = (wy + wd as i32).min(buf_h as i32);
+        let x_min = wx.max(0);
+        let x_max = (wx + wd as i32).min(buf_w as i32);
+        for py in y_min..y_max {
+            let dy = (py as f32 + 0.5) - wcy;
+            let row_off = (py as usize) * (buf_w as usize);
+            for px in x_min..x_max {
+                let dx = (px as f32 + 0.5) - wcx;
+                let dist = (dx * dx + dy * dy).sqrt();
+                if dist <= radius {
+                    let sat = (dist / radius).min(1.0);
+                    let mut hue = dy.atan2(dx).to_degrees();
+                    if hue < 0.0 {
+                        hue += 360.0;
+                    }
+                    let col = hsv_to_rgb_u32(hue, sat, 1.0);
+                    let edge_alpha = ((radius - dist).clamp(0.0, 1.0) * 255.0).round() as u32;
+                    let idx = row_off + px as usize;
+                    buffer[idx] = if edge_alpha >= 254 {
+                        col
+                    } else {
+                        blend_pixel(buffer[idx], col, edge_alpha)
+                    };
+                }
+            }
+        }
+        stroke_rounded_rect(buffer, buf_w, buf_h, wx, wy, wd, wd, radius, theme.border_subtle);
+
+        // Selection cursor dot on wheel
+        if let Some((hue, sat_pct)) = self.vault.data.card_tints[sel_idx] {
+            let rad_ang = (hue as f32).to_radians();
+            let dist = ((sat_pct.min(100) as f32) / 100.0) * (radius - 2.0).max(1.0);
+            let kx = (wcx + rad_ang.cos() * dist).round() as i32;
+            let ky = (wcy + rad_ang.sin() * dist).round() as i32;
+            let kr = (6.0 * s).round().max(4.0) as i32;
+            fill_rounded_rect(buffer, buf_w, buf_h, kx - kr, ky - kr, (kr * 2) as u32, (kr * 2) as u32, kr as f32, 0x00FF_FFFF);
+            stroke_rounded_rect(buffer, buf_w, buf_h, kx - kr, ky - kr, (kr * 2) as u32, (kr * 2) as u32, kr as f32, 0x0011_1111);
+        }
+
+        // Light & Dark live preview boxes under the wheel
+        let prev_y = wy + wd as i32 + (14.0 * s).round() as i32;
+        let prev_h = (34.0 * s).round() as u32;
+        let right_x = mx + pad + ((188.0 * s).round() as i32) + (18.0 * s).round() as i32;
+        let right_w = (mx + mw as i32 - pad - right_x).max(120) as u32;
+        let p_gap = (8.0 * s).round() as i32;
+        let pw_each = ((right_w as i32 - p_gap) / 2).max(56) as u32;
+        let cur_tint = self.vault.data.card_tints[sel_idx];
+        let light_prev = today_card_bg_color(cur_tint, 0x00FF_FFFF, false);
+        let dark_prev = today_card_bg_color(cur_tint, 0x0021_1F1C, true);
+        fill_rounded_rect(buffer, buf_w, buf_h, right_x, prev_y, pw_each, prev_h, 8.0 * s, light_prev);
+        stroke_rounded_rect(buffer, buf_w, buf_h, right_x, prev_y, pw_each, prev_h, 8.0 * s, theme.border_subtle);
+        draw_centered_label(buffer, buf_w, buf_h, right_x, prev_y, pw_each, prev_h, "Light Shade", sub_sz, 0x001C_1917, true);
+        let dx2 = right_x + pw_each as i32 + p_gap;
+        fill_rounded_rect(buffer, buf_w, buf_h, dx2, prev_y, pw_each, prev_h, 8.0 * s, dark_prev);
+        stroke_rounded_rect(buffer, buf_w, buf_h, dx2, prev_y, pw_each, prev_h, 8.0 * s, theme.border_subtle);
+        draw_centered_label(buffer, buf_w, buf_h, dx2, prev_y, pw_each, prev_h, "Dark Shade", sub_sz, 0x00F5_F2EB, true);
+
+        draw_centered_label(
+            buffer,
+            buf_w,
+            buf_h,
+            right_x,
+            prev_y + prev_h as i32 + (8.0 * s).round() as i32,
+            right_w,
+            (20.0 * s).round() as u32,
+            "Click or drag on the wheel to tint",
+            (10.0 * s).clamp(9.0, 14.0),
+            theme.text_secondary,
+            false,
+        );
+
+        // Footer buttons
+        for &(rx, ry, rw, rh, hit) in &hits {
+            match hit {
+                CardColorsModalHit::ResetCard => {
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 7.0 * s, theme.surface_elevated);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 7.0 * s, theme.border_subtle);
+                    draw_centered_label(buffer, buf_w, buf_h, rx, ry, rw, rh, "Reset Card", row_sz, theme.text_primary, true);
+                }
+                CardColorsModalHit::ResetAll => {
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 7.0 * s, theme.surface_elevated);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 7.0 * s, theme.border_subtle);
+                    draw_centered_label(buffer, buf_w, buf_h, rx, ry, rw, rh, "Reset All", row_sz, theme.text_primary, true);
+                }
+                CardColorsModalHit::Done => {
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 7.0 * s, theme.accent);
+                    draw_centered_label(buffer, buf_w, buf_h, rx, ry, rw, rh, "Done", row_sz, theme.text_on_accent, true);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn hit_test_card_colors_modal(
+        &self,
+        px: f64,
+        py: f64,
+        buf_w: u32,
+        buf_h: u32,
+        sf: f64,
+    ) -> Option<CardColorsModalHit> {
+        if self.today.card_colors_modal.is_none() {
+            return None;
+        }
+        let ((card_x, card_y, card_w, card_h), (wx, wy, wd), hits) =
+            self.layout_card_colors_modal(buf_w, buf_h, sf);
+        let r = wd as f64 * 0.5;
+        let dx = px - (wx as f64 + r);
+        let dy = py - (wy as f64 + r);
+        if dx * dx + dy * dy <= r * r {
+            return Some(CardColorsModalHit::Wheel);
+        }
+        for (rx, ry, rw, rh, hit) in hits {
+            if hit != CardColorsModalHit::Wheel && pt_in(px, py, rx, ry, rw, rh) {
+                return Some(hit);
+            }
+        }
+        if pt_in(px, py, card_x, card_y, card_w, card_h) {
+            Some(CardColorsModalHit::InsideModal)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn update_card_color_from_wheel(
+        &mut self,
+        px: f64,
+        py: f64,
+        buf_w: u32,
+        buf_h: u32,
+        sf: f64,
+        save_now: bool,
+    ) {
+        let Some(sel_idx) = self.today.card_colors_modal.as_ref().map(|m| m.selected_card.min(8))
+        else {
+            return;
+        };
+        let (_, (wx, wy, wd), _) = self.layout_card_colors_modal(buf_w, buf_h, sf);
+        let r = (wd as f64 * 0.5).max(1.0);
+        let dx = px - (wx as f64 + r);
+        let dy = py - (wy as f64 + r);
+        let dist = (dx * dx + dy * dy).sqrt().min(r);
+        let mut hue = dy.atan2(dx).to_degrees();
+        if hue < 0.0 {
+            hue += 360.0;
+        }
+        let hue_u16 = (hue.round() as u16) % 360;
+        let sat_u8 = ((dist / r) * 100.0).round().clamp(0.0, 100.0) as u8;
+        self.vault.data.card_tints[sel_idx] = Some((hue_u16, sat_u8));
+        if save_now {
+            self.save_vault();
+        }
+        self.request_redraw();
+    }
+
+    pub(super) fn handle_card_colors_modal_click(
+        &mut self,
+        hit: CardColorsModalHit,
+        px: f64,
+        py: f64,
+        buf_w: u32,
+        buf_h: u32,
+        sf: f64,
+    ) {
+        match hit {
+            CardColorsModalHit::SelectCard(idx) => {
+                if let Some(ref mut cm) = self.today.card_colors_modal {
+                    cm.selected_card = idx.min(8);
+                }
+                self.request_redraw();
+            }
+            CardColorsModalHit::Wheel => {
+                if let Some(ref mut cm) = self.today.card_colors_modal {
+                    cm.dragging_wheel = true;
+                }
+                self.update_card_color_from_wheel(px, py, buf_w, buf_h, sf, true);
+            }
+            CardColorsModalHit::ResetCard => {
+                if let Some(sel) = self.today.card_colors_modal.as_ref().map(|m| m.selected_card.min(8)) {
+                    self.vault.data.card_tints[sel] = None;
+                    self.save_vault();
+                    self.request_redraw();
+                }
+            }
+            CardColorsModalHit::ResetAll => {
+                self.vault.data.card_tints = [None; 9];
+                self.save_vault();
+                self.request_redraw();
+            }
+            CardColorsModalHit::Done => {
+                self.today.card_colors_modal = None;
+                self.request_redraw();
+            }
+            CardColorsModalHit::InsideModal => {}
+        }
+    }
+
+    pub(super) fn handle_card_colors_modal_key(&mut self, event: &winit::event::KeyEvent) -> bool {
+        if self.today.card_colors_modal.is_none() {
+            return false;
+        }
+        if event.state != winit::event::ElementState::Pressed {
+            return true;
+        }
+        use winit::keyboard::{Key, NamedKey};
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape | NamedKey::Enter) => {
+                self.today.card_colors_modal = None;
+                self.request_redraw();
+            }
+            Key::Named(NamedKey::ArrowUp) => {
+                if let Some(ref mut cm) = self.today.card_colors_modal {
+                    cm.selected_card = cm.selected_card.saturating_sub(1);
+                }
+                self.request_redraw();
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                if let Some(ref mut cm) = self.today.card_colors_modal {
+                    cm.selected_card = (cm.selected_card + 1).min(8);
+                }
+                self.request_redraw();
+            }
+            _ => {}
+        }
+        true
+    }
+
     // --- Log Finished Book Modal (7 Editable Fields + Clickable 1-5 Star Rating) ---
 
     fn layout_mark_finished_modal(
@@ -838,6 +1250,8 @@ impl<'a> PdfViewerApp<'a> {
             recurring: false,
             recurrence: TodoRecurrence::Daily,
             custom_days_text: "3".to_string(),
+            subtasks: Vec::new(),
+            new_subtask_text: String::new(),
             task_note: String::new(),
             ending_note: String::new(),
             done: false,
@@ -871,6 +1285,8 @@ impl<'a> PdfViewerApp<'a> {
             recurring,
             recurrence,
             custom_days_text,
+            subtasks: item.subtasks,
+            new_subtask_text: String::new(),
             task_note: item.task_note,
             ending_note: item.ending_note,
             done: item.done,
@@ -897,6 +1313,7 @@ impl<'a> PdfViewerApp<'a> {
         (i32, i32, u32, u32), // title_rect
         (i32, i32, u32, u32), // deadline_rect
         Option<(i32, i32, u32, u32)>, // custom_days_rect
+        (i32, i32, u32, u32), // subtask_input_rect
         (i32, i32, u32, u32), // task_note_rect
         (i32, i32, u32, u32), // ending_note_rect
     ) {
@@ -1018,10 +1435,46 @@ impl<'a> PdfViewerApp<'a> {
             cy_bottom = cy_cur + ctrl_h as i32;
         }
 
+        // Row 3.5: Subtasks checklist + inline "+ Add" input
+        let y_sub_top = cy_bottom + (26.0 * s).round() as i32;
+        let sub_count = self.today.todo_modal.as_ref().map(|m| m.subtasks.len()).unwrap_or(0);
+        let sub_cols: usize = if mw >= (720.0 * s).round() as u32 { 2 } else { 1 };
+        let sub_gap = (8.0 * s).round() as i32;
+        let sub_row_h = (26.0 * s).round() as u32;
+        let sub_col_w = if sub_cols == 2 {
+            ((inner_w as i32 - sub_gap) / 2).max(120) as u32
+        } else {
+            inner_w
+        };
+        let max_sub_rows = 4usize; // up to 8 visible subtasks in 2-col layout without squeezing notes
+        let shown_subs = sub_count.min(max_sub_rows * sub_cols);
+        let del_w = (22.0 * s).round() as u32;
+        for si in 0..shown_subs {
+            let col = si % sub_cols;
+            let row = si / sub_cols;
+            let sx = mx + pad + (col as i32) * (sub_col_w as i32 + sub_gap);
+            let sy = y_sub_top + (row as i32) * (sub_row_h as i32 + (4.0 * s).round() as i32);
+            hits.push((sx, sy, sub_col_w.saturating_sub(del_w + 4), sub_row_h, TodoModalHit::SubtaskToggle(si)));
+            hits.push((sx + sub_col_w as i32 - del_w as i32, sy, del_w, sub_row_h, TodoModalHit::SubtaskDelete(si)));
+        }
+        let sub_grid_rows = shown_subs.div_ceil(sub_cols);
+        let y_sub_input = if sub_grid_rows > 0 {
+            y_sub_top + (sub_grid_rows as i32) * (sub_row_h as i32 + (4.0 * s).round() as i32) + (2.0 * s).round() as i32
+        } else {
+            y_sub_top
+        };
+        let sub_add_w = (76.0 * s).round() as u32;
+        let sub_in_h = (28.0 * s).round() as u32;
+        let sub_in_w = inner_w.saturating_sub(sub_add_w + (8.0 * s).round() as u32).max(120);
+        let subtask_input_rect = (mx + pad, y_sub_input, sub_in_w, sub_in_h);
+        hits.push((subtask_input_rect.0, subtask_input_rect.1, subtask_input_rect.2, subtask_input_rect.3, TodoModalHit::SubtaskInputField));
+        hits.push((mx + pad + sub_in_w as i32 + (8.0 * s).round() as i32, y_sub_input, sub_add_w, sub_in_h, TodoModalHit::SubtaskAdd));
+        let sub_bottom = y_sub_input + sub_in_h as i32;
+
         // Row 4: Task Note & Ending Note (fills all remaining vertical space above footer)
         let foot_h = (54.0 * s).round() as i32;
-        let y_notes = cy_bottom + (28.0 * s).round() as i32;
-        let notes_avail_h = (my + mh as i32 - foot_h - y_notes - (10.0 * s).round() as i32).max((90.0 * s).round() as i32) as u32;
+        let y_notes = sub_bottom + (26.0 * s).round() as i32;
+        let notes_avail_h = (my + mh as i32 - foot_h - y_notes - (10.0 * s).round() as i32).max((80.0 * s).round() as i32) as u32;
 
         let (task_note_rect, ending_note_rect) = if mw >= (680.0 * s).round() as u32 {
             let gap = (16.0 * s).round() as u32;
@@ -1075,7 +1528,7 @@ impl<'a> PdfViewerApp<'a> {
         hits.push((right_edge - save_w as i32, btn_y, save_w, btn_h, TodoModalHit::Save));
         hits.push((right_edge - save_w as i32 - (8.0 * s).round() as i32 - cancel_w as i32, btn_y, cancel_w, btn_h, TodoModalHit::Cancel));
 
-        ((mx, my, mw, mh), hits, title_rect, deadline_rect, custom_days_rect, task_note_rect, ending_note_rect)
+        ((mx, my, mw, mh), hits, title_rect, deadline_rect, custom_days_rect, subtask_input_rect, task_note_rect, ending_note_rect)
     }
 
     #[inline(never)]
@@ -1089,7 +1542,7 @@ impl<'a> PdfViewerApp<'a> {
         let scrim_rgb = (theme.modal_scrim.0 << 16) | (theme.modal_scrim.1 << 8) | theme.modal_scrim.2;
         fill_rounded_rect_alpha(buffer, buf_w, buf_h, 0, 0, buf_w, buf_h, 0.0, scrim_rgb, theme.modal_scrim.3);
 
-        let ((mx, my, mw, mh), hits, title_rect, deadline_rect, custom_days_rect, task_note_rect, ending_note_rect) =
+        let ((mx, my, mw, mh), hits, title_rect, deadline_rect, custom_days_rect, subtask_input_rect, task_note_rect, ending_note_rect) =
             self.layout_todo_modal(buf_w, buf_h, sf);
         let rad = (12.0 * s).clamp(8.0, 16.0);
         fill_rounded_rect(buffer, buf_w, buf_h, mx, my, mw, mh, rad, theme.surface_bg);
@@ -1143,6 +1596,19 @@ impl<'a> PdfViewerApp<'a> {
         if let Some(&(rx, ry, _, _, _)) = hits.iter().find(|h| matches!(h.4, TodoModalHit::RecurringToggle(false))) {
             draw_text(buffer, buf_w, buf_h, rx, ry - (17.0 * s).round() as i32, "Recurring & Cycle", lbl_sz, theme.text_secondary, true);
         }
+        let sub_lbl_y = hits
+            .iter()
+            .find(|h| matches!(h.4, TodoModalHit::SubtaskToggle(0)))
+            .map(|h| h.1)
+            .unwrap_or(subtask_input_rect.1)
+            - (17.0 * s).round() as i32;
+        let sub_done = tm.subtasks.iter().filter(|st| st.done).count();
+        let sub_hdr = if tm.subtasks.is_empty() {
+            "Subtasks (optional)".to_string()
+        } else {
+            format!("Subtasks ({sub_done} / {} done)", tm.subtasks.len())
+        };
+        draw_text(buffer, buf_w, buf_h, mx + pad, sub_lbl_y, &sub_hdr, lbl_sz, theme.text_secondary, true);
         draw_text(buffer, buf_w, buf_h, task_note_rect.0, task_note_rect.1 - (17.0 * s).round() as i32, "Task Note", lbl_sz, theme.text_secondary, true);
         draw_text(buffer, buf_w, buf_h, ending_note_rect.0, ending_note_rect.1 - (17.0 * s).round() as i32, "Ending Note (Wrap-up / Outcome)", lbl_sz, theme.text_secondary, true);
 
@@ -1188,6 +1654,19 @@ impl<'a> PdfViewerApp<'a> {
             draw_text_vcenter(buffer, buf_w, buf_h, dr.0 + dr.2 as i32 + (5.0 * s).round() as i32, dr.1, dr.3, mx + mw as i32 - pad, "days", small_sz, theme.text_secondary, false);
         }
 
+        // Draw Subtask input box
+        let sub_focused = tm.focus == TodoModalField::SubtaskInput;
+        fill_rounded_rect(buffer, buf_w, buf_h, subtask_input_rect.0, subtask_input_rect.1, subtask_input_rect.2, subtask_input_rect.3, 7.0 * s, theme.surface_elevated);
+        stroke_rounded_rect(buffer, buf_w, buf_h, subtask_input_rect.0, subtask_input_rect.1, subtask_input_rect.2, subtask_input_rect.3, 7.0 * s, if sub_focused { theme.accent } else { theme.border_subtle });
+        draw_editable_singleline(
+            buffer, buf_w, buf_h,
+            subtask_input_rect.0, subtask_input_rect.1, subtask_input_rect.2, subtask_input_rect.3,
+            (8.0 * s).round() as i32, 8,
+            &tm.new_subtask_text, "Add a subtask and press Enter or click + Add...",
+            sub_focused, tm.cursor, tm.anchor,
+            field_style, theme.text_primary, theme.text_secondary, theme.accent,
+        );
+
         // Draw Task Note & Ending Note multiline editors
         let note_lh = (body_sz * 1.45).round().max(16.0) as i32;
         let tn_focused = tm.focus == TodoModalField::TaskNote;
@@ -1232,8 +1711,39 @@ impl<'a> PdfViewerApp<'a> {
                 TodoModalHit::TitleField
                 | TodoModalHit::DeadlineField
                 | TodoModalHit::CustomDaysField
+                | TodoModalHit::SubtaskInputField
                 | TodoModalHit::TaskNoteField
                 | TodoModalHit::EndingNoteField => {}
+                TodoModalHit::SubtaskToggle(si) => {
+                    if let Some(sub) = tm.subtasks.get(si) {
+                        fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0 * s, theme.surface_elevated);
+                        stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0 * s, theme.border_subtle);
+                        let cbs = (13.0 * s).round() as u32;
+                        let cbx = rx + (7.0 * s).round() as i32;
+                        let cby = ry + ((rh as i32 - cbs as i32) / 2);
+                        if sub.done {
+                            fill_rounded_rect(buffer, buf_w, buf_h, cbx, cby, cbs, cbs, 3.0 * s, 0x0005_9669);
+                            let chk = (9.0 * s).round() as u32;
+                            draw_icon(buffer, buf_w, buf_h, UiIcon::Check, cbx + (cbs as i32 - chk as i32) / 2, cby + (cbs as i32 - chk as i32) / 2, chk, 0x00FF_FFFF);
+                        } else {
+                            fill_rounded_rect(buffer, buf_w, buf_h, cbx, cby, cbs, cbs, 3.0 * s, theme.surface_bg);
+                            stroke_rounded_rect(buffer, buf_w, buf_h, cbx, cby, cbs, cbs, 3.0 * s, theme.border_subtle);
+                        }
+                        let stx = cbx + cbs as i32 + (7.0 * s).round() as i32;
+                        let st_avail = ((rx + rw as i32 - 6) - stx).max(20) as f32;
+                        let st_lbl = truncate_ellipsis(&sub.text, st_avail, small_sz, false);
+                        draw_text_vcenter(buffer, buf_w, buf_h, stx, ry, rh, rx + rw as i32 - 6, &st_lbl, small_sz, if sub.done { theme.text_secondary } else { theme.text_primary }, false);
+                    }
+                }
+                TodoModalHit::SubtaskDelete(_) => {
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0 * s, theme.surface_elevated);
+                    stroke_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0 * s, theme.border_subtle);
+                    draw_centered_label(buffer, buf_w, buf_h, rx, ry, rw, rh, "×", (13.0 * s).max(11.0), theme.text_secondary, true);
+                }
+                TodoModalHit::SubtaskAdd => {
+                    fill_rounded_rect(buffer, buf_w, buf_h, rx, ry, rw, rh, 6.0 * s, theme.accent);
+                    draw_centered_label(buffer, buf_w, buf_h, rx, ry, rw, rh, "+ Add", small_sz, theme.text_on_accent, true);
+                }
                 TodoModalHit::FormatNote(_, kind) => {
                     let lbl = match kind {
                         0 => "B",
@@ -1373,7 +1883,7 @@ impl<'a> PdfViewerApp<'a> {
         if self.today.todo_modal.is_none() {
             return false;
         }
-        let (_, _, _, _, _, tn_rect, en_rect) = self.layout_todo_modal(buf_w, buf_h, sf);
+        let (_, _, _, _, _, _, tn_rect, en_rect) = self.layout_todo_modal(buf_w, buf_h, sf);
         let step = -dy * 34.0;
         if let Some(ref mut tm) = self.today.todo_modal {
             if pt_in(mx, my, tn_rect.0, tn_rect.1, tn_rect.2, tn_rect.3) {
@@ -1404,7 +1914,7 @@ impl<'a> PdfViewerApp<'a> {
         let mono_st = TextStyle { family: FontFamily::CodeMono, size_px: (12.0 * s).clamp(10.5, 18.0), bold: false, italic: false };
         let note_lh = (body_sz * 1.45).round().max(16.0) as i32;
 
-        let ((card_x, card_y, card_w, card_h), hits, title_rect, deadline_rect, custom_days_rect, tn_rect, en_rect) =
+        let ((card_x, card_y, card_w, card_h), hits, title_rect, deadline_rect, custom_days_rect, subtask_input_rect, tn_rect, en_rect) =
             self.layout_todo_modal(buf_w, buf_h, sf);
 
         let mut matched = None;
@@ -1452,6 +1962,46 @@ impl<'a> PdfViewerApp<'a> {
                     tm.cursor = hit_test_singleline_cursor(mx, dr.0, dr.2, (8.0 * s).round() as i32, 6, &tm.custom_days_text, cur, mono_st);
                     tm.anchor = None;
                     tm.error = None;
+                }
+            }
+            TodoModalHit::SubtaskInputField => {
+                if let Some(ref mut tm) = self.today.todo_modal {
+                    let cur = if tm.focus == TodoModalField::SubtaskInput { tm.cursor } else { tm.new_subtask_text.chars().count() };
+                    tm.focus = TodoModalField::SubtaskInput;
+                    tm.cursor = hit_test_singleline_cursor(mx, subtask_input_rect.0, subtask_input_rect.2, (8.0 * s).round() as i32, 8, &tm.new_subtask_text, cur, field_style);
+                    tm.anchor = None;
+                    tm.error = None;
+                }
+            }
+            TodoModalHit::SubtaskAdd => {
+                if let Some(ref mut tm) = self.today.todo_modal {
+                    let txt = tm.new_subtask_text.trim().to_string();
+                    if !txt.is_empty() && tm.subtasks.len() < 32 {
+                        tm.subtasks.push(TodoSubtask { text: txt, done: false });
+                        tm.new_subtask_text.clear();
+                        tm.done = false;
+                        tm.focus = TodoModalField::SubtaskInput;
+                        tm.cursor = 0;
+                        tm.anchor = None;
+                    }
+                }
+            }
+            TodoModalHit::SubtaskToggle(si) => {
+                if let Some(ref mut tm) = self.today.todo_modal {
+                    if let Some(sub) = tm.subtasks.get_mut(si) {
+                        sub.done = !sub.done;
+                        tm.done = !tm.subtasks.is_empty() && tm.subtasks.iter().all(|s| s.done);
+                    }
+                }
+            }
+            TodoModalHit::SubtaskDelete(si) => {
+                if let Some(ref mut tm) = self.today.todo_modal {
+                    if si < tm.subtasks.len() {
+                        tm.subtasks.remove(si);
+                        if !tm.subtasks.is_empty() {
+                            tm.done = tm.subtasks.iter().all(|s| s.done);
+                        }
+                    }
                 }
             }
             TodoModalHit::TaskNoteField => {
@@ -1619,6 +2169,10 @@ impl<'a> PdfViewerApp<'a> {
         let now_hm = format!("{hr:02}:{mn:02}");
         tm.task_note = tm.task_note.trim_end().to_string();
         tm.ending_note = tm.ending_note.trim_end().to_string();
+        let pending_sub = tm.new_subtask_text.trim().to_string();
+        if !pending_sub.is_empty() && tm.subtasks.len() < 32 {
+            tm.subtasks.push(TodoSubtask { text: pending_sub, done: false });
+        }
 
         if let Some(edit_id) = tm.editing_id {
             let mut spawn_next: Option<TodoItem> = None;
@@ -1629,12 +2183,18 @@ impl<'a> PdfViewerApp<'a> {
                 existing.priority = tm.priority;
                 existing.task_note = tm.task_note;
                 existing.ending_note = tm.ending_note;
+                existing.subtasks = tm.subtasks;
                 existing.done = tm.done;
                 if became_done {
                     existing.tag = now_hm;
                     existing.date = today.clone();
                     if recurrence.is_recurring() {
                         let next_dl = recurrence.next_deadline(&existing.deadline, &today);
+                        let reset_subs = existing
+                            .subtasks
+                            .iter()
+                            .map(|s| TodoSubtask { text: s.text.clone(), done: false })
+                            .collect();
                         spawn_next = Some(TodoItem {
                             id: 0,
                             text: existing.text.clone(),
@@ -1646,6 +2206,7 @@ impl<'a> PdfViewerApp<'a> {
                             recurrence,
                             task_note: existing.task_note.clone(),
                             ending_note: String::new(),
+                            subtasks: reset_subs,
                         });
                         existing.recurrence = TodoRecurrence::None;
                     } else {
@@ -1674,6 +2235,7 @@ impl<'a> PdfViewerApp<'a> {
                     recurrence,
                     task_note: tm.task_note,
                     ending_note: tm.ending_note,
+                    subtasks: tm.subtasks,
                 },
             );
         }
@@ -1718,13 +2280,15 @@ impl<'a> PdfViewerApp<'a> {
                     let has_days = tm.recurring && matches!(tm.recurrence, TodoRecurrence::EveryNDays(_));
                     tm.focus = match (tm.focus, shift) {
                         (TodoModalField::Title, false) => TodoModalField::Deadline,
-                        (TodoModalField::Deadline, false) => if has_days { TodoModalField::RecurrenceDays } else { TodoModalField::TaskNote },
-                        (TodoModalField::RecurrenceDays, false) => TodoModalField::TaskNote,
+                        (TodoModalField::Deadline, false) => if has_days { TodoModalField::RecurrenceDays } else { TodoModalField::SubtaskInput },
+                        (TodoModalField::RecurrenceDays, false) => TodoModalField::SubtaskInput,
+                        (TodoModalField::SubtaskInput, false) => TodoModalField::TaskNote,
                         (TodoModalField::TaskNote, false) => TodoModalField::EndingNote,
                         (TodoModalField::EndingNote, false) => TodoModalField::Title,
                         (TodoModalField::Title, true) => TodoModalField::EndingNote,
                         (TodoModalField::EndingNote, true) => TodoModalField::TaskNote,
-                        (TodoModalField::TaskNote, true) => if has_days { TodoModalField::RecurrenceDays } else { TodoModalField::Deadline },
+                        (TodoModalField::TaskNote, true) => TodoModalField::SubtaskInput,
+                        (TodoModalField::SubtaskInput, true) => if has_days { TodoModalField::RecurrenceDays } else { TodoModalField::Deadline },
                         (TodoModalField::RecurrenceDays, true) => TodoModalField::Deadline,
                         (TodoModalField::Deadline, true) => TodoModalField::Title,
                     };
@@ -1732,6 +2296,7 @@ impl<'a> PdfViewerApp<'a> {
                         TodoModalField::Title => tm.title.chars().count(),
                         TodoModalField::Deadline => tm.deadline.chars().count(),
                         TodoModalField::RecurrenceDays => tm.custom_days_text.chars().count(),
+                        TodoModalField::SubtaskInput => tm.new_subtask_text.chars().count(),
                         TodoModalField::TaskNote => tm.task_note.chars().count(),
                         TodoModalField::EndingNote => tm.ending_note.chars().count(),
                     };
@@ -1743,7 +2308,19 @@ impl<'a> PdfViewerApp<'a> {
             }
             Key::Named(NamedKey::Enter) => {
                 let focus = self.today.todo_modal.as_ref().map(|m| m.focus).unwrap_or(TodoModalField::Title);
-                if matches!(focus, TodoModalField::TaskNote | TodoModalField::EndingNote) {
+                if focus == TodoModalField::SubtaskInput {
+                    if let Some(ref mut tm) = self.today.todo_modal {
+                        let txt = tm.new_subtask_text.trim().to_string();
+                        if !txt.is_empty() && tm.subtasks.len() < 32 {
+                            tm.subtasks.push(TodoSubtask { text: txt, done: false });
+                            tm.new_subtask_text.clear();
+                            tm.done = false;
+                            tm.cursor = 0;
+                            tm.anchor = None;
+                        }
+                    }
+                    self.request_redraw();
+                } else if matches!(focus, TodoModalField::TaskNote | TodoModalField::EndingNote) {
                     if let Some(ref mut tm) = self.today.todo_modal {
                         let buf = if focus == TodoModalField::TaskNote { &mut tm.task_note } else { &mut tm.ending_note };
                         super::home_page::insert_newline_with_bullet_continue(buf, &mut tm.cursor, &mut tm.anchor);
@@ -1760,6 +2337,7 @@ impl<'a> PdfViewerApp<'a> {
                         TodoModalField::Title => tm.title.chars().count(),
                         TodoModalField::Deadline => tm.deadline.chars().count(),
                         TodoModalField::RecurrenceDays => tm.custom_days_text.chars().count(),
+                        TodoModalField::SubtaskInput => tm.new_subtask_text.chars().count(),
                         TodoModalField::TaskNote => tm.task_note.chars().count(),
                         TodoModalField::EndingNote => tm.ending_note.chars().count(),
                     };
@@ -1784,6 +2362,7 @@ impl<'a> PdfViewerApp<'a> {
                         TodoModalField::Title => tm.title.chars().count(),
                         TodoModalField::Deadline => tm.deadline.chars().count(),
                         TodoModalField::RecurrenceDays => tm.custom_days_text.chars().count(),
+                        TodoModalField::SubtaskInput => tm.new_subtask_text.chars().count(),
                         TodoModalField::TaskNote => tm.task_note.chars().count(),
                         TodoModalField::EndingNote => tm.ending_note.chars().count(),
                     };
@@ -1811,7 +2390,7 @@ impl<'a> PdfViewerApp<'a> {
                 let s = sf as f32;
                 let body_sz = (12.5 * s).clamp(11.0, 20.0);
                 let field_style = TextStyle::ui(body_sz, false);
-                let (_, _, _, _, _, tn_rect, en_rect) = self.layout_todo_modal(win_w, win_h, sf);
+                let (_, _, _, _, _, _, tn_rect, en_rect) = self.layout_todo_modal(win_w, win_h, sf);
                 if let Some(ref mut tm) = self.today.todo_modal {
                     let (txt_opt, box_w) = match tm.focus {
                         TodoModalField::TaskNote => (Some(tm.task_note.as_str()), tn_rect.2),
@@ -1836,6 +2415,7 @@ impl<'a> PdfViewerApp<'a> {
                         TodoModalField::Title => tm.title.chars().count(),
                         TodoModalField::Deadline => tm.deadline.chars().count(),
                         TodoModalField::RecurrenceDays => tm.custom_days_text.chars().count(),
+                        TodoModalField::SubtaskInput => tm.new_subtask_text.chars().count(),
                         TodoModalField::TaskNote => tm.task_note.chars().count(),
                         TodoModalField::EndingNote => tm.ending_note.chars().count(),
                     };
@@ -1853,6 +2433,7 @@ impl<'a> PdfViewerApp<'a> {
                         TodoModalField::Title => &mut tm.title,
                         TodoModalField::Deadline => &mut tm.deadline,
                         TodoModalField::RecurrenceDays => &mut tm.custom_days_text,
+                        TodoModalField::SubtaskInput => &mut tm.new_subtask_text,
                         TodoModalField::TaskNote => &mut tm.task_note,
                         TodoModalField::EndingNote => &mut tm.ending_note,
                     };
@@ -1887,6 +2468,7 @@ impl<'a> PdfViewerApp<'a> {
                             TodoModalField::Title => tm.title.chars().count(),
                             TodoModalField::Deadline => tm.deadline.chars().count(),
                             TodoModalField::RecurrenceDays => tm.custom_days_text.chars().count(),
+                            TodoModalField::SubtaskInput => tm.new_subtask_text.chars().count(),
                             TodoModalField::TaskNote => tm.task_note.chars().count(),
                             TodoModalField::EndingNote => tm.ending_note.chars().count(),
                         };
@@ -1901,6 +2483,7 @@ impl<'a> PdfViewerApp<'a> {
                             TodoModalField::Title => &mut tm.title,
                             TodoModalField::Deadline => &mut tm.deadline,
                             TodoModalField::RecurrenceDays => &mut tm.custom_days_text,
+                            TodoModalField::SubtaskInput => &mut tm.new_subtask_text,
                             TodoModalField::TaskNote => &mut tm.task_note,
                             TodoModalField::EndingNote => &mut tm.ending_note,
                         };
@@ -1931,6 +2514,7 @@ impl<'a> PdfViewerApp<'a> {
                                 TodoModalField::Title => &mut tm.title,
                                 TodoModalField::Deadline => &mut tm.deadline,
                                 TodoModalField::RecurrenceDays => &mut tm.custom_days_text,
+                                TodoModalField::SubtaskInput => &mut tm.new_subtask_text,
                                 TodoModalField::TaskNote => &mut tm.task_note,
                                 TodoModalField::EndingNote => &mut tm.ending_note,
                             };
@@ -1979,7 +2563,7 @@ impl<'a> PdfViewerApp<'a> {
                     };
                     if !clean.is_empty() {
                         let max_len = match tm.focus {
-                            TodoModalField::Title => 180,
+                            TodoModalField::Title | TodoModalField::SubtaskInput => 180,
                             TodoModalField::Deadline => 10,
                             TodoModalField::RecurrenceDays => 4,
                             TodoModalField::TaskNote | TodoModalField::EndingNote => 16_000,
@@ -1988,6 +2572,7 @@ impl<'a> PdfViewerApp<'a> {
                             TodoModalField::Title => &mut tm.title,
                             TodoModalField::Deadline => &mut tm.deadline,
                             TodoModalField::RecurrenceDays => &mut tm.custom_days_text,
+                            TodoModalField::SubtaskInput => &mut tm.new_subtask_text,
                             TodoModalField::TaskNote => &mut tm.task_note,
                             TodoModalField::EndingNote => &mut tm.ending_note,
                         };
