@@ -816,11 +816,11 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             },
             GuideBlock::Step {
                 number: 2,
-                text: "Inside Today, the top vital row shows your Live Clock & Greeting, Prayer & Sun schedule (with a compact 'Quran' toggle pill, Active prayer in dark green, Next prayer in dark orange, and a right-hand Forbidden Salah times column for Sunrise + 15m, Zawal, and Sunset - 15m that highlights live in red), Hydration water glass with monthly goal count, and Focus Timer (Focus / Short / Long) with a built-in completion chime and speaker Mute toggle. Below it, manage Today's Focus tasks — click '+' for full Task Details (Title, Deadline, Importance E/H/M/L, Recurrence, Subtasks, Note, Ending Note), expand subtasks inline with the chevron to track progress (auto-completing the parent task when all subtasks are checked), plus Scratchpad notes, Work Diary reflections, ePub Reading Momentum, and Finished EPUBs (+ Log Book).",
+                text: "Inside Today, the top vital row shows your Live Clock & Greeting, Prayer & Sun schedule (with a compact 'Quran' toggle pill, Active prayer in dark green, Next prayer in dark orange, and a right-hand Forbidden Salah times column for Sunrise + 15m, Zawal, and Sunset - 15m that highlights live in red), Hydration water glass with monthly goal count, and Focus Timer (Focus / Short / Long) with a built-in completion chime and speaker Mute toggle. Below it, two full-height swappable columns (click 'Left' or 'Right' to swap positions) hold Today's Focus tasks — click '+' for full Task Details (Title, Deadline, Importance E/H/M/L, Recurrence, Subtasks, Note, Ending Note), expand subtasks inline with the chevron to track progress (auto-completing the parent task when all subtasks are checked) — and a full-height Scratchpad / Diary card with a segmented 'Scratchpad | Diary' header toggle, beside ePub Reading Momentum and Finished EPUBs (+ Log Book).",
             },
             GuideBlock::Step {
                 number: 3,
-                text: "Click the gear button on the top-right of the Good Morning card to open the Card Background Color Wheel and pick a soft pastel tint for any of the 9 Today cards (auto-adapting to Dark mode, with Reset Card and Reset All). Click the gear button on Prayer & Sun to pick your Country and City from scrollable dropdown menus, Calculation Method, Mazhab (Shafi / Standard or Hanafi), and Daylight Saving, or click the gear button on Hydration to customize your daily glass goal (1–24 glasses, saved in your encrypted vault). Clicking 'Clear completed' on Today's Focus archives finished tasks so they stay searchable in Calendar and Finder.",
+                text: "Click the gear button on the top-right of the Good Morning card to open the Card Background Color Wheel and pick a soft pastel tint for any of the 9 Today cards — including separate colors for Scratchpad and Diary (auto-adapting to Dark mode, with Reset Card and Reset All). Click the gear button on Prayer & Sun to pick your Country and City from scrollable dropdown menus, Calculation Method, Mazhab (Shafi / Standard or Hanafi), and Daylight Saving, or click the gear button on Hydration to customize your daily glass goal (1–24 glasses, saved in your encrypted vault). Clicking 'Clear completed' on Today's Focus archives finished tasks so they stay searchable in Calendar and Finder.",
             },
             GuideBlock::Heading("2. Full-Width Ampara (Juz 30) Quran Reader"),
             GuideBlock::Step {
@@ -837,7 +837,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             ),
             GuideBlock::Step {
                 number: 6,
-                text: "Open a terminal (Command Prompt / PowerShell on Windows, or Terminal on Mac/Linux) in the MicroPDF folder and run: python3 scripts/build_quran_dataset.py --mode full --out ampara_juz30.bin.z (needs only Python 3, no extra installs). This creates a custom ampara_juz30.bin.z pack on your own computer.",
+                text: "Open scripts/build_quran_dataset.ipynb in Jupyter Notebook / VS Code / Google Colab and run all cells (or run python3 scripts/build_quran_dataset.py --mode open --all-surahs --out ampara_juz30.bin.z in a terminal; needs only Python 3, no extra installs). This builds a full 114-Surah pack with Tanzil Uthmani Arabic, Rowwad English, Yusuf Ali English Tafsir, and Dr. Zakaria Bangla translation & Tafsir.",
             },
             GuideBlock::Step {
                 number: 7,

@@ -60,8 +60,85 @@ TANZIL_UTHMANI_URL = (
 TANZIL_PICKTHALL_URL = "https://tanzil.net/trans/en.pickthall"
 QURAN_API_V4 = "https://api.quran.com/api/v4"
 
-# Factual classical Surah metadata for Juz 30 (Surahs 78..114)
-AMPARA_SURAHS: List[Tuple[int, str, str, str, str]] = [
+# Classical Surah metadata for all 114 Surahs of the Noble Quran
+ALL_SURAHS: List[Tuple[int, str, str, str, str]] = [
+    (1, "الفاتحة", "Al-Fatihah", "The Opener", "Makkah"),
+    (2, "البقرة", "Al-Baqarah", "The Cow", "Madinah"),
+    (3, "آل عمران", "Ali 'Imran", "Family of Imran", "Madinah"),
+    (4, "النساء", "An-Nisa", "The Women", "Madinah"),
+    (5, "المائدة", "Al-Ma'idah", "The Table Spread", "Madinah"),
+    (6, "الأنعام", "Al-An'am", "The Cattle", "Makkah"),
+    (7, "الأعراف", "Al-A'raf", "The Heights", "Makkah"),
+    (8, "الأنفال", "Al-Anfal", "The Spoils of War", "Madinah"),
+    (9, "التوبة", "At-Tawbah", "The Repentance", "Madinah"),
+    (10, "يونس", "Yunus", "Jonah", "Makkah"),
+    (11, "هود", "Hud", "Hud", "Makkah"),
+    (12, "يوسف", "Yusuf", "Joseph", "Makkah"),
+    (13, "الرعد", "Ar-Ra'd", "The Thunder", "Madinah"),
+    (14, "إبراهيم", "Ibrahim", "Abraham", "Makkah"),
+    (15, "الحجر", "Al-Hijr", "The Rocky Tract", "Makkah"),
+    (16, "النحل", "An-Nahl", "The Bee", "Makkah"),
+    (17, "الإسراء", "Al-Isra", "The Night Journey", "Makkah"),
+    (18, "الكهف", "Al-Kahf", "The Cave", "Makkah"),
+    (19, "مريم", "Maryam", "Mary", "Makkah"),
+    (20, "طه", "Taha", "Ta-Ha", "Makkah"),
+    (21, "الأنبياء", "Al-Anbya", "The Prophets", "Makkah"),
+    (22, "الحج", "Al-Hajj", "The Pilgrimage", "Madinah"),
+    (23, "المؤمنون", "Al-Mu'minun", "The Believers", "Makkah"),
+    (24, "النور", "An-Nur", "The Light", "Madinah"),
+    (25, "الفرقان", "Al-Furqan", "The Criterion", "Makkah"),
+    (26, "الشعراء", "Ash-Shu'ara", "The Poets", "Makkah"),
+    (27, "النمل", "An-Naml", "The Ant", "Makkah"),
+    (28, "القصص", "Al-Qasas", "The Stories", "Makkah"),
+    (29, "العنكبوت", "Al-'Ankabut", "The Spider", "Makkah"),
+    (30, "الروم", "Ar-Rum", "The Romans", "Makkah"),
+    (31, "لقمان", "Luqman", "Luqman", "Makkah"),
+    (32, "السجدة", "As-Sajdah", "The Prostration", "Makkah"),
+    (33, "الأحزاب", "Al-Ahzab", "The Combined Forces", "Madinah"),
+    (34, "سبإ", "Saba", "Sheba", "Makkah"),
+    (35, "فاطر", "Fatir", "Originator", "Makkah"),
+    (36, "يس", "Ya-Sin", "Ya Sin", "Makkah"),
+    (37, "الصافات", "As-Saffat", "Those who set the Ranks", "Makkah"),
+    (38, "ص", "Sad", "The Letter Sad", "Makkah"),
+    (39, "الزمر", "Az-Zumar", "The Troops", "Makkah"),
+    (40, "غافر", "Ghafir", "The Forgiver", "Makkah"),
+    (41, "فصلت", "Fussilat", "Explained in Detail", "Makkah"),
+    (42, "الشورى", "Ash-Shuraa", "The Consultation", "Makkah"),
+    (43, "الزخرف", "Az-Zukhruf", "The Ornaments of Gold", "Makkah"),
+    (44, "الدخان", "Ad-Dukhan", "The Smoke", "Makkah"),
+    (45, "الجاثية", "Al-Jathiyah", "The Crouching", "Makkah"),
+    (46, "الأحقاف", "Al-Ahqaf", "The Wind-Curved Sandhills", "Makkah"),
+    (47, "محمد", "Muhammad", "Muhammad", "Madinah"),
+    (48, "الفتح", "Al-Fath", "The Victory", "Madinah"),
+    (49, "الحجرات", "Al-Hujurat", "The Rooms", "Madinah"),
+    (50, "ق", "Qaf", "The Letter Qaf", "Makkah"),
+    (51, "الذاريات", "Adh-Dhariyat", "The Winnowing Winds", "Makkah"),
+    (52, "الطور", "At-Tur", "The Mount", "Makkah"),
+    (53, "النجم", "An-Najm", "The Star", "Makkah"),
+    (54, "القمر", "Al-Qamar", "The Moon", "Makkah"),
+    (55, "الرحمن", "Ar-Rahman", "The Beneficent", "Madinah"),
+    (56, "الواقعة", "Al-Waqi'ah", "The Inevitable", "Makkah"),
+    (57, "الحديد", "Al-Hadid", "The Iron", "Madinah"),
+    (58, "المجادلة", "Al-Mujadila", "The Pleading Woman", "Madinah"),
+    (59, "الحشر", "Al-Hashr", "The Exile", "Madinah"),
+    (60, "الممتحنة", "Al-Mumtahanah", "She that is to be examined", "Madinah"),
+    (61, "الصف", "As-Saf", "The Ranks", "Madinah"),
+    (62, "الجمعة", "Al-Jumu'ah", "The Congregation, Friday", "Madinah"),
+    (63, "المنافقون", "Al-Munafiqun", "The Hypocrites", "Madinah"),
+    (64, "التغابن", "At-Taghabun", "The Mutual Disillusion", "Madinah"),
+    (65, "الطلاق", "At-Talaq", "The Divorce", "Madinah"),
+    (66, "التحريم", "At-Tahrim", "The Prohibition", "Madinah"),
+    (67, "الملك", "Al-Mulk", "The Sovereignty", "Makkah"),
+    (68, "القلم", "Al-Qalam", "The Pen", "Makkah"),
+    (69, "الحاقة", "Al-Haqqah", "The Reality", "Makkah"),
+    (70, "المعارج", "Al-Ma'arij", "The Ascending Stairways", "Makkah"),
+    (71, "نوح", "Nuh", "Noah", "Makkah"),
+    (72, "الجن", "Al-Jinn", "The Jinn", "Makkah"),
+    (73, "المزمل", "Al-Muzzammil", "The Enshrouded One", "Makkah"),
+    (74, "المدثر", "Al-Muddaththir", "The Cloaked One", "Makkah"),
+    (75, "القيامة", "Al-Qiyamah", "The Resurrection", "Makkah"),
+    (76, "الإنسان", "Al-Insan", "The Man", "Madinah"),
+    (77, "المرسلات", "Al-Mursalat", "The Emissaries", "Makkah"),
     (78, "النبإ", "An-Naba", "The Tidings", "Makkah"),
     (79, "النازعات", "An-Nazi'at", "Those who drag forth", "Makkah"),
     (80, "عبس", "'Abasa", "He Frowned", "Makkah"),
@@ -100,6 +177,7 @@ AMPARA_SURAHS: List[Tuple[int, str, str, str, str]] = [
     (113, "الفلق", "Al-Falaq", "The Daybreak", "Makkah"),
     (114, "الناس", "An-Nas", "Mankind", "Makkah"),
 ]
+AMPARA_SURAHS: List[Tuple[int, str, str, str, str]] = [s for s in ALL_SURAHS if s[0] >= 78]
 
 
 def esc(text: str) -> str:
@@ -142,7 +220,9 @@ def fetch_json(url: str) -> dict:
     return json.loads(fetch_text(url))
 
 
-def parse_tanzil_txt(raw: str) -> Tuple[Dict[Tuple[int, int], str], List[str]]:
+def parse_tanzil_txt(
+    raw: str, min_surah: int = 78, max_surah: int = 114
+) -> Tuple[Dict[Tuple[int, int], str], List[str]]:
     """Parse Tanzil pipe-delimited `surah|ayah|text` files and preserve `#` header comments."""
     verses: Dict[Tuple[int, int], str] = {}
     comments: List[str] = []
@@ -161,7 +241,7 @@ def parse_tanzil_txt(raw: str) -> Tuple[Dict[Tuple[int, int], str], List[str]]:
             a_num = int(parts[1])
         except ValueError:
             continue
-        if 78 <= s_num <= 114:
+        if min_surah <= s_num <= max_surah:
             verses[(s_num, a_num)] = parts[2].strip()
     return verses, comments
 
@@ -229,29 +309,33 @@ def build_open_mode(
     arabic_file: Optional[str],
     en_file: Optional[str],
     bn_file: Optional[str],
+    all_surahs: bool = False,
 ) -> str:
+    surah_list = ALL_SURAHS if all_surahs else AMPARA_SURAHS
+    min_s = 1 if all_surahs else 78
+    scope_label = "Full 114-Surah Quran" if all_surahs else "Ampara (Juz 30)"
     print(
-        "Building open-licensed Ampara dataset "
-        "(Tanzil Uthmani + QuranEnc EN/BN + Zakaria BN Tafsir + Yusuf Ali 1938 EN Commentary)..."
+        f"Building {scope_label} dataset "
+        "(Tanzil Uthmani + Rowwad EN + Yusuf Ali 1938 EN Tafsir + Dr. Zakaria BN & Tafsir)..."
     )
     if arabic_file:
         ar_raw = open(arabic_file, "r", encoding="utf-8-sig").read()
     else:
         print(f"  Fetching Arabic Uthmani from {TANZIL_UTHMANI_URL} ...")
         ar_raw = fetch_text(TANZIL_UTHMANI_URL)
-    ar_map, ar_comments = parse_tanzil_txt(ar_raw)
+    ar_map, ar_comments = parse_tanzil_txt(ar_raw, min_surah=min_s, max_surah=114)
 
     en_ver = fetch_quranenc_version("en", "english_rwwad", "1.0.21")
     en_file_map: Dict[Tuple[int, int], str] = {}
     if en_file:
-        en_file_map, _ = parse_tanzil_txt(open(en_file, "r", encoding="utf-8-sig").read())
+        en_file_map, _ = parse_tanzil_txt(open(en_file, "r", encoding="utf-8-sig").read(), min_surah=min_s, max_surah=114)
 
     bn_file_map: Dict[Tuple[int, int], str] = {}
     if bn_file:
-        bn_file_map, _ = parse_tanzil_txt(open(bn_file, "r", encoding="utf-8-sig").read())
+        bn_file_map, _ = parse_tanzil_txt(open(bn_file, "r", encoding="utf-8-sig").read(), min_surah=min_s, max_surah=114)
 
     out_lines: List[str] = [
-        "# MicroPDF Ampara (Juz 30) Open-Licensed Dataset",
+        f"# MicroPDF {scope_label} Open-Licensed Dataset",
         "# Arabic: Tanzil Quran Text (Uthmani), Copyright (C) 2007-2026 Tanzil Project",
         "#   License: Creative Commons Attribution 3.0 (https://tanzil.net)",
         "#   Verbatim copy; changing the Quran text is not allowed.",
@@ -273,7 +357,7 @@ def build_open_mode(
     total_ayahs = 0
     en_tafsir_ayahs = 0
     bn_zakaria_ayahs = 0
-    for s_num, name_ar, name_en, meaning_en, rev in AMPARA_SURAHS:
+    for s_num, name_ar, name_en, meaning_en, rev in surah_list:
         print(f"  [{s_num}/114] Surah {name_en} ...", flush=True)
         en_qe = {} if en_file else fetch_quranenc_surah("english_rwwad", s_num)
         bn_qe = {} if bn_file else fetch_quranenc_surah("bengali_zakaria", s_num)
@@ -311,7 +395,7 @@ def build_open_mode(
             total_ayahs += 1
 
     print(
-        f"  Assembled {len(AMPARA_SURAHS)} surahs, {total_ayahs} ayahs "
+        f"  Assembled {len(surah_list)} surahs, {total_ayahs} ayahs "
         f"(EN commentary: {en_tafsir_ayahs}/{total_ayahs}, "
         f"BN Zakaria detailed tafsir: {bn_zakaria_ayahs}/{total_ayahs} + Al-Mukhtasar fallback)."
     )
@@ -356,18 +440,21 @@ def build_full_mode(
     en_tafsir_id: int,
     bn_tafsir_id: int,
     fallback_en_tafsir_id: int,
+    all_surahs: bool = False,
 ) -> str:
-    print("Building personal local Ampara pack (Arabic + EN + BN + Tafsir)...")
+    surah_list = ALL_SURAHS if all_surahs else AMPARA_SURAHS
+    scope_label = "Full 114-Surah Quran" if all_surahs else "Ampara (Juz 30)"
+    print(f"Building personal local {scope_label} pack (Arabic + EN + BN + Tafsir)...")
     print("NOTE: This pack is for your personal offline reading inside MicroPDF.")
     print("      Do not commit or redistribute third-party translations/tafsirs publicly.")
 
     out_lines: List[str] = [
-        "# MicroPDF Personal Local Ampara (Juz 30) Dataset",
+        f"# MicroPDF Personal Local {scope_label} Dataset",
         f"# Built locally via scripts/build_quran_dataset.py (en_trans={en_trans_id}, bn_trans={bn_trans_id}, en_tafsir={en_tafsir_id}, bn_tafsir={bn_tafsir_id})",
     ]
     total_ayahs = 0
 
-    for s_num, name_ar, name_en, meaning_en, rev in AMPARA_SURAHS:
+    for s_num, name_ar, name_en, meaning_en, rev in surah_list:
         print(f"  [{s_num}/114] Surah {name_en} ...", flush=True)
         out_lines.append(
             f"S|{s_num}|{esc(name_ar)}|{esc(name_en)}|{esc(meaning_en)}|{esc(rev)}"
@@ -416,20 +503,25 @@ def build_full_mode(
             )
             total_ayahs += 1
 
-    print(f"  Assembled {len(AMPARA_SURAHS)} surahs, {total_ayahs} ayahs.")
+    print(f"  Assembled {len(surah_list)} surahs, {total_ayahs} ayahs.")
     return "\n".join(out_lines) + "\n"
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Build an offline Ampara (Juz 30) Quran dataset for MicroPDF."
+        description="Build an offline Quran dataset (Juz 30 or all 114 Surahs) for MicroPDF."
     )
     parser.add_argument(
         "--mode",
         choices=("open", "full"),
         default="open",
-        help="'open' = Tanzil Uthmani + Pickthall EN (CC-BY 3.0 + Public Domain); "
-        "'full' = personal local pack with EN/BN translations + EN/BN Tafsir.",
+        help="'open' (default) = Tanzil Uthmani + Rowwad EN + Yusuf Ali EN Tafsir + Dr. Zakaria BN & Tafsir; "
+        "'full' = Quran.com API v4 custom translation/tafsir IDs.",
+    )
+    parser.add_argument(
+        "--all-surahs",
+        action="store_true",
+        help="Build all 114 Surahs (1..114) instead of only Juz 30 (78..114).",
     )
     parser.add_argument(
         "--out",
@@ -452,7 +544,12 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.mode == "open":
-        payload_str = build_open_mode(args.arabic_file, args.en_file, args.bn_file)
+        payload_str = build_open_mode(
+            args.arabic_file,
+            args.en_file,
+            args.bn_file,
+            all_surahs=args.all_surahs,
+        )
     else:
         payload_str = build_full_mode(
             args.en_trans,
@@ -460,6 +557,7 @@ def main() -> int:
             args.en_tafsir,
             args.bn_tafsir,
             args.fallback_en_tafsir,
+            all_surahs=args.all_surahs,
         )
 
     raw_bytes = payload_str.encode("utf-8")

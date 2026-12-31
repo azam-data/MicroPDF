@@ -241,13 +241,13 @@ impl<'a> PdfViewerApp<'a> {
         let col1_w = r_inner_w.saturating_sub(col_w + btn_gap as u32);
 
         let open_r = HubRect { x: r_inner_x, y: r_inner_y, w: col_w, h: row_h, hit: StartHubHit::OpenFile };
-        let md_r = HubRect { x: r_inner_x + col_w as i32 + btn_gap, y: r_inner_y, w: col1_w, h: row_h, hit: StartHubHit::NewMarkdown };
-        let tex_r = HubRect { x: r_inner_x, y: r_inner_y + row_h as i32 + btn_gap, w: col_w, h: row1_h, hit: StartHubHit::NewLatex };
-        let fav_r = HubRect { x: r_inner_x + col_w as i32 + btn_gap, y: r_inner_y + row_h as i32 + btn_gap, w: col1_w, h: row1_h, hit: StartHubHit::Favorites };
+        let fav_r = HubRect { x: r_inner_x + col_w as i32 + btn_gap, y: r_inner_y, w: col1_w, h: row_h, hit: StartHubHit::Favorites };
+        let md_r = HubRect { x: r_inner_x, y: r_inner_y + row_h as i32 + btn_gap, w: col_w, h: row1_h, hit: StartHubHit::NewMarkdown };
+        let tex_r = HubRect { x: r_inner_x + col_w as i32 + btn_gap, y: r_inner_y + row_h as i32 + btn_gap, w: col1_w, h: row1_h, hit: StartHubHit::NewLatex };
         hits.push(open_r);
+        hits.push(fav_r);
         hits.push(md_r);
         hits.push(tex_r);
-        hits.push(fav_r);
 
         let restore_chip = if restore_cnt.is_some() {
             let cy = r_inner_y + grid_h as i32 + btn_gap;

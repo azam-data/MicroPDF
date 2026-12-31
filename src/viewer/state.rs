@@ -1752,6 +1752,7 @@ pub(super) enum HomeHit {
     CardFinderInput(u8),
     CardFinderPickDate(u8, usize),
     CardSwapSlot(u8, u8),
+    NotesSelectTab(bool),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -2487,7 +2488,9 @@ pub(super) struct TodayScreenState {
     pub(super) expanded_card: Option<u8>,
     pub(super) scratch_last_saved: String,
     pub(super) scratch_clear_confirm: bool,
-    pub(super) card_slots: [u8; 3],
+    pub(super) card_slots: [u8; 2],
+    /// `false` = Scratchpad (`card_idx = 1`), `true` = Diary (`card_idx = 2`).
+    pub(super) notes_show_diary: bool,
     pub(super) edit_cursor: usize,
     pub(super) edit_anchor: Option<usize>,
     pub(super) drag_resize: Option<u8>,
@@ -2531,7 +2534,8 @@ impl Default for TodayScreenState {
             expanded_card: None,
             scratch_last_saved: String::new(),
             scratch_clear_confirm: false,
-            card_slots: [0, 1, 2],
+            card_slots: [0, 1],
+            notes_show_diary: false,
             edit_cursor: 0,
             edit_anchor: None,
             drag_resize: None,
