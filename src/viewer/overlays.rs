@@ -1790,7 +1790,7 @@ impl<'a> PdfViewerApp<'a> {
         center_text(buffer, cy + (111.0 * s).round() as i32, "Created by azam", body_sz, theme.text_primary, true);
         let ram = get_current_rss_mb().unwrap_or(0.0);
         center_text(buffer, cy + (135.0 * s).round() as i32, &format!("CPU-Rendered (Zero GPU) · Current RAM: {ram:.1} MB"), sub_sz, theme.text_muted, false);
-        center_text(buffer, cy + (155.0 * s).round() as i32, "Powered by PDFium, Tesseract OCR, winit, softbuffer, lopdf & ab_glyph", sub_sz, theme.text_muted, false);
+        center_text(buffer, cy + (155.0 * s).round() as i32, "Powered by PDFium, Tesseract OCR, winit, softbuffer, lopdf & skrifa", sub_sz, theme.text_muted, false);
         center_text(buffer, cy + (175.0 * s).round() as i32, "MIT License · Fonts: Liberation Sans (SIL OFL) · Press ? for Shortcuts", sub_sz, theme.text_muted, false);
 
         let btn_w = (88.0 * s).round() as u32;

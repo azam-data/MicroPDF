@@ -158,14 +158,14 @@ fn role_index(role: MdPdfFontRole) -> usize {
     }
 }
 
-fn role_ab_font(role: MdPdfFontRole) -> Option<&'static ab_glyph::FontVec> {
+fn role_skrifa_font(role: MdPdfFontRole) -> Option<&'static crate::font_raster::SkrifaFont> {
     use std::sync::OnceLock;
-    static CACHE: OnceLock<[Option<ab_glyph::FontVec>; 5]> = OnceLock::new();
+    static CACHE: OnceLock<[Option<crate::font_raster::SkrifaFont>; 5]> = OnceLock::new();
     let arr = CACHE.get_or_init(|| {
-        let load = |r: MdPdfFontRole| -> Option<ab_glyph::FontVec> {
+        let load = |r: MdPdfFontRole| -> Option<crate::font_raster::SkrifaFont> {
             let p = resolve_role_font_path(r)?;
             let bytes = std::fs::read(&p).ok()?;
-            ab_glyph::FontVec::try_from_vec(bytes).ok()
+            crate::font_raster::SkrifaFont::try_from_vec(bytes)
         };
         [
             load(MdPdfFontRole::Sans),
@@ -202,20 +202,15 @@ fn approx_char_w(ch: char, size_pt: f32, role: MdPdfFontRole) -> f32 {
 }
 
 fn approx_text_w(text: &str, size_pt: f32, role: MdPdfFontRole) -> f32 {
-    use ab_glyph::{Font, ScaleFont};
-    if let Some(font) = role_ab_font(role) {
-        // Convert PDF pt size to ab_glyph PxScale using the font's height_unscaled / units_per_em ratio.
-        let units_per_em = font.units_per_em().unwrap_or(2048.0);
-        let scale = font.height_unscaled() * (size_pt / units_per_em);
-        let scaled = font.as_scaled(scale);
+    if let Some(font) = role_skrifa_font(role) {
         let mut total = 0.0f32;
-        let mut prev: Option<ab_glyph::GlyphId> = None;
+        let mut prev: Option<u16> = None;
         for ch in text.chars() {
             let gid = font.glyph_id(ch);
             if let Some(p) = prev {
-                total += scaled.kern(p, gid);
+                total += font.kern_for_ppem(p, gid, size_pt);
             }
-            total += scaled.h_advance(gid);
+            total += font.h_advance_for_ppem(gid, size_pt);
             prev = Some(gid);
         }
         return total;

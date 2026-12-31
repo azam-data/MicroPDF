@@ -9,6 +9,7 @@ mod epub;
 mod epub_export;
 mod export;
 mod favorites;
+mod font_raster;
 mod fonts;
 mod latex;
 mod markdown;

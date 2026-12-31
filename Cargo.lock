@@ -2050,7 +2050,6 @@ dependencies = [
 name = "micro_pdf"
 version = "1.9.10"
 dependencies = [
- "ab_glyph",
  "accesskit",
  "accesskit_winit",
  "anyhow",
@@ -2073,6 +2072,7 @@ dependencies = [
  "rust_xlsxwriter",
  "sha1",
  "sha2",
+ "skrifa",
  "softbuffer",
  "unicode-bidi",
  "winit",
@@ -3389,6 +3389,19 @@ name = "siphasher"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cec46f711611ccc34f2e73b2c8a1ae785dc993c84467a374c7f9f70cc30acfb5"
+
+[[package]]
+name = "skrifa"
+version = "0.50.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e85ba678a6023a063d0a78c8770f1c166674ef46af13523d05eff67430f79dfe"
+dependencies = [
+ "bytemuck",
+ "once_cell",
+ "read-fonts",
+ "smallvec",
+ "yoke",
+]
 
 [[package]]
 name = "slab"

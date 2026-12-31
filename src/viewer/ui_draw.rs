@@ -1,8 +1,8 @@
 //! Lightweight CPU 2D UI primitives, crisp procedural icons, and antialiased proportional
-//! typography (powered by `ab_glyph` + bounded alpha-only glyph cache).
+//! typography (powered by `skrifa` + bounded alpha-only glyph cache).
 //! Draws directly into the existing `softbuffer` `0x00RRGGBB` pixel slice with zero GPU overhead.
 
-use ab_glyph::{Font, FontVec, GlyphId, PxScale, ScaleFont};
+use crate::font_raster::SkrifaFont;
 use std::collections::HashMap;
 use std::io::Read;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -95,7 +95,7 @@ impl Default for TextStyle {
 
 struct CustomOsFontSlot {
     requested_name: Option<String>,
-    font: Option<FontVec>,
+    font: Option<SkrifaFont>,
     is_native_italic: bool,
 }
 
@@ -110,14 +110,14 @@ impl CustomOsFontSlot {
 }
 
 struct FontBank {
-    regular: Option<FontVec>,
-    bold: Option<FontVec>,
-    book_regular: OnceLock<Option<FontVec>>,
-    book_bold: OnceLock<Option<FontVec>>,
-    book_italic: OnceLock<Option<FontVec>>,
-    code_mono: OnceLock<Option<FontVec>>,
+    regular: Option<SkrifaFont>,
+    bold: Option<SkrifaFont>,
+    book_regular: OnceLock<Option<SkrifaFont>>,
+    book_bold: OnceLock<Option<SkrifaFont>>,
+    book_italic: OnceLock<Option<SkrifaFont>>,
+    code_mono: OnceLock<Option<SkrifaFont>>,
     custom_os: Mutex<CustomOsFontSlot>,
-    fallback: Mutex<Option<Option<FontVec>>>,
+    fallback: Mutex<Option<Option<SkrifaFont>>>,
     cache: Mutex<GlyphCache>,
 }
 
@@ -160,14 +160,14 @@ impl GlyphCache {
     }
 }
 
-fn decompress_font(compressed: &[u8]) -> Option<FontVec> {
+fn decompress_font(compressed: &[u8]) -> Option<SkrifaFont> {
     let mut decoder = flate2::read::ZlibDecoder::new(compressed);
     let mut raw = Vec::new();
     decoder.read_to_end(&mut raw).ok()?;
-    FontVec::try_from_vec(raw).ok()
+    SkrifaFont::try_from_vec(raw)
 }
 
-fn load_os_fallback_font() -> Option<FontVec> {
+fn load_os_fallback_font() -> Option<SkrifaFont> {
     let candidates: &[&str] = &[
         #[cfg(target_os = "windows")]
         r"C:\Windows\Fonts\segoeui.ttf",
@@ -188,7 +188,7 @@ fn load_os_fallback_font() -> Option<FontVec> {
     ];
     for path in candidates {
         if let Ok(bytes) = std::fs::read(path) {
-            if let Ok(font) = FontVec::try_from_vec_and_index(bytes, 0) {
+            if let Some(font) = SkrifaFont::try_from_vec_and_index(bytes, 0) {
                 return Some(font);
             }
         }
@@ -216,7 +216,7 @@ fn resolve_builtin_font(
     family: FontFamily,
     bold: bool,
     italic: bool,
-) -> (Option<&'static FontVec>, bool) {
+) -> (Option<&'static SkrifaFont>, bool) {
     let bank = font_bank();
     match family {
         FontFamily::UiSans => {
@@ -307,7 +307,7 @@ pub fn set_custom_os_font(font_name: Option<&str>) -> bool {
     let loaded = matched.and_then(|entry| {
         let path = entry.path.as_ref()?;
         let bytes = std::fs::read(path).ok()?;
-        let font = FontVec::try_from_vec(bytes).ok()?;
+        let font = SkrifaFont::try_from_vec(bytes)?;
         let lower = entry.display_name.to_ascii_lowercase();
         let is_italic = lower.contains("italic") || lower.contains("oblique");
         Some((entry.display_name.clone(), font, is_italic))
@@ -408,52 +408,33 @@ fn apply_synthetic_italic(
 }
 
 fn rasterize_glyph_with_font(
-    font: &FontVec,
+    font: &SkrifaFont,
     ch: char,
-    scale: PxScale,
+    size_px: f32,
     synthetic_italic: bool,
     from_primary: bool,
 ) -> Option<CachedGlyph> {
     let gid = font.glyph_id(ch);
-    if gid.0 == 0 && ch != ' ' && ch != '\t' {
+    if gid == 0 && ch != ' ' && ch != '\t' {
         return None;
     }
-    let scaled = font.as_scaled(scale);
-    let advance = scaled.h_advance(gid);
-    let ascent = scaled.ascent().round();
-    let glyph = gid.with_scale_and_position(scale, ab_glyph::point(0.0, ascent));
-    if let Some(outlined) = font.outline_glyph(glyph) {
-        let bounds = outlined.px_bounds();
-        let w = (bounds.max.x - bounds.min.x).ceil().max(0.0) as u32;
-        let h = (bounds.max.y - bounds.min.y).ceil().max(0.0) as u32;
-        let mut alpha = vec![0u8; (w * h) as usize];
-        let small_stem_boost = scale.y <= 16.5;
-        outlined.draw(|gx, gy, cov| {
-            if gx < w && gy < h {
-                let c = cov.clamp(0.0, 1.0);
-                let adj = if small_stem_boost && c > 0.0 {
-                    c.powf(0.78)
-                } else {
-                    c
-                };
-                let a = (adj * 255.0).round() as u8;
-                alpha[(gy * w + gx) as usize] = a;
-            }
-        });
-        let left = bounds.min.x.floor() as i32;
-        let top = bounds.min.y.floor() as i32;
+    let ppem = font.ppem_for_height(size_px);
+    let advance = font.h_advance_for_ppem(gid, ppem);
+    let ascent = font.ascent_for_height(size_px).round();
+    let small_stem_boost = size_px <= 16.5;
+    if let Some(rg) = font.rasterize_glyph(gid, ppem, ascent, small_stem_boost) {
         let (final_w, final_left, final_alpha) = if synthetic_italic {
-            apply_synthetic_italic(w, h, left, top, ascent, alpha)
+            apply_synthetic_italic(rg.width, rg.height, rg.left, rg.top, ascent, rg.alpha)
         } else {
-            (w, left, alpha)
+            (rg.width, rg.left, rg.alpha)
         };
         Some(CachedGlyph {
             width: final_w,
-            height: h,
+            height: rg.height,
             left: final_left,
-            top,
+            top: rg.top,
             advance,
-            gid: gid.0,
+            gid,
             from_primary,
             alpha: final_alpha,
         })
@@ -464,7 +445,7 @@ fn rasterize_glyph_with_font(
             left: 0,
             top: 0,
             advance,
-            gid: gid.0,
+            gid,
             from_primary,
             alpha: Vec::new(),
         })
@@ -473,14 +454,14 @@ fn rasterize_glyph_with_font(
 
 fn rasterize_glyph_styled(ch: char, size_px: f32, style: TextStyle) -> CachedGlyph {
     let bank = font_bank();
-    let scale = PxScale::from(size_px.max(6.0));
+    let scale_px = size_px.max(6.0);
 
     // Try CustomOs font slot first if requested
     if style.family == FontFamily::CustomOs {
         if let Ok(guard) = bank.custom_os.lock() {
             if let Some(ref custom_font) = guard.font {
                 let synth_italic = style.italic && !guard.is_native_italic;
-                if let Some(g) = rasterize_glyph_with_font(custom_font, ch, scale, synth_italic, true) {
+                if let Some(g) = rasterize_glyph_with_font(custom_font, ch, scale_px, synth_italic, true) {
                     return g;
                 }
             }
@@ -491,7 +472,7 @@ fn rasterize_glyph_styled(ch: char, size_px: f32, style: TextStyle) -> CachedGly
     let synth_italic = style.italic && !is_native_italic;
 
     if let Some(font) = primary {
-        if let Some(g) = rasterize_glyph_with_font(font, ch, scale, synth_italic, true) {
+        if let Some(g) = rasterize_glyph_with_font(font, ch, scale_px, synth_italic, true) {
             return g;
         }
     }
@@ -501,7 +482,7 @@ fn rasterize_glyph_styled(ch: char, size_px: f32, style: TextStyle) -> CachedGly
         if let Ok(mut fb_guard) = bank.fallback.lock() {
             let fb_ref = fb_guard.get_or_insert_with(load_os_fallback_font);
             if let Some(font) = fb_ref.as_ref() {
-                if let Some(g) = rasterize_glyph_with_font(font, ch, scale, synth_italic, false) {
+                if let Some(g) = rasterize_glyph_with_font(font, ch, scale_px, synth_italic, false) {
                     return g;
                 }
             }
@@ -510,7 +491,7 @@ fn rasterize_glyph_styled(ch: char, size_px: f32, style: TextStyle) -> CachedGly
 
     // Final fallback: space or missing-glyph box using primary font's space advance
     let adv = primary
-        .map(|f| f.as_scaled(scale).h_advance(f.glyph_id(' ')))
+        .map(|f| f.h_advance_for_height(f.glyph_id(' '), scale_px))
         .unwrap_or(size_px * 0.5);
     CachedGlyph {
         width: 0,
@@ -539,15 +520,15 @@ pub fn glyph_cache_bytes() -> usize {
 }
 
 #[inline]
-fn measure_char_fallback(ch: char, scale: PxScale, primary_space_adv: f32) -> f32 {
+fn measure_char_fallback(ch: char, size_px: f32, primary_space_adv: f32) -> f32 {
     if !ch.is_ascii() {
         let bank = font_bank();
         if let Ok(mut fb_guard) = bank.fallback.lock() {
             let fb_ref = fb_guard.get_or_insert_with(load_os_fallback_font);
             if let Some(font) = fb_ref.as_ref() {
                 let gid = font.glyph_id(ch);
-                if gid.0 != 0 {
-                    return font.as_scaled(scale).h_advance(gid);
+                if gid != 0 {
+                    return font.h_advance_for_height(gid, size_px);
                 }
             }
         }
@@ -555,22 +536,22 @@ fn measure_char_fallback(ch: char, scale: PxScale, primary_space_adv: f32) -> f3
     primary_space_adv
 }
 
-fn measure_text_with_font(text: &str, font: &FontVec, scale: PxScale) -> f32 {
-    let scaled = font.as_scaled(scale);
-    let space_adv = scaled.h_advance(font.glyph_id(' '));
+fn measure_text_with_font(text: &str, font: &SkrifaFont, size_px: f32) -> f32 {
+    let ppem = font.ppem_for_height(size_px);
+    let space_adv = font.h_advance_for_ppem(font.glyph_id(' '), ppem);
     let mut w = 0.0f32;
-    let mut prev_gid: Option<GlyphId> = None;
+    let mut prev_gid: Option<u16> = None;
     for ch in text.chars() {
         let gid = font.glyph_id(ch);
-        if gid.0 != 0 || ch == ' ' || ch == '\t' {
+        if gid != 0 || ch == ' ' || ch == '\t' {
             if let Some(pg) = prev_gid {
-                w += scaled.kern(pg, gid);
+                w += font.kern_for_ppem(pg, gid, ppem);
             }
-            w += scaled.h_advance(gid);
+            w += font.h_advance_for_ppem(gid, ppem);
             prev_gid = Some(gid);
         } else {
             prev_gid = None;
-            w += measure_char_fallback(ch, scale, space_adv);
+            w += measure_char_fallback(ch, size_px, space_adv);
         }
     }
     w
@@ -591,17 +572,16 @@ pub fn measure_text_styled(text: &str, style: TextStyle) -> f32 {
         }
     }
     let (_, snapped_px) = snap_size_q4(style.size_px);
-    let scale = PxScale::from(snapped_px);
     if style.family == FontFamily::CustomOs {
         if let Ok(guard) = font_bank().custom_os.lock() {
             if let Some(ref custom_font) = guard.font {
-                return measure_text_with_font(text, custom_font, scale);
+                return measure_text_with_font(text, custom_font, snapped_px);
             }
         }
     }
     let (primary, _) = resolve_builtin_font(style.family, style.bold, style.italic);
     if let Some(font) = primary {
-        measure_text_with_font(text, font, scale)
+        measure_text_with_font(text, font, snapped_px)
     } else {
         text.chars().count() as f32 * snapped_px * 0.5
     }
@@ -612,19 +592,19 @@ pub fn measure_text(text: &str, size_px: f32, bold: bool) -> f32 {
     measure_text_styled(text, TextStyle::ui(size_px * ui_font_scale(), bold))
 }
 
-fn truncate_with_font(text: &str, budget: f32, font: &FontVec, scale: PxScale) -> String {
-    let scaled = font.as_scaled(scale);
-    let space_adv = scaled.h_advance(font.glyph_id(' '));
+fn truncate_with_font(text: &str, budget: f32, font: &SkrifaFont, size_px: f32) -> String {
+    let ppem = font.ppem_for_height(size_px);
+    let space_adv = font.h_advance_for_ppem(font.glyph_id(' '), ppem);
     let mut out = String::new();
     let mut cur_w = 0.0f32;
-    let mut prev_gid: Option<GlyphId> = None;
+    let mut prev_gid: Option<u16> = None;
     for ch in text.chars() {
         let gid = font.glyph_id(ch);
-        let (adv, k, next_prev) = if gid.0 != 0 || ch == ' ' || ch == '\t' {
-            let k = prev_gid.map(|pg| scaled.kern(pg, gid)).unwrap_or(0.0);
-            (scaled.h_advance(gid), k, Some(gid))
+        let (adv, k, next_prev) = if gid != 0 || ch == ' ' || ch == '\t' {
+            let k = prev_gid.map(|pg| font.kern_for_ppem(pg, gid, ppem)).unwrap_or(0.0);
+            (font.h_advance_for_ppem(gid, ppem), k, Some(gid))
         } else {
-            (measure_char_fallback(ch, scale, space_adv), 0.0, None)
+            (measure_char_fallback(ch, size_px, space_adv), 0.0, None)
         };
         if cur_w + k + adv > budget {
             break;
@@ -646,16 +626,15 @@ pub fn truncate_ellipsis_styled(text: &str, max_w: f32, style: TextStyle) -> Str
         return text.to_string();
     }
     let (_, snapped_px) = snap_size_q4(style.size_px);
-    let scale = PxScale::from(snapped_px);
     let ell = "…";
     let ell_w = measure_text_styled(ell, style);
     let budget = (max_w - ell_w).max(0.0);
     let mut out = if style.family == FontFamily::CustomOs {
         if let Ok(guard) = font_bank().custom_os.lock() {
             if let Some(ref custom_font) = guard.font {
-                truncate_with_font(text, budget, custom_font, scale)
+                truncate_with_font(text, budget, custom_font, snapped_px)
             } else if let (Some(font), _) = resolve_builtin_font(style.family, style.bold, style.italic) {
-                truncate_with_font(text, budget, font, scale)
+                truncate_with_font(text, budget, font, snapped_px)
             } else {
                 String::new()
             }
@@ -663,7 +642,7 @@ pub fn truncate_ellipsis_styled(text: &str, max_w: f32, style: TextStyle) -> Str
             String::new()
         }
     } else if let (Some(font), _) = resolve_builtin_font(style.family, style.bold, style.italic) {
-        truncate_with_font(text, budget, font, scale)
+        truncate_with_font(text, budget, font, snapped_px)
     } else {
         String::new()
     };
@@ -713,7 +692,6 @@ pub fn draw_text_styled_clipped(
     }
     let clip_right = max_x.min(buf_w as i32);
     let (size_q4, snapped_px) = snap_size_q4(style.size_px);
-    let scale = PxScale::from(snapped_px);
     let mut pen_x = x as f32;
     let mut prev_gid: Option<u16> = None;
 
@@ -768,12 +746,10 @@ pub fn draw_text_styled_clipped(
         if g.from_primary {
             if let Some(pg) = prev_gid {
                 if pg != 0 && g.gid != 0 {
-                    let g1 = GlyphId(pg);
-                    let g2 = GlyphId(g.gid);
                     if let Some(ref custom_font) = custom_guard.as_ref().and_then(|cg| cg.font.as_ref()) {
-                        pen_x += custom_font.as_scaled(scale).kern(g1, g2);
+                        pen_x += custom_font.kern_for_height(pg, g.gid, snapped_px);
                     } else if let Some(f) = builtin_primary {
-                        pen_x += f.as_scaled(scale).kern(g1, g2);
+                        pen_x += f.kern_for_height(pg, g.gid, snapped_px);
                     }
                 }
             }
