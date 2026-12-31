@@ -91,6 +91,7 @@ jobs:
       - name: Build release binary
         env:
           RUSTFLAGS: "-D warnings"
+          CARGO_BUILD_JOBS: "2"
         run: cargo build --release --locked
 
       - name: Download PDFium (Windows x64)

@@ -39,8 +39,8 @@ accesskit_winit = "0.34"
 winresource = "0.1"
 
 [profile.release]
-opt-level = "s"
-lto = false
+opt-level = 2
+lto = "thin"
 codegen-units = 16
 panic = "abort"
 strip = true
