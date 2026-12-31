@@ -155,6 +155,31 @@ pub fn parse_ampara_bytes(raw: &[u8]) -> Vec<QuranSurah> {
     parse_ampara_text(&text)
 }
 
+/// Strips a leading Basmalah prefix from Ayah 1 of non-Fatihah surahs (Tanzil datasets
+/// embed Bismillah at the start of Ayah 1, while MicroPDF renders Bismillah once in the
+/// centered surah header).
+fn strip_leading_bismillah(surah_num: u8, ayah_num: u16, ar: String) -> String {
+    if surah_num == 1 || ayah_num != 1 {
+        return ar;
+    }
+    const PREFIXES: [&str; 4] = [
+        "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ",
+        "بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ",
+        "بِسْمِ اللهِ الرَّحْمٰنِ الرَّحِيْمِ",
+        "بسم الله الرحمن الرحيم",
+    ];
+    let trimmed = ar.trim_start();
+    for prefix in PREFIXES {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            let cleaned = rest.trim_start();
+            if !cleaned.is_empty() {
+                return cleaned.to_string();
+            }
+        }
+    }
+    ar
+}
+
 pub fn parse_ampara_text(text: &str) -> Vec<QuranSurah> {
     let mut surahs: Vec<QuranSurah> = Vec::with_capacity(37);
     for line in text.lines() {
@@ -176,9 +201,10 @@ pub fn parse_ampara_text(text: &str) -> Vec<QuranSurah> {
             if parts.len() == 6 {
                 if let Some(last) = surahs.last_mut() {
                     let num = parts[0].parse::<u16>().unwrap_or(1);
+                    let ar = strip_leading_bismillah(last.num, num, unesc(parts[1]));
                     last.ayahs.push(QuranAyah {
                         num,
-                        ar: unesc(parts[1]),
+                        ar,
                         en_trans: unesc(parts[2]),
                         en_tafsir: unesc(parts[3]),
                         bn_trans: unesc(parts[4]),
@@ -314,6 +340,14 @@ mod tests {
             );
             for a in &s.ayahs {
                 assert!(!a.ar.is_empty(), "Missing Arabic for {}:{}", s.num, a.num);
+                if s.num != 1 && a.num == 1 {
+                    assert!(
+                        !a.ar.starts_with("بِسْمِ"),
+                        "Duplicate Bismillah still attached to {}:1 -> {}",
+                        s.num,
+                        a.ar
+                    );
+                }
                 assert!(!a.en_trans.is_empty(), "Missing EN trans for {}:{}", s.num, a.num);
                 assert!(!a.bn_trans.is_empty(), "Missing BN trans for {}:{}", s.num, a.num);
                 assert!(!a.bn_tafsir.is_empty(), "Missing BN tafsir for {}:{}", s.num, a.num);
