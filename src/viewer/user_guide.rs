@@ -837,7 +837,7 @@ pub(super) const USER_GUIDE_CHAPTERS: &[GuideChapter] = &[
             ),
             GuideBlock::Step {
                 number: 6,
-                text: "Open a terminal (Command Prompt / PowerShell on Windows, or Terminal on Mac/Linux) in the MicroPDF folder and run: python3 scripts/build_quran_dataset.py --mode full --out ampara_juz30.bin.z (needs only Python 3, no extra installs). This creates a custom ampara_juz30.bin.z pack on your own computer.",
+                text: "Open scripts/build_quran_dataset.ipynb in Jupyter Notebook / VS Code / Google Colab and run all cells (or run python3 scripts/build_quran_dataset.py --mode open --all-surahs --out ampara_juz30.bin.z in a terminal; needs only Python 3, no extra installs). This builds a full 114-Surah pack with Tanzil Uthmani Arabic, Rowwad English, Yusuf Ali English Tafsir, and Dr. Zakaria Bangla translation & Tafsir.",
             },
             GuideBlock::Step {
                 number: 7,

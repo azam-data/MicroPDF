@@ -348,8 +348,12 @@ fn wrap_text_lines(text: &str, max_w: f32, size_px: f32) -> Vec<String> {
 }
 
 /// Unified vertical metrics for Arabic Mushaf layout/hit-test/scroll calculations.
-fn arabic_metrics(ar_sz: f32) -> (i32, i32) {
-    let bismillah_h = (ar_sz * 1.55).round() as i32;
+fn arabic_metrics(ar_sz: f32, surah_num: u8) -> (i32, i32) {
+    let bismillah_h = if surah_num == 1 || surah_num == 9 {
+        0
+    } else {
+        (ar_sz * 1.55).round() as i32
+    };
     let line_h = (ar_sz * 1.85).round() as i32;
     (bismillah_h, line_h)
 }
@@ -816,7 +820,7 @@ impl<'a> PdfViewerApp<'a> {
                 let body_y = ay + hdr_h + (4.0 * s).round() as i32;
                 let body_h = ah.saturating_sub((hdr_h + foot_h + (8.0 * s).round() as i32) as u32) as i32;
                 let ar_sz = self.quran_arabic_px(s);
-                let (bis_h, line_h) = arabic_metrics(ar_sz);
+                let (bis_h, line_h) = arabic_metrics(ar_sz, surah.num);
                 let items: Vec<(usize, String)> = surah
                     .ayahs
                     .iter()
@@ -871,7 +875,7 @@ impl<'a> PdfViewerApp<'a> {
         if let Some((ax, ay, aw, ah)) = lay.arabic_rect {
             let (body_y, body_h, max_scroll) = self.quran_pane_body_and_max_scroll(QuranPaneKind::Arabic, (ax, ay, aw, ah), &surah, s);
             let ar_sz = self.quran_arabic_px(s);
-            let (bismillah_h, line_h) = arabic_metrics(ar_sz);
+            let (bismillah_h, line_h) = arabic_metrics(ar_sz, surah.num);
             let items: Vec<(usize, String)> = surah
                 .ayahs
                 .iter()
@@ -1527,7 +1531,7 @@ impl<'a> PdfViewerApp<'a> {
                     let body_h = ah.saturating_sub((hdr_h + foot_h + (8.0 * s).round() as i32) as u32);
                     if pt_in(px, py, ax, body_y, aw, body_h) {
                         let ar_sz = self.quran_arabic_px(s);
-                        let (bismillah_h, line_h) = arabic_metrics(ar_sz);
+                        let (bismillah_h, line_h) = arabic_metrics(ar_sz, surah.num);
                         let items: Vec<(usize, String)> = surah
                             .ayahs
                             .iter()
@@ -2772,7 +2776,7 @@ impl<'a> PdfViewerApp<'a> {
         let body_h = ah.saturating_sub((hdr_h + foot_h + (8.0 * s).round() as i32) as u32);
         let bismillah = "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ";
         let bis_sz = (ar_sz * 0.84).clamp(14.0, 32.0);
-        let (bis_h, line_h) = arabic_metrics(ar_sz);
+        let (bis_h, line_h) = arabic_metrics(ar_sz, surah.num);
         let items: Vec<(usize, String)> = surah
             .ayahs
             .iter()
@@ -2790,7 +2794,7 @@ impl<'a> PdfViewerApp<'a> {
         let max_ar = (total_h - body_h.max(1) as f32).max(0.0);
         let clamped_ar = self.quran.ar_scroll.clamp(0.0, max_ar);
         let bis_y = body_y + v_off - clamped_ar as i32;
-        if bis_y + bis_h > body_y && bis_y < body_y + body_h as i32 {
+        if bis_h > 0 && bis_y + bis_h > body_y && bis_y < body_y + body_h as i32 {
             let bw_txt = measure_shaped_text(bismillah, bis_sz);
             let bx_c = ax + ((aw as f32 - bw_txt) * 0.5).round() as i32;
             draw_shaped_text_clipped(buffer, buf_w, buf_h, bx_c, bis_y, ax + aw as i32 - 12, body_y, body_y + body_h as i32, bismillah, bis_sz, gold_marker_col, true);
@@ -2845,8 +2849,12 @@ impl<'a> PdfViewerApp<'a> {
 
         let fy = ay + ah as i32 - foot_h;
         fill_rect(buffer, buf_w, buf_h, ax + 1, fy, aw.saturating_sub(2), 1, pal.border);
-        let (rev_ord, mushaf_page) = surah_revelation_and_page(surah.num);
-        let foot_l = format!("Revelation Order: {rev_ord} • Juz 30 • Page {mushaf_page}");
+        let foot_l = if surah.num >= 78 {
+            let (rev_ord, mushaf_page) = surah_revelation_and_page(surah.num);
+            format!("Revelation Order: {rev_ord} • Juz 30 • Page {mushaf_page}")
+        } else {
+            format!("Surah {} • {} Verses", surah.num, surah.ayahs.len())
+        };
         draw_text(buffer, buf_w, buf_h, ax + (12.0 * s).round() as i32, fy + (6.0 * s).round() as i32, &foot_l, tiny_sz, pal.muted, false);
         let foot_r = "Rasm Uthmani";
         let fr_w = measure_text(foot_r, tiny_sz, true);
