@@ -42,10 +42,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build Windows release binary
-        env:
-          CARGO_PROFILE_RELEASE_LTO: "false"
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "64"
-          CARGO_BUILD_JOBS: "1"
         run: cargo build --release --locked
 
       - name: Download PDFium (Windows x64)

@@ -92,10 +92,8 @@ jobs:
         shell: pwsh
         env:
           RUSTFLAGS: "-D warnings"
-          RUSTC_LOG: "rustc_codegen_ssa::back::write=info"
-        run: |
-          Get-CimInstance Win32_OperatingSystem | Select-Object TotalVisibleMemorySize, FreePhysicalMemory, TotalVirtualMemorySize, FreeVirtualMemory | Format-List
-          cargo build --release --locked
+          RUSTC_LOG: "rustc_codegen_ssa::back::write=debug"
+        run: cargo build --release --locked
 
       - name: Download PDFium (Windows x64)
         if: github.event_name == 'pull_request' || github.event_name == 'push' || inputs.include_pdfium || inputs.run_tests

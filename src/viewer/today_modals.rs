@@ -208,79 +208,125 @@ impl<'a> PdfViewerApp<'a> {
 
         // Floating Country / City dropdown overlay (rendered last on top)
         if let Some(which) = pm.open_dropdown {
-            let item_hits: Vec<_> = hits
-                .iter()
-                .filter(|h| matches!(h.4, PrayerModalHit::SelectCountry(_) | PrayerModalHit::SelectCity(_)))
-                .collect();
-            if let (Some(first), Some(last)) = (item_hits.first(), item_hits.last()) {
-                let pop_x = first.0;
-                let pop_y = first.1 - 2;
-                let pop_w = first.2;
-                let pop_h = ((last.1 + last.3 as i32) - pop_y + 2).max(24) as u32;
-                fill_rounded_rect(buffer, buf_w, buf_h, pop_x, pop_y, pop_w, pop_h, 8.0 * s, theme.surface_bg);
-                stroke_rounded_rect(buffer, buf_w, buf_h, pop_x, pop_y, pop_w, pop_h, 8.0 * s, theme.accent);
+            self.draw_prayer_dropdown_overlay(
+                buffer,
+                buf_w,
+                buf_h,
+                sf,
+                &hits,
+                which,
+                &countries,
+                &cities,
+                pm.country_idx,
+                pm.city_idx,
+                pm.dropdown_scroll,
+                sub_sz,
+            );
+        }
+    }
 
-                let total_items = if which == 0 { countries.len() } else { cities.len() };
-                let sb_w = if total_items > Self::PRAYER_DD_MAX_VISIBLE { (10.0 * s).round() as i32 } else { 0 };
-                let sel_idx = if which == 0 { pm.country_idx % countries.len() } else { pm.city_idx % cities.len() };
-
-                for &&(rx, ry, rw, rh, hit) in &item_hits {
-                    let idx = match hit {
-                        PrayerModalHit::SelectCountry(i) | PrayerModalHit::SelectCity(i) => i,
-                        _ => continue,
-                    };
-                    let lbl = if which == 0 {
-                        countries.get(idx).copied().unwrap_or("")
-                    } else {
-                        cities.get(idx).map(|c| c.city).unwrap_or("")
-                    };
-                    let is_sel = idx == sel_idx;
-                    let is_hov = pt_in(self.cursor_pos.0, self.cursor_pos.1, rx, ry, rw, rh);
-                    if is_sel || is_hov {
-                        fill_rounded_rect(
-                            buffer,
-                            buf_w,
-                            buf_h,
-                            rx + 3,
-                            ry + 1,
-                            rw.saturating_sub((6 + sb_w) as u32),
-                            rh.saturating_sub(2),
-                            5.0 * s,
-                            if is_sel { theme.accent_soft_bg } else { theme.surface_elevated },
-                        );
-                    }
-                    draw_text_vcenter(
-                        buffer,
-                        buf_w,
-                        buf_h,
-                        rx + (10.0 * s).round() as i32,
-                        ry,
-                        rh,
-                        rx + rw as i32 - sb_w - 6,
-                        lbl,
-                        sub_sz,
-                        if is_sel { theme.accent } else { theme.text_primary },
-                        is_sel,
-                    );
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn draw_prayer_dropdown_overlay(
+        &self,
+        buffer: &mut [u32],
+        buf_w: u32,
+        buf_h: u32,
+        sf: f64,
+        hits: &[(i32, i32, u32, u32, PrayerModalHit)],
+        which: u8,
+        countries: &[&str],
+        cities: &[&crate::prayer_times::CityPreset],
+        country_idx: usize,
+        city_idx: usize,
+        dropdown_scroll: usize,
+        sub_sz: f32,
+    ) {
+        let theme = self.ui_theme();
+        let s = sf as f32;
+        let mut first: Option<(i32, i32, u32, u32)> = None;
+        let mut last_bottom: i32 = 0;
+        for &(rx, ry, rw, rh, hit) in hits {
+            if matches!(hit, PrayerModalHit::SelectCountry(_) | PrayerModalHit::SelectCity(_)) {
+                if first.is_none() {
+                    first = Some((rx, ry, rw, rh));
                 }
-
-                if total_items > Self::PRAYER_DD_MAX_VISIBLE {
-                    let item_h = first.3 as f32;
-                    draw_scrollbar(
-                        buffer,
-                        buf_w,
-                        buf_h,
-                        pop_x + 2,
-                        pop_y + 3,
-                        pop_w.saturating_sub(4),
-                        pop_h.saturating_sub(6),
-                        pm.dropdown_scroll as f32 * item_h,
-                        total_items as f32 * item_h,
-                        theme.surface_elevated,
-                        theme.text_secondary,
-                    );
-                }
+                last_bottom = ry + rh as i32;
             }
+        }
+        let Some((fx, fy, fw, fh)) = first else {
+            return;
+        };
+        let pop_x = fx;
+        let pop_y = fy - 2;
+        let pop_w = fw;
+        let pop_h = (last_bottom - pop_y + 2).max(24) as u32;
+        fill_rounded_rect(buffer, buf_w, buf_h, pop_x, pop_y, pop_w, pop_h, 8.0 * s, theme.surface_bg);
+        stroke_rounded_rect(buffer, buf_w, buf_h, pop_x, pop_y, pop_w, pop_h, 8.0 * s, theme.accent);
+
+        let total_items = if which == 0 { countries.len() } else { cities.len() };
+        let sb_w = if total_items > Self::PRAYER_DD_MAX_VISIBLE { (10.0 * s).round() as i32 } else { 0 };
+        let sel_idx = if which == 0 {
+            country_idx % countries.len().max(1)
+        } else {
+            city_idx % cities.len().max(1)
+        };
+
+        for &(rx, ry, rw, rh, hit) in hits {
+            let idx = match hit {
+                PrayerModalHit::SelectCountry(i) | PrayerModalHit::SelectCity(i) => i,
+                _ => continue,
+            };
+            let lbl = if which == 0 {
+                countries.get(idx).copied().unwrap_or("")
+            } else {
+                cities.get(idx).map(|c| c.city).unwrap_or("")
+            };
+            let is_sel = idx == sel_idx;
+            let is_hov = pt_in(self.cursor_pos.0, self.cursor_pos.1, rx, ry, rw, rh);
+            if is_sel || is_hov {
+                fill_rounded_rect(
+                    buffer,
+                    buf_w,
+                    buf_h,
+                    rx + 3,
+                    ry + 1,
+                    rw.saturating_sub((6 + sb_w) as u32),
+                    rh.saturating_sub(2),
+                    5.0 * s,
+                    if is_sel { theme.accent_soft_bg } else { theme.surface_elevated },
+                );
+            }
+            draw_text_vcenter(
+                buffer,
+                buf_w,
+                buf_h,
+                rx + (10.0 * s).round() as i32,
+                ry,
+                rh,
+                rx + rw as i32 - sb_w - 6,
+                lbl,
+                sub_sz,
+                if is_sel { theme.accent } else { theme.text_primary },
+                is_sel,
+            );
+        }
+
+        if total_items > Self::PRAYER_DD_MAX_VISIBLE {
+            let item_h = fh as f32;
+            draw_scrollbar(
+                buffer,
+                buf_w,
+                buf_h,
+                pop_x + 2,
+                pop_y + 3,
+                pop_w.saturating_sub(4),
+                pop_h.saturating_sub(6),
+                dropdown_scroll as f32 * item_h,
+                total_items as f32 * item_h,
+                theme.surface_elevated,
+                theme.text_secondary,
+            );
         }
     }
 
