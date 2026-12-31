@@ -1601,7 +1601,10 @@ impl<'a> PdfViewerApp<'a> {
 
     pub(super) fn sorted_todo_indices_for_date(&self, today_ymd: &str) -> Vec<usize> {
         let mut idxs: Vec<usize> = (0..self.vault.data.todos.len())
-            .filter(|&i| Self::todo_matches_filter(&self.vault.data.todos[i], self.today.todo_filter, today_ymd))
+            .filter(|&i| {
+                let t = &self.vault.data.todos[i];
+                !t.archived && Self::todo_matches_filter(t, self.today.todo_filter, today_ymd)
+            })
             .collect();
         match self.today.todo_sort {
             TodoSortMode::Priority => {
@@ -2649,12 +2652,13 @@ impl<'a> PdfViewerApp<'a> {
 
         let (dot_col, title, badge_txt, badge_bg, badge_fg, accent_col, accent_soft, new_lbl) = match card_idx {
             0 => {
-                let done_c = self.vault.data.todos.iter().filter(|t| t.done).count();
-                let tot_c = self.vault.data.todos.len();
+                let active_done = self.vault.data.todos.iter().filter(|t| !t.archived && t.done).count();
+                let active_tot = self.vault.data.todos.iter().filter(|t| !t.archived).count();
+                let all_done = self.vault.data.todos.iter().filter(|t| t.done).count();
                 let b = if *mode == CardDrillMode::Finder {
-                    format!("{done_c} done")
+                    format!("{all_done} done")
                 } else {
-                    format!("{done_c}/{tot_c} done")
+                    format!("{active_done}/{active_tot} done")
                 };
                 (
                     0x0025_63EB,
@@ -2875,8 +2879,8 @@ impl<'a> PdfViewerApp<'a> {
         let total_list_h = total_h_i32 as f32;
         let has_scroll = total_list_h > list_h as f32 + 2.0;
         if sorted.is_empty() {
-            let empty_msg = if self.vault.data.todos.is_empty() {
-                "No tasks yet — click + to add a task."
+            let empty_msg = if self.vault.data.todos.iter().all(|t| t.archived) {
+                "No active tasks — click + to add a task."
             } else {
                 "No tasks match this filter."
             };
@@ -3874,12 +3878,12 @@ impl<'a> PdfViewerApp<'a> {
                 draw_text_vcenter(buffer, buf_w, buf_h, f_x + (15.0 * s).round() as i32, f_y + (2.0 * s).round() as i32, fh_h, f_x + right_w as i32 - 4, "FORBIDDEN", (8.6 * s).max(7.8), f_hdr_col, true);
 
                 let forbidden_spans = [
-                    ("SUNRISE", pt.sunrise, pt.sunrise + 15),
-                    ("ZAWAL", pt.dhuhr - 10, pt.dhuhr),
-                    ("SUNSET", pt.sunset - 15, pt.sunset),
+                    ("Sun Rise", pt.sunrise, pt.sunrise + 15),
+                    ("Zawal", pt.dhuhr - 10, pt.dhuhr),
+                    ("Sun Set", pt.sunset - 15, pt.sunset),
                 ];
                 let f_pad = (4.0 * s).round() as i32;
-                let f_gap = (3.0 * s).round() as i32;
+                let f_gap = (4.0 * s).round() as i32;
                 let f_list_y = f_y + (2.0 * s).round() as i32 + fh_h as i32 + (3.0 * s).round() as i32;
                 let f_avail_h = (f_h as i32 - (f_list_y - f_y) - f_pad).max(48);
                 let f_row_h = ((f_avail_h - f_gap * 2) / 3).max(16) as u32;
@@ -3892,20 +3896,23 @@ impl<'a> PdfViewerApp<'a> {
                     if in_span {
                         active_forbidden_name = Some(fname);
                     }
-                    let (r_bg, r_bd, n_col, t_col) = if in_span {
-                        (0x00DC_2626, 0x00EF_4444, 0x00FE_E2E2, 0x00FF_FFFF)
+                    let (r_bg, r_bd, t_col) = if in_span {
+                        (0x00DC_2626, 0x00EF_4444, 0x00FF_FFFF)
                     } else if dark {
-                        (0x0021_191A, 0x004A_2224, 0x00D6_A3A3, 0x00F5_E6E6)
+                        (0x0021_191A, 0x004A_2224, 0x00F5_E6E6)
                     } else {
-                        (0x00FF_FFFF, 0x00FE_D7D7, 0x0099_1B1B, 0x0045_0A0A)
+                        (0x00FF_FFFF, 0x00FE_D7D7, 0x0045_0A0A)
                     };
                     fill_rounded_rect(buffer, buf_w, buf_h, f_x + f_pad, ry, f_row_w, f_row_h, 6.0 * s, r_bg);
                     stroke_rounded_rect(buffer, buf_w, buf_h, f_x + f_pad, ry, f_row_w, f_row_h, 6.0 * s, r_bd);
-                    let span_str = format!("{} - {}", format_hhmm(start_m), format_hhmm(end_m));
-                    let lbl_h = ((f_row_h as f32) * 0.42).round().max(8.0) as u32;
-                    let tm_h = f_row_h.saturating_sub(lbl_h).max(10);
-                    draw_text_vcenter(buffer, buf_w, buf_h, f_x + f_pad + (5.0 * s).round() as i32, ry + 1, lbl_h, f_x + f_pad + f_row_w as i32 - 3, fname, (7.4 * s).max(6.8), n_col, true);
-                    draw_text_vcenter(buffer, buf_w, buf_h, f_x + f_pad + (5.0 * s).round() as i32, ry + lbl_h as i32, tm_h, f_x + f_pad + f_row_w as i32 - 3, &span_str, (9.8 * s).max(8.8), t_col, true);
+                    let line_str = format!("{fname}: {}-{}", format_hhmm(start_m), format_hhmm(end_m));
+                    let max_txt_w = (f_row_w as f32 - 8.0 * s).max(24.0);
+                    let mut f_sz = (10.2 * s).max(9.0);
+                    let measured = measure_text(&line_str, f_sz, true);
+                    if measured > max_txt_w && measured > 1.0 {
+                        f_sz = (f_sz * (max_txt_w / measured)).max(7.2);
+                    }
+                    draw_centered_label(buffer, buf_w, buf_h, f_x + f_pad, ry, f_row_w, f_row_h, &line_str, f_sz, t_col, true);
                 }
 
                 let foot_y = py + ph as i32 - (22.0 * s).round() as i32;
@@ -4727,6 +4734,7 @@ impl<'a> PdfViewerApp<'a> {
                                     task_note: t.task_note.clone(),
                                     ending_note: String::new(),
                                     subtasks: reset_subs,
+                                    archived: false,
                                 });
                                 t.recurrence = TodoRecurrence::None;
                             }
@@ -4768,6 +4776,7 @@ impl<'a> PdfViewerApp<'a> {
                                 task_note: t.task_note.clone(),
                                 ending_note: String::new(),
                                 subtasks: reset_subs,
+                                archived: false,
                             });
                             t.recurrence = TodoRecurrence::None;
                         }
@@ -4780,8 +4789,23 @@ impl<'a> PdfViewerApp<'a> {
                 }
             }
             HomeHit::TodoClearDone => {
-                self.vault.data.todos.retain(|t| !t.done);
-                self.save_vault();
+                let mut archived_count = 0usize;
+                for t in &mut self.vault.data.todos {
+                    if t.done && !t.archived {
+                        t.archived = true;
+                        if t.date.is_empty() {
+                            t.date = today.clone();
+                        }
+                        archived_count += 1;
+                    }
+                }
+                if archived_count > 0 {
+                    self.save_vault();
+                    self.status_notice = Some(format!(
+                        "Archived {archived_count} completed task{} (searchable in Calendar & Finder)",
+                        if archived_count == 1 { "" } else { "s" }
+                    ));
+                }
             }
             HomeHit::TodoSortCycle => {
                 self.today.todo_sort = self.today.todo_sort.next();
@@ -5683,10 +5707,10 @@ mod tests {
         let today = format_ymd(y, m, d);
 
         app.vault.data.todos = vec![
-            TodoItem { id: 1, text: "Read 35 pages of Clean Architecture EPUB".into(), done: true, date: today.clone(), tag: "09:30".into(), priority: TodoPriority::Medium, deadline: today.clone(), recurrence: TodoRecurrence::None, task_note: String::new(), ending_note: String::new(), subtasks: Vec::new() },
-            TodoItem { id: 2, text: "Annotate Chapter 4 highlights".into(), done: true, date: today.clone(), tag: "11:15".into(), priority: TodoPriority::Low, deadline: today.clone(), recurrence: TodoRecurrence::None, task_note: String::new(), ending_note: String::new(), subtasks: Vec::new() },
-            TodoItem { id: 3, text: "Review quarterly reading milestones".into(), done: false, date: today.clone(), tag: "14:00".into(), priority: TodoPriority::Emergency, deadline: today.clone(), recurrence: TodoRecurrence::Quarterly, task_note: "Check annual reading target.".into(), ending_note: String::new(), subtasks: Vec::new() },
-            TodoItem { id: 4, text: "Write evening reflection notes in Diary".into(), done: false, date: today.clone(), tag: "19:30".into(), priority: TodoPriority::High, deadline: today.clone(), recurrence: TodoRecurrence::Daily, task_note: String::new(), ending_note: String::new(), subtasks: Vec::new() },
+            TodoItem { id: 1, text: "Read 35 pages of Clean Architecture EPUB".into(), done: true, date: today.clone(), tag: "09:30".into(), priority: TodoPriority::Medium, deadline: today.clone(), recurrence: TodoRecurrence::None, task_note: String::new(), ending_note: String::new(), subtasks: Vec::new(), archived: false },
+            TodoItem { id: 2, text: "Annotate Chapter 4 highlights".into(), done: true, date: today.clone(), tag: "11:15".into(), priority: TodoPriority::Low, deadline: today.clone(), recurrence: TodoRecurrence::None, task_note: String::new(), ending_note: String::new(), subtasks: Vec::new(), archived: false },
+            TodoItem { id: 3, text: "Review quarterly reading milestones".into(), done: false, date: today.clone(), tag: "14:00".into(), priority: TodoPriority::Emergency, deadline: today.clone(), recurrence: TodoRecurrence::Quarterly, task_note: "Check annual reading target.".into(), ending_note: String::new(), subtasks: Vec::new(), archived: false },
+            TodoItem { id: 4, text: "Write evening reflection notes in Diary".into(), done: false, date: today.clone(), tag: "19:30".into(), priority: TodoPriority::High, deadline: today.clone(), recurrence: TodoRecurrence::Daily, task_note: String::new(), ending_note: String::new(), subtasks: Vec::new(), archived: false },
         ];
         app.vault.data.scratchpad = "• \"Architecture is about the intent of the system, not the framework used.\" (Martin)\n• Check Chapter 7 before tomorrow's synthesis session.".into();
         app.today.scratch_last_saved = app.vault.data.scratchpad.clone();
@@ -5804,9 +5828,9 @@ mod tests {
 
         // 1. Priority + Deadline sorting (Priority / OpenFirst / CompletedFirst)
         app.vault.data.todos = vec![
-            TodoItem { id: 1, text: "Low task".into(), done: false, date: today.clone(), tag: "09:00".into(), priority: TodoPriority::Low, deadline: today.clone(), recurrence: TodoRecurrence::None, task_note: String::new(), ending_note: String::new(), subtasks: Vec::new() },
-            TodoItem { id: 2, text: "Done task".into(), done: true, date: today.clone(), tag: "10:00".into(), priority: TodoPriority::High, deadline: today.clone(), recurrence: TodoRecurrence::None, task_note: String::new(), ending_note: String::new(), subtasks: Vec::new() },
-            TodoItem { id: 3, text: "High task".into(), done: false, date: today.clone(), tag: "11:00".into(), priority: TodoPriority::High, deadline: today.clone(), recurrence: TodoRecurrence::None, task_note: String::new(), ending_note: String::new(), subtasks: Vec::new() },
+            TodoItem { id: 1, text: "Low task".into(), done: false, date: today.clone(), tag: "09:00".into(), priority: TodoPriority::Low, deadline: today.clone(), recurrence: TodoRecurrence::None, task_note: String::new(), ending_note: String::new(), subtasks: Vec::new(), archived: false },
+            TodoItem { id: 2, text: "Done task".into(), done: true, date: today.clone(), tag: "10:00".into(), priority: TodoPriority::High, deadline: today.clone(), recurrence: TodoRecurrence::None, task_note: String::new(), ending_note: String::new(), subtasks: Vec::new(), archived: false },
+            TodoItem { id: 3, text: "High task".into(), done: false, date: today.clone(), tag: "11:00".into(), priority: TodoPriority::High, deadline: today.clone(), recurrence: TodoRecurrence::None, task_note: String::new(), ending_note: String::new(), subtasks: Vec::new(), archived: false },
         ];
         assert_eq!(app.sorted_todo_indices(), vec![2, 0, 1]);
         app.handle_today_click(HomeHit::TodoPriorityToggle(0));
@@ -5958,6 +5982,7 @@ mod tests {
             task_note: note.to_string(),
             ending_note: end.to_string(),
             subtasks: Vec::new(),
+            archived: false,
         };
 
         app.vault.data.todos = vec![
@@ -6145,6 +6170,7 @@ mod tests {
                 TodoSubtask { text: "Verify Windows build".into(), done: false },
                 TodoSubtask { text: "Verify macOS build".into(), done: false },
             ],
+            archived: false,
         }];
         app.handle_today_click(HomeHit::TodoExpandToggle(10));
         assert!(app.today.expanded_todos.contains(&10));
@@ -6153,6 +6179,13 @@ mod tests {
         assert!(!app.vault.data.todos[0].done);
         app.handle_today_click(HomeHit::TodoSubtaskToggle(0, 1));
         assert!(app.vault.data.todos[0].done, "All subtasks done should auto-complete parent");
+        // Clearing completed archives the task (hidden from active list, kept in vault for Calendar & Finder)
+        app.handle_today_click(HomeHit::TodoClearDone);
+        assert_eq!(app.vault.data.todos.len(), 1);
+        assert!(app.vault.data.todos[0].archived);
+        assert!(app.sorted_todo_indices_for_date("2026-12-31").is_empty());
+        // Unchecking a subtask restores parent to open
+        app.vault.data.todos[0].archived = false;
         app.handle_today_click(HomeHit::TodoSubtaskToggle(0, 0));
         assert!(!app.vault.data.todos[0].done, "Unchecking a subtask should uncheck parent");
 

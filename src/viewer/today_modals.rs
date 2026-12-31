@@ -2185,6 +2185,9 @@ impl<'a> PdfViewerApp<'a> {
                 existing.ending_note = tm.ending_note;
                 existing.subtasks = tm.subtasks;
                 existing.done = tm.done;
+                if !tm.done {
+                    existing.archived = false;
+                }
                 if became_done {
                     existing.tag = now_hm;
                     existing.date = today.clone();
@@ -2207,6 +2210,7 @@ impl<'a> PdfViewerApp<'a> {
                             task_note: existing.task_note.clone(),
                             ending_note: String::new(),
                             subtasks: reset_subs,
+                            archived: false,
                         });
                         existing.recurrence = TodoRecurrence::None;
                     } else {
@@ -2236,6 +2240,7 @@ impl<'a> PdfViewerApp<'a> {
                     task_note: tm.task_note,
                     ending_note: tm.ending_note,
                     subtasks: tm.subtasks,
+                    archived: false,
                 },
             );
         }

@@ -417,6 +417,7 @@ pub struct TodoItem {
     pub task_note: String,
     pub ending_note: String,
     pub subtasks: Vec<TodoSubtask>,
+    pub archived: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -795,6 +796,9 @@ fn serialize_vault(data: &VaultData) -> String {
                 esc(&sub.text),
             ));
         }
+        if t.archived {
+            out.push_str(&format!("todo_arch={}\n", t.id));
+        }
     }
     for d in &data.diary {
         out.push_str(&format!("diary={}|{}|{}\n", esc(&d.date), esc(&d.time), esc(&d.text)));
@@ -952,6 +956,7 @@ fn parse_vault(raw: &str) -> VaultData {
                         task_note: String::new(),
                         ending_note: String::new(),
                         subtasks: Vec::new(),
+                        archived: false,
                     });
                 }
             }
@@ -975,6 +980,7 @@ fn parse_vault(raw: &str) -> VaultData {
                         task_note: String::new(),
                         ending_note: String::new(),
                         subtasks: Vec::new(),
+                        archived: false,
                     });
                 }
             }
@@ -999,6 +1005,7 @@ fn parse_vault(raw: &str) -> VaultData {
                         task_note: String::new(),
                         ending_note: String::new(),
                         subtasks: Vec::new(),
+                        archived: false,
                     });
                 }
             }
@@ -1027,6 +1034,7 @@ fn parse_vault(raw: &str) -> VaultData {
                         task_note,
                         ending_note,
                         subtasks: Vec::new(),
+                        archived: false,
                     });
                 }
             }
@@ -1040,6 +1048,13 @@ fn parse_vault(raw: &str) -> VaultData {
                         if let Some(todo) = data.todos.iter_mut().rev().find(|t| t.id == parent_id) {
                             todo.subtasks.push(TodoSubtask { text, done });
                         }
+                    }
+                }
+            }
+            "todo_arch" => {
+                if let Ok(parent_id) = val.trim().parse::<u64>() {
+                    if let Some(todo) = data.todos.iter_mut().rev().find(|t| t.id == parent_id) {
+                        todo.archived = true;
                     }
                 }
             }
@@ -1170,6 +1185,7 @@ mod tests {
                 TodoSubtask { text: "Step 1 | pipe".to_string(), done: true },
                 TodoSubtask { text: "Step 2".to_string(), done: false },
             ],
+            archived: true,
         });
         data.diary.push(DiaryEntry {
             date: "2026-11-28".to_string(),
