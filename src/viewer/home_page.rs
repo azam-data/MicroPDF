@@ -2636,7 +2636,12 @@ impl<'a> PdfViewerApp<'a> {
         let (cx, cy, cw, ch) = rect;
         let pad = (14.0 * s).round() as i32;
         let r_card = 14.0 * s;
-        fill_rounded_rect(buffer, buf_w, buf_h, cx, cy, cw, ch, r_card, pal.card);
+        let card_bg = today_card_bg_color(
+            self.vault.data.card_tints.get(4 + card_idx as usize).copied().flatten(),
+            pal.card,
+            dark,
+        );
+        fill_rounded_rect(buffer, buf_w, buf_h, cx, cy, cw, ch, r_card, card_bg);
         stroke_rounded_rect(buffer, buf_w, buf_h, cx, cy, cw, ch, r_card, pal.border);
 
         let mode = &self.today.card_modes[card_idx as usize];
@@ -3863,20 +3868,20 @@ impl<'a> PdfViewerApp<'a> {
                 fill_rounded_rect(buffer, buf_w, buf_h, f_x, f_y, right_w, f_h, 9.0 * s, f_bg);
                 stroke_rounded_rect(buffer, buf_w, buf_h, f_x, f_y, right_w, f_h, 9.0 * s, f_bd);
 
-                let fh_h = (18.0 * s).round() as u32;
+                let fh_h = (16.0 * s).round() as u32;
                 let f_hdr_col = if dark { 0x00FC_A5A5 } else { 0x0099_1B1B };
-                draw_circle_dot(buffer, buf_w, buf_h, f_x + (8.0 * s).round() as i32, f_y + (fh_h as i32 / 2) + 1, 2.5 * s, 0x00DC_2626);
-                draw_text_vcenter(buffer, buf_w, buf_h, f_x + (15.0 * s).round() as i32, f_y + 1, fh_h, f_x + right_w as i32 - 4, "FORBIDDEN", (8.8 * s).max(8.0), f_hdr_col, true);
+                draw_circle_dot(buffer, buf_w, buf_h, f_x + (8.0 * s).round() as i32, f_y + (2.0 * s).round() as i32 + (fh_h as i32 / 2), 2.5 * s, 0x00DC_2626);
+                draw_text_vcenter(buffer, buf_w, buf_h, f_x + (15.0 * s).round() as i32, f_y + (2.0 * s).round() as i32, fh_h, f_x + right_w as i32 - 4, "FORBIDDEN", (8.6 * s).max(7.8), f_hdr_col, true);
 
                 let forbidden_spans = [
                     ("SUNRISE", pt.sunrise, pt.sunrise + 15),
                     ("ZAWAL", pt.dhuhr - 10, pt.dhuhr),
                     ("SUNSET", pt.sunset - 15, pt.sunset),
                 ];
-                let f_pad = (5.0 * s).round() as i32;
+                let f_pad = (4.0 * s).round() as i32;
                 let f_gap = (3.0 * s).round() as i32;
-                let f_list_y = f_y + fh_h as i32 + (2.0 * s).round() as i32;
-                let f_avail_h = (f_h as i32 - fh_h as i32 - f_pad - (2.0 * s).round() as i32).max(48);
+                let f_list_y = f_y + (2.0 * s).round() as i32 + fh_h as i32 + (3.0 * s).round() as i32;
+                let f_avail_h = (f_h as i32 - (f_list_y - f_y) - f_pad).max(48);
                 let f_row_h = ((f_avail_h - f_gap * 2) / 3).max(16) as u32;
                 let f_row_w = right_w.saturating_sub((f_pad * 2) as u32).max(20);
                 let mut active_forbidden_name: Option<&str> = None;
@@ -3896,10 +3901,11 @@ impl<'a> PdfViewerApp<'a> {
                     };
                     fill_rounded_rect(buffer, buf_w, buf_h, f_x + f_pad, ry, f_row_w, f_row_h, 6.0 * s, r_bg);
                     stroke_rounded_rect(buffer, buf_w, buf_h, f_x + f_pad, ry, f_row_w, f_row_h, 6.0 * s, r_bd);
-                    let span_str = format!("{}-{}", format_hhmm(start_m), format_hhmm(end_m));
-                    let half_h = (f_row_h / 2).max(8);
-                    draw_text_vcenter(buffer, buf_w, buf_h, f_x + f_pad + (5.0 * s).round() as i32, ry, half_h, f_x + f_pad + f_row_w as i32 - 3, fname, (7.6 * s).max(7.0), n_col, true);
-                    draw_text_vcenter(buffer, buf_w, buf_h, f_x + f_pad + (5.0 * s).round() as i32, ry + half_h as i32 - 1, f_row_h.saturating_sub(half_h).max(9), f_x + f_pad + f_row_w as i32 - 3, &span_str, (9.6 * s).max(8.5), t_col, true);
+                    let span_str = format!("{} - {}", format_hhmm(start_m), format_hhmm(end_m));
+                    let lbl_h = ((f_row_h as f32) * 0.42).round().max(8.0) as u32;
+                    let tm_h = f_row_h.saturating_sub(lbl_h).max(10);
+                    draw_text_vcenter(buffer, buf_w, buf_h, f_x + f_pad + (5.0 * s).round() as i32, ry + 1, lbl_h, f_x + f_pad + f_row_w as i32 - 3, fname, (7.4 * s).max(6.8), n_col, true);
+                    draw_text_vcenter(buffer, buf_w, buf_h, f_x + f_pad + (5.0 * s).round() as i32, ry + lbl_h as i32, tm_h, f_x + f_pad + f_row_w as i32 - 3, &span_str, (9.8 * s).max(8.8), t_col, true);
                 }
 
                 let foot_y = py + ph as i32 - (22.0 * s).round() as i32;
