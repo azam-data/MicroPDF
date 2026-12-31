@@ -71,7 +71,7 @@ pub(super) const TODAY_CARD_NAMES: [&str; 9] = [
     "Focus Timer",
     "Today's Focus",
     "Scratchpad",
-    "Work Diary",
+    "Diary",
     "Reading Momentum",
     "Finished Books",
 ];
@@ -167,8 +167,7 @@ pub(super) struct TodayLayout {
     hydration_rect: (i32, i32, u32, u32),
     timer_rect: (i32, i32, u32, u32),
     focus_rect: (i32, i32, u32, u32),
-    scratch_rect: (i32, i32, u32, u32),
-    diary_rect: (i32, i32, u32, u32),
+    notes_rect: (i32, i32, u32, u32),
     momentum_rect: (i32, i32, u32, u32),
     books_rect: (i32, i32, u32, u32),
     expanded_rect: Option<(i32, i32, u32, u32)>,
@@ -1375,8 +1374,7 @@ impl<'a> PdfViewerApp<'a> {
         let lay = self.layout_today_page(win_w, win_h, top_bars_h, status_bar_h, sf);
         let rect = match idx {
             0 => lay.focus_rect,
-            1 => lay.scratch_rect,
-            2 => lay.diary_rect,
+            1 => lay.notes_rect,
             _ => lay.books_rect,
         };
         let min_h = if idx == 3 { 250.0 } else { 230.0 };
@@ -1852,6 +1850,29 @@ impl<'a> PdfViewerApp<'a> {
         let pad = (14.0 * s).round() as i32;
         let mut rx = cx + cw as i32 - pad - b_sz as i32;
 
+        // Segmented [ Scratchpad | Diary ] toggle pill in header for the Notes card (normal + expanded)
+        if card_idx == 1 || card_idx == 2 {
+            let seg_x = cx + pad + (14.0 * s).round() as i32;
+            let seg_h = (22.0 * s).round() as u32;
+            let seg_y = by + ((b_sz as i32 - seg_h as i32) / 2);
+            let scratch_w = (76.0 * s).round() as u32;
+            let diary_w = (48.0 * s).round() as u32;
+            hits.push(HomeHitBox {
+                x: seg_x,
+                y: seg_y,
+                w: scratch_w,
+                h: seg_h,
+                hit: HomeHit::NotesSelectTab(false),
+            });
+            hits.push(HomeHitBox {
+                x: seg_x + scratch_w as i32,
+                y: seg_y,
+                w: diary_w,
+                h: seg_h,
+                hit: HomeHit::NotesSelectTab(true),
+            });
+        }
+
         if is_expanded {
             // Top-right Close button for expanded overlay
             let close_w = (72.0 * s).round() as u32;
@@ -1875,7 +1896,7 @@ impl<'a> PdfViewerApp<'a> {
             rx -= new_w as i32 + (6.0 * s).round() as i32;
             hits.push(HomeHitBox { x: rx, y: by, w: new_w, h: b_sz, hit: HomeHit::CardNewEntry(card_idx) });
         } else {
-            // Default & Calendar header: [ SwapA ] [ SwapB ] [ Expand ] [ Search ] [ Calendar ] [ Collapse ]
+            // Default & Calendar header: [ Left / Right ] [ Expand ] [ Search ] [ Calendar ] [ Collapse ]
             hits.push(HomeHitBox { x: rx, y: by, w: b_sz, h: b_sz, hit: HomeHit::ToggleCollapse(collapse_idx) });
             if !self.today.collapsed[collapse_idx as usize] {
                 rx -= b_sz as i32 + (4.0 * s).round() as i32;
@@ -1885,25 +1906,21 @@ impl<'a> PdfViewerApp<'a> {
                 rx -= b_sz as i32 + (4.0 * s).round() as i32;
                 hits.push(HomeHitBox { x: rx, y: by, w: b_sz, h: b_sz, hit: HomeHit::CardExpandBtn(card_idx) });
 
-                // Two compact slot-swap pills (Tall Left / Middle Top / Middle Bottom)
+                // Single compact Left / Right column-swap pill
                 let sw_h = (20.0 * s).round() as u32;
                 let sw_y = by + ((b_sz as i32 - sw_h as i32) / 2);
-                let targets: [(u8, f32); 2] = match slot_idx {
-                    0 => [(2, 46.0), (1, 28.0)], // Bottom, Top
-                    1 => [(2, 46.0), (0, 30.0)], // Bottom, Tall
-                    _ => [(1, 28.0), (0, 30.0)], // Top, Tall
-                };
-                for (target_slot, base_w) in targets {
-                    let sw_w = (base_w * s).round() as u32;
-                    rx -= sw_w as i32 + (4.0 * s).round() as i32;
-                    hits.push(HomeHitBox {
-                        x: rx,
-                        y: sw_y,
-                        w: sw_w,
-                        h: sw_h,
-                        hit: HomeHit::CardSwapSlot(card_idx, target_slot),
-                    });
-                }
+                let target_slot = if slot_idx == 0 { 1u8 } else { 0u8 };
+                let base_w = if target_slot == 0 { 36.0 } else { 42.0 };
+                let sw_w = (base_w * s).round() as u32;
+                let slot_kind = if card_idx == 0 { 0u8 } else { 1u8 };
+                rx -= sw_w as i32 + (4.0 * s).round() as i32;
+                hits.push(HomeHitBox {
+                    x: rx,
+                    y: sw_y,
+                    w: sw_w,
+                    h: sw_h,
+                    hit: HomeHit::CardSwapSlot(slot_kind, target_slot),
+                });
             }
         }
 
@@ -2357,22 +2374,20 @@ impl<'a> PdfViewerApp<'a> {
 
         let rem_h = avail_h.saturating_sub(top_row_h + (pad_y * 2 + gap) as u32);
         let fit_mid_total_h = rem_h.clamp((310.0 * s).round() as u32, (620.0 * s).round() as u32);
-        let fit_top_h = ((fit_mid_total_h.saturating_sub(gap as u32) as f32) * 0.52)
-            .round()
-            .clamp(150.0 * s, 320.0 * s) as u32;
-        let fit_bot_h = fit_mid_total_h
-            .saturating_sub(gap as u32 + fit_top_h)
-            .clamp((146.0 * s).round() as u32, (300.0 * s).round() as u32);
 
         let is_default_h = |val: f32, def: f32| (val - def).abs() < 1.0;
 
         // Left/Center area:
         //   Slot 0 = Full-Height Left Column
-        //   Slot 1 = Middle-Top Card
-        //   Slot 2 = Middle-Bottom Card
-        let c0 = self.today.card_slots[0].min(2);
-        let c1 = self.today.card_slots[1].min(2);
-        let c2 = self.today.card_slots[2].min(2);
+        //   Slot 1 = Full-Height Right Column
+        // Each slot holds either Focus (slot_kind 0 -> card 0) or Notes (slot_kind 1 -> Scratchpad 1 / Diary 2).
+        let sk0 = self.today.card_slots[0].min(1);
+        let sk1 = self.today.card_slots[1].min(1);
+        let notes_card = if self.today.notes_show_diary { 2u8 } else { 1u8 };
+        let c0 = if sk0 == 0 { 0u8 } else { notes_card };
+        let c1 = if sk1 == 0 { 0u8 } else { notes_card };
+        let col_idx0 = if sk0 == 0 { 1u8 } else { 2u8 };
+        let col_idx1 = if sk1 == 0 { 1u8 } else { 2u8 };
 
         let col1_ratio = self.vault.data.col_widths[1].clamp(0.25, 0.75);
         let half_w = ((left_w as i32 - gap) as f32 * col1_ratio)
@@ -2381,43 +2396,31 @@ impl<'a> PdfViewerApp<'a> {
         let col2_x = x0 + half_w as i32 + gap;
         let col2_w = left_w.saturating_sub(half_w + gap as u32);
 
-        let slot0_h = if self.today.collapsed[(c0 + 1) as usize] {
+        let slot0_h = if self.today.collapsed[col_idx0 as usize] {
             collapsed_h
         } else if is_default_h(self.vault.data.card_heights[0], 310.0) {
             fit_mid_total_h
         } else {
             (self.vault.data.card_heights[0] * s).clamp(220.0 * s, 860.0 * s).round() as u32
         };
-        let slot1_h = if self.today.collapsed[(c1 + 1) as usize] {
+        let slot1_h = if self.today.collapsed[col_idx1 as usize] {
             collapsed_h
         } else if is_default_h(self.vault.data.card_heights[1], 310.0) {
-            fit_top_h
+            fit_mid_total_h
         } else {
-            (self.vault.data.card_heights[1] * s).clamp(146.0 * s, 820.0 * s).round() as u32
-        };
-        let slot2_h = if self.today.collapsed[(c2 + 1) as usize] {
-            collapsed_h
-        } else if is_default_h(self.vault.data.card_heights[2], 240.0) {
-            fit_bot_h
-        } else {
-            (self.vault.data.card_heights[2] * s).clamp(140.0 * s, 820.0 * s).round() as u32
+            (self.vault.data.card_heights[1] * s).clamp(220.0 * s, 860.0 * s).round() as u32
         };
 
         let focus_rect = (x0, mid_y, half_w, slot0_h);
-        let scratch_rect = (col2_x, mid_y, col2_w, slot1_h);
-        let diary_rect = (col2_x, mid_y + slot1_h as i32 + gap, col2_w, slot2_h);
+        let notes_rect = (col2_x, mid_y, col2_w, slot1_h);
 
         if self.today.expanded_card != Some(c0) {
-            self.push_prod_card_hits(&mut hits, focus_rect, c0, 0, c0 + 1, 0, &self.today.card_modes[c0 as usize], false, s, &mut priority_menu_rect);
+            self.push_prod_card_hits(&mut hits, focus_rect, c0, 0, col_idx0, 0, &self.today.card_modes[c0 as usize], false, s, &mut priority_menu_rect);
         }
         if self.today.expanded_card != Some(c1) {
-            self.push_prod_card_hits(&mut hits, scratch_rect, c1, 1, c1 + 1, 1, &self.today.card_modes[c1 as usize], false, s, &mut priority_menu_rect);
+            self.push_prod_card_hits(&mut hits, notes_rect, c1, 1, col_idx1, 1, &self.today.card_modes[c1 as usize], false, s, &mut priority_menu_rect);
         }
-        if self.today.expanded_card != Some(c2) {
-            self.push_prod_card_hits(&mut hits, diary_rect, c2, 2, c2 + 1, 2, &self.today.card_modes[c2 as usize], false, s, &mut priority_menu_rect);
-        }
-        let col2_total_h = slot1_h + gap as u32 + slot2_h;
-        let mid_col_h = slot0_h.max(col2_total_h);
+        let mid_col_h = slot0_h.max(slot1_h);
         let ly = mid_y + mid_col_h as i32 + gap;
 
         // Vertical column width splitters in the gaps between the 3 columns
@@ -2608,8 +2611,7 @@ impl<'a> PdfViewerApp<'a> {
             hydration_rect,
             timer_rect,
             focus_rect,
-            scratch_rect,
-            diary_rect,
+            notes_rect,
             momentum_rect,
             books_rect,
             expanded_rect,
@@ -2696,7 +2698,7 @@ impl<'a> PdfViewerApp<'a> {
                 };
                 (
                     0x0063_66F1,
-                    if cw < (500.0 * s).round() as u32 { "WORK DIARY" } else { "WORK DIARY & EVENING REFLECTION" },
+                    "DIARY",
                     b,
                     if dark { 0x0027_294D } else { 0x00EE_F2FF },
                     if dark { 0x00A5_B4FC } else { 0x0043_38CA },
@@ -2707,22 +2709,54 @@ impl<'a> PdfViewerApp<'a> {
             }
         };
 
-        // Header dot + title + count badge
+        // Header right controls helper
+        let in_card = |h: &HomeHitBox| h.x >= cx && h.x < cx + cw as i32 && h.y >= cy && h.y < cy + ch as i32;
+
+        // Header dot + title (or segmented [ Scratchpad | Diary ] toggle pill) + count badge
         draw_circle_dot(buffer, buf_w, buf_h, cx + pad + 4, cy + (22.0 * s).round() as i32, 4.0 * s, dot_col);
         let t_sz = (12.0 * s).max(11.0);
         let tx = cx + pad + (14.0 * s).round() as i32;
-        draw_text_vcenter(buffer, buf_w, buf_h, tx, cy + (10.0 * s).round() as i32, (24.0 * s).round() as u32, cx + cw as i32 - (170.0 * s).round() as i32, title, t_sz, pal.fg, true);
+        let badge_start_x = if card_idx == 1 || card_idx == 2 {
+            let s_hit = lay.hits.iter().find(|h| h.hit == HomeHit::NotesSelectTab(false) && in_card(h));
+            let d_hit = lay.hits.iter().find(|h| h.hit == HomeHit::NotesSelectTab(true) && in_card(h));
+            if let (Some(sh), Some(dh)) = (s_hit, d_hit) {
+                let tot_w = (dh.x + dh.w as i32 - sh.x).max(20) as u32;
+                fill_rounded_rect(buffer, buf_w, buf_h, sh.x, sh.y, tot_w, sh.h, 7.0 * s, pal.pill);
+                stroke_rounded_rect(buffer, buf_w, buf_h, sh.x, sh.y, tot_w, sh.h, 7.0 * s, pal.border);
+
+                let is_diary = card_idx == 2;
+                let s_hov = self.hovered_widget == Some(UiHit::Home(HomeHit::NotesSelectTab(false)));
+                let d_hov = self.hovered_widget == Some(UiHit::Home(HomeHit::NotesSelectTab(true)));
+                if !is_diary {
+                    fill_rounded_rect(buffer, buf_w, buf_h, sh.x + 1, sh.y + 1, sh.w.saturating_sub(2), sh.h.saturating_sub(2), 6.0 * s, accent_col);
+                } else if s_hov {
+                    fill_rounded_rect(buffer, buf_w, buf_h, sh.x + 1, sh.y + 1, sh.w.saturating_sub(2), sh.h.saturating_sub(2), 6.0 * s, pal.card_inner);
+                }
+                if is_diary {
+                    fill_rounded_rect(buffer, buf_w, buf_h, dh.x + 1, dh.y + 1, dh.w.saturating_sub(2), dh.h.saturating_sub(2), 6.0 * s, accent_col);
+                } else if d_hov {
+                    fill_rounded_rect(buffer, buf_w, buf_h, dh.x + 1, dh.y + 1, dh.w.saturating_sub(2), dh.h.saturating_sub(2), 6.0 * s, pal.card_inner);
+                }
+                let seg_sz = (11.0 * s).max(10.0);
+                draw_centered_label(buffer, buf_w, buf_h, sh.x, sh.y, sh.w, sh.h, "Scratchpad", seg_sz, if !is_diary { 0x00FF_FFFF } else if s_hov { pal.fg } else { pal.muted }, !is_diary);
+                draw_centered_label(buffer, buf_w, buf_h, dh.x, dh.y, dh.w, dh.h, "Diary", seg_sz, if is_diary { 0x00FF_FFFF } else if d_hov { pal.fg } else { pal.muted }, is_diary);
+                dh.x + dh.w as i32 + (8.0 * s).round() as i32
+            } else {
+                draw_text_vcenter(buffer, buf_w, buf_h, tx, cy + (10.0 * s).round() as i32, (24.0 * s).round() as u32, cx + cw as i32 - (170.0 * s).round() as i32, title, t_sz, pal.fg, true);
+                tx + measure_text(title, t_sz, true).round() as i32 + (8.0 * s).round() as i32
+            }
+        } else {
+            draw_text_vcenter(buffer, buf_w, buf_h, tx, cy + (10.0 * s).round() as i32, (24.0 * s).round() as u32, cx + cw as i32 - (170.0 * s).round() as i32, title, t_sz, pal.fg, true);
+            tx + measure_text(title, t_sz, true).round() as i32 + (8.0 * s).round() as i32
+        };
         if !badge_txt.is_empty() {
-            let bx = tx + measure_text(title, t_sz, true).round() as i32 + (8.0 * s).round() as i32;
             let bw = (measure_text(&badge_txt, (10.5 * s).max(9.5), true) + 14.0 * s).round() as u32;
-            if bx + (bw as i32) < cx + cw as i32 - (175.0 * s).round() as i32 {
-                fill_rounded_rect(buffer, buf_w, buf_h, bx, cy + (13.0 * s).round() as i32, bw, (18.0 * s).round() as u32, 9.0 * s, badge_bg);
-                draw_centered_label(buffer, buf_w, buf_h, bx, cy + (13.0 * s).round() as i32, bw, (18.0 * s).round() as u32, &badge_txt, (10.5 * s).max(9.5), badge_fg, true);
+            if badge_start_x + (bw as i32) < cx + cw as i32 - (155.0 * s).round() as i32 {
+                fill_rounded_rect(buffer, buf_w, buf_h, badge_start_x, cy + (13.0 * s).round() as i32, bw, (18.0 * s).round() as u32, 9.0 * s, badge_bg);
+                draw_centered_label(buffer, buf_w, buf_h, badge_start_x, cy + (13.0 * s).round() as i32, bw, (18.0 * s).round() as u32, &badge_txt, (10.5 * s).max(9.5), badge_fg, true);
             }
         }
 
-        // Header right controls (matched from layout hits inside this rect)
-        let in_card = |h: &HomeHitBox| h.x >= cx && h.x < cx + cw as i32 && h.y >= cy && h.y < cy + ch as i32;
         if let Some(cb) = lay.hits.iter().find(|h| h.hit == HomeHit::CardExpandClose && in_card(h)) {
             fill_rounded_rect(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, 7.0 * s, pal.pill);
             stroke_rounded_rect(buffer, buf_w, buf_h, cb.x, cb.y, cb.w, cb.h, 7.0 * s, pal.border);
@@ -2733,16 +2767,13 @@ impl<'a> PdfViewerApp<'a> {
             fill_rounded_rect(buffer, buf_w, buf_h, nb.x, nb.y, nb.w, nb.h, 7.0 * s, btn_bg);
             draw_centered_label(buffer, buf_w, buf_h, nb.x, nb.y, nb.w, nb.h, new_lbl, (10.5 * s).max(9.5), 0x00FF_FFFF, true);
         }
-        for sb in lay.hits.iter().filter(|h| matches!(h.hit, HomeHit::CardSwapSlot(c, _) if c == card_idx) && in_card(h)) {
+        let slot_kind = if card_idx == 0 { 0u8 } else { 1u8 };
+        for sb in lay.hits.iter().filter(|h| matches!(h.hit, HomeHit::CardSwapSlot(c, _) if c == slot_kind) && in_card(h)) {
             if let HomeHit::CardSwapSlot(_, target_slot) = sb.hit {
                 let hov = self.hovered_widget == Some(UiHit::Home(sb.hit));
                 fill_rounded_rect(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, 5.0 * s, if hov { accent_soft } else { pal.card_inner });
                 stroke_rounded_rect(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, 5.0 * s, if hov { accent_col } else { pal.border });
-                let lbl = match target_slot {
-                    0 => "Tall",
-                    1 => "Top",
-                    _ => "Bottom",
-                };
+                let lbl = if target_slot == 0 { "Left" } else { "Right" };
                 draw_centered_label(buffer, buf_w, buf_h, sb.x, sb.y, sb.w, sb.h, lbl, (10.5 * s).max(9.5), if hov { accent_col } else { pal.muted }, true);
             }
         }
@@ -3536,15 +3567,16 @@ impl<'a> PdfViewerApp<'a> {
         );
 
         // =====================================================================
-        // MIDDLE LEFT/CENTER CARDS: SWAPPABLE 3-SLOT GRID (Focus / Scratchpad / Diary)
+        // MIDDLE LEFT/CENTER CARDS: SWAPPABLE 2-COLUMN GRID (Focus | Scratchpad/Diary)
         // =====================================================================
+        let notes_card = if self.today.notes_show_diary { 2u8 } else { 1u8 };
         for (slot_idx, rect) in [
             (0u8, lay.focus_rect),
-            (1u8, lay.scratch_rect),
-            (2u8, lay.diary_rect),
+            (1u8, lay.notes_rect),
         ] {
-            let card_idx = self.today.card_slots[slot_idx as usize].min(2);
-            let collapse_idx = card_idx + 1;
+            let sk = self.today.card_slots[slot_idx as usize].min(1);
+            let card_idx = if sk == 0 { 0u8 } else { notes_card };
+            let collapse_idx = if sk == 0 { 1u8 } else { 2u8 };
             if rect.1 + rect.3 as i32 > clip_top && rect.1 < clip_bot {
                 self.draw_prod_card(
                     buffer,
@@ -4916,7 +4948,7 @@ impl<'a> PdfViewerApp<'a> {
                     self.today.edit_cursor = 0;
                     self.today.edit_anchor = None;
                     self.save_vault();
-                    self.status_notice = Some("Saved entry to Work Diary logbook".to_string());
+                    self.status_notice = Some("Saved entry to Diary logbook".to_string());
                 }
             }
             HomeHit::TargetDelta(delta) => {
@@ -5150,12 +5182,34 @@ impl<'a> PdfViewerApp<'a> {
                     }
                 }
             }
-            HomeHit::CardSwapSlot(card_idx, target_slot) => {
-                let t = (target_slot as usize).min(2);
-                if let Some(cur_slot) = self.today.card_slots.iter().position(|&c| c == card_idx) {
+            HomeHit::CardSwapSlot(slot_kind, target_slot) => {
+                let sk = slot_kind.min(1);
+                let t = (target_slot as usize).min(1);
+                if let Some(cur_slot) = self.today.card_slots.iter().position(|&c| c == sk) {
                     if cur_slot != t {
                         self.today.card_slots.swap(cur_slot, t);
                     }
+                }
+            }
+            HomeHit::NotesSelectTab(show_diary) => {
+                self.today.notes_show_diary = show_diary;
+                let new_card = if show_diary { 2u8 } else { 1u8 };
+                if matches!(self.today.expanded_card, Some(1 | 2)) {
+                    self.today.expanded_card = Some(new_card);
+                }
+                if matches!(self.today.focus, HomeFocusField::Scratchpad | HomeFocusField::DiaryInput) {
+                    self.today.focus = if show_diary {
+                        HomeFocusField::DiaryInput
+                    } else {
+                        HomeFocusField::Scratchpad
+                    };
+                    let len = if show_diary {
+                        self.today.diary_input.len()
+                    } else {
+                        self.vault.data.scratchpad.len()
+                    };
+                    self.today.edit_cursor = len;
+                    self.today.edit_anchor = None;
                 }
             }
             HomeHit::TodoScrollArea
@@ -5805,7 +5859,7 @@ mod tests {
             CardDrillMode::CalendarMonths(y),
         ];
         let lay_cal = app.layout_today_page(1280, 680, top_h, stat_h, 1.0);
-        for (card_i, rect) in [(0u8, lay_cal.focus_rect), (1u8, lay_cal.scratch_rect), (2u8, lay_cal.diary_rect)] {
+        for (card_i, rect) in [(0u8, lay_cal.focus_rect), (1u8, lay_cal.notes_rect)] {
             let foot_div_y = rect.1 + rect.3 as i32 - 32;
             for h in &lay_cal.hits {
                 if matches!(h.hit, HomeHit::CardSelectMonth(c, _) if c == card_i) {
@@ -5820,13 +5874,17 @@ mod tests {
         }
         app.today.card_modes = [CardDrillMode::Default, CardDrillMode::Default, CardDrillMode::Default];
 
-        // 0b. Swappable 3-card slots (Focus / Scratchpad / Work Diary)
-        assert_eq!(app.today.card_slots, [0, 1, 2]);
-        app.handle_today_click(HomeHit::CardSwapSlot(2, 0));
-        assert_eq!(app.today.card_slots, [2, 1, 0]);
-        app.handle_today_click(HomeHit::CardSwapSlot(1, 2));
-        assert_eq!(app.today.card_slots, [2, 0, 1]);
-        app.today.card_slots = [0, 1, 2];
+        // 0b. Swappable 2-column Left/Right slots (Focus | Scratchpad/Diary) + Segmented Toggle
+        assert_eq!(app.today.card_slots, [0, 1]);
+        assert!(!app.today.notes_show_diary);
+        app.handle_today_click(HomeHit::CardSwapSlot(1, 0));
+        assert_eq!(app.today.card_slots, [1, 0]);
+        app.handle_today_click(HomeHit::CardSwapSlot(1, 1));
+        assert_eq!(app.today.card_slots, [0, 1]);
+        app.handle_today_click(HomeHit::NotesSelectTab(true));
+        assert!(app.today.notes_show_diary);
+        app.handle_today_click(HomeHit::NotesSelectTab(false));
+        assert!(!app.today.notes_show_diary);
 
         // 1. Priority + Deadline sorting (Priority / OpenFirst / CompletedFirst)
         app.vault.data.todos = vec![
